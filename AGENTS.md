@@ -33,7 +33,7 @@ cargo test --workspace --locked
 python3 scripts/changelog.py check
 ```
 
-CI also checks Rust 1.88 and tests on Linux, macOS, and Windows. Keep filesystem and path
+CI also checks Rust 1.89 and tests on Linux, macOS, and Windows. Keep filesystem and path
 handling portable. On the shared build machine, run Cargo through `buildq run dutchman`
 with this checkout as the worktree; set Cargo's `env.TMPDIR` to a private folder below home.
 

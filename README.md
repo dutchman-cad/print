@@ -73,7 +73,7 @@ reserve their printers until their entries leave the queue. See
 
 ## Build from source
 
-Use Rust 1.88 or newer:
+Use Rust 1.89 or newer:
 
 ```sh
 git clone https://github.com/dutchman-cad/print.git
