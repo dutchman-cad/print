@@ -36,7 +36,7 @@ fn server(tls12: bool) -> (rustls::ServerConfig, Vec<u8>, String) {
         vec![&rustls::version::TLS13]
     };
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_protocol_versions(&versions)
     .unwrap()
