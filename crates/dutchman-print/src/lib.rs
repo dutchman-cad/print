@@ -26,6 +26,17 @@ pub use server::{router, ServerConfig, StorageConfig};
 
 use backend::Printer;
 
+/// The TLS crypto provider for every printer connection: aws-lc-rs, offering the same key
+/// exchange groups in the same order as the earlier ring provider (X25519, P-256, P-384), so the
+/// handshake a printer sees is unchanged. Post-quantum groups stay off until printers are checked.
+pub(crate) fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    std::sync::Arc::new(rustls::crypto::CryptoProvider {
+        kx_groups: vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1],
+        ..aws_lc_rs::default_provider()
+    })
+}
+
 pub fn new_job_id() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "Cannot create a job id. Try again.")?;
@@ -118,4 +129,26 @@ pub fn log_clear(printer: &str) {
         .unwrap_or_default()
         .as_secs();
     eprintln!("time={time} printer={printer} job=- action=clear");
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use rustls::NamedGroup;
+
+    #[test]
+    fn printer_tls_offers_the_same_groups_as_before() {
+        let groups: Vec<NamedGroup> = super::tls_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1
+            ]
+        );
+    }
 }

@@ -168,7 +168,7 @@ impl ServerCertVerifier for Identity {
 
 fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
     use std::io::Read as _;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = crate::tls_provider();
     let ca = if let Some(path) = &p.ca_file {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -1175,7 +1175,7 @@ pub struct Fingerprint {
 /// Performs one bounded TLS handshake. The certificate is observed, not trusted.
 pub async fn fingerprint(p: &crate::config::Printer) -> Result<Fingerprint, String> {
     validate_enrollment(p, true)?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = crate::tls_provider();
     let serial = ServerName::try_from(p.serial.clone().unwrap_or_default())
         .map_err(|_| "Check the Bambu serial certificate name.")?;
     let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())

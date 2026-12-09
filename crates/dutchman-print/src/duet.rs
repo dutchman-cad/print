@@ -196,13 +196,11 @@ impl Client {
                 return Err("No system certificate trust is available for HTTPS.".into());
             }
         }
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "Cannot configure HTTPS.")?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let tls = rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "Cannot configure HTTPS.")?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(Self {
             transport: if config.kind.as_deref() == Some("duet-sbc") {
                 Transport::Sbc

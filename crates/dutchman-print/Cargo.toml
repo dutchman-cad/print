@@ -30,7 +30,7 @@ md-5 = "0.11"
 sha2.workspace = true
 
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pemfile = "2"
 rustls-native-certs = "0.8"
 x509-parser = "0.18"
