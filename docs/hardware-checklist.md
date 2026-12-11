@@ -120,6 +120,8 @@ The MINI+ is the first printer to check, and every check here must pass before a
 
 ### Read-only checks
 
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
+
 - [ ] `dutchman-print printers --json > mini-01-idle.json`: `state` is `idle`, `detail` shows
   `IDLE` or `READY`, and `nozzle_temperature` and `bed_temperature` match the printer screen.
 - [ ] Change `api_key` to a wrong value and read status again: the printer is reported with an
@@ -235,6 +237,8 @@ read-only checks pass.
 
 ### Read-only checks
 
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
+
 - [ ] `dutchman-print printers --json > a1-02-idle.json`: `state` is `idle` and
   temperatures match the printer screen. Each command line run opens a new connection and asks
   for a full report, so do not run it in a loop; use the server for repeated reads.
@@ -331,6 +335,8 @@ preset names in the AMS slot you map, or set no `ams_mapping` and use the extern
 
 ### Read-only checks
 
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
+
 - [ ] With the serial connection up, `dutchman-print printers --json > octo-01-idle.json`
   reads `idle`. Disconnect the serial connection in OctoPrint: it reads `offline`. Reconnect.
 - [ ] While OctoPrint connects to the printer, save a read: it reads `busy` with the phase in
@@ -371,6 +377,8 @@ preset names in the AMS slot you map, or set no `ams_mapping` and use the extern
 
 ### Read-only checks
 
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
+
 - [ ] `dutchman-print printers --json > klipper-01-idle.json` reads `idle`.
 - [ ] Restart Klipper from Mainsail or Fluidd and read during startup: `busy`, then `idle`.
 - [ ] Prepare without starting. Pass: `ready`. The sliced nozzle diameter matches
@@ -406,6 +414,8 @@ actions and the ones here.
 
 ### Read-only checks
 
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
+
 - [ ] `dutchman-print printers --json > u1-01-idle.json` reads `idle`. Record which tool's
   temperature `nozzle_temperature` shows and compare with the screen.
 - [ ] Prepare a job sliced for one tool. Pass: `ready`.
@@ -432,6 +442,8 @@ Only for a Duet without a single-board computer.
 - [ ] Record the RepRapFirmware version.
 
 ### Read-only checks
+
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
 
 - [ ] `dutchman-print printers --json > duet-01-idle.json` reads `idle`, with nozzle and
   bed temperatures matching Duet Web Control.
@@ -490,6 +502,8 @@ these printers.
   "resin"` or `profile = "centauri"` and `host`. Leave `mainboard_id` unset at first.
 
 ### Read-only checks (both)
+
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
 
 - [ ] `dutchman-print printers --json > sdcp-01-idle.json` reads `idle`. Record which port
   answered (resin 3030, Centauri 80 by default).
@@ -575,6 +589,8 @@ server starts by itself at that moment would be stopped.
 - [ ] Record the Repetier-Server version.
 
 ### Read-only checks
+
+`dutchman-print check <printer>` runs the status reads; add `--prepare <model.3mf>` for preparation only. Review the manual checks below too.
 
 - [ ] `dutchman-print printers --json > repetier-01-idle.json` reads `idle`, with nozzle and
   bed temperatures matching the server's web page.

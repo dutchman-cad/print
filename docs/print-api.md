@@ -667,3 +667,8 @@ returns a generic 500 error before filesystem operations can use those ids. This
 change printer ids or backend-reported job identities. Preview paths are derived from the
 validated service job id and the fixed filename `preview.png`; stored preview paths are
 not followed. The JSON schemas are unchanged.
+
+The standalone `check <printer>` command uses fresh backend printer reports twice and
+optional local preparation without any machine action or upload. It adds no HTTP route
+or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
+[the command guide](print.md#read-only-checklist-command).

@@ -30,6 +30,16 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Run read-only status checks and optional local preparation.
+    Check {
+        printer: String,
+        #[arg(long)]
+        prepare: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List persistent finished-job and bed-clear history.
     History {
         #[command(flatten)]
@@ -188,6 +198,66 @@ async fn run(args: Args) -> Result<(), String> {
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+    if let Command::Check {
+        printer,
+        prepare,
+        out,
+        json,
+    } = args.command
+    {
+        // Deliberately bypass safety, history restoration and all action paths.
+        // Construct clients only for the requested printer, including background monitors.
+        let mut config = config;
+        config
+            .printers
+            .retain(|configured| configured.id == printer);
+        if config.printers.is_empty() {
+            return Err("Printer not found. Check its configured id.".into());
+        }
+        let backend: Box<dyn Backend> = if config.backend.kind == "printers" {
+            Box::new(dutchman_print::printers::Printers::one_shot(config)?)
+        } else {
+            Box::new(Simulated::new(config, Arc::new(WallClock))?)
+        };
+        let result = async {
+            let mut report =
+                dutchman_print::check::read(backend.as_ref(), &printer, out.as_deref()).await?;
+            if let Some(file) = prepare {
+                let id = dutchman_print::new_job_id()?;
+                dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| {
+                    "Cannot create private preparation storage. Check the data folder."
+                })?;
+                let dir = dutchman_print::job_dir(&data_dir, &id)?;
+                let estimate = prepare_cli(
+                    backend.as_ref(),
+                    &id,
+                    &file,
+                    &printer,
+                    Options::default(),
+                    &dir,
+                )
+                .await;
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                let estimate = estimate.map_err(|e| e.to_string())?;
+                report.estimate_present = Some(
+                    estimate.seconds.is_some()
+                        || estimate.filament_mm.is_some()
+                        || estimate.filament_g.is_some()
+                        || estimate.layers.is_some(),
+                );
+                report.estimate = Some(estimate);
+            }
+            if json {
+                output(&report)?;
+            } else {
+                print!("{}", report.summary());
+            }
+            Ok(())
+        }
+        .await;
+        shutdown_backend(backend.as_ref()).await;
+        return result;
+    }
     if config.backend.kind == "printers" {
         return real_commands(args.command, config, &data_dir, &path).await;
     }
@@ -398,6 +468,7 @@ async fn command(
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
+            Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;
                 backend.flush_history().await;

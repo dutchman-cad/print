@@ -2,6 +2,7 @@
 
 pub mod backend;
 pub mod bambu;
+pub mod check;
 pub mod config;
 pub mod confirmation;
 pub mod duet;
