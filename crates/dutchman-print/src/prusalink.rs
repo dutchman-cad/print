@@ -431,14 +431,7 @@ impl Client {
             .pointer("/printer/state")
             .and_then(Value::as_str)
             .ok_or(Error::Unavailable)?;
-        let state = match detail {
-            "IDLE" | "READY" | "FINISHED" | "STOPPED" => PrinterState::Idle,
-            "PRINTING" => PrinterState::Printing,
-            "BUSY" => PrinterState::Busy,
-            "PAUSED" => PrinterState::Paused,
-            "ATTENTION" => PrinterState::Attention,
-            _ => PrinterState::Error,
-        };
+        let state = mapped_state(detail);
         let job = if status.get("job").is_some_and(|j| !j.is_null()) {
             let value = self.json("/api/v1/job").await?;
             if value.get("id") != status.pointer("/job/id") {
@@ -869,5 +862,85 @@ mod tests {
                 server.await.unwrap();
             }
         }
+    }
+}
+
+fn mapped_state(detail: &str) -> PrinterState {
+    match detail {
+        "IDLE" | "READY" | "FINISHED" | "STOPPED" => PrinterState::Idle,
+        "PRINTING" => PrinterState::Printing,
+        "BUSY" => PrinterState::Busy,
+        "PAUSED" => PrinterState::Paused,
+        "ATTENTION" => PrinterState::Attention,
+        _ => PrinterState::Error,
+    }
+}
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    #[test]
+    fn synthetic_state_branches() {
+        assert_eq!(
+            mapped_state("IDLE"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "IDLE"
+        );
+        assert_eq!(
+            mapped_state("READY"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "READY"
+        );
+        assert_eq!(
+            mapped_state("FINISHED"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "FINISHED"
+        );
+        assert_eq!(
+            mapped_state("STOPPED"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "STOPPED"
+        );
+        assert_eq!(
+            mapped_state("PRINTING"),
+            PrinterState::Printing,
+            "input: {:?}",
+            "PRINTING"
+        );
+        assert_eq!(
+            mapped_state("BUSY"),
+            PrinterState::Busy,
+            "input: {:?}",
+            "BUSY"
+        );
+        assert_eq!(
+            mapped_state("PAUSED"),
+            PrinterState::Paused,
+            "input: {:?}",
+            "PAUSED"
+        );
+        assert_eq!(
+            mapped_state("ATTENTION"),
+            PrinterState::Attention,
+            "input: {:?}",
+            "ATTENTION"
+        );
+        assert_eq!(
+            mapped_state("ERROR"),
+            PrinterState::Error,
+            "input: {:?}",
+            "ERROR"
+        );
+        assert_eq!(
+            mapped_state("unknown"),
+            PrinterState::Error,
+            "input: {:?}",
+            "unknown"
+        );
+        assert_eq!(mapped_state(""), PrinterState::Error, "input: {:?}", "");
     }
 }

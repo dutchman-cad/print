@@ -675,17 +675,7 @@ impl Client {
         let [state, job, heat, tools] = self.models(["state", "job", "heat", "tools"]).await?;
         let raw = state.get("status").and_then(Value::as_str);
         let mut printer = self.offline(&Error::Unavailable);
-        let (mapped, status) = match raw {
-            Some("idle") => (PrinterState::Idle, raw),
-            Some("processing" | "pausing" | "resuming" | "cancelling" | "changingTool") => {
-                (PrinterState::Printing, raw)
-            }
-            Some("paused") => (PrinterState::Paused, raw),
-            Some("busy" | "starting" | "updating" | "simulating") => (PrinterState::Busy, raw),
-            Some("halted") => (PrinterState::Error, raw),
-            Some("off" | "disconnected") => (PrinterState::Offline, raw),
-            _ => (PrinterState::Error, None),
-        };
+        let (mapped, status) = mapped_state(raw);
         printer.state = mapped;
         printer.detail = Some(
             status
@@ -894,5 +884,123 @@ mod tests {
             "M32%20%220:/gcodes/a.gcode%22"
         );
         assert_eq!(encode("p&w=d#"), "p%26w%3Dd%23");
+    }
+}
+
+fn mapped_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {
+    match raw {
+        Some("idle") => (PrinterState::Idle, raw),
+        Some("processing" | "pausing" | "resuming" | "cancelling" | "changingTool") => {
+            (PrinterState::Printing, raw)
+        }
+        Some("paused") => (PrinterState::Paused, raw),
+        Some("busy" | "starting" | "updating" | "simulating") => (PrinterState::Busy, raw),
+        Some("halted") => (PrinterState::Error, raw),
+        Some("off" | "disconnected") => (PrinterState::Offline, raw),
+        _ => (PrinterState::Error, None),
+    }
+}
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    #[test]
+    fn synthetic_state_branches() {
+        assert_eq!(
+            mapped_state(Some("idle")).0,
+            PrinterState::Idle,
+            "input: {:?}",
+            Some("idle")
+        );
+        assert_eq!(
+            mapped_state(Some("processing")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("processing")
+        );
+        assert_eq!(
+            mapped_state(Some("pausing")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("pausing")
+        );
+        assert_eq!(
+            mapped_state(Some("resuming")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("resuming")
+        );
+        assert_eq!(
+            mapped_state(Some("cancelling")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("cancelling")
+        );
+        assert_eq!(
+            mapped_state(Some("changingTool")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("changingTool")
+        );
+        assert_eq!(
+            mapped_state(Some("paused")).0,
+            PrinterState::Paused,
+            "input: {:?}",
+            Some("paused")
+        );
+        assert_eq!(
+            mapped_state(Some("busy")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("busy")
+        );
+        assert_eq!(
+            mapped_state(Some("starting")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("starting")
+        );
+        assert_eq!(
+            mapped_state(Some("updating")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("updating")
+        );
+        assert_eq!(
+            mapped_state(Some("simulating")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("simulating")
+        );
+        assert_eq!(
+            mapped_state(Some("halted")).0,
+            PrinterState::Error,
+            "input: {:?}",
+            Some("halted")
+        );
+        assert_eq!(
+            mapped_state(Some("unknown")).0,
+            PrinterState::Error,
+            "input: {:?}",
+            Some("unknown")
+        );
+        assert_eq!(
+            mapped_state(Some("off")).0,
+            PrinterState::Offline,
+            "input: {:?}",
+            Some("off")
+        );
+        assert_eq!(
+            mapped_state(Some("disconnected")).0,
+            PrinterState::Offline,
+            "input: {:?}",
+            Some("disconnected")
+        );
+        assert_eq!(
+            mapped_state(None).0,
+            PrinterState::Error,
+            "input: {:?}",
+            None
+        );
     }
 }

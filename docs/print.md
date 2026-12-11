@@ -1892,3 +1892,10 @@ The service retains queued job files beyond normal expiry; removing or successfu
 dispatching an entry releases that retention. Queue order, bindings, reasons, and
 attempt markers survive restart, but bed acknowledgements do not. The queue is limited
 to 5,000 entries; matching has a 30-second deadline.
+
+## Test coverage
+
+CI includes an advisory Ubuntu coverage job using `cargo llvm-cov -p dutchman-print
+--summary-only`. Its job summary lists coverage by source file; a coverage failure does
+not block CI. State mapping unit tests use synthetic replies, including unknown states
+and conflicting readiness signals. They do not establish compatibility with real hardware.

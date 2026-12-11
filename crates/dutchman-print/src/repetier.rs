@@ -472,30 +472,7 @@ impl Client {
                 jobs: Vec::new(),
             });
         };
-        let online = entry.get("online");
-        let active = entry.get("active").and_then(Value::as_bool);
-        let job = entry.get("job");
-        let unknown = || {
-            format!(
-                "Unknown Repetier-Server state: online {}, active {}, job {}. Read fresh status.",
-                shown(online),
-                shown(entry.get("active")),
-                shown(job)
-            )
-        };
-        let (state, detail, live) = match (online.and_then(Value::as_i64), active) {
-            (Some(0), Some(false)) => (PrinterState::Offline, "deactivated".to_owned(), None),
-            (Some(0), _) => (PrinterState::Offline, "offline".to_owned(), None),
-            (Some(1), Some(true)) => match job.and_then(Value::as_str) {
-                Some("none") => (PrinterState::Idle, IDLE.to_owned(), None),
-                Some(_) => match text(job) {
-                    Some(name) => (PrinterState::Printing, ACTIVE.to_owned(), Some(name)),
-                    None => (PrinterState::Error, unknown(), None),
-                },
-                None => (PrinterState::Error, unknown(), None),
-            },
-            _ => (PrinterState::Error, unknown(), None),
-        };
+        let (state, detail, live) = mapped_state(entry);
         printer.state = state;
         printer.detail = Some(detail);
         let jobs = self.jobs().await?;
@@ -652,5 +629,67 @@ mod tests {
         assert!(named("dutchman-ab", "dutchman-ab.gcode"));
         assert!(named("dutchman-ab.gcode", "dutchman-ab.gcode"));
         assert!(!named("dutchman-a", "dutchman-ab.gcode"));
+    }
+}
+
+fn mapped_state(entry: &Value) -> (PrinterState, String, Option<String>) {
+    let online = entry.get("online");
+    let active = entry.get("active").and_then(Value::as_bool);
+    let job = entry.get("job");
+    let unknown = || {
+        format!(
+            "Unknown Repetier-Server state: online {}, active {}, job {}. Read fresh status.",
+            shown(online),
+            shown(entry.get("active")),
+            shown(job)
+        )
+    };
+    match (online.and_then(Value::as_i64), active) {
+        (Some(0), Some(false)) => (PrinterState::Offline, "deactivated".to_owned(), None),
+        (Some(0), _) => (PrinterState::Offline, "offline".to_owned(), None),
+        (Some(1), Some(true)) => match job.and_then(Value::as_str) {
+            Some("none") => (PrinterState::Idle, IDLE.to_owned(), None),
+            Some(_) => match text(job) {
+                Some(name) => (PrinterState::Printing, ACTIVE.to_owned(), Some(name)),
+                None => (PrinterState::Error, unknown(), None),
+            },
+            None => (PrinterState::Error, unknown(), None),
+        },
+        _ => (PrinterState::Error, unknown(), None),
+    }
+}
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn synthetic_state_branches() {
+        for (reply, expected) in [
+            (json!({"online":0,"active":false}), PrinterState::Offline),
+            (json!({"online":0,"active":true}), PrinterState::Offline),
+            (json!({"online":0}), PrinterState::Offline),
+            (
+                json!({"online":1,"active":true,"job":"none"}),
+                PrinterState::Idle,
+            ),
+            (
+                json!({"online":1,"active":true,"job":"cube.gcode"}),
+                PrinterState::Printing,
+            ),
+            (
+                json!({"online":1,"active":true,"job":""}),
+                PrinterState::Error,
+            ),
+            (
+                json!({"online":1,"active":true,"job":32}),
+                PrinterState::Error,
+            ),
+            (json!({"online":1,"active":false}), PrinterState::Error),
+            (json!({"online":2,"active":true}), PrinterState::Error),
+            (json!({}), PrinterState::Error),
+        ] {
+            assert_eq!(mapped_state(&reply).0, expected, "{reply}");
+        }
     }
 }
