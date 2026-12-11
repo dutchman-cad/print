@@ -667,3 +667,7 @@ returns a generic 500 error before filesystem operations can use those ids. This
 change printer ids or backend-reported job identities. Preview paths are derived from the
 validated service job id and the fixed filename `preview.png`; stored preview paths are
 not followed. The JSON schemas are unchanged.
+
+Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
+Their G-code TIME seconds and filament metres populate the existing estimate seconds
+and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
