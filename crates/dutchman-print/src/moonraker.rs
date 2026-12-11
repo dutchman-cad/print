@@ -42,6 +42,7 @@ fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
 pub fn validate(config: &crate::config::Printer) -> Result<(), String> {
+    crate::proxy::validate(config)?;
     let uri: Uri = config
         .url
         .as_deref()
@@ -138,12 +139,7 @@ impl Client {
                 .ok_or(Error::Unavailable)?
                 .trim_matches(['[', ']']);
             let https = self.uri.scheme_str() == Some("https");
-            let socket = tokio::net::TcpStream::connect((
-                host,
-                self.uri.port_u16().unwrap_or(if https { 443 } else { 80 }),
-            ))
-            .await
-            .map_err(|_| Error::Unavailable)?;
+            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;

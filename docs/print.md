@@ -1892,3 +1892,21 @@ The service retains queued job files beyond normal expiry; removing or successfu
 dispatching an entry releases that retention. Queue order, bindings, reasons, and
 attempt markers survive restart, but bed acknowledgements do not. The queue is limited
 to 5,000 entries; matching has a 30-second deadline.
+
+## Forward proxies for HTTPS printers
+
+OctoPrint, Moonraker (including WebSocket monitoring), Duet, and Repetier-Server
+accept an optional `proxy = "http://proxy-host:3128"` in their printer table.
+The printer `url` must use HTTPS. Print opens an HTTP CONNECT tunnel, then
+verifies the printer hostname and certificate using the same system trust and
+TLS settings as a direct connection. No certificate exceptions are added.
+Proxy connections have a three-second deadline and an 8 KiB reply-header limit.
+Refusals distinguish authentication (407), access rules (403), and upstream
+availability (502), without including proxy addresses or credentials.
+
+For Basic proxy authentication, use `http://username:password@proxy-host:3128`
+with literal ASCII credentials (no URL decoding). Keep the configuration private.
+The proxy connection itself is unencrypted, so use it only on a trusted network.
+TLS connections to the proxy itself and forwarding plain HTTP requests are not
+supported yet. Proxies are explicitly configured; environment proxy variables
+are not read.

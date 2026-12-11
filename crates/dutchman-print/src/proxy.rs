@@ -1,0 +1,224 @@
+//! Bounded HTTP CONNECT transport. Printer TLS remains the caller's responsibility.
+use crate::{backend::Error, config::Printer};
+use axum::http::Uri;
+use base64::Engine as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+fn invalid() -> String {
+    "Set proxy to an http URL with a host and port, optional Basic credentials, and no path or query. Use an HTTPS printer URL.".into()
+}
+struct Proxy {
+    host: String,
+    port: u16,
+    credentials: Option<String>,
+}
+fn parse(value: &str) -> Result<Proxy, String> {
+    if value.len() > 2048 || !value.is_ascii() || value.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let authority = value.strip_prefix("http://").ok_or_else(invalid)?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if authority.contains(['/', '?', '#']) {
+        return Err(invalid());
+    }
+    let (credentials, address) = match authority.rsplit_once('@') {
+        Some((credentials, address)) if credentials.contains(':') && !credentials.contains('@') => {
+            (Some(credentials.to_owned()), address)
+        }
+        Some(_) => return Err(invalid()),
+        None => (None, authority),
+    };
+    let uri: Uri = format!("http://{address}").parse().map_err(|_| invalid())?;
+    let host = uri
+        .host()
+        .ok_or_else(invalid)?
+        .trim_matches(['[', ']'])
+        .to_owned();
+    let port = uri.port_u16().filter(|p| *p != 0).ok_or_else(invalid)?;
+    Ok(Proxy {
+        host,
+        port,
+        credentials,
+    })
+}
+pub(crate) fn validate(config: &Printer) -> Result<(), String> {
+    if let Some(value) = &config.proxy {
+        parse(value)?;
+        if !config
+            .url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://"))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+fn refused(message: &str) -> Error {
+    Error::Refused(message.into())
+}
+pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<tokio::net::TcpStream, Error> {
+    let host = uri.host().ok_or(Error::Unavailable)?;
+    let port = uri
+        .port_u16()
+        .unwrap_or(if uri.scheme_str() == Some("https") {
+            443
+        } else {
+            80
+        });
+    let Some(value) = &config.proxy else {
+        return tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+            .await
+            .map_err(|_| Error::Unavailable);
+    };
+    let proxy = parse(value).map_err(|_| refused(&invalid()))?;
+    let operation = async {
+        let mut stream = tokio::net::TcpStream::connect((proxy.host.as_str(), proxy.port))
+            .await
+            .map_err(|_| {
+                refused("Cannot connect to proxy. Check proxy availability and configuration.")
+            })?;
+        let target = format!("{host}:{port}");
+        let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+        if let Some(credentials) = proxy.credentials {
+            request.push_str("Proxy-Authorization: Basic ");
+            request.push_str(&base64::engine::general_purpose::STANDARD.encode(credentials));
+            request.push_str("\r\n");
+        }
+        request.push_str("\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|_| refused("Proxy connection failed. Check proxy availability."))?;
+        let mut headers = Vec::new();
+        // Read only the headers: do not consume bytes belonging to the TLS tunnel.
+        loop {
+            let byte = stream
+                .read_u8()
+                .await
+                .map_err(|_| refused("Proxy reply failed. Check proxy availability."))?;
+            headers.push(byte);
+            if headers.ends_with(b"\r\n\r\n") {
+                break;
+            }
+            if headers.len() >= 8192 {
+                return Err(refused(
+                    "Proxy reply is too large. Check proxy configuration.",
+                ));
+            }
+        }
+        let reply = std::str::from_utf8(&headers)
+            .map_err(|_| refused("Invalid proxy reply. Check proxy configuration."))?;
+        let mut status = reply.lines().next().unwrap_or_default().split_whitespace();
+        let version = status.next();
+        let code = status.next();
+        if !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) || code != Some("200") {
+            return Err(refused(match code {
+                Some("407") => "Proxy requires authentication. Check proxy credentials.",
+                Some("403") => "Proxy refused the tunnel. Check proxy access rules.",
+                Some("502") => "Proxy cannot reach the printer. Check printer availability.",
+                _ => "Proxy refused the tunnel. Check proxy configuration.",
+            }));
+        }
+        Ok(stream)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), operation)
+        .await
+        .map_err(|_| refused("Proxy connection timed out. Check proxy availability."))?
+}
+
+#[cfg(test)]
+#[path = "../tests/helpers/connect_proxy.rs"]
+mod test_proxy;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[tokio::test]
+    async fn refusal_and_timeout_redact_credentials() {
+        for (status, stall, expected) in [
+            (407, false, "authentication"),
+            (403, false, "refused"),
+            (502, false, "cannot reach"),
+            (200, true, "timed out"),
+        ] {
+            let config = Printer {
+                proxy: Some(super::test_proxy::spawn(None, status, stall).await),
+                ..Default::default()
+            };
+            let error = connect(&config, &"https://localhost:443".parse().unwrap())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("proxy-user"));
+            assert!(!error.contains("proxy-password"));
+            assert!(!error.contains("cHJveHkt"));
+        }
+    }
+    #[tokio::test]
+    async fn tunnel_preserves_verified_tls() {
+        for trusted in [true, false] {
+            let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            let server = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())
+                        .into(),
+                )
+                .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let result = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                    .accept(socket)
+                    .await;
+                if trusted {
+                    result.unwrap().write_all(b"verified").await.unwrap();
+                } else {
+                    assert!(result.is_err());
+                }
+            });
+            let config = Printer {
+                proxy: Some(super::test_proxy::spawn(Some(address.to_string()), 200, false).await),
+                ..Default::default()
+            };
+            let socket = connect(
+                &config,
+                &format!("https://localhost:{}", address.port())
+                    .parse()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            let mut roots = rustls::RootCertStore::empty();
+            if trusted {
+                roots.add(cert.cert.der().clone()).unwrap();
+            }
+            let tls = rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let result = tokio_rustls::TlsConnector::from(Arc::new(tls))
+                .connect(
+                    rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                    socket,
+                )
+                .await;
+            if trusted {
+                let mut reply = [0; 8];
+                result.unwrap().read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"verified");
+            } else {
+                assert!(result.is_err());
+            }
+            task.await.unwrap();
+        }
+    }
+}

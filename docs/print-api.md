@@ -667,3 +667,7 @@ returns a generic 500 error before filesystem operations can use those ids. This
 change printer ids or backend-reported job identities. Preview paths are derived from the
 validated service job id and the fixed filename `preview.png`; stored preview paths are
 not followed. The JSON schemas are unchanged.
+
+HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this does
+not change job API fields or machine confirmation requirements. Proxy refusals
+return credential-free transport errors and never authorize an automatic start retry.
