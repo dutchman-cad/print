@@ -654,3 +654,10 @@ mod tests {
         assert!(!named("dutchman-a", "dutchman-ab.gcode"));
     }
 }
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(value) = Client::checked(StatusCode::OK, data) {
+        let _ = entries(&value);
+    }
+}

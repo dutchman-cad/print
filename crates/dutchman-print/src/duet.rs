@@ -675,17 +675,7 @@ impl Client {
         let [state, job, heat, tools] = self.models(["state", "job", "heat", "tools"]).await?;
         let raw = state.get("status").and_then(Value::as_str);
         let mut printer = self.offline(&Error::Unavailable);
-        let (mapped, status) = match raw {
-            Some("idle") => (PrinterState::Idle, raw),
-            Some("processing" | "pausing" | "resuming" | "cancelling" | "changingTool") => {
-                (PrinterState::Printing, raw)
-            }
-            Some("paused") => (PrinterState::Paused, raw),
-            Some("busy" | "starting" | "updating" | "simulating") => (PrinterState::Busy, raw),
-            Some("halted") => (PrinterState::Error, raw),
-            Some("off" | "disconnected") => (PrinterState::Offline, raw),
-            _ => (PrinterState::Error, None),
-        };
+        let (mapped, status) = parse_state(raw);
         printer.state = mapped;
         printer.detail = Some(
             status
@@ -894,5 +884,26 @@ mod tests {
             "M32%20%220:/gcodes/a.gcode%22"
         );
         assert_eq!(encode("p&w=d#"), "p%26w%3Dd%23");
+    }
+}
+
+fn parse_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {
+    match raw {
+        Some("idle") => (PrinterState::Idle, raw),
+        Some("processing" | "pausing" | "resuming" | "cancelling" | "changingTool") => {
+            (PrinterState::Printing, raw)
+        }
+        Some("paused") => (PrinterState::Paused, raw),
+        Some("busy" | "starting" | "updating" | "simulating") => (PrinterState::Busy, raw),
+        Some("halted") => (PrinterState::Error, raw),
+        Some("off" | "disconnected") => (PrinterState::Offline, raw),
+        _ => (PrinterState::Error, None),
+    }
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(value) = serde_json::from_slice::<Value>(data) {
+        let _ = parse_state(value.get("status").and_then(Value::as_str));
     }
 }

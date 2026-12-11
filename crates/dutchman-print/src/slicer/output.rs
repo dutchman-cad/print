@@ -306,3 +306,11 @@ mod tests {
         assert!(comment_regions(&path).unwrap_err().contains("512 MiB"));
     }
 }
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse(text);
+        let _ = thumbnail(text);
+    }
+}

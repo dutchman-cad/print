@@ -1,6 +1,7 @@
 //! External slicer commands. Presets belong to the installed slicer.
 
-mod output;
+#[doc(hidden)]
+pub mod output;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

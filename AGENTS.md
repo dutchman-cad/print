@@ -62,3 +62,12 @@ with this checkout as the worktree; set Cargo's `env.TMPDIR` to a private folder
 - Tests use synthetic inputs and simulated printers on `127.0.0.1` only. Never contact real
   printers. Keep optional local slicer checks separate from the default test suite.
 - Never upload design files or credentials while investigating a problem.
+
+## Fuzzing
+
+Run `scripts/fuzz-run.sh <target|all> <seconds-per-target>` on an idle
+build machine through buildq. It requires an existing nightly toolchain and
+cargo-fuzz, uses cached dependencies, and never connects to printers.
+See fuzz/README.md for coverage and synthetic seeds. Logs go in .lane/fuzz-logs;
+crash inputs go in fuzz/artifacts/<target>. Reproduce and minimize crashes before
+adding a crate regression test.
