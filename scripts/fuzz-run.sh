@@ -16,15 +16,12 @@ if [[ $selection != all ]]; then
     if [[ $found != true ]]; then echo "Unknown fuzz target: $selection" >&2; exit 2; fi
     targets=("$selection")
 fi
-mkdir -p .lane/fuzz-tmp .lane/fuzz-logs
-export TMPDIR="$PWD/.lane/fuzz-tmp"
-# Dependency resolution must use the machine's existing cache.
-export CARGO_NET_OFFLINE=true
+mkdir -p fuzz/logs
 cargo +nightly fuzz build
 result=0
 for target in "${targets[@]}"; do
     mkdir -p "fuzz/artifacts/$target"
-    log=".lane/fuzz-logs/$target.log"
+    log="fuzz/logs/$target.log"
     status=0
     cargo +nightly fuzz run "$target" -- \
         "-max_total_time=$seconds" -rss_limit_mb=2048 -timeout=10 \

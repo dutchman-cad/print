@@ -1895,7 +1895,7 @@ to 5,000 entries; matching has a 30-second deadline.
 
 ### Fuzzing
 
-Developers can run `scripts/fuzz-run.sh all 60` on an idle build machine with
-nightly Rust, cargo-fuzz and cached dependencies. The twelve targets use synthetic
+Developers can run `scripts/fuzz-run.sh all 60` with
+nightly Rust and cargo-fuzz. The twelve targets use synthetic
 inputs and pure parsing helpers without contacting printers. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
