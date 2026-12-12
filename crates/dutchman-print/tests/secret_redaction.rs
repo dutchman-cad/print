@@ -80,7 +80,7 @@ fn config(kind: &str, url: &str) -> (Config, String) {
         "duet" => (kind, format!("password='{PASS}'")),
         _ => (kind, format!("api_key='{KEY}'")),
     };
-    let text = format!("[backend]\nkind='printers'\n[[printers]]\nid='test'\nname='Synthetic'\nmodel='Synthetic'\nkind='{backend}'\nurl='{url}'\n{auth}\n{}", if kind == "repetier" { "slug='synthetic'" } else { "" });
+    let text = format!("[backend]\nkind='printers'\n[[printers]]\nid='test'\nname='Synthetic'\nmodel='Synthetic'\nkind='{backend}'\nurl='{url}'\n{auth}\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n{}", if kind == "repetier" { "slug='synthetic'" } else { "" });
     (toml::from_str(&text).unwrap(), text)
 }
 async fn error(kind: &str, config: Config) -> dutchman_print::backend::Error {

@@ -1375,7 +1375,7 @@ async fn rejected_bambu_credentials_stay_out_of_public_diagnostics() {
     let fake = Fake::new().await;
     let secret = "RedactionBambuAccess_94c1_unique";
     let text = format!(
-        "[backend]\nkind='printers'\n[[printers]]\nkind='bambu'\nid='bambu'\nname='Synthetic'\nmodel='Synthetic'\nhost='127.0.0.1'\nport={}\nserial='TESTSERIAL'\naccess_code='{secret}'\ncert_sha256='{}'\n",
+        "[backend]\nkind='printers'\n[[printers]]\nkind='bambu'\nid='bambu'\nname='Synthetic'\nmodel='Synthetic'\nhost='127.0.0.1'\nport={}\nserial='TESTSERIAL'\naccess_code='{secret}'\ncert_sha256='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n",
         fake.port, dutchman_print::safety::hash(fake.cert.as_ref())
     );
     let clean = |text: &str| assert!(!text.contains(secret), "Access code leaked");
