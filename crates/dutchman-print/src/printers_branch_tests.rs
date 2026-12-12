@@ -187,7 +187,7 @@ async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
         model: "Test".into(),
         kind: Some("repetier".into()),
         url: Some(format!("http://{}", listener.local_addr().unwrap())),
-        api_key: Some("synthetic".into()),
+        api_key: Some(format!("synthetic-{}", std::process::id())),
         slug: Some("bench".into()),
         nozzle_diameter: Some(0.4),
         ..Default::default()
@@ -433,5 +433,224 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
     backend.cleanup_staged(&mut p).await;
     assert_eq!(p.staged.as_deref(), Some(p.filename.as_str()));
     assert_eq!(p.job.detail.as_deref(),Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    task.abort();
+}
+
+// A small public-API fixture for status, review, and Stop. Every mutation is recorded.
+struct PrusaMock {
+    detail: Mutex<String>,
+    identity: Mutex<Option<u64>>,
+    name: String,
+    requests: Mutex<Vec<(Method, String)>>,
+    delete_code: Mutex<StatusCode>,
+}
+async fn prusa_reply(
+    State(m): State<Arc<PrusaMock>>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let path = request.uri().path().to_owned();
+    let method = request.method().clone();
+    m.requests.lock().await.push((method.clone(), path.clone()));
+    if method == Method::DELETE {
+        let code = *m.delete_code.lock().await;
+        if code == StatusCode::NO_CONTENT {
+            *m.detail.lock().await = "STOPPED".into();
+            *m.identity.lock().await = None;
+        }
+        return code.into_response();
+    }
+    Json(match path.as_str() {
+        "/api/v1/status" => json!({"printer":{"state":m.detail.lock().await.clone()},"job":m.identity.lock().await.map(|id|json!({"id":id}))}),
+        "/api/v1/job" => json!({"id":*m.identity.lock().await,"file":{"display_name":m.name}}),
+        "/api/v1/info" => json!({"serial":"synthetic-machine","nozzle_diameter":0.4}),
+        "/api/version" => json!({"firmware":"synthetic-version"}),
+        _ => json!({}),
+    }).into_response()
+}
+async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = Arc::new(PrusaMock {
+        detail: Mutex::new("IDLE".into()),
+        identity: Mutex::new(None),
+        name: target().filename,
+        requests: Mutex::new(vec![]),
+        delete_code: Mutex::new(StatusCode::NO_CONTENT),
+    });
+    let p = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Test".into(),
+        kind: Some("prusalink".into()),
+        url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: Some(format!("synthetic-{}", std::process::id())),
+        printer_profile: Some("Printer".into()),
+        print_profile: Some("Print".into()),
+        filament_profile: Some("Filament".into()),
+        ..Default::default()
+    };
+    let mut backend = empty();
+    backend
+        .clients
+        .push(Some(Arc::new(Client::new(p.clone()).unwrap())));
+    backend.configs.push(p);
+    backend
+        .machines
+        .insert("test".into(), Arc::new(Mutex::new(())));
+    let app = Router::new()
+        .fallback(any(prusa_reply))
+        .with_state(state.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (backend, state, task)
+}
+
+#[tokio::test]
+async fn history_and_queue_profiles_return_exact_saved_identity() {
+    let (mut backend, _, task) = prusa_mock().await;
+    assert!(backend.queue_profile("missing").is_none());
+    let (kind, options) = backend.queue_profile("test").unwrap();
+    assert_eq!(kind, "prusalink");
+    assert_eq!(options.printer_profile.as_deref(), Some("Printer"));
+    assert_eq!(options.print_profile.as_deref(), Some("Print"));
+    assert_eq!(options.filament_profile.as_deref(), Some("Filament"));
+    assert!(options.name.is_none());
+    backend.configs[0].kind = None;
+    assert_eq!(backend.queue_profile("test").unwrap().0, "unknown");
+    assert!(matches!(
+        backend.history_file("missing").await,
+        Err(Error::NotFound)
+    ));
+    let mut p = target();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    assert!(matches!(
+        backend.history_file("one").await,
+        Err(Error::Unavailable)
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    p.path = dir.path().join("owned.gcode");
+    std::fs::write(&p.path, b"G1 X0\n").unwrap();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    assert_eq!(
+        backend.history_file("one").await.unwrap(),
+        Some((p.filename, 6))
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_commands() {
+    let (backend, m, task) = prusa_mock().await;
+    refused(
+        backend.review_action("start", "test", None).await,
+        "No matching tracked job. Read status to reconcile the printer.",
+    );
+    let mut p = target();
+    p.attempted = true;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.review_action("start", "test", Some("one")).await,
+        "Start was already attempted. Read status; do not repeat Start.",
+    );
+    *m.detail.lock().await = "PRINTING".into();
+    *m.identity.lock().await = Some(7);
+    p.remote = Some("7".into());
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    backend.review_action("cancel", "test", None).await.unwrap();
+    p.remote = Some("8".into());
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.review_action("cancel", "test", Some("one")).await,
+        "The live job differs from the reviewed job. No command was sent.",
+    );
+    *m.detail.lock().await = "IDLE".into();
+    *m.identity.lock().await = None;
+    p.attempted = false;
+    let dir = tempfile::tempdir().unwrap();
+    p.path = dir.path().join("job.gcode");
+    std::fs::write(&p.path, b"; nozzle_diameter = 0.4\n").unwrap();
+    backend.jobs.lock().await.insert("one".into(), p);
+    refused(
+        backend.review_action("start", "test", Some("one")).await,
+        "Prepared file or printer changed. Prepare and review again.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn external_stop_checks_identity_and_refusal_then_confirms_stopped() {
+    let (backend, m, task) = prusa_mock().await;
+    *m.detail.lock().await = "PRINTING".into();
+    *m.identity.lock().await = Some(7);
+    refused(
+        backend.stop_live("test", "8", &m.name, None).await,
+        "The live job changed. Read fresh status and confirm Stop again.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    *m.delete_code.lock().await = StatusCode::CONFLICT;
+    refused(
+        backend.stop_live("test", "7", &m.name, None).await,
+        "Printer refused Stop. Read fresh status before another action.",
+    );
+    *m.delete_code.lock().await = StatusCode::NO_CONTENT;
+    let live = backend.stop_live("test", "7", &m.name, None).await.unwrap();
+    assert_eq!(live.state, PrinterState::Idle);
+    assert_eq!(live.detail.as_deref(), Some("STOPPED"));
+    assert!(live.job_id.is_none());
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(method, path)| *method == Method::DELETE && path == "/api/v1/job/7")
+            .count(),
+        2
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn readiness_transfer_and_unsupported_actions_have_specific_refusals() {
+    let (backend, m, task) = prusa_mock().await;
+    let mut snapshot = backend.client("test").unwrap().snapshot().await.unwrap();
+    for transfer in [json!({"id":1}), json!(false), json!(0)] {
+        snapshot.status["transfer"] = transfer;
+        refused(ready(&snapshot), "Printer is not idle and ready. Read status and resolve active work or attention before starting.");
+    }
+    snapshot.status["transfer"] = Value::Null;
+    ready(&snapshot).unwrap();
+    refused(
+        backend.check_action("test", "unsupported"),
+        "This printer does not support this action. Choose a supported control.",
+    );
+    let mut p = target();
+    p.attempted = true;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    *m.identity.lock().await = Some(7);
+    *m.detail.lock().await = "PRINTING".into();
+    p.filename = "replacement.gcode".into();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.wait_prusalink(&mut p, "pause").await,
+        "Live job changed while the command was pending. Read fresh status.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
     task.abort();
 }
