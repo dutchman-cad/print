@@ -159,7 +159,7 @@ async fn connect(client: &Client) -> Result<Socket, Error> {
                 .map_err(|_| Error::Unavailable)?,
         )
     } else {
-        Box::new(tcp)
+        tcp
     };
     let url = format!(
         "{}://{}{}/websocket",
