@@ -1,0 +1,1211 @@
+//! Exact config refusal contracts. No clients or subprocesses are created.
+use super::Config;
+
+#[test]
+fn config_refusal_messages() {
+    let cases = [
+        ("printer_limit", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+"###, "Use at most 64 printers in the config."),
+        ("backend_kind", r###"[backend]
+kind="other""###, "Backend kind \"other\" is not supported yet. Use simulated or printers."),
+        ("mixed_slicer_tables", r###"[backend]
+kind="simulated"
+[slicer]
+kind="prusaslicer"
+[slicers.a]
+kind="cura""###, "Use either [slicer] shorthand or [slicers.<name>] tables, not both."),
+        ("slicer_limit", r###"[backend]
+kind="simulated"
+[slicers.s0]
+kind="prusaslicer"
+[slicers.s1]
+kind="prusaslicer"
+[slicers.s2]
+kind="prusaslicer"
+[slicers.s3]
+kind="prusaslicer"
+[slicers.s4]
+kind="prusaslicer"
+[slicers.s5]
+kind="prusaslicer"
+[slicers.s6]
+kind="prusaslicer"
+[slicers.s7]
+kind="prusaslicer"
+[slicers.s8]
+kind="prusaslicer"
+[slicers.s9]
+kind="prusaslicer"
+[slicers.s10]
+kind="prusaslicer"
+[slicers.s11]
+kind="prusaslicer"
+[slicers.s12]
+kind="prusaslicer"
+[slicers.s13]
+kind="prusaslicer"
+[slicers.s14]
+kind="prusaslicer"
+[slicers.s15]
+kind="prusaslicer"
+[slicers.s16]
+kind="prusaslicer"
+[slicers.s17]
+kind="prusaslicer"
+[slicers.s18]
+kind="prusaslicer"
+[slicers.s19]
+kind="prusaslicer"
+[slicers.s20]
+kind="prusaslicer"
+[slicers.s21]
+kind="prusaslicer"
+[slicers.s22]
+kind="prusaslicer"
+[slicers.s23]
+kind="prusaslicer"
+[slicers.s24]
+kind="prusaslicer"
+[slicers.s25]
+kind="prusaslicer"
+[slicers.s26]
+kind="prusaslicer"
+[slicers.s27]
+kind="prusaslicer"
+[slicers.s28]
+kind="prusaslicer"
+[slicers.s29]
+kind="prusaslicer"
+[slicers.s30]
+kind="prusaslicer"
+[slicers.s31]
+kind="prusaslicer"
+[slicers.s32]
+kind="prusaslicer"
+[slicers.s33]
+kind="prusaslicer"
+[slicers.s34]
+kind="prusaslicer"
+[slicers.s35]
+kind="prusaslicer"
+[slicers.s36]
+kind="prusaslicer"
+[slicers.s37]
+kind="prusaslicer"
+[slicers.s38]
+kind="prusaslicer"
+[slicers.s39]
+kind="prusaslicer"
+[slicers.s40]
+kind="prusaslicer"
+[slicers.s41]
+kind="prusaslicer"
+[slicers.s42]
+kind="prusaslicer"
+[slicers.s43]
+kind="prusaslicer"
+[slicers.s44]
+kind="prusaslicer"
+[slicers.s45]
+kind="prusaslicer"
+[slicers.s46]
+kind="prusaslicer"
+[slicers.s47]
+kind="prusaslicer"
+[slicers.s48]
+kind="prusaslicer"
+[slicers.s49]
+kind="prusaslicer"
+[slicers.s50]
+kind="prusaslicer"
+[slicers.s51]
+kind="prusaslicer"
+[slicers.s52]
+kind="prusaslicer"
+[slicers.s53]
+kind="prusaslicer"
+[slicers.s54]
+kind="prusaslicer"
+[slicers.s55]
+kind="prusaslicer"
+[slicers.s56]
+kind="prusaslicer"
+[slicers.s57]
+kind="prusaslicer"
+[slicers.s58]
+kind="prusaslicer"
+[slicers.s59]
+kind="prusaslicer"
+[slicers.s60]
+kind="prusaslicer"
+[slicers.s61]
+kind="prusaslicer"
+[slicers.s62]
+kind="prusaslicer"
+[slicers.s63]
+kind="prusaslicer"
+[slicers.s64]
+kind="prusaslicer"
+"###, "Use at most 64 slicers."),
+        ("slice_without_slicer", r###"[backend]
+kind="simulated"
+slice=true"###, "Set [slicers.<name>] or [slicer] when backend.slice is true."),
+        ("fault", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+fault="other""###, "Printer p sets fault to \"other\". Use \"error\" or \"attention\"."),
+        ("external_job", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+external_job=" ""###, "Printer p needs a plain external_job name of at most 256 bytes."),
+        ("failure_timer", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+fail_after_seconds=0"###, "Printer p sets fail_after_seconds outside 1 to 31536000. Choose a value in that range."),
+        ("conflicting_scenarios", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+offline=true
+fault="error""###, "Printer p sets more than one of offline, fault, and external_job. Choose one."),
+        ("id", r###"[backend]
+kind="simulated"
+[[printers]]
+id="\n"
+name="Printer"
+model="Model"
+"###, "Give each printer a unique id of at most 64 letters, digits, hyphens, or underscores."),
+        ("name", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="\n"
+model="Model"
+"###, "Give each printer a plain name of at most 256 bytes."),
+        ("model", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="\n"
+"###, "Give each printer a plain model of at most 256 bytes."),
+        ("duplicate_id", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+"###, "Give each printer a unique id of at most 64 letters, digits, hyphens, or underscores."),
+        ("profile_hyphen", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+printer_profile="-x""###, "Profile names can't start with '-'. Choose a name without a leading hyphen."),
+        ("profile_empty", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+printer_profile="""###, "Use plain profile names of 1–256 bytes."),
+        ("prusalink_url_parse", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://["
+api_key="key"
+"###, "Set a printer URL as http://host[:port]."),
+        ("prusalink_url_shape", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="ftp://127.0.0.1"
+api_key="key"
+"###, "Set a printer URL as http://host[:port], without credentials or a path."),
+        ("prusalink_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1:0"
+api_key="key"
+"###, "Set a printer port between 1 and 65535."),
+        ("prusalink_authentication", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+username="user"
+"###, "Set either api_key or username and password for each printer."),
+        ("prusalink_credential_length", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+"###, "Use credentials of at most 1024 bytes without control characters."),
+        ("prusalink_nozzle", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+nozzle_diameter=0
+"###, "Set nozzle_diameter in millimetres, greater than 0 and at most 10."),
+        ("prusalink_storage", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+storage="/"
+"###, "Set storage to a single storage path name, such as local or usb."),
+        ("octoprint_url_parse", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://["
+api_key="key"
+"###, "Set an OctoPrint http or https URL."),
+        ("octoprint_url_shape", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="ftp://127.0.0.1"
+api_key="key"
+"###, "Set an OctoPrint http or https URL without credentials, query, or escaped path segments."),
+        ("octoprint_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1:0"
+api_key="key"
+"###, "Set a printer port between 1 and 65535."),
+        ("octoprint_authentication", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1"
+api_key="key"
+username="user"
+"###, "Set only api_key for OctoPrint authentication. HTTPS requires a normally trusted certificate."),
+        ("moonraker_url_parse", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="moonraker"
+url="http://["
+"###, "Set a Moonraker http or https URL."),
+        ("moonraker_url_shape", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="moonraker"
+url="ftp://127.0.0.1"
+"###, "Set a Moonraker http or https URL without credentials, query, or escaped path segments."),
+        ("moonraker_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="moonraker"
+url="http://127.0.0.1:0"
+"###, "Set a printer port between 1 and 65535."),
+        ("moonraker_authentication", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="moonraker"
+url="http://127.0.0.1"
+username="user"
+"###, "Set only api_key for Moonraker authentication. HTTPS requires a normally trusted certificate."),
+        ("duet_url_parse", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="duet"
+url="http://["
+"###, "Set a Duet http or https URL."),
+        ("duet_url_shape", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="duet"
+url="ftp://127.0.0.1"
+"###, "Set a Duet http or https URL without credentials, query, or escaped path segments."),
+        ("duet_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="duet"
+url="http://127.0.0.1:0"
+"###, "Set a printer port between 1 and 65535."),
+        ("duet_authentication", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="duet"
+url="http://127.0.0.1"
+username="user"
+"###, "Set only an optional plain password of at most 256 bytes for Duet. HTTPS requires a normally trusted certificate."),
+        ("duet_nozzle", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="duet"
+url="http://127.0.0.1"
+nozzle_diameter=0
+"###, "Set nozzle_diameter in millimetres, greater than 0 and at most 10."),
+        ("repetier_url_parse", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="repetier"
+url="http://["
+api_key="key"
+slug="p"
+"###, "Set a Repetier-Server http or https URL."),
+        ("repetier_url_shape", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="repetier"
+url="ftp://127.0.0.1"
+api_key="key"
+slug="p"
+"###, "Set a Repetier-Server http or https URL without credentials, query, or escaped path segments."),
+        ("repetier_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="repetier"
+url="http://127.0.0.1:0"
+api_key="key"
+slug="p"
+"###, "Set a printer port between 1 and 65535."),
+        ("repetier_authentication", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="repetier"
+url="http://127.0.0.1"
+api_key="key"
+slug="p"
+username="user"
+"###, "Set only api_key for Repetier-Server authentication. HTTPS requires a normally trusted certificate."),
+        ("repetier_nozzle", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="repetier"
+url="http://127.0.0.1"
+api_key="key"
+slug="p"
+nozzle_diameter=0
+"###, "Set nozzle_diameter in millimetres, greater than 0 and at most 10."),
+        ("repetier_slug", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="repetier"
+url="http://127.0.0.1"
+api_key="key"
+slug=""
+"###, "Set slug to the Repetier-Server printer slug: 1–64 letters, digits, hyphens, or underscores."),
+        ("snapmaker-2_host", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="snapmaker-2"
+host=""
+"###, "Set host to the Snapmaker printer's hostname or IP address, without a scheme or path."),
+        ("snapmaker-2_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="snapmaker-2"
+host="127.0.0.1"
+port=0
+"###, "Set a printer port between 1 and 65535."),
+        ("snapmaker-2_extra_fields", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="snapmaker-2"
+host="127.0.0.1"
+url="http://127.0.0.1"
+"###, "Set only host and an optional port for Snapmaker 2.0, J1, and Artisan printers. Print does not slice or send jobs to them, so leave slicer and slicer profiles unset."),
+        ("elegoo-sdcp_profile", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="elegoo-sdcp"
+host="127.0.0.1"
+profile="other"
+"###, "Set profile to centauri or resin for each Elegoo SDCP printer."),
+        ("elegoo-sdcp_host", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="elegoo-sdcp"
+host=""
+profile="resin"
+"###, "Set host to the Elegoo printer's hostname or IP address, without a scheme or path."),
+        ("elegoo-sdcp_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="elegoo-sdcp"
+host="127.0.0.1"
+profile="resin"
+port=0
+"###, "Set a printer port between 1 and 65535."),
+        ("elegoo-sdcp_mainboard", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="elegoo-sdcp"
+host="127.0.0.1"
+profile="resin"
+mainboard_id="!"
+"###, "Set mainboard_id to the printer's MainboardID: at most 64 letters and digits."),
+        ("elegoo-sdcp_extra_fields", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="elegoo-sdcp"
+host="127.0.0.1"
+profile="resin"
+url="http://127.0.0.1"
+"###, "Set only host, profile, and optional port and mainboard_id for Elegoo SDCP printers. Print does not slice or send jobs to them, so leave slicer and slicer profiles unset."),
+        ("bambu_host", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host=""
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"###, "Set Bambu host to an IP address or hostname without a port or URL."),
+        ("bambu_host_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="localhost:123"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"###, "Set Bambu host without a port or URL."),
+        ("bambu_port", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+port=0
+"###, "Set the Bambu port between 1 and 65535."),
+        ("bambu_ftps", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ftps_port=0
+"###, "Set the Bambu ftps_port between 1 and 65535."),
+        ("bambu_serial", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial=""
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"###, "Set the Bambu printer serial to at most 64 letters, digits, or hyphens."),
+        ("bambu_access_code", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code=""
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"###, "Set the Bambu LAN access_code without control characters."),
+        ("bambu_trust", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+"###, "Set exactly one Bambu ca_file or cert_sha256 trust decision."),
+        ("bambu_fingerprint", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="bad"
+"###, "Set cert_sha256 to the certificate's 64 hexadecimal SHA-256 digits."),
+        ("bambu_url", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+url="http://127.0.0.1"
+"###, "Use host, serial, and access_code for Bambu LAN monitoring."),
+        ("bambu_ams", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ams_mapping={ "0" = 1 }
+"###, "Set ams_mapping keys to filament numbers 1–64 and slots to 0–15."),
+        ("bambu_start_profile", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="bambu"
+host="127.0.0.1"
+serial="SERIAL"
+access_code="secret"
+cert_sha256="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+start_profile={ name = "other" }
+"###, "Choose the documented lan-project-1 start_profile values in docs/print.md."),
+        ("real_scenario", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+offline=true"###, "Printer p sets a simulation scenario. Scenario settings work only with the simulated backend."),
+        ("printer_kind_missing", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+"###, "Set each printer kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
+        ("printer_kind_unknown", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="other""###, "Set each printer kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
+        ("printer_storage", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1"
+api_key="key"
+storage="local""###, "Set storage only for PrusaLink printers."),
+        ("printer_nozzle", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1"
+api_key="key"
+nozzle_diameter=0.4"###, "Set nozzle_diameter only for Duet, Repetier-Server, and PrusaLink printers."),
+        ("printer_slug", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1"
+api_key="key"
+slug="p""###, "Set slug only for Repetier-Server printers."),
+        ("printer_sdcp", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1"
+api_key="key"
+profile="resin""###, "Set profile and mainboard_id only for Elegoo SDCP printers."),
+        ("printer_profiles", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="octoprint"
+url="http://127.0.0.1"
+api_key="key"
+"###, "Set printer, print, and filament profiles for each printer."),
+        ("slicer_selection_missing", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+printer_profile="p"
+print_profile="p"
+filament_profile="p"
+"###, "Printer p needs a slicer of kind prusaslicer. Add [slicers.<name>] and select it with slicer."),
+        ("slicer_selection_unknown", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+printer_profile="p"
+print_profile="p"
+filament_profile="p"
+slicer="absent"
+"###, "Printer p names an unknown slicer. Add [slicers.<name>] or change its slicer name."),
+        ("slicer_selection_ambiguous", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+printer_profile="p"
+print_profile="p"
+filament_profile="p"
+[slicers.a]
+kind="prusaslicer"
+[slicers.b]
+kind="prusaslicer""###, "Printer p has ambiguous slicer choices. Set its slicer to a configured name."),
+        ("slicer_selection_wrong_kind", r###"[backend]
+kind="printers"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+kind="prusalink"
+url="http://127.0.0.1"
+api_key="key"
+printer_profile="p"
+print_profile="p"
+filament_profile="p"
+slicer="a"
+[slicers.a]
+kind="orcaslicer""###, "Printer p requires prusaslicer. Choose a slicer of that kind."),
+        ("kind_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="other""###, "Slicer kind \"other\" is not supported yet. Use prusaslicer, orcaslicer or cura."),
+        ("kind_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="other""###, "Slicer kind \"other\" is not supported yet. Use prusaslicer, orcaslicer or cura."),
+        ("cura_datadir_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="cura"
+datadir=".""###, "Cura does not use slicer.datadir. Set slicer.definition and slicer.settings."),
+        ("cura_datadir_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="cura"
+datadir=".""###, "Cura does not use slicer.datadir. Set slicer.definition and slicer.settings."),
+        ("cura_definition_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="cura""###, "Set slicer.definition to a CuraEngine definition JSON file."),
+        ("cura_definition_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="cura""###, "Set slicer.definition to a CuraEngine definition JSON file."),
+        ("cura_count_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="cura"
+definition="Cargo.toml"
+settings=["Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml"]"###, "Use at most 32 Cura settings files."),
+        ("cura_count_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="cura"
+definition="Cargo.toml"
+settings=["Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml","Cargo.toml"]"###, "Use at most 32 Cura settings files."),
+        ("cura_file_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="cura"
+definition="""###, "Cannot locate Cura definition or settings file. Set slicer.definition and slicer.settings to existing files."),
+        ("cura_file_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="cura"
+definition="""###, "Cannot locate Cura definition or settings file. Set slicer.definition and slicer.settings to existing files."),
+        ("non_cura_fields_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="prusaslicer"
+definition="x""###, "Use slicer.definition and slicer.settings only with kind cura."),
+        ("non_cura_fields_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="prusaslicer"
+definition="x""###, "Use slicer.definition and slicer.settings only with kind cura."),
+        ("timeout_slicer", r###"[backend]
+kind="simulated"
+[slicer]
+kind="prusaslicer"
+timeout_seconds=0"###, "Set slicer.timeout_seconds between 1 and 86400."),
+        ("timeout_slicers_named", r###"[backend]
+kind="simulated"
+[slicers.named]
+kind="prusaslicer"
+timeout_seconds=0"###, "Set slicer.timeout_seconds between 1 and 86400."),
+    ];
+    for (name, text, expected) in cases {
+        // Parse separately so a syntax error cannot masquerade as validation coverage.
+        let config: Config = toml::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let error = config
+            .validate()
+            .err()
+            .unwrap_or_else(|| panic!("{name}: accepted"));
+        assert_eq!(error, expected, "{name}");
+        assert_eq!(
+            Config::from_text(text, None).err().as_deref(),
+            Some(expected),
+            "{name}: public parser"
+        );
+        assert!(error.ends_with('.'), "{name}: sentence punctuation");
+        let lower = error.to_lowercase();
+        assert!(
+            !lower.contains("invalid") && !lower.contains("corrupt"),
+            "{name}: blame-free wording"
+        );
+        assert!(
+            [
+                "Set ",
+                "Use ",
+                "Choose ",
+                "Give ",
+                "Add ",
+                "needs a plain",
+                "Scenario settings work only"
+            ]
+            .iter()
+            .any(|action| error.contains(action)),
+            "{name}: actionable correction"
+        );
+        if lower.contains("not supported") {
+            assert!(
+                lower.contains("not supported yet"),
+                "{name}: feature gap wording"
+            );
+        }
+    }
+}

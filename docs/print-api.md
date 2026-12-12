@@ -677,6 +677,12 @@ optional local preparation without any machine action or upload. It adds no HTTP
 or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
 [the command guide](print.md#read-only-checklist-command).
 
+HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this does
+not change job API fields or machine confirmation requirements. Proxy refusals
+return credential-free transport errors and never authorize an automatic start retry.
+
+Profile names beginning with a hyphen are refused with "Profile names can't start with '-'. Choose a name without a leading hyphen." The same correction applies to CLI and configured profiles.
+
 Network printer status reads have a four-second deadline even when a peer accepts a
 connection but leaves its reply incomplete. A failed HTTP read maps to an offline
 printer report; telemetry monitors report offline when no fresh report is available.

@@ -152,15 +152,7 @@ async fn connect(client: &Client) -> Result<Socket, Error> {
         .host()
         .ok_or(Error::Unavailable)?
         .trim_matches(['[', ']']);
-    let tcp = tokio::net::TcpStream::connect((
-        host,
-        client
-            .uri
-            .port_u16()
-            .unwrap_or(if https { 443 } else { 80 }),
-    ))
-    .await
-    .map_err(|_| Error::Unavailable)?;
+    let tcp = crate::proxy::connect(&client.config, &client.uri).await?;
     let stream: Box<dyn Stream> = if https {
         let name = rustls::pki_types::ServerName::try_from(host.to_owned())
             .map_err(|_| Error::Unavailable)?;
