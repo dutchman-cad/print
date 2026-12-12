@@ -964,3 +964,76 @@ async fn checklist_sends_no_control_or_upload() {
         .all(|(path, _)| ["/rr_connect", "/rr_model"].contains(&path.as_str())));
     backend.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn malformed_session_replies_never_send_a_model_request() {
+    let f = Fake::new().await;
+    for reply in [
+        json!({}),
+        json!({"err":9}),
+        json!({"err":0,"sessionKey":""}),
+        json!({"err":0,"sessionKey":"private\nvalue"}),
+        json!({"err":0,"sessionKey":"x".repeat(65)}),
+        json!({"err":0,"sessionKey":[]}),
+    ] {
+        f.shared
+            .machine
+            .lock()
+            .await
+            .replies
+            .insert("/rr_connect".into(), reply.clone());
+        let c = Client::new(f.config().printers.remove(0)).unwrap();
+        assert!(
+            matches!(c.model("state").await, Err(Error::Unavailable)),
+            "{reply}"
+        );
+        assert!(f.shared.machine.lock().await.records.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn malformed_models_and_file_list_pagination_are_unavailable() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    for reply in [json!({"key":"other","result":{}}), json!({"key":"state"})] {
+        f.shared
+            .machine
+            .lock()
+            .await
+            .replies
+            .insert("/rr_model".into(), reply);
+        assert!(matches!(c.model("state").await, Err(Error::Unavailable)));
+    }
+    for reply in [
+        json!({"err":1}),
+        json!({"err":0,"files":null}),
+        json!({"err":0,"files":[],"next":null}),
+        json!({"err":0,"files":[],"next":1}),
+        json!({"err":0,"files":[{"name":"part.gcode","type":"f"}],"next":0}),
+    ] {
+        f.shared
+            .machine
+            .lock()
+            .await
+            .replies
+            .insert("/rr_filelist".into(), reply);
+        assert!(matches!(
+            c.stored("part.gcode").await,
+            Err(Error::Unavailable)
+        ));
+    }
+    let before = f.shared.machine.lock().await.records.len();
+    for name in ["", "../part", "a/b", &"x".repeat(101)] {
+        assert!(matches!(c.stored(name).await, Err(Error::Unavailable)));
+        assert!(matches!(c.delete(name).await, Err(Error::Unavailable)));
+        assert!(matches!(
+            c.upload(name, b"test").await,
+            Err(Error::Unavailable)
+        ));
+    }
+    assert_eq!(f.shared.machine.lock().await.records.len(), before);
+    c.shutdown().await.unwrap();
+    let before = f.shared.machine.lock().await.connects;
+    assert!(matches!(c.model("state").await, Err(Error::Unavailable)));
+    assert_eq!(f.shared.machine.lock().await.connects, before);
+}
