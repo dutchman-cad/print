@@ -962,6 +962,7 @@ mod tests {
         entered: Semaphore,
         release: Semaphore,
         calls: AtomicUsize,
+        actions: AtomicUsize,
     }
 
     impl BlockingStart {
@@ -971,6 +972,7 @@ mod tests {
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
                 calls: AtomicUsize::new(0),
+                actions: AtomicUsize::new(0),
             }
         }
 
@@ -1084,12 +1086,25 @@ mod tests {
             Box::pin(async move { self.printer(printer).await })
         }
 
+        fn clear<'a>(&'a self, _printer: &'a str) -> Reply<'a, ()> {
+            Box::pin(async {
+                self.actions.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+
         fn pause<'a>(&'a self, _printer: &'a str) -> Reply<'a, Job> {
-            Box::pin(async { Err(Error::Busy) })
+            Box::pin(async {
+                self.actions.fetch_add(1, Ordering::SeqCst);
+                Err(Error::Busy)
+            })
         }
 
         fn resume<'a>(&'a self, _printer: &'a str) -> Reply<'a, Job> {
-            Box::pin(async { Err(Error::Busy) })
+            Box::pin(async {
+                self.actions.fetch_add(1, Ordering::SeqCst);
+                Err(Error::Busy)
+            })
         }
 
         fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
@@ -1218,5 +1233,278 @@ mod tests {
                 JobState::Printing
             );
         }
+    }
+    #[tokio::test]
+    async fn review_and_start_refusals_send_nothing() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        assert_eq!(safety.review_digest(None).await.unwrap(), None);
+        assert_eq!(safety.review_digest(Some("missing")).await.unwrap(), None);
+        let path = dir.path().join("reviewed.3mf");
+        assert_eq!(
+            safety.review_digest(Some("job0")).await.unwrap(),
+            Some(hash(b"synthetic reviewed bytes"))
+        );
+        tokio::fs::write(&path, b"changed").await.unwrap();
+        assert!(matches!(safety.review_digest(Some("job0")).await,
+            Err(Error::Refused(message)) if message == "Prepared file changed. Prepare and review again."));
+        assert!(matches!(safety.start("job0").await,
+            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review this job again."));
+        tokio::fs::remove_file(&path).await.unwrap();
+        assert!(matches!(safety.start("job0").await,
+            Err(Error::Refused(message)) if message == "Prepared file is missing. Prepare and review it again."));
+        tokio::fs::write(&path, b"synthetic reviewed bytes")
+            .await
+            .unwrap();
+        safety
+            .state
+            .lock()
+            .await
+            .reviews
+            .get_mut("job0")
+            .unwrap()
+            .printer = "two".into();
+        assert!(matches!(safety.start("job0").await,
+            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review this job again."));
+        safety.state.lock().await.reviews.remove("job0");
+        assert!(matches!(safety.start("job0").await,
+            Err(Error::Refused(message)) if message == "Prepare and review this job again."));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ended;
+        assert!(matches!(safety.start("job0").await,
+            Err(Error::Refused(message)) if message == "Only a ready job can be started. Read status to reconcile it."));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn action_caps_refuse_without_starting() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        for index in 0..64 {
+            safety
+                .starts
+                .lock()
+                .await
+                .insert(format!("other{index}"), Arc::new(Mutex::new(())));
+        }
+        assert!(matches!(
+            safety.start("job0").await,
+            Err(Error::Unavailable)
+        ));
+        safety.starts.lock().await.clear();
+        for index in 0..5000 {
+            safety
+                .stops
+                .lock()
+                .await
+                .insert(format!("other{index}"), true);
+        }
+        assert!(matches!(
+            safety.cancel("job0").await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);
+        // An existing id remains cancellable at capacity.
+        safety.stops.lock().await.remove("other0");
+        safety.stops.lock().await.insert("job0".into(), true);
+        assert_eq!(
+            safety.cancel("job0").await.unwrap().state,
+            JobState::Cancelled
+        );
+        assert_eq!(
+            safety.cancel("job0").await.unwrap().state,
+            JobState::Cancelled
+        );
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn prepared_file_and_state_size_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large");
+        let file = tokio::fs::File::create(&path).await.unwrap();
+        file.set_len((200 << 20) + 1).await.unwrap();
+        assert!(
+            matches!(file_bytes(&path).await, Err(Error::Refused(message))
+            if message == "Prepared file exceeds 200 MiB. Prepare a smaller job.")
+        );
+        file.set_len((16 << 20) + 1).await.unwrap();
+        assert_eq!(
+            read_state(&path).await.unwrap_err().to_string(),
+            "State exceeds 16 MiB"
+        );
+        let safety = Safety::new(Arc::new(BlockingStart::new()));
+        assert_eq!(
+            safety.restore(&path).await.unwrap_err(),
+            "Cannot read safety state. Check the private data folder."
+        );
+        // Opening a directory fails on Windows; reading it fails on Unix.
+        assert!(matches!(
+            file_bytes(dir.path()).await,
+            Err(Error::Unavailable | Error::Refused(_))
+        ));
+        tokio::fs::write(&path, b"invalid json").await.unwrap();
+        assert_eq!(
+            safety.restore(&path).await.unwrap_err(),
+            "Cannot read safety state. Check the private data folder."
+        );
+        assert!(safety.restore(&dir.path().join("absent")).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn restore_limits_preserve_existing_reviews() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let path = dir.path().join("state.json");
+        for field in ["reviews", "observed", "job_names", "terminal_seen"] {
+            let count = if field == "reviews" { 5001 } else { 65 };
+            let value = match field {
+                "reviews" => {
+                    serde_json::json!({"printer":"one", "path":"synthetic", "hash":"digest"})
+                }
+                "observed" => serde_json::json!([null, null]),
+                "job_names" => serde_json::Value::Null,
+                _ => serde_json::json!(false),
+            };
+            let entries: serde_json::Map<String, serde_json::Value> =
+                (0..count).map(|i| (i.to_string(), value.clone())).collect();
+            let mut state = serde_json::to_value(State::default()).unwrap();
+            state[field] = serde_json::Value::Object(entries);
+            tokio::fs::write(&path, serde_json::to_vec(&state).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                safety.restore(&path).await.unwrap_err(),
+                "Safety state exceeds its limits. Check the private data folder."
+            );
+            assert!(safety.state.lock().await.reviews.contains_key("job0"));
+        }
+        let bad_path = dir.path().join("absent/state.json");
+        assert_eq!(
+            safety.save(&bad_path).await.unwrap_err(),
+            "Cannot save safety state."
+        );
+        let safety = safety.with_store(bad_path);
+        assert!(matches!(
+            safety.start("job0").await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn restart_history_reconciles_missing_and_ready_jobs() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        tokio::fs::create_dir(dir.path().join("history"))
+            .await
+            .unwrap();
+        let safety = safety.with_history(dir.path().join("history"));
+        let record = crate::history::Record {
+            printer: "one".into(),
+            printer_kind: "simulated".into(),
+            job_id: Some("job0".into()),
+            job_name: None,
+            file_name: None,
+            file_size: None,
+            source: None,
+            outcome: String::new(),
+            started_at: Some("2026-01-01T00:00:00Z".into()),
+            ended_at: String::new(),
+            duration_seconds: None,
+            estimate: None,
+        };
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), record.clone());
+        safety
+            .history_source("job0", "synthetic.3mf")
+            .await
+            .unwrap();
+        {
+            let records = safety.history_pending.records.lock().await;
+            let pending = records.get("job0").unwrap();
+            assert_eq!(pending.source.as_deref(), Some("synthetic.3mf"));
+            assert_eq!(pending.file_name.as_deref(), Some("synthetic.3mf"));
+        }
+        safety.history_source("absent", "ignored").await.unwrap();
+        // A ready job after restart cannot prove that a previous start completed.
+        safety.poll_history(true).await.unwrap();
+        assert!(safety.history_pending.records.lock().await.is_empty());
+        // A missing job that never started is dropped without inventing an outcome.
+        let mut missing = record.clone();
+        missing.job_id = Some("missing".into());
+        missing.started_at = None;
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), missing.clone());
+        safety.poll_history(true).await.unwrap();
+        assert!(safety.history_pending.records.lock().await.is_empty());
+        // A missing job that did start is preserved as an unresolved execution.
+        missing.started_at = record.started_at;
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), missing);
+        safety.poll_history(true).await.unwrap();
+        assert!(safety.history_pending.records.lock().await.is_empty());
+        let records = crate::history::query(
+            &dir.path().join("history"),
+            &crate::history::Filter::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records
+            .iter()
+            .all(|r| r.outcome == "unresolved_after_restart"));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        safety.flush_history().await;
+    }
+    #[tokio::test]
+    async fn idle_pause_and_resume_and_busy_clear_are_refused_without_actions() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        assert!(
+            matches!(safety.pause("one").await, Err(Error::Refused(message))
+            if message == "Printer is not printing. Read fresh status.")
+        );
+        assert!(
+            matches!(safety.resume("one").await, Err(Error::Refused(message))
+            if message == "Printer readiness is unknown or attention is required. Read fresh status before resuming.")
+        );
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        assert!(
+            matches!(safety.clear("one").await, Err(Error::Refused(message))
+            if message == "one is not idle. Wait before acknowledging its bed.")
+        );
+        assert!(
+            matches!(safety.resume("one").await, Err(Error::Refused(message))
+            if message == "Printer readiness is unknown or attention is required. Read fresh status before resuming.")
+        );
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.job("job0").await.unwrap().state, JobState::Printing);
+    }
+
+    #[tokio::test]
+    async fn failed_status_read_withdraws_clearance() {
+        let safety = Safety::new(Arc::new(BlockingStart::new()));
+        {
+            let mut state = safety.state.lock().await;
+            state.cleared.insert("missing".into(), true);
+            state
+                .clearance
+                .insert("missing".into(), (Duration::ZERO, Duration::ZERO));
+        }
+        assert!(matches!(
+            safety.printer("missing").await,
+            Err(Error::Unavailable)
+        ));
+        let state = safety.state.lock().await;
+        assert_eq!(state.cleared.get("missing"), Some(&false));
+        assert!(!state.clearance.contains_key("missing"));
     }
 }
