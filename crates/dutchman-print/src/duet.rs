@@ -30,6 +30,7 @@ enum Transport {
     Sbc,
 }
 struct Http {
+    config: crate::config::Printer,
     uri: Uri,
     tls: Arc<rustls::ClientConfig>,
 }
@@ -54,6 +55,7 @@ fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
 pub fn validate(config: &crate::config::Printer) -> Result<(), String> {
+    crate::proxy::validate(config)?;
     let uri: Uri = config
         .url
         .as_deref()
@@ -201,6 +203,7 @@ impl Client {
             .map_err(|_| "Cannot configure HTTPS.")?
             .with_root_certificates(roots)
             .with_no_client_auth();
+        let http_config = config.clone();
         Ok(Self {
             transport: if config.kind.as_deref() == Some("duet-sbc") {
                 Transport::Sbc
@@ -209,6 +212,7 @@ impl Client {
             },
             config,
             http: Arc::new(Http {
+                config: http_config,
                 uri,
                 tls: Arc::new(tls),
             }),
@@ -243,12 +247,7 @@ impl Http {
                 .ok_or(Error::Unavailable)?
                 .trim_matches(['[', ']']);
             let https = self.uri.scheme_str() == Some("https");
-            let socket = tokio::net::TcpStream::connect((
-                host,
-                self.uri.port_u16().unwrap_or(if https { 443 } else { 80 }),
-            ))
-            .await
-            .map_err(|_| Error::Unavailable)?;
+            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;
