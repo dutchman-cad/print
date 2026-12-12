@@ -983,19 +983,30 @@ mod tests {
 
     #[test]
     fn confirmation_io_failures_are_specific() {
-        struct Broken;
+        struct Broken {
+            fail_write: bool,
+        }
         impl std::io::Write for Broken {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("synthetic write failure"))
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.fail_write {
+                    Err(std::io::Error::other("synthetic write failure"))
+                } else {
+                    Ok(bytes.len())
+                }
             }
             fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
+                Err(std::io::Error::other("synthetic flush failure"))
             }
         }
-        assert_eq!(
-            ask(&mut std::io::Cursor::new("yes"), &mut Broken, "Start?").unwrap_err(),
-            "Cannot show the confirmation prompt."
-        );
+        for fail_write in [true, false] {
+            let mut input = std::io::Cursor::new("yes");
+            assert_eq!(
+                ask(&mut input, &mut Broken { fail_write }, "Start?").unwrap_err(),
+                "Cannot show the confirmation prompt."
+            );
+            // An unshown question never consumes an answer.
+            assert_eq!(input.position(), 0);
+        }
         let mut input = std::io::BufReader::new(std::io::Read::take(std::io::repeat(255), 1));
         assert_eq!(
             ask(&mut input, &mut Vec::new(), "Start?").unwrap_err(),
@@ -1057,6 +1068,40 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error, "Run check through its read-only entry point.");
+        // Commands dispatched before this point do nothing here.
+        command(Command::Printers { json: false }, &safety, root.path())
+            .await
+            .unwrap();
+        assert!(std::fs::read_dir(root.path()).unwrap().all(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_str()
+            == Some("large.3mf")));
+
+        // An existing job folder is never reused.
+        let file = root.path().join("part.3mf");
+        std::fs::write(&file, b"synthetic").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let backend = safety;
+        let error = prepare_cli(&backend, "job", &file, "demo", Options::default(), &dir)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Cannot create a job folder.");
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::remove_dir(&dir).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+            // Root can read the file regardless of its mode.
+            if std::fs::File::open(&file).is_err() {
+                let error = prepare_cli(&backend, "job", &file, "demo", Options::default(), &dir)
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.to_string(), "Cannot read the 3MF file.");
+            }
+        }
     }
 
     #[tokio::test]
