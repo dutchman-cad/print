@@ -61,6 +61,7 @@ struct Machine {
     external_history: Value,
     upload_lost: bool,
     delete_fails: bool,
+    malformed_upload: bool,
 }
 struct Shared {
     machine: Mutex<Machine>,
@@ -164,6 +165,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             m.name = Some(name.into());
             let data = text.split("Content-Type: application/octet-stream\r\n\r\n").nth(1).unwrap();
             m.bytes = data.split("\r\n--").next().unwrap().as_bytes().to_vec();
+            if m.malformed_upload { return (StatusCode::CREATED, "invalid json").into_response(); }
             if m.upload_lost { return Response::new(Body::new(Broken)); }
             axum::response::Response::builder().status(201).header("Content-Type","application/json")
                 .body(Body::from(json!({"done":!m.incomplete,"effectiveSelect":false,"effectivePrint":false}).to_string())).unwrap()
@@ -245,6 +247,7 @@ impl Fake {
                 external_history: Value::Null,
                 upload_lost: false,
                 delete_fails: false,
+                malformed_upload: false,
             }),
             entered: Notify::new(),
             release: Notify::new(),
@@ -1627,4 +1630,17 @@ async fn ipv6_literal_status_read() {
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_upload_reply_requires_storage_inspection() {
+    let f = Fake::new().await;
+    f.shared.machine.lock().await.malformed_upload = true;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    assert!(matches!(c.upload("part.gcode", b"G28").await,
+        Err(dutchman_print::backend::Error::Refused(message)) if message == "OctoPrint upload validation failed. Read status and inspect storage."));
+    let m = f.shared.machine.lock().await;
+    assert_eq!(m.records.len(), 1);
+    assert_eq!(m.records[0].0, Method::POST);
+    assert_eq!(m.name.as_deref(), Some("part.gcode"));
 }
