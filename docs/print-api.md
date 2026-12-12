@@ -512,7 +512,7 @@ Slicer selection belongs to the companion's private configuration: named
 `[slicers.<name>]` tables and each printer's optional `slicer` name determine preparation.
 The API does not accept a slicer override. Certificate enrollment uses the standalone
 `dutchman-print fingerprint <printer> [--json]` command described in
-[the companion guide](print.md#bambu-lab-lan-monitoring); it adds no HTTP route.
+[the companion guide](print.md#bambu-lab-lan-control-experimental); it adds no HTTP route.
 
 For PrusaLink, preparation reads the resolved `nozzle_diameter` setting from PrusaSlicer's
 output text G-code comments (first and last 256 KiB). Missing, ambiguous, or multiple-nozzle
@@ -682,3 +682,12 @@ not change job API fields or machine confirmation requirements. Proxy refusals
 return credential-free transport errors and never authorize an automatic start retry.
 
 Profile names beginning with a hyphen are refused with "Profile names can't start with '-'. Choose a name without a leading hyphen." The same correction applies to CLI and configured profiles.
+
+Network printer status reads have a four-second deadline even when a peer accepts a
+connection but leaves its reply incomplete. A failed HTTP read maps to an offline
+printer report; telemetry monitors report offline when no fresh report is available.
+Bambu one-shot cleanup uses the same read budget. No schema fields change.
+
+PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
+HTTPS verifies system certificate trust and the hostname; redirects are refused.
+Authentication, confirmation requirements, and request deadlines are unchanged.
