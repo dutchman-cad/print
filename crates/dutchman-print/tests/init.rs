@@ -168,6 +168,63 @@ fn every_kind_writes_a_private_config_that_loads_without_contacting_anything() {
     assert_untouched(&listener);
 }
 
+// Exercise both slicer templates through the file loader after editing their presets,
+// just as a user replaces the examples with names installed in their slicer.
+fn slicer_template_round_trip(kind: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let out = init(
+        dir.path(),
+        &[
+            "--kind",
+            "octoprint",
+            "--url",
+            "http://127.0.0.1:1",
+            "--api-key",
+            SECRET,
+            "--slicer",
+            kind,
+            "--printer-profile",
+            "PRINTER_PLACEHOLDER",
+            "--print-profile",
+            "PRINT_PLACEHOLDER",
+            "--filament-profile",
+            "FILAMENT_PLACEHOLDER",
+            "--output",
+            path.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{kind}: {}", text(&out.stderr));
+    assert_private(&path);
+    let template = std::fs::read_to_string(&path).unwrap();
+    let completed = template
+        .replace("PRINTER_PLACEHOLDER", "Synthetic printer 0.4 mm")
+        .replace("PRINT_PLACEHOLDER", "Synthetic 0.2 mm")
+        .replace("FILAMENT_PLACEHOLDER", "Synthetic PLA");
+    assert_ne!(completed, template);
+    std::fs::write(&path, completed).unwrap();
+    assert_private(&path);
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.slicer.as_ref().unwrap().kind, kind);
+    let printer = &config.printers[0];
+    assert_eq!(
+        printer.printer_profile.as_deref(),
+        Some("Synthetic printer 0.4 mm")
+    );
+    assert_eq!(printer.print_profile.as_deref(), Some("Synthetic 0.2 mm"));
+    assert_eq!(printer.filament_profile.as_deref(), Some("Synthetic PLA"));
+}
+
+#[test]
+fn prusaslicer_template_round_trips_after_filling_presets() {
+    slicer_template_round_trip("prusaslicer");
+}
+
+#[test]
+fn orcaslicer_template_round_trips_after_filling_presets() {
+    slicer_template_round_trip("orcaslicer");
+}
+
 #[test]
 fn simulated_config_lists_its_printer() {
     let dir = tempfile::tempdir().unwrap();
@@ -225,6 +282,16 @@ fn bambu_without_trust_loads_for_fingerprint_and_keeps_control_off() {
     assert!(written.contains("\nlan_control = false\n"));
     assert!(written.contains("experimental"));
     assert!(written.contains("[slicer]\nkind = \"orcaslicer\"\n"));
+    assert_private(&path);
+    let placeholder = "# cert_sha256 = \"64 hexadecimal digits\"";
+    assert!(written.contains(placeholder));
+    let completed = written.replace(placeholder, &format!("cert_sha256 = {FINGERPRINT:?}"));
+    std::fs::write(&path, completed).unwrap();
+    assert_private(&path);
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.printers[0].cert_sha256.as_deref(), Some(FINGERPRINT));
+    assert!(!config.printers[0].lan_control);
+
     assert_untouched(&listener);
 }
 
@@ -361,7 +428,7 @@ fn wrong_answers_are_refused_before_writing() {
                 "--kind",
                 "prusalink",
                 "--url",
-                "https://printer.local",
+                "ftp://printer.local",
                 "--api-key",
                 SECRET,
             ],
