@@ -1498,7 +1498,7 @@ async fn cli_real_backend_lists_restores_checks_and_reports_missing_jobs() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    std::fs::write(&path, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    std::fs::write(&path, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", f.url)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
