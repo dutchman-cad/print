@@ -310,7 +310,7 @@ mod tests {
             if let Some(expected) = expected {
                 match result {
                     Err(Error::Refused(message)) => assert_eq!(message, expected),
-                    other => panic!("Unexpected result: {other:?}"),
+                    other => panic!("Unexpected result: {:?}", other.err()),
                 }
             } else {
                 let mut bytes = Vec::new();
