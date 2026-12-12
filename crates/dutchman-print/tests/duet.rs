@@ -944,3 +944,23 @@ async fn cli_saves_state_and_keeps_lock_until_disconnect_finishes() {
     );
     assert!(f.commands().await.is_empty());
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new().await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert!(f.commands().await.is_empty());
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(path, _)| ["/rr_connect", "/rr_model"].contains(&path.as_str())));
+    backend.shutdown().await.unwrap();
+}

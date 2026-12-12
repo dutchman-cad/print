@@ -672,6 +672,11 @@ Cura slicers use configuration-only `definition` and ordered `settings` JSON pat
 Their G-code TIME seconds and filament metres populate the existing estimate seconds
 and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
 
+The standalone `check <printer>` command uses fresh backend printer reports twice and
+optional local preparation without any machine action or upload. It adds no HTTP route
+or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
+[the command guide](print.md#read-only-checklist-command).
+
 HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this does
 not change job API fields or machine confirmation requirements. Proxy refusals
 return credential-free transport errors and never authorize an automatic start retry.
