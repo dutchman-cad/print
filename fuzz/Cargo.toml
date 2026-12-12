@@ -1,0 +1,99 @@
+[package]
+name = "dutchman-print-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+dutchman-print = { path = "../crates/dutchman-print" }
+
+[[bin]]
+name = "prusalink"
+path = "fuzz_targets/prusalink.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "duet"
+path = "fuzz_targets/duet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "repetier"
+path = "fuzz_targets/repetier.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "octoprint"
+path = "fuzz_targets/octoprint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "moonraker"
+path = "fuzz_targets/moonraker.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bambu"
+path = "fuzz_targets/bambu.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ftps"
+path = "fuzz_targets/ftps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slicer"
+path = "fuzz_targets/slicer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sacp"
+path = "fuzz_targets/sacp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapmaker_http"
+path = "fuzz_targets/snapmaker_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sdcp"
+path = "fuzz_targets/sdcp.rs"
+test = false
+doc = false
+bench = false

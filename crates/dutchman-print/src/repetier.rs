@@ -637,6 +637,13 @@ pub fn ready(live: &Snapshot) -> Result<(), Error> {
     Ok(())
 }
 
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(value) = Client::checked(StatusCode::OK, data) {
+        let _ = entries(&value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

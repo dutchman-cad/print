@@ -322,6 +322,24 @@ async fn run(client: Client, state: watch::Sender<State>, mut stop: watch::Recei
     state.send_replace(State::default());
 }
 
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(value) = serde_json::from_slice::<Value>(data) {
+        let names = vec![
+            "print_stats".into(),
+            "virtual_sdcard".into(),
+            "extruder".into(),
+        ];
+        let _ = baseline(&value, &names);
+        let mut objects = json!({});
+        if let Some(deltas) = value.as_array() {
+            for delta in deltas {
+                let _ = merge(&mut objects, delta, &names);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
