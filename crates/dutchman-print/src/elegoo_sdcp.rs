@@ -908,6 +908,43 @@ fn receive(link: &Link, frame: &str) -> bool {
     false
 }
 
+// Exercise the actual frame router with local channels only; never start a worker.
+#[doc(hidden)]
+pub fn fuzz_envelope(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    let Ok(frame) = std::str::from_utf8(data) else {
+        return;
+    };
+    for expected in [None, Some("synthetic-board".to_owned())] {
+        let (state, _) = watch::channel(Telemetry {
+            connected: false,
+            generation: 0,
+            status: None,
+            received: None,
+            mainboard: None,
+            brand: String::new(),
+            reason: WAITING,
+            changed: false,
+            observed: None,
+        });
+        let (replies, mut receiver) = broadcast::channel(4);
+        let link = Link {
+            url: String::new(),
+            profile: Profile::Resin,
+            expected,
+            timing: Timing::default(),
+            state,
+            replies,
+        };
+        let _ = receive(&link, frame);
+        if let Ok(Inbound::Response { ack: Some(ack), .. }) = receiver.try_recv() {
+            let _ = ack_meaning(ack);
+        }
+    }
+}
+
 #[cfg(test)]
 mod state_mapping_coverage {
     #![allow(clippy::unwrap_used, clippy::panic)]

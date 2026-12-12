@@ -673,6 +673,26 @@ fn parse_state(detail: &str) -> PrinterState {
 }
 
 #[doc(hidden)]
+pub fn fuzz_digest(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    // Input: challenge, then an optional newline and the password, so both are fuzzed.
+    if let Ok(text) = std::str::from_utf8(data) {
+        let (challenge, rest) = text.split_at(text.find('\n').unwrap_or(text.len()));
+        let password = rest.strip_prefix('\n').unwrap_or(rest);
+        let _ = digest(
+            challenge,
+            "synthetic-user",
+            password,
+            "GET",
+            "/api/v1/status",
+            1,
+        );
+    }
+}
+
+#[doc(hidden)]
 pub fn fuzz_parse(data: &[u8]) {
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = parse_state(text);
