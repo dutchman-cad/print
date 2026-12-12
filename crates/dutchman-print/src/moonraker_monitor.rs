@@ -147,11 +147,7 @@ fn eventtime(value: Option<&Value>) -> Result<f64, Error> {
 type Socket = tokio_tungstenite::WebSocketStream<Box<dyn Stream>>;
 async fn connect(client: &Client) -> Result<Socket, Error> {
     let https = client.uri.scheme_str() == Some("https");
-    let host = client
-        .uri
-        .host()
-        .ok_or(Error::Unavailable)?
-        .trim_matches(['[', ']']);
+    let host = crate::http_host(&client.uri).ok_or(Error::Unavailable)?;
     let tcp = tokio::net::TcpStream::connect((
         host,
         client

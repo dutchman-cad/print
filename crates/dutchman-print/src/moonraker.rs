@@ -133,11 +133,7 @@ impl Client {
         let (progress, updates) = crate::progress::channel();
         let size = body.len() as u64;
         let operation = async {
-            let host = self
-                .uri
-                .host()
-                .ok_or(Error::Unavailable)?
-                .trim_matches(['[', ']']);
+            let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
             let socket = tokio::net::TcpStream::connect((
                 host,

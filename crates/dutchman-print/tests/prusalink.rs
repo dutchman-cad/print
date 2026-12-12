@@ -3,6 +3,8 @@
 
 #[path = "helpers/controls.rs"]
 mod controls;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
@@ -229,6 +231,10 @@ async fn handle(
 }
 impl Fake {
     async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::with_listener(listener).await
+    }
+    async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
                 state: "IDLE".into(),
@@ -262,9 +268,9 @@ impl Fake {
             release: Notify::new(),
             polled: Notify::new(),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new().fallback(handle).with_state(shared.clone());
+        let app = ipv6::check_host(app, &listener);
         let task = tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -1998,4 +2004,14 @@ async fn checklist_sends_no_control_or_upload() {
         .iter()
         .all(|r| r.method == Method::GET));
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }

@@ -21,6 +21,8 @@ Before relying on a printer, work through the [hardware checklist](hardware-chec
 
 ## Config
 
+HTTP printer addresses accept IPv6 literals, for example `url = "http://[fd00::12]:8080"`; Snapmaker HTTP uses an unbracketed `host = "fd00::12"` and a separate `port`.
+
 Choose a file with `--config FILE` or `DUTCHMAN_PRINT_CONFIG`; the option takes precedence.
 Print reads only that file. Create it with private permissions (`chmod 600` on Unix).
 Group and other permissions are refused before reading, even for the simulator. Backend
