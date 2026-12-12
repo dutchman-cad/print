@@ -1994,3 +1994,9 @@ for logs, and download `fuzz-<target>` from the run summary for failing inputs
 `fuzz/README.md` for reproduction, minimization and matrix maintenance.
 
 A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.
+
+## Documentation link checks
+
+The offline `docs_links` integration test checks relative links and heading anchors in
+README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
+`cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
