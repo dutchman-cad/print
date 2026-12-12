@@ -710,3 +710,23 @@ async fn shutdown_releases_the_session_once_without_machine_actions() {
     assert_eq!(released, 1);
     assert!(machine.commands.is_empty());
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new().await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert!(f.commands().await.is_empty());
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(path, _)| ["/machine/connect", "/machine/model"].contains(&path.as_str())));
+    backend.shutdown().await.unwrap();
+}

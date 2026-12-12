@@ -1461,3 +1461,22 @@ async fn api_reports_configured_controls() {
     let (_dir, app) = controls::app(f.config());
     controls::listed(&app, controls::ALL).await;
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new().await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(method, _, _)| *method == axum::http::Method::GET));
+    backend.shutdown().await.unwrap();
+}
