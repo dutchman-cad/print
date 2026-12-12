@@ -284,3 +284,67 @@ async fn cleanup_rejects_invalid_names_without_sending_a_request() {
     ));
     assert!(matches!(stage(&config).await, Err(Error::Unavailable)));
 }
+
+#[tokio::test]
+async fn invalid_identity_and_closed_ports_stop_before_credentials() {
+    let mut fake = Fake::new(false, false, 0).await;
+    fake.config.serial = Some("invalid serial name".into());
+    assert!(matches!(stage(&fake.config).await, Err(Error::Unavailable)));
+    assert!(matches!(
+        delete(&fake.config, "test.gcode.3mf").await,
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
+    fake.config.serial = Some("TESTSERIAL".into());
+    let closed = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    fake.config.ftps_port = Some(closed.local_addr().unwrap().port());
+    drop(closed);
+    assert!(matches!(stage(&fake.config).await, Err(Error::Unavailable)));
+    assert!(matches!(
+        delete(&fake.config, "test.gcode.3mf").await,
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(fake.received.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn passive_connection_and_storage_refusal_send_no_file_bytes() {
+    let fake = Fake::new(false, false, 12).await;
+    assert!(matches!(stage(&fake.config).await, Err(Error::Unavailable)));
+    assert_eq!(fake.received.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 0);
+    let fake = Fake::new(false, false, 13).await;
+    assert_refused(stage(&fake.config).await,
+        "Printer refused the FTPS operation. Check storage, LAN control permission, and printer compatibility.");
+    assert_eq!(fake.received.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cleanup_tls_failure_is_unavailable_before_credentials() {
+    let mut fake = Fake::new(false, false, 0).await;
+    fake.config.cert_sha256 = Some("0".repeat(64));
+    assert!(matches!(
+        delete(&fake.config, "test.gcode.3mf").await,
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn truncated_tls_greeting_and_cleanup_authentication_fail_closed() {
+    let fake = Fake::new(false, false, 14).await;
+    assert!(matches!(stage(&fake.config).await, Err(Error::Unavailable)));
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
+    let mut fake = Fake::new(false, false, 0).await;
+    fake.config.access_code = Some(format!("synthetic-{}", std::process::id()));
+    assert!(matches!(
+        delete(&fake.config, "test.gcode.3mf").await,
+        Err(Error::Authentication)
+    ));
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.received.load(Ordering::SeqCst), 0);
+}

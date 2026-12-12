@@ -92,6 +92,9 @@ impl Fake {
                         return;
                     };
                     let mut control = BufReader::new(socket);
+                    if data_mode == 14 {
+                        return; // Drop TLS without close_notify, before the greeting.
+                    }
                     // Synthetic greeting faults exercise bounded reply handling.
                     let greeting = match data_mode {
                         5 => b"220 Missing CRLF\n".to_vec(),
@@ -128,9 +131,14 @@ impl Fake {
                             "PASV" => {
                                 let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
                                 let port = listener.local_addr().unwrap().port();
-                                passive = Some(listener);
+                                if data_mode != 12 {
+                                    passive = Some(listener);
+                                }
                                 // A foreign address is deliberately advertised; the client uses the control peer.
                                 format!("227 Passive (192,0,2,1,{},{})\r\n", port / 256, port % 256)
+                            }
+                            command if command.starts_with("STOR ") && data_mode == 13 => {
+                                "550 Storage refused\r\n".into()
                             }
                             command if command.starts_with("STOR ") => {
                                 control

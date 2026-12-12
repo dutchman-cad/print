@@ -501,8 +501,58 @@ async fn connection(link: &Link) -> &'static str {
 
 #[cfg(test)]
 mod state_mapping_coverage {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
+    #[tokio::test]
+    async fn connect_refusal_invalid_json_and_truncated_body_keep_no_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (wire, expected) in [
+            (
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+                REFUSED,
+            ),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx", UNREADABLE),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nx",
+                UNAVAILABLE,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                assert!(request.starts_with(b"POST /api/v1/connect HTTP/1.1\r\n"));
+                socket.write_all(wire.as_bytes()).await.unwrap();
+            });
+            let (state, _) = watch::channel(Telemetry {
+                running: true,
+                ended: None,
+                status: None,
+                received: None,
+                machine: Machine::default(),
+                reason: WAITING,
+            });
+            let link = Link {
+                token: std::sync::Arc::new(Mutex::new(None)),
+                host: "127.0.0.1".into(),
+                port,
+                timing: Timing::default(),
+                state,
+            };
+            assert_eq!(connection(&link).await, expected);
+            assert!(link.token.lock().await.is_none());
+            assert!(link.state.borrow().status.is_none());
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn synthetic_state_branches() {
         let config = crate::config::Printer::default();
