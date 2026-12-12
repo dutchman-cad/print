@@ -923,8 +923,8 @@ mod listed_filesystem_tests {
     #[test]
     fn missing_parent_and_oversize_merged_presets_are_reported() {
         let dir = tempfile::tempdir().unwrap();
-        let machine = dir.path().join("machine");
-        std::fs::create_dir(&machine).unwrap();
+        let machine = dir.path().join("user").join("machine");
+        std::fs::create_dir_all(&machine).unwrap();
         std::fs::write(
             machine.join("a.json"),
             br#"{"name":"A","inherits":"Missing"}"#,
