@@ -1071,3 +1071,54 @@ mod state_mapping_coverage {
         );
     }
 }
+
+#[cfg(test)]
+mod listed_login_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn session_shapes_enforce_transport_requirements() {
+        for reply in [json!({}), json!({"err":3}), json!({"err":-1})] {
+            assert!(matches!(
+                login_reply(Transport::Standalone, &reply),
+                Err(Error::Unavailable)
+            ));
+        }
+        for key in [
+            json!(""),
+            json!("two words"),
+            json!(true),
+            json!([]),
+            json!("x".repeat(65)),
+        ] {
+            assert!(matches!(
+                login_reply(Transport::Sbc, &json!({"sessionKey":key})),
+                Err(Error::Unavailable)
+            ));
+        }
+        for reply in [json!({}), json!({"sessionKey":null})] {
+            assert!(matches!(
+                login_reply(Transport::Sbc, &reply),
+                Err(Error::Unavailable)
+            ));
+            assert_eq!(
+                login_reply(Transport::Standalone, &json!({"err":0,"sessionKey":null}))
+                    .unwrap()
+                    .0,
+                None
+            );
+        }
+        let key = format!("synthetic-{}", std::process::id());
+        assert_eq!(
+            login_reply(Transport::Sbc, &json!({"sessionKey":key})).unwrap(),
+            (Some(key), DEFAULT_SESSION)
+        );
+        fuzz_login(&vec![b' '; 65_537]);
+        fuzz_login(b"{");
+        fuzz_login(br#"{"err":0,"sessionKey":123}"#);
+        fuzz_parse(b"{");
+        fuzz_parse(br#"{"status":"idle"}"#);
+        assert_eq!(parse_state(Some("idle")).0, PrinterState::Idle);
+    }
+}
