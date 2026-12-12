@@ -697,16 +697,12 @@ pub fn fuzz_parse(data: &[u8]) {
 }
 
 #[cfg(test)]
-#[path = "../tests/helpers/connect_proxy.rs"]
-mod test_proxy;
-
-#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-    use super::test_proxy;
+    use crate::proxy::test_proxy;
 
     #[tokio::test]
     async fn proxy_status_and_upload_http_and_https() {

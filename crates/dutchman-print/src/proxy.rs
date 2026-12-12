@@ -162,7 +162,7 @@ pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<tokio::net::T
 
 #[cfg(test)]
 #[path = "../tests/helpers/connect_proxy.rs"]
-mod test_proxy;
+pub(crate) mod test_proxy;
 
 #[cfg(test)]
 mod tests {
