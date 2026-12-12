@@ -5,6 +5,8 @@
 mod controls;
 #[path = "helpers/repetier.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -739,4 +741,14 @@ async fn missing_slug_and_invalid_review_metadata_fail_closed() {
         "Server version, firmware, or build volume is missing. Review the Repetier-Server printer configuration."),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }

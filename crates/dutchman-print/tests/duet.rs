@@ -4,6 +4,8 @@
 mod controls;
 #[path = "helpers/duet.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -1066,4 +1068,14 @@ async fn stop_waits_for_idle_and_refuses_changed_file_after_m0() {
         );
         assert_eq!(f.commands().await, vec!["M0"]);
     }
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }
