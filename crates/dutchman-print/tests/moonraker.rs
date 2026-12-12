@@ -1473,3 +1473,22 @@ async fn websocket_subscribes_to_listed_additional_tools_and_tracks_the_active_t
     .await;
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new().await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(method, _, _)| method == "GET"));
+    backend.shutdown().await.unwrap();
+}

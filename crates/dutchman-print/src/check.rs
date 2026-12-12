@@ -1,0 +1,115 @@
+//! Read-only checklist. This module calls only the backend's telemetry method.
+use crate::backend::{Backend, Estimate, Printer};
+use serde::Serialize;
+use std::path::Path;
+use std::time::Instant;
+
+#[derive(Serialize)]
+pub struct Read {
+    pub step: u8,
+    pub elapsed_ms: u128,
+    pub within_budget: bool,
+    pub status: Printer,
+}
+#[derive(Serialize)]
+pub struct Report {
+    pub printer: String,
+    pub budget_ms: u64,
+    pub reads: Vec<Read>,
+    pub stable_state: bool,
+    pub estimate_present: Option<bool>,
+    pub estimate: Option<Estimate>,
+}
+impl Report {
+    pub fn summary(&self) -> String {
+        let mut text = format!("Read-only check: {}\n", self.printer);
+        for read in &self.reads {
+            text.push_str(&format!(
+                "Read {}: {} ({:?}); nozzle {:?} C, bed {:?} C; {} ms / {} ms: {}\n",
+                read.step,
+                read.status.state,
+                read.status.detail,
+                read.status.nozzle_temperature,
+                read.status.bed_temperature,
+                read.elapsed_ms,
+                self.budget_ms,
+                if read.within_budget {
+                    "within budget"
+                } else {
+                    "over budget; check connectivity"
+                }
+            ));
+        }
+        text.push_str(&format!("Stable state mapping: {}\n", self.stable_state));
+        if let Some(present) = self.estimate_present {
+            text.push_str(&format!(
+                "Preparation only; estimate present: {present}. Nothing uploaded or started.\n"
+            ));
+        }
+        text
+    }
+}
+pub async fn read(
+    backend: &dyn Backend,
+    printer: &str,
+    out: Option<&Path>,
+) -> Result<Report, String> {
+    // IDs become filenames. Refuse path components even for direct library callers.
+    if printer.is_empty()
+        || printer.len() > 128
+        || !printer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Use a printer id containing letters, digits, hyphens or underscores.".into());
+    }
+    if let Some(out) = out {
+        std::fs::create_dir_all(out)
+            .map_err(|_| "Cannot create status output folder. Check its permissions.")?;
+    }
+    let mut reads = Vec::new();
+    for step in 1..=2 {
+        let start = Instant::now();
+        let mut status =
+            tokio::time::timeout(std::time::Duration::from_secs(15), backend.printer(printer))
+                .await
+                .map_err(|_| "Status read timed out. Check connectivity and try again.")?
+                .map_err(|e| e.to_string())?;
+        let elapsed_ms = start.elapsed().as_millis();
+        // Backend reports contain no credentials. Remove private job identifiers and paths too.
+        status.job_path = None;
+        status.job_name = None;
+        status.job_id = None;
+        if let Some(out) = out {
+            let bytes =
+                serde_json::to_vec_pretty(&status).map_err(|_| "Cannot encode status report.")?;
+            let path = out.join(format!("{printer}-{step}.json"));
+            // Never follow or overwrite an existing file (including a symlink).
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map_err(|_| "Cannot save status read. Choose a fresh output folder.")?;
+            file.write_all(&bytes)
+                .map_err(|_| "Cannot save status read. Check available space.")?;
+        }
+        reads.push(Read {
+            step,
+            elapsed_ms,
+            within_budget: elapsed_ms <= 4000,
+            status,
+        });
+    }
+    let stable_state = reads.first().zip(reads.get(1)).is_some_and(|(a, b)| {
+        a.status.state == b.status.state && a.status.detail == b.status.detail
+    });
+    Ok(Report {
+        printer: printer.into(),
+        budget_ms: 4000,
+        reads,
+        stable_state,
+        estimate_present: None,
+        estimate: None,
+    })
+}
