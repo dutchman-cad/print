@@ -2459,3 +2459,54 @@ async fn service_preview_ignores_paths_in_restored_metadata() {
         expected
     );
 }
+
+#[tokio::test]
+async fn checklist_simulated_redacts_and_saves_both_reads() {
+    let backend = simulation(Arc::new(TestClock::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let report = dutchman_print::check::read(backend.as_ref(), "demo", Some(dir.path()))
+        .await
+        .unwrap();
+    assert!(report.stable_state);
+    assert_eq!(report.reads.len(), 2);
+    for step in 1..=2 {
+        let value: Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join(format!("demo-{step}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert!(value.get("job_path").is_none());
+        assert_eq!(value["state"], "idle");
+    }
+    assert!(
+        dutchman_print::check::read(backend.as_ref(), "../demo", Some(dir.path()))
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn checklist_cli_prepares_without_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(dir.path(), CONFIG);
+    let input = dir.path().join("part.3mf");
+    std::fs::write(&input, model()).unwrap();
+    let result = cli(
+        &path,
+        &[
+            "check",
+            "demo",
+            "--prepare",
+            input.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["estimate_present"], true);
+    assert_eq!(report["reads"][0]["status"]["state"], "idle");
+    assert!(!dir.path().join("data/cli-jobs.json").exists());
+}

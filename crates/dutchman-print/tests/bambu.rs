@@ -1358,3 +1358,13 @@ cert_sha256 = "{}"
     assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
     assert!(fake.commands.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn checklist_sends_no_machine_commands() {
+    let c = Control::new().await;
+    let before = c.fake.commands.lock().await.len();
+    dutchman_print::check::read(c.backend.as_ref(), "bambu", None)
+        .await
+        .unwrap();
+    assert_eq!(c.fake.commands.lock().await.len(), before);
+}
