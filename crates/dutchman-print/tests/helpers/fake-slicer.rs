@@ -29,7 +29,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     use base64::Engine as _;
     let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")?;
-    if let Some(path) = args.iter().find_map(|s| s.strip_prefix("--output=")) {
+    if let Some(path) = args
+        .iter()
+        .find_map(|s| s.strip_prefix("--output="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair.first().is_some_and(|s| s == "-o"))
+                .and_then(|pair| pair.get(1))
+                .map(String::as_str)
+        })
+    {
         let mut file = std::fs::File::create(path)?;
         if mode == "binary" {
             file.write_all(b"GCDE\0binary")?;

@@ -157,6 +157,8 @@ async fn real_slicer() {
         kind: kind.clone(),
         path: Some(wrapper),
         datadir: Some(datadir),
+        definition: None,
+        settings: Vec::new(),
         timeout_seconds: 180,
     })
     .unwrap();

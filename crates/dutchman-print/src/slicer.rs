@@ -19,6 +19,9 @@ pub struct Config {
     pub kind: String,
     pub path: Option<PathBuf>,
     pub datadir: Option<PathBuf>,
+    pub definition: Option<PathBuf>,
+    #[serde(default)]
+    pub settings: Vec<PathBuf>,
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
 }
@@ -29,11 +32,32 @@ fn default_timeout() -> u64 {
 
 impl Config {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !matches!(self.kind.as_str(), "prusaslicer" | "orcaslicer") {
+        if !matches!(self.kind.as_str(), "prusaslicer" | "orcaslicer" | "cura") {
             return Err(format!(
-                "Slicer kind {:?} is not supported yet. Use prusaslicer or orcaslicer.",
+                "Slicer kind {:?} is not supported yet. Use prusaslicer, orcaslicer or cura.",
                 self.kind
             ));
+        }
+        if self.kind == "cura" {
+            if self.datadir.is_some() {
+                return Err(
+                    "Cura does not use slicer.datadir. Set slicer.definition and slicer.settings."
+                        .into(),
+                );
+            }
+            if self.definition.is_none() {
+                return Err("Set slicer.definition to a CuraEngine definition JSON file.".into());
+            }
+            if self.settings.len() > 32 {
+                return Err("Use at most 32 Cura settings files.".into());
+            }
+            for path in self.definition.iter().chain(&self.settings) {
+                if path.as_os_str().is_empty() || !path.is_file() {
+                    return Err("Cannot locate Cura definition or settings file. Set slicer.definition and slicer.settings to existing files.".into());
+                }
+            }
+        } else if self.definition.is_some() || !self.settings.is_empty() {
+            return Err("Use slicer.definition and slicer.settings only with kind cura.".into());
         }
         if self.timeout_seconds == 0 || self.timeout_seconds > 86400 {
             return Err("Set slicer.timeout_seconds between 1 and 86400.".into());
@@ -139,6 +163,15 @@ impl Slicer {
                     command.arg(format!("{flag}={name}"));
                 }
             }
+        } else if self.config.kind == "cura" {
+            if profiles.iter().any(|profile| profile.is_some()) {
+                return Err("Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.".into());
+            }
+            command.arg("slice");
+            for path in self.config.definition.iter().chain(&self.config.settings) {
+                command.arg("-j").arg(absolute(path)?);
+            }
+            command.arg("-o").arg(&gcode).arg("-l");
         } else {
             let root = self
                 .config
@@ -296,6 +329,8 @@ fn executable_candidates(
     let _ = home;
     let names: &[&str] = if config.kind == "prusaslicer" {
         &["prusa-slicer-console", "prusa-slicer", "PrusaSlicer"]
+    } else if config.kind == "cura" {
+        &["CuraEngine"]
     } else {
         &["orca-slicer", "OrcaSlicer"]
     };
@@ -356,7 +391,7 @@ fn executable_candidates(
         }
     }
     #[cfg(target_os = "linux")]
-    if config.path.is_none() {
+    if config.path.is_none() && config.kind != "cura" {
         candidates.extend(flatpak_candidates(&config.kind, home));
     }
     Ok(candidates)
@@ -615,6 +650,8 @@ mod tests {
             kind: "orcaslicer".into(),
             path: None,
             datadir: None,
+            definition: None,
+            settings: Vec::new(),
             timeout_seconds: 10,
         };
         let home = Path::new("/example-home");
