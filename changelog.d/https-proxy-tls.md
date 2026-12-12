@@ -1,3 +1,3 @@
 ### Command line and install
 
-- Accept HTTPS printer proxies with verified TLS and protected Basic credentials; see docs/print.md for configuration.
+- A printer proxy can now be an `https://` address, so proxy passwords are encrypted on the way to the proxy.
