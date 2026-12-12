@@ -668,6 +668,10 @@ change printer ids or backend-reported job identities. Preview paths are derived
 validated service job id and the fixed filename `preview.png`; stored preview paths are
 not followed. The JSON schemas are unchanged.
 
+Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
+Their G-code TIME seconds and filament metres populate the existing estimate seconds
+and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
+
 The standalone `check <printer>` command uses fresh backend printer reports twice and
 optional local preparation without any machine action or upload. It adds no HTTP route
 or v1 fields. Its diagnostic JSON and saved normalized reads are documented in

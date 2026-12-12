@@ -1,5 +1,24 @@
 //! Backend-neutral printing companion. See `docs/print.md`.
 
+// Keep production code panic-free, including when compiled by integration tests.
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::unreachable
+)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable
+    )
+)]
+
 pub mod backend;
 pub mod bambu;
 pub mod check;
