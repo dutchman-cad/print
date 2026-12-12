@@ -918,6 +918,10 @@ async fn real_command(
 mod shutdown_fake;
 
 #[cfg(test)]
+#[path = "../tests/helpers/ipv6.rs"]
+mod ipv6;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

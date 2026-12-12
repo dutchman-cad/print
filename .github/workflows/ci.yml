@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo llvm-cov -p dutchman-print --summary-only 2>&1 | tee "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov -p dutchman-print --summary-only --show-missing-lines 2>&1 | tee "$GITHUB_STEP_SUMMARY"
 
   msrv:
     runs-on: ubuntu-latest
