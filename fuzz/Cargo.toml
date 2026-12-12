@@ -118,3 +118,31 @@ path = "fuzz_targets/duet_login.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "queue"
+path = "fuzz_targets/queue.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "safety"
+path = "fuzz_targets/safety.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "history_pending"
+path = "fuzz_targets/history_pending.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "history"
+path = "fuzz_targets/history.rs"
+test = false
+doc = false
+bench = false

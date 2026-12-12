@@ -152,6 +152,15 @@ pub fn log_clear(printer: &str) {
     eprintln!("time={time} printer={printer} job=- action=clear");
 }
 
+#[doc(hidden)]
+pub fn fuzz_queue(bytes: &[u8]) {
+    server::fuzz_queue(bytes);
+}
+#[doc(hidden)]
+pub fn fuzz_pending(bytes: &[u8]) {
+    history_pending::fuzz_pending(bytes);
+}
+
 #[cfg(test)]
 mod tls_tests {
     use rustls::NamedGroup;

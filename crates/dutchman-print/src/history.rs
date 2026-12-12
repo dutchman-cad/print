@@ -93,7 +93,7 @@ pub fn log_error() {
     eprintln!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
 }
 fn storage_error(_: impl std::fmt::Display) -> Error {
-    Error::Failed("Cannot store print history. Check permissions and available space in the private data folder.".into())
+    Error::Failed("Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.".into())
 }
 // OS-held locks disappear when a process exits, including after a crash. Keep the
 // lock file itself: removing it would let two processes lock different inodes.
@@ -152,6 +152,9 @@ async fn read(root: &Path) -> Result<(Vec<Record>, u64, bool), Error> {
         .read_to_end(&mut bytes)
         .await
         .map_err(storage_error)?;
+    parse_history(&bytes)
+}
+fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(storage_error("size limit"));
     }
@@ -474,6 +477,11 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
             .map_err(storage_error)?;
     }
     Ok(())
+}
+
+#[doc(hidden)]
+pub fn fuzz_history(bytes: &[u8]) {
+    let _ = parse_history(bytes);
 }
 
 #[cfg(test)]
@@ -1350,5 +1358,27 @@ url = "http://127.0.0.1/?token=private-token"
             let (status, _, _) = get(app.clone(), uri).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
+    }
+}
+
+#[cfg(test)]
+mod state_parser_tests {
+    use super::*;
+    #[test]
+    fn malformed_history_messages_and_torn_tail() {
+        for bytes in [
+            b"{\n".as_slice(),
+            b"false\n",
+            b"{\"version\":999}\n",
+            &vec![b' '; (MAX_BYTES + 1) as usize],
+        ] {
+            assert!(
+                matches!(parse_history(bytes), Err(Error::Failed(message)) if message == "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.")
+            );
+        }
+        let (records, complete, torn) = parse_history(b"{\"torn\":").unwrap();
+        assert!(records.is_empty());
+        assert_eq!(complete, 0);
+        assert!(torn);
     }
 }

@@ -905,3 +905,8 @@ async fn history_summary(
 
 #[path = "queue.rs"]
 mod queue;
+
+#[doc(hidden)]
+pub fn fuzz_queue(bytes: &[u8]) {
+    queue::fuzz_queue(bytes);
+}
