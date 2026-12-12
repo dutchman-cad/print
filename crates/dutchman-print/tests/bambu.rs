@@ -1258,6 +1258,8 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
             kind: "orcaslicer".into(),
             path: None,
             datadir: None,
+            definition: None,
+            settings: Vec::new(),
             timeout_seconds: 600,
         }),
         slicers: Default::default(),

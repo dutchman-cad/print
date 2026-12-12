@@ -668,6 +668,10 @@ change printer ids or backend-reported job identities. Preview paths are derived
 validated service job id and the fixed filename `preview.png`; stored preview paths are
 not followed. The JSON schemas are unchanged.
 
+Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
+Their G-code TIME seconds and filament metres populate the existing estimate seconds
+and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
+
 HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this does
 not change job API fields or machine confirmation requirements. Proxy refusals
 return credential-free transport errors and never authorize an automatic start retry.
