@@ -1368,3 +1368,50 @@ async fn checklist_sends_no_machine_commands() {
         .unwrap();
     assert_eq!(c.fake.commands.lock().await.len(), before);
 }
+
+#[tokio::test]
+async fn rejected_bambu_credentials_stay_out_of_public_diagnostics() {
+    // MQTT rejects CONNECT credentials with CONNACK, rather than HTTP status codes.
+    let fake = Fake::new().await;
+    let secret = "RedactionBambuAccess_94c1_unique";
+    let text = format!(
+        "[backend]\nkind='printers'\n[slicer]\nkind='orcaslicer'\npath='{}'\ndatadir='{}'\n[[printers]]\nkind='bambu'\nid='bambu'\nname='Synthetic'\nmodel='Synthetic'\nhost='127.0.0.1'\nport={}\nserial='TESTSERIAL'\naccess_code='{secret}'\ncert_sha256='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n",
+        env!("CARGO_BIN_EXE_dutchman-fake-slicer"),
+        std::env::temp_dir().display(),
+        fake.port, dutchman_print::safety::hash(fake.cert.as_ref())
+    );
+    let clean = |text: &str| assert!(!text.contains(secret), "Access code leaked");
+    let config: Config = toml::from_str(&text).unwrap();
+    let client = dutchman_print::bambu::Client::new(config.printers[0].clone(), true).unwrap();
+    clean(&serde_json::to_string(&client.snapshot().await).unwrap());
+    let error = client.ready().await.err().unwrap();
+    clean(&error.to_string());
+    clean(&format!("{error:?}"));
+    client.shutdown().await;
+    let backend = Arc::new(Printers::one_shot(toml::from_str(&text).unwrap()).unwrap());
+    let (_dir, app) = controls::app_backend(backend.clone());
+    clean(&serde_json::to_string(&api_printer(&app).await).unwrap());
+    clean(&machine(&app, "pause", None).await.err().unwrap());
+    backend.shutdown().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(path)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .args(["printers", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success());
+    clean(&String::from_utf8_lossy(&output.stdout));
+    clean(&String::from_utf8_lossy(&output.stderr));
+    assert!(fake.credentials.load(Ordering::SeqCst) > 0);
+}
