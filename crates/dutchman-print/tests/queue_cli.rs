@@ -5,6 +5,10 @@ use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 
 fn run(server: &str, args: &[&str]) -> Output {
+    run_with_password(server, args, None)
+}
+
+fn run_with_password(server: &str, args: &[&str], password: Option<&str>) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "backend = { kind = 'simulated' }\n").unwrap();
@@ -13,15 +17,18 @@ fn run(server: &str, args: &[&str]) -> Output {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
+    command
         .arg("--config")
         .arg(config)
         .args(["queue", "--server", server])
         .args(args)
         .env_remove("DUTCHMAN_PRINT_PASSWORD")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    if let Some(password) = password {
+        command.env("DUTCHMAN_PRINT_PASSWORD", password);
+    }
+    command.output().unwrap()
 }
 
 fn exchange(args: &[&str], replies: &[(u16, &str)]) -> (Output, Vec<String>) {
@@ -221,4 +228,120 @@ fn dispatch_confirmation_fields_and_bed_clear_order() {
             assert_eq!(requests.len(), 1);
         }
     }
+}
+
+#[test]
+fn transport_failures_have_specific_messages() {
+    let out = run("http://bad host", &["list"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "dutchman-print: Use an HTTP server URL."
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let out = run(&server, &["list"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "dutchman-print: Cannot connect to the queue server."
+    );
+    for (reply, message) in [
+        (
+            "not HTTP\r\n\r\n",
+            "Queue request failed. Read status before another dispatch.",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{}",
+            "Cannot read the queue response.",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                header.push(byte[0]);
+                assert!(header.len() < 65536);
+            }
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        let out = run(&server, &["list"]);
+        worker.join().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim(),
+            format!("dutchman-print: {message}")
+        );
+    }
+}
+
+#[test]
+fn password_is_encoded_in_authorization_header() {
+    use base64::Engine as _;
+    let password = format!("synthetic-{}", std::process::id());
+    let expected = format!(
+        "authorization: Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("dutchman:{password}"))
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+            assert!(bytes.len() < 65536);
+        }
+        let request = String::from_utf8(bytes).unwrap();
+        assert!(request.lines().any(|line| line == expected));
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+            .unwrap();
+    });
+    let out = run_with_password(&server, &["list"], Some(&password));
+    worker.join().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(&password));
+}
+
+#[cfg(unix)]
+#[test]
+fn add_refuses_unreadable_directory_and_oversized_file_before_contacting_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("oversized.3mf");
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len((200 << 20) + 1)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    for (path, message) in [
+        (dir.path(), "Cannot read the 3MF file."),
+        (file.as_path(), "Choose a 3MF file of at most 200 MiB."),
+    ] {
+        let out = run(&server, &["add", path.to_str().unwrap(), "--printer", "p"]);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim(),
+            format!("dutchman-print: {message}")
+        );
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
