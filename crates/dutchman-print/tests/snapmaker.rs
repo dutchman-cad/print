@@ -968,3 +968,28 @@ async fn shutdown_closes_j1_socket_without_control_packets_or_reconnect() {
         .iter()
         .all(|p| matches!(p.id, sacp::MODULE_INFO | sacp::MACHINE_INFO)));
 }
+
+#[tokio::test]
+async fn checklist_sends_only_monitoring_requests() {
+    let f = Fake2::new(Approval::Immediate).await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert!(f.requests().await.iter().all(|r| matches!(
+        (r.method.as_str(), r.path.as_str()),
+        ("POST", "/api/v1/connect") | ("GET", "/api/v1/status")
+    )));
+    backend.shutdown().await.unwrap();
+    let f = FakeJ1::new(&[0]).await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert!(f
+        .requests()
+        .await
+        .iter()
+        .all(|r| r.set == sacp::SYSTEM && [sacp::MODULE_INFO, sacp::MACHINE_INFO].contains(&r.id)));
+    backend.shutdown().await.unwrap();
+}

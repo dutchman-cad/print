@@ -1924,4 +1924,32 @@ nightly Rust and cargo-fuzz. The twelve targets use synthetic
 inputs and pure parsing helpers without contacting printers. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
 
+## Read-only checklist command
+
+Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
+showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
+4,000 ms budget, and whether state and detail match. A changed state can reflect real
+activity; inspect it before repeating the check. Each read has a 15-second timeout.
+This runs the automated read-only steps of the hardware checklist; manual checks remain.
+
+Add `--prepare model.3mf` to validate and prepare locally with configured slicer profiles.
+It reports the estimate and whether any estimate metric is present, then removes the
+CLI input folder. Unsupported preparation returns an error. No upload, start, pause,
+resume, cancel, stop, clear or home is requested. Read protocols may require login,
+status requests or monitoring subscriptions. No confirmation or bed acknowledgement is consumed.
+
+`--json` emits an object with `printer`, `budget_ms`, `reads`, `stable_state`,
+`estimate_present` and `estimate`. Each read has `step` (1 or 2), `elapsed_ms`,
+`within_budget` and `status` (the normalized printer report, including state, detail
+and available temperatures). `estimate_present` and `estimate` are null unless preparation
+was requested; estimate fields are `seconds`, `filament_mm`, `filament_g` and `layers`
+when available. Budget and stability failures are reported as values, not command errors.
+Read, file and preparation errors exit unsuccessfully.
+
+`--out <dir>` saves each individual normalized status read as `<printer>-1.json` and
+`<printer>-2.json`. These are backend reports before checklist aggregation, not vendor
+wire dumps. Credentials are excluded by the backend report contract; private job ids,
+names and paths are removed. Existing files are refused; choose a fresh folder.
+If a later step fails, earlier saved reads remain available for diagnosis.
+
 A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.

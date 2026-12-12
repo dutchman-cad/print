@@ -403,3 +403,22 @@ async fn uncommissioned_resume_is_omitted_and_refused_without_reads() {
     assert!(f.shared.machine.lock().await.records.is_empty());
     controls::listed(&app, &["start", "pause", "cancel", "stop", "clear"]).await;
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new().await;
+    let backend = Printers::one_shot(config(&f)).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(method, _, _)| method == "GET"));
+    backend.shutdown().await.unwrap();
+}
