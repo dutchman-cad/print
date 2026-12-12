@@ -802,7 +802,8 @@ fn config_refuses_credential_ambiguity_redirect_targets_and_non_http_urls() {
     .unwrap();
     let base = config.printers[0].clone();
     for url in [
-        "https://127.0.0.1",
+        "https://user:secret@127.0.0.1",
+        "https://127.0.0.1/path",
         "http://user:secret@127.0.0.1",
         "http://127.0.0.1/path",
         "http://127.0.0.1/?secret",
