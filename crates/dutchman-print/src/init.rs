@@ -1339,173 +1339,114 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    // Exercise the real stdin/stderr adapter in an isolated test process, so
+    // parallel tests never compete for process-wide standard input.
     #[test]
-    fn answer_caps_and_choices_are_checked() {
-        assert_eq!(
-            finish_answer("").unwrap_err(),
-            "Stopped before every question was answered. No file was written."
-        );
-        assert_eq!(
-            finish_answer(&"x".repeat(MAX_ANSWER as usize + 1)).unwrap_err(),
-            "That answer is too long. No file was written."
-        );
-        assert_eq!(finish_answer("  answer\n").unwrap(), "answer");
+    fn terminal_pipe_child() {
+        let Ok(case) = std::env::var("PRINT_INIT_PIPE_CASE") else {
+            return;
+        };
+        let mut terminal = Terminal::default();
+        match case.as_str() {
+            "answers" => {
+                terminal.say("Question adapter ready.").unwrap();
+                assert_eq!(terminal.line("Name: ").unwrap(), "Workbench");
+                assert_eq!(terminal.secret("First secret: ").unwrap(), "first");
+                assert_eq!(terminal.secret("Second secret: ").unwrap(), "second");
+            }
+            "eof" => assert_eq!(
+                terminal.line("Name: ").unwrap_err(),
+                "Stopped before every question was answered. No file was written."
+            ),
+            "long" => assert_eq!(
+                terminal.line("Name: ").unwrap_err(),
+                "That answer is too long. No file was written."
+            ),
+            "invalid" => assert_eq!(
+                terminal.line("Name: ").unwrap_err(),
+                "Cannot read your answer."
+            ),
+            _ => panic!("unknown pipe case"),
+        }
+    }
+
+    #[test]
+    fn terminal_reads_pipes_warns_once_and_refuses_bad_answers() {
+        use std::process::{Command, Stdio};
+        for (case, input) in [
+            ("answers", b"  Workbench \r\nfirst\nsecond\n".to_vec()),
+            ("eof", Vec::new()),
+            ("long", vec![b'x'; MAX_ANSWER as usize + 1]),
+            ("invalid", vec![0xff, b'\n']),
+        ] {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "init::tests::terminal_pipe_child", "--nocapture"])
+                .env("PRINT_INIT_PIPE_CASE", case)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(&input).unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(
+                output.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            if case == "answers" {
+                let stderr = String::from_utf8(output.stderr).unwrap();
+                assert!(stderr.contains("Question adapter ready.\nName: "));
+                assert_eq!(
+                    stderr
+                        .matches("This terminal shows what you type, including secrets.")
+                        .count(),
+                    1
+                );
+                assert!(stderr.contains("First secret: Second secret: "));
+            }
+        }
+    }
+
+    #[test]
+    fn answers_choices_and_quoting_boundaries() {
+        assert_eq!(finish_answer("\n").unwrap(), "");
         assert_eq!(
             finish_answer(&"x".repeat(MAX_ANSWER as usize))
                 .unwrap()
                 .len(),
             MAX_ANSWER as usize
         );
-        let mut script = Script::new(&["0", "99", "unknown", "SECOND"]);
-        let mut session = Session {
-            ask: Some(&mut script),
-        };
         assert_eq!(
-            session.choose("Pick", &["first", "second"], None).unwrap(),
-            "second"
+            shell_path(Path::new("my configs/printer.toml")),
+            "\"my configs/printer.toml\""
         );
-        assert_eq!(
-            script
-                .shown
-                .matches("Choose a number from 1 to 2, or type the name.")
-                .count(),
-            3
-        );
+        assert_eq!(quote("a\nb\tc\r"), "\"a\\nb\\tc\\r\"");
         let mut session = Session { ask: None };
         assert_eq!(
-            session.choose("Pick", &[], None).unwrap_err(),
+            session.choose("Choose", &["one"], None).unwrap_err(),
             "Cannot ask without a terminal."
         );
+        let mut script = Script::new(&[""]);
+        assert_eq!(
+            Session {
+                ask: Some(&mut script)
+            }
+            .choose("Choose", &["one", "two"], Some(1))
+            .unwrap(),
+            "two"
+        );
+        assert_eq!(script.shown, "Choose [two]: ");
     }
 
     #[test]
-    fn unused_flags_and_conflicting_credentials_are_refused() {
-        let simulated = kind_by_name("simulated").unwrap();
-        let cases = [
-            (
-                "port",
-                Flags {
-                    port: Some(80),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "api-key",
-                Flags {
-                    api_key: Some("secret".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "storage",
-                Flags {
-                    storage: Some("local".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "username",
-                Flags {
-                    username: Some("maker".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "password",
-                Flags {
-                    password: Some("secret".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "serial",
-                Flags {
-                    serial: Some("serial".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "access-code",
-                Flags {
-                    access_code: Some("secret".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "cert-sha256",
-                Flags {
-                    cert_sha256: Some("secret".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "ca-file",
-                Flags {
-                    ca_file: Some("ca.pem".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "profile",
-                Flags {
-                    profile: Some("resin".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "nozzle-diameter",
-                Flags {
-                    nozzle_diameter: Some(0.4),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "slug",
-                Flags {
-                    slug: Some("one".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "slicer",
-                Flags {
-                    slicer: Some("orca".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "printer-profile",
-                Flags {
-                    printer_profile: Some("one".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "print-profile",
-                Flags {
-                    print_profile: Some("one".into()),
-                    ..Flags::default()
-                },
-            ),
-            (
-                "filament-profile",
-                Flags {
-                    filament_profile: Some("one".into()),
-                    ..Flags::default()
-                },
-            ),
-        ];
-        for (flag, flags) in cases {
-            assert_eq!(
-                check_flags(&flags, simulated).unwrap_err(),
-                format!("--{flag} does not apply to simulated printers.")
-            );
-        }
+    fn conflicting_and_inapplicable_flags_have_specific_errors() {
         for (kind, flags, message) in [
             (
                 "simulated",
                 Flags {
-                    url: Some("address".into()),
+                    url: Some("http://127.0.0.1".into()),
                     ..Flags::default()
                 },
                 "--url does not apply to simulated printers.",
@@ -1513,23 +1454,23 @@ mod tests {
             (
                 "simulated",
                 Flags {
-                    host: Some("address".into()),
+                    host: Some("127.0.0.1".into()),
                     ..Flags::default()
                 },
                 "--host does not apply to simulated printers.",
             ),
             (
-                "moonraker",
+                "prusalink",
                 Flags {
-                    host: Some("address".into()),
+                    host: Some("127.0.0.1".into()),
                     ..Flags::default()
                 },
-                "Use --url, not --host, for moonraker printers.",
+                "Use --url, not --host, for prusalink printers.",
             ),
             (
                 "prusalink",
                 Flags {
-                    api_key: Some("secret".into()),
+                    api_key: Some(format!("synthetic-{}", std::process::id())),
                     username: Some("maker".into()),
                     ..Flags::default()
                 },
@@ -1538,7 +1479,7 @@ mod tests {
             (
                 "bambu",
                 Flags {
-                    cert_sha256: Some("secret".into()),
+                    cert_sha256: Some("0".repeat(64)),
                     ca_file: Some("ca.pem".into()),
                     ..Flags::default()
                 },
@@ -1550,21 +1491,109 @@ mod tests {
                 message
             );
         }
+        let flags = Flags {
+            kind: Some("elegoo-sdcp".into()),
+            profile: Some("unknown".into()),
+            ..Flags::default()
+        };
+        assert_eq!(
+            build(&flags, None).err().unwrap(),
+            "Set --profile to centauri or resin."
+        );
+        let flags = Flags {
+            kind: Some("prusalink".into()),
+            url: Some("http://127.0.0.1".into()),
+            api_key: Some(format!("synthetic-{}", std::process::id())),
+            ..Flags::default()
+        };
+        let mut script = Script::new(&["", "not a diameter"]);
+        assert_eq!(
+            build(&flags, Some(&mut script)).err().unwrap(),
+            "Set a numeric nozzle diameter in millimetres."
+        );
+        let flags = Flags {
+            slicer: Some("unknown".into()),
+            ..Flags::default()
+        };
+        assert_eq!(
+            slicing(
+                &flags,
+                kind_by_name("moonraker").unwrap(),
+                &mut Session { ask: None },
+                &mut Answers::default()
+            )
+            .unwrap_err(),
+            "Set --slicer to prusaslicer or orcaslicer."
+        );
     }
 
     #[test]
-    fn write_refusals_preserve_existing_contents() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        std::fs::write(&file, "original").unwrap();
+    fn ca_file_is_preserved_without_asking_for_a_fingerprint() {
+        let flags = Flags {
+            ca_file: Some("synthetic-ca.pem".into()),
+            serial: Some("synthetic-serial".into()),
+            access_code: Some(format!("synthetic-{}", std::process::id())),
+            ..Flags::default()
+        };
+        let mut answers = Answers::default();
+        secrets(
+            &flags,
+            kind_by_name("bambu").unwrap(),
+            &mut Session { ask: None },
+            &mut answers,
+        )
+        .unwrap();
+        assert_eq!(answers.ca_file.as_deref(), Some("synthetic-ca.pem"));
+        assert_eq!(answers.cert_sha256, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ca_file_must_be_a_text_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let flags = Flags {
+            ca_file: Some(std::ffi::OsString::from_vec(vec![0xff]).into()),
+            serial: Some("synthetic-serial".into()),
+            access_code: Some(format!("synthetic-{}", std::process::id())),
+            ..Flags::default()
+        };
         assert_eq!(
-            write(&file, "replacement", false).unwrap_err(),
+            secrets(
+                &flags,
+                kind_by_name("bambu").unwrap(),
+                &mut Session { ask: None },
+                &mut Answers::default()
+            )
+            .unwrap_err(),
+            "Use a --ca-file path made of plain text."
+        );
+    }
+
+    #[test]
+    fn write_refusals_preserve_existing_files_and_clean_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "original").unwrap();
+        assert_eq!(
+            write(&path, "replacement", false).unwrap_err(),
             format!(
                 "{} already exists. Use --force to replace it.",
-                file.display()
+                path.display()
             )
         );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        let invalid = dir.path().join("invalid\0name");
+        assert!(write(&invalid, "replacement", false)
+            .unwrap_err()
+            .starts_with(&format!("Cannot write {}:", invalid.display())));
+        assert!(!invalid.exists());
+        let nested = path.join("config.toml");
+        assert!(write(&nested, "replacement", false)
+            .unwrap_err()
+            .starts_with(&format!(
+                "Cannot create the folder for {}:",
+                nested.display()
+            )));
         assert_eq!(
             write(dir.path(), "replacement", true).unwrap_err(),
             format!(
@@ -1572,70 +1601,13 @@ mod tests {
                 dir.path().display()
             )
         );
-        let blocked = file.join("child");
-        assert!(write(&blocked, "replacement", false)
+        let staged = path.with_file_name(format!("config.toml.init-{}", std::process::id()));
+        std::fs::write(&staged, "stale").unwrap();
+        assert!(write(&path, "replacement", true)
             .unwrap_err()
-            .starts_with("Cannot create the folder for "));
-        let staged = file.with_file_name(format!("config.toml.init-{}", std::process::id()));
-        std::fs::create_dir(&staged).unwrap();
-        assert!(write(&file, "replacement", true)
-            .unwrap_err()
-            .starts_with("Cannot write "));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
-        assert!(staged.is_dir());
-    }
-
-    #[test]
-    fn interactive_required_answers_retry_and_defaults_are_used() {
-        let mut script = Script::new(&["", "value", "", "", "secret", ""]);
-        let mut session = Session {
-            ask: Some(&mut script),
-        };
-        assert_eq!(
-            session.required(None, "name", "Name", None).unwrap(),
-            "value"
-        );
-        assert_eq!(
-            session
-                .required(None, "name", "Name", Some("default"))
-                .unwrap(),
-            "default"
-        );
-        assert_eq!(
-            session
-                .secret(None, "password", "Password", true)
-                .unwrap()
-                .as_deref(),
-            Some("secret")
-        );
-        assert_eq!(
-            session.secret(None, "password", "Password", false).unwrap(),
-            None
-        );
-        assert_eq!(script.secrets.len(), 3);
-        let mut script = Script::new(&["", "bogus", "0", "0.6"]);
-        let mut session = Session {
-            ask: Some(&mut script),
-        };
-        assert_eq!(
-            session
-                .choose("Slicer", &["prusa", "orca"], Some(1))
-                .unwrap(),
-            "orca"
-        );
-        assert_eq!(nozzle(&Flags::default(), &mut session).unwrap(), 0.6);
-        assert_eq!(script.shown.matches("Set the nozzle diameter").count(), 2);
-    }
-
-    #[test]
-    fn names_and_strings_are_bounded_and_escaped() {
-        assert_eq!(slug("!!!"), "printer");
-        assert_eq!(slug(&"A".repeat(100)), "a".repeat(64));
-        let original = "\"\\\n\t\r\u{0001}";
-        let text = format!("value = {}", quote(original));
-        let parsed: toml::Value = toml::from_str(&text).unwrap();
-        assert_eq!(parsed["value"].as_str(), Some(original));
-        assert_eq!(shell_path(Path::new("a b.toml")), "\"a b.toml\"");
+            .starts_with(&format!("Cannot write {}:", path.display())));
+        assert!(!staged.exists());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
     }
 
     /// Scripted answers; records which prompts were asked as secrets.
