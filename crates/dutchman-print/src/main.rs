@@ -240,7 +240,9 @@ async fn run(args: Args) -> Result<(), String> {
         };
         let result = async {
             let mut report =
-                dutchman_print::check::read(backend.as_ref(), &printer, out.as_deref()).await?;
+                dutchman_print::check::read(backend.as_ref(), &printer, out.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())?;
             if let Some(file) = prepare {
                 let id = dutchman_print::new_job_id()?;
                 dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| {
