@@ -643,6 +643,107 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    #[test]
+    fn configuration_refuses_incompatible_settings() {
+        let mut config = Config {
+            kind: "cura".into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: Vec::new(),
+            timeout_seconds: 10,
+        };
+        assert_eq!(
+            config.validate().unwrap_err(),
+            "Set slicer.definition to a CuraEngine definition JSON file."
+        );
+        config.datadir = Some(PathBuf::from("data"));
+        assert_eq!(
+            config.validate().unwrap_err(),
+            "Cura does not use slicer.datadir. Set slicer.definition and slicer.settings."
+        );
+        config.datadir = None;
+        config.definition = Some(PathBuf::new());
+        config.settings = vec![PathBuf::new(); 33];
+        assert_eq!(
+            config.validate().unwrap_err(),
+            "Use at most 32 Cura settings files."
+        );
+        config.settings.clear();
+        assert_eq!(config.validate().unwrap_err(),
+            "Cannot locate Cura definition or settings file. Set slicer.definition and slicer.settings to existing files.");
+        config.kind = "prusaslicer".into();
+        assert_eq!(
+            config.validate().unwrap_err(),
+            "Use slicer.definition and slicer.settings only with kind cura."
+        );
+        config.definition = None;
+        for timeout in [0, 86401] {
+            config.timeout_seconds = timeout;
+            assert_eq!(
+                config.validate().unwrap_err(),
+                "Set slicer.timeout_seconds between 1 and 86400."
+            );
+        }
+    }
+
+    #[test]
+    fn preset_errors_and_limits_are_actionable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let machine = root.join("system/Vendor/machine");
+        std::fs::create_dir_all(&machine).unwrap();
+        let file = machine.join("a.json");
+        std::fs::write(&file, b"bad json").unwrap();
+        assert_eq!(
+            read_preset(&file, &mut 0).unwrap_err(),
+            format!("Cannot read Orca preset JSON: {}", file.display())
+        );
+        std::fs::write(&file, vec![b' '; (1 << 20) + 1]).unwrap();
+        assert_eq!(
+            read_preset(&file, &mut 0).unwrap_err(),
+            "Orca preset exceeds 1 MiB."
+        );
+        std::fs::write(&file, b"{}").unwrap();
+        assert_eq!(
+            read_preset(&file, &mut (64 << 20)).unwrap_err(),
+            "Orca preset data exceeds 64 MiB. Choose a smaller preset data folder."
+        );
+        std::fs::write(&file, r#"{"name":"A","inherits":[]}"#).unwrap();
+        assert_eq!(
+            preset(root, "machine", "A", root).unwrap_err(),
+            "Orca preset inheritance is not supported yet. Save a preset with resolved settings."
+        );
+        std::fs::write(&file, r#"{"name":"A"}"#).unwrap();
+        std::fs::write(machine.join("b.json"), r#"{"name":"A"}"#).unwrap();
+        assert!(preset(root, "machine", "A", root)
+            .unwrap_err()
+            .contains("is ambiguous"));
+        std::fs::remove_file(machine.join("b.json")).unwrap();
+        assert_eq!(preset(root, "machine", "A", root).unwrap(), file);
+        // A regular file where a catalog directory belongs is a search error.
+        std::fs::write(root.join("user"), b"").unwrap();
+        assert!(preset(root, "machine", "A", root)
+            .unwrap_err()
+            .starts_with("Cannot search Orca presets in "));
+    }
+
+    #[tokio::test]
+    async fn diagnostics_keep_only_bounded_tail_and_clean_lines() {
+        let bytes = vec![b'x'; 20000];
+        let mut retained = Vec::new();
+        tail(bytes.as_slice(), &mut retained).await.unwrap();
+        assert_eq!(retained, vec![b'x'; 8192]);
+        let lines = (0..25)
+            .map(|i| format!("{i}\0\t"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let clean = last_lines(lines.as_bytes());
+        assert_eq!(clean.lines().count(), 20);
+        assert!(clean.starts_with("5\t\n"));
+        assert!(!clean.contains('\0'));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn explicit_then_path_then_native_then_flatpak() {

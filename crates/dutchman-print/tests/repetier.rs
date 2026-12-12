@@ -5,6 +5,8 @@
 mod controls;
 #[path = "helpers/repetier.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -703,4 +705,14 @@ async fn checklist_sends_no_control_or_upload() {
     assert_eq!(report.reads.len(), 2);
     assert!(f.commands().await.is_empty());
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }

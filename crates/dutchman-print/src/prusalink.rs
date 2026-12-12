@@ -218,8 +218,7 @@ impl Client {
             }
             let reused = active.is_some();
             if active.is_none() {
-                let host = self.uri.host().ok_or(Error::Unavailable)?;
-                let host = host.trim_start_matches('[').trim_end_matches(']');
+                let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
                 let https = self.uri.scheme_str() == Some("https");
                 let socket = crate::proxy::connect(&self.config, &self.uri).await?;
                 let stream: Box<dyn Stream> = if https {
@@ -667,6 +666,26 @@ fn parse_state(detail: &str) -> PrinterState {
         "PAUSED" => PrinterState::Paused,
         "ATTENTION" => PrinterState::Attention,
         _ => PrinterState::Error,
+    }
+}
+
+#[doc(hidden)]
+pub fn fuzz_digest(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    // Input: challenge, then an optional newline and the password, so both are fuzzed.
+    if let Ok(text) = std::str::from_utf8(data) {
+        let (challenge, rest) = text.split_at(text.find('\n').unwrap_or(text.len()));
+        let password = rest.strip_prefix('\n').unwrap_or(rest);
+        let _ = digest(
+            challenge,
+            "synthetic-user",
+            password,
+            "GET",
+            "/api/v1/status",
+            1,
+        );
     }
 }
 
