@@ -270,6 +270,9 @@ fn transport_failures_have_specific_messages() {
                 assert!(header.len() < 65536);
             }
             stream.write_all(reply.as_bytes()).unwrap();
+            // Windows resets a socket closed with unread input, so drain until the client closes.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.read_to_end(&mut Vec::new());
         });
         let out = run(&server, &["list"]);
         worker.join().unwrap();
@@ -307,6 +310,8 @@ fn password_is_encoded_in_authorization_header() {
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             .unwrap();
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = stream.read_to_end(&mut Vec::new());
     });
     let out = run_with_password(&server, &["list"], Some(&password));
     worker.join().unwrap();
