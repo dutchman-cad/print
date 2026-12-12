@@ -39,8 +39,8 @@ fn guide_covers_visible_commands_and_long_flags() {
                     if !guide.contains(&format!("`{name}`")) {
                         missing.insert(format!("command `{name}` (under {path:?})"));
                     }
-                    // Generated help dispatches to the same tree; visit it once.
-                    if path.last().is_none_or(|part| part != "help") {
+                    // clap's generated `help` command takes no `--help`; it shows the same tree.
+                    if name != "help" {
                         let mut child = path.clone();
                         child.push(name.to_owned());
                         pending.push(child);
