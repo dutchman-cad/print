@@ -922,6 +922,138 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn listing_refuses_existing_cli_locks_without_removing_them() {
+        for kind in ["simulated", "printers"] {
+            let root = tempfile::tempdir().unwrap();
+            let config = root.path().join("config.toml");
+            std::fs::write(&config, format!("[backend]\nkind = \"{kind}\"\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let data = root.path().join("data");
+            dutchman_serve::prepare_data_dir(&data).unwrap();
+            let mut state = state_path(&data, &config).unwrap();
+            if kind == "printers" {
+                state = state.with_extension("printers.json");
+            }
+            let lock = state.with_extension("lock");
+            std::fs::create_dir(&lock).unwrap();
+            let error = run(Args {
+                config: Some(config.clone()),
+                data_dir: Some(data),
+                command: Command::Printers { json: true },
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "Another CLI command is using {}. Wait for it to finish.",
+                    if kind == "simulated" {
+                        "simulated jobs"
+                    } else {
+                        "these printers"
+                    }
+                )
+            );
+            assert!(lock.is_dir());
+            let error = run(Args {
+                config: Some(config),
+                data_dir: None,
+                command: Command::Check {
+                    printer: "missing".into(),
+                    prepare: None,
+                    out: None,
+                    json: false,
+                },
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error, "Printer not found. Check its configured id.");
+        }
+    }
+
+    #[test]
+    fn confirmation_io_failures_are_specific() {
+        struct Broken;
+        impl std::io::Write for Broken {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("synthetic write failure"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert_eq!(
+            ask(&mut std::io::Cursor::new("yes"), &mut Broken, "Start?").unwrap_err(),
+            "Cannot show the confirmation prompt."
+        );
+        let mut input = std::io::BufReader::new(std::io::Read::take(std::io::repeat(255), 1));
+        assert_eq!(
+            ask(&mut input, &mut Vec::new(), "Start?").unwrap_err(),
+            "Cannot read confirmation."
+        );
+    }
+
+    #[tokio::test]
+    async fn preparation_refusals_and_storage_limits_are_specific() {
+        let root = tempfile::tempdir().unwrap();
+        let config = toml::from_str("[backend]\nkind = \"simulated\"\n").unwrap();
+        let backend = Simulated::new(config, Arc::new(WallClock)).unwrap();
+        let dir = root.path().join("job");
+        for (name, message) in [
+            ("input.stl", "Choose a .3mf file."),
+            ("missing.3mf", "Cannot read the 3MF file."),
+        ] {
+            let error = prepare_cli(
+                &backend,
+                "job",
+                &root.path().join(name),
+                "demo",
+                Options::default(),
+                &dir,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.to_string(), message);
+            assert!(!dir.exists());
+        }
+        let file = root.path().join("large.3mf");
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(dutchman_print::StorageConfig::default().max_upload + 1)
+            .unwrap();
+        assert!(
+            prepare_cli(&backend, "job", &file, "demo", Options::default(), &dir)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("The 3MF file is too big.")
+        );
+        assert!(!dir.exists());
+        assert!(hardening_storage(root.path(), u64::MAX, u64::MAX)
+            .unwrap_err()
+            .to_string()
+            .contains("Too little job storage. Remove old simulated jobs."));
+        let safety = dutchman_print::safety::Safety::new(Arc::new(backend));
+        let error = command(
+            Command::Check {
+                printer: "demo".into(),
+                prepare: None,
+                out: None,
+                json: false,
+            },
+            &safety,
+            root.path(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, "Run check through its read-only entry point.");
+    }
+
+    #[tokio::test]
     async fn server_stop_disconnects_once_even_with_a_pending_request() {
         use tokio::io::AsyncWriteExt as _;
         let fake = shutdown_fake::Fake2::new(shutdown_fake::Approval::Immediate).await;
