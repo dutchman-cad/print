@@ -691,10 +691,3 @@ Bambu one-shot cleanup uses the same read budget. No schema fields change.
 PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
 HTTPS verifies system certificate trust and the hostname; redirects are refused.
 Authentication, confirmation requirements, and request deadlines are unchanged.
-
-State-file recovery: errors identify `queue.json`, `safety.json`,
-`history-pending.json` or `history.jsonl` in the private data folder. Check
-permissions, free space and file contents; restore a valid backup when needed.
-Keep printer actions stopped while reconciling restored state. History ignores an
-incomplete final JSONL line. These internal files have no version discriminator;
-unknown JSON fields retain their existing compatibility behavior.

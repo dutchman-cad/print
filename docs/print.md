@@ -325,6 +325,9 @@ If a command is killed while holding a `.lock` folder, remove that folder once i
 The service persists its separate job state in its private data folder. Only one server may
 use a data folder at once; after a killed process, remove `serve.lock` only once it has stopped. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
+If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
+error names the file. Stop Print, check the folder's permissions and free space, then restore
+that file from a backup of the data folder.
 
 ### Private job paths
 
@@ -2016,10 +2019,3 @@ A simulated printer with `fail_after_seconds` outside 1–31536000 is refused wi
 The offline `docs_links` integration test checks relative links and heading anchors in
 README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
-
-State-file recovery: errors identify `queue.json`, `safety.json`,
-`history-pending.json` or `history.jsonl` in the private data folder. Check
-permissions, free space and file contents; restore a valid backup when needed.
-Keep printer actions stopped while reconciling restored state. History ignores an
-incomplete final JSONL line. These internal files have no version discriminator;
-unknown JSON fields retain their existing compatibility behavior.

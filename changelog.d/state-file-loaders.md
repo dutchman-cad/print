@@ -1,4 +1,3 @@
 ### Command line and install
 
-- Name damaged state files in queue, safety and history errors, with recovery guidance.
-- docs/print.md and docs/print-api.md describe state-file recovery.
+- A damaged queue, safety or history file now gives an error naming the file and how to recover.
