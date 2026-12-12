@@ -67,6 +67,21 @@ jobs:
           cache-on-failure: true
       - run: cargo test --workspace --locked
 
+  coverage:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Measure test coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo llvm-cov -p dutchman-print --summary-only 2>&1 | tee "$GITHUB_STEP_SUMMARY"
+
   msrv:
     runs-on: ubuntu-latest
     steps:
@@ -80,6 +95,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - run: python3 -m pip install PyYAML==6.0.3
+      - run: python3 scripts/check-fuzz-matrix.py
+      - run: python3 -m unittest discover -s scripts/fuzz-tests -p test_fuzz_matrix.py -v
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
