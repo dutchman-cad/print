@@ -676,7 +676,12 @@ mod tests {
         let peer = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 4096];
-            assert!(tokio::io::AsyncReadExt::read(&mut socket, &mut request).await.unwrap() > 0);
+            assert!(
+                tokio::io::AsyncReadExt::read(&mut socket, &mut request)
+                    .await
+                    .unwrap()
+                    > 0
+            );
             drop(socket);
         });
         assert!(matches!(
