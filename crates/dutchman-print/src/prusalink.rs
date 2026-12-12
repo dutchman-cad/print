@@ -630,6 +630,24 @@ fn digest(
     Ok(auth)
 }
 
+fn parse_state(detail: &str) -> PrinterState {
+    match detail {
+        "IDLE" | "READY" | "FINISHED" | "STOPPED" => PrinterState::Idle,
+        "PRINTING" => PrinterState::Printing,
+        "BUSY" => PrinterState::Busy,
+        "PAUSED" => PrinterState::Paused,
+        "ATTENTION" => PrinterState::Attention,
+        _ => PrinterState::Error,
+    }
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse_state(text);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -862,23 +880,5 @@ mod tests {
                 server.await.unwrap();
             }
         }
-    }
-}
-
-fn parse_state(detail: &str) -> PrinterState {
-    match detail {
-        "IDLE" | "READY" | "FINISHED" | "STOPPED" => PrinterState::Idle,
-        "PRINTING" => PrinterState::Printing,
-        "BUSY" => PrinterState::Busy,
-        "PAUSED" => PrinterState::Paused,
-        "ATTENTION" => PrinterState::Attention,
-        _ => PrinterState::Error,
-    }
-}
-
-#[doc(hidden)]
-pub fn fuzz_parse(data: &[u8]) {
-    if let Ok(text) = std::str::from_utf8(data) {
-        let _ = parse_state(text);
     }
 }

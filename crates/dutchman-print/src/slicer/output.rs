@@ -256,6 +256,14 @@ fn thumbnail(text: &str) -> Option<Vec<u8>> {
     None
 }
 
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse(text);
+        let _ = thumbnail(text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -304,13 +312,5 @@ mod tests {
         assert!(comment_regions(&path).unwrap_err().contains("binary"));
         File::create(&path).unwrap().set_len(MAX_GCODE + 1).unwrap();
         assert!(comment_regions(&path).unwrap_err().contains("512 MiB"));
-    }
-}
-
-#[doc(hidden)]
-pub fn fuzz_parse(data: &[u8]) {
-    if let Ok(text) = std::str::from_utf8(data) {
-        let _ = parse(text);
-        let _ = thumbnail(text);
     }
 }

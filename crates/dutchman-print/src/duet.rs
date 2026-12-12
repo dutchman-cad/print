@@ -867,26 +867,6 @@ impl Drop for Client {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crc32_matches_the_standard_check_value() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(crc32(b""), 0);
-    }
-
-    #[test]
-    fn query_values_keep_paths_and_escape_the_rest() {
-        assert_eq!(
-            encode("M32 \"0:/gcodes/a.gcode\""),
-            "M32%20%220:/gcodes/a.gcode%22"
-        );
-        assert_eq!(encode("p&w=d#"), "p%26w%3Dd%23");
-    }
-}
-
 fn parse_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {
     match raw {
         Some("idle") => (PrinterState::Idle, raw),
@@ -905,5 +885,25 @@ fn parse_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {
 pub fn fuzz_parse(data: &[u8]) {
     if let Ok(value) = serde_json::from_slice::<Value>(data) {
         let _ = parse_state(value.get("status").and_then(Value::as_str));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc32_matches_the_standard_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn query_values_keep_paths_and_escape_the_rest() {
+        assert_eq!(
+            encode("M32 \"0:/gcodes/a.gcode\""),
+            "M32%20%220:/gcodes/a.gcode%22"
+        );
+        assert_eq!(encode("p&w=d#"), "p%26w%3Dd%23");
     }
 }
