@@ -50,7 +50,7 @@ pub struct Printer {
     pub kind: Option<String>,
     pub slicer: Option<String>,
     pub url: Option<String>,
-    /// HTTP CONNECT proxy for HTTPS printer endpoints. May contain Basic credentials.
+    /// HTTP or HTTPS CONNECT proxy for printer endpoints. May contain Basic credentials.
     pub proxy: Option<String>,
     pub host: Option<String>,
     pub port: Option<u16>,

@@ -1978,13 +1978,18 @@ wire dumps. Credentials are excluded by the backend report contract; private job
 names and paths are removed. Existing files are refused; choose a fresh folder.
 If a later step fails, earlier saved reads remain available for diagnosis.
 
-## Forward proxies for HTTPS printers
+## Forward proxies for printers
 
 OctoPrint, Moonraker (including WebSocket monitoring), Duet, and Repetier-Server
-accept an optional `proxy = "http://proxy-host:3128"` in their printer table.
-The printer `url` must use HTTPS. Print opens an HTTP CONNECT tunnel, then
-verifies the printer hostname and certificate using the same system trust and
-TLS settings as a direct connection. No certificate exceptions are added.
+accept an optional `proxy = "http://proxy-host:3128"` or
+`proxy = "https://proxy-host:3128"` in their printer table. Both require an
+explicit port. Print opens a CONNECT tunnel. An HTTP proxy requires an HTTPS
+printer URL; an HTTPS proxy supports HTTP and HTTPS printer URLs.
+For an HTTPS proxy, Print first verifies the proxy hostname and certificate
+using system trust, then sends CONNECT inside TLS. For an HTTPS printer it
+also verifies the printer hostname and certificate in a separate TLS session
+inside the tunnel, using the same settings as a direct connection.
+No certificate exceptions are added.
 Proxy connections have a three-second deadline and an 8 KiB reply-header limit.
 Refusals distinguish authentication (407), access rules (403), and upstream
 availability (502), without including proxy addresses or credentials.
@@ -1992,10 +1997,14 @@ availability (502), without including proxy addresses or credentials.
 For Basic proxy authentication, use `http://username:password@proxy-host:3128`
 as in any URL: write `%40` for `@`, `%3A` for `:` and `%25` for `%` in the name or password.
 Keep the configuration private.
-The proxy connection itself is unencrypted, so use it only on a trusted network.
-TLS connections to the proxy itself and forwarding plain HTTP requests are not
-supported yet. Proxies are explicitly configured; environment proxy variables
-are not read.
+With an HTTP proxy, the proxy connection and Basic proxy credentials are
+unencrypted; use it only on a trusted network. With an HTTPS proxy, Basic
+credentials are sent only after proxy TLS verification. Use
+`https://username:password@proxy-host:3128` to protect them in transit.
+An HTTP printer's traffic is encrypted only as far as the HTTPS proxy.
+If proxy TLS verification fails, install a normally trusted proxy certificate
+and check that the proxy URL hostname matches it.
+Proxies are explicitly configured; environment proxy variables are not read.
 
 ## Test coverage
 
