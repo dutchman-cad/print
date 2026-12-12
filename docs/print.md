@@ -184,6 +184,10 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 
 ## Commands
 
+Use `--help` on the executable or any subcommand to see its commands and options.
+The `help` command also shows help, for example `dutchman-print help queue add`.
+Use `--version` on the executable to print its version.
+
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
@@ -1867,6 +1871,10 @@ python3 scripts/check-release-workflow.py
 ```
 
 ## Print farm queue
+
+The `queue` command manages prepared work on a running server.
+`list` shows the queue, `proposals` shows possible entry/printer matches, and
+`dispatch` reviews and starts a queued entry after confirmation.
 
 A running server can keep a FIFO queue of prepared jobs in its private data folder.
 Queue commands connect to `--server http://127.0.0.1:8730` by default; they use
