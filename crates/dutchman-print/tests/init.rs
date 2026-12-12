@@ -361,7 +361,7 @@ fn wrong_answers_are_refused_before_writing() {
                 "--kind",
                 "prusalink",
                 "--url",
-                "https://printer.local",
+                "ftp://printer.local",
                 "--api-key",
                 SECRET,
             ],

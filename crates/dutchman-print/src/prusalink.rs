@@ -707,7 +707,7 @@ mod tests {
                 url: Some(format!("https://{}", listener.local_addr().unwrap())),
                 api_key: (!digest_auth).then(|| "synthetic-key".into()),
                 username: digest_auth.then(|| "synthetic-user".into()),
-                password: digest_auth.then(|| "synthetic-password".into()),
+                password: digest_auth.then(|| format!("synthetic-{}", std::process::id())),
                 ..Default::default()
             })
             .unwrap();
