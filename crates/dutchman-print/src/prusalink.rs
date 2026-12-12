@@ -9,10 +9,14 @@ use md5::{Digest as _, Md5};
 use serde_json::Value;
 use std::time::Duration;
 
+trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
 const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
 pub struct Client {
     config: crate::config::Printer,
     uri: Uri,
+    tls: std::sync::Arc<rustls::ClientConfig>,
     connection: tokio::sync::Mutex<Option<Connection>>,
     closed: std::sync::atomic::AtomicBool,
     authentication: tokio::sync::Mutex<Option<(String, u32)>>,
@@ -43,14 +47,14 @@ pub fn validate(config: &crate::config::Printer) -> Result<(), String> {
         .as_deref()
         .unwrap_or_default()
         .parse()
-        .map_err(|_| "Set a printer URL as http://host[:port].")?;
-    if uri.scheme_str() != Some("http")
+        .map_err(|_| "Set a printer URL as http://host[:port] or https://host[:port].")?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
         || uri.host().is_none()
         || uri.authority().is_none_or(|a| a.as_str().contains('@'))
         || !matches!(uri.path_and_query().map(|p| p.as_str()), None | Some("/"))
     {
         return Err(
-            "Set a printer URL as http://host[:port], without credentials or a path.".into(),
+            "Set a printer URL as http://host[:port] or https://host[:port], without credentials or a path.".into(),
         );
     }
     if let Some(authority) = uri.authority() {
@@ -116,15 +120,32 @@ impl Client {
 
     pub fn new(config: crate::config::Printer) -> Result<Self, String> {
         validate(&config)?;
-        let uri = config
+        let uri: Uri = config
             .url
             .as_deref()
             .unwrap_or_default()
             .parse()
             .map_err(|_| "Check printer URL.")?;
+        let mut roots = rustls::RootCertStore::empty();
+        if uri.scheme_str() == Some("https") {
+            for cert in rustls_native_certs::load_native_certs().certs {
+                roots
+                    .add(cert)
+                    .map_err(|_| "Cannot load system certificate trust.")?;
+            }
+            if roots.is_empty() {
+                return Err("No system certificate trust is available for HTTPS.".into());
+            }
+        }
+        let tls = rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "Cannot configure HTTPS.")?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         Ok(Self {
             config,
             uri,
+            tls: std::sync::Arc::new(tls),
             connection: tokio::sync::Mutex::new(None),
             closed: std::sync::atomic::AtomicBool::new(false),
             authentication: tokio::sync::Mutex::new(None),
@@ -198,12 +219,22 @@ impl Client {
             if active.is_none() {
                 let host = self.uri.host().ok_or(Error::Unavailable)?;
                 let host = host.trim_start_matches('[').trim_end_matches(']');
-                let port = self.uri.port_u16().unwrap_or(80);
+                let https = self.uri.scheme_str() == Some("https");
+                let port = self.uri.port_u16().unwrap_or(if https { 443 } else { 80 });
                 let socket = tokio::net::TcpStream::connect((host, port))
                     .await
                     .map_err(|_| Error::Unavailable)?;
+                let stream: Box<dyn Stream> = if https {
+                    let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+                        .map_err(|_| refused("Check the HTTPS hostname."))?;
+                    Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
+                        .connect(name, socket).await
+                        .map_err(|_| refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname."))?)
+                } else {
+                    Box::new(socket)
+                };
                 let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
-                    crate::progress::Stream::new(socket, progress.clone()),
+                    crate::progress::Stream::new(stream, progress.clone()),
                 ))
                 .await
                 .map_err(|_| Error::Unavailable)?;
@@ -653,6 +684,96 @@ pub fn fuzz_parse(data: &[u8]) {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn https_status_authentication_and_certificate_trust() {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::Arc;
+        for (digest_auth, trusted) in [(true, true), (false, true), (false, false)] {
+            let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+            let server_config = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                        cert.signing_key.serialize_der(),
+                    )),
+                )
+                .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = Client::new(crate::config::Printer {
+                url: Some(format!("https://{}", listener.local_addr().unwrap())),
+                api_key: (!digest_auth).then(|| "synthetic-key".into()),
+                username: digest_auth.then(|| "synthetic-user".into()),
+                password: digest_auth.then(|| "synthetic-password".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            if trusted {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.add(cert.cert.der().clone()).unwrap();
+                client.tls = Arc::new(
+                    rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+                        .with_safe_default_protocol_versions()
+                        .unwrap()
+                        .with_root_certificates(roots)
+                        .with_no_client_auth(),
+                );
+            }
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server_config))
+                    .accept(socket)
+                    .await;
+                if !trusted {
+                    assert!(tls.is_err());
+                    return;
+                }
+                let mut socket = BufReader::new(tls.unwrap());
+                // Both status reads, including the Digest challenge, reuse one TLS connection.
+                for request in 0..if digest_auth { 3 } else { 2 } {
+                    let mut headers = String::new();
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        headers.push_str(&line);
+                    }
+                    assert!(headers.starts_with("GET /api/v1/status "));
+                    if digest_auth && request == 0 {
+                        assert!(!headers.to_lowercase().contains("authorization:"));
+                        socket.get_mut().write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"test\", nonce=\"nonce\", qop=\"auth\"\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+                    } else {
+                        if digest_auth {
+                            assert!(headers.contains("Digest username=\"synthetic-user\""));
+                            assert!(headers.contains(&format!("nc={request:08x}")));
+                        } else {
+                            assert!(headers.to_lowercase().contains("x-api-key: synthetic-key"));
+                        }
+                        socket.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 28\r\n\r\n{\"printer\":{\"state\":\"IDLE\"}}").await.unwrap();
+                    }
+                }
+            });
+            if trusted {
+                for _ in 0..2 {
+                    assert_eq!(
+                        client.json("/api/v1/status").await.unwrap()["printer"]["state"],
+                        "IDLE"
+                    );
+                }
+            } else {
+                let error = client.json("/api/v1/status").await.unwrap_err();
+                assert!(
+                    matches!(error, Error::Refused(ref message) if message.contains("certificate trust and hostname"))
+                );
+            }
+            server.await.unwrap();
+        }
+    }
 
     /// Reads one request head, which these tests send without a body.
     async fn head(socket: &mut BufReader<tokio::net::TcpStream>) -> bool {

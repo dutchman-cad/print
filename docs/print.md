@@ -624,8 +624,9 @@ MK2.5S. Both use `kind = "prusalink"`; configure the address of the printer or P
 Controls: `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
 Configure each printer explicitly. Dutchman does no network discovery. Use its local HTTP
-address, without credentials, a path, or a query string. HTTPS proxies are not supported yet;
-redirects are refused. Keep printer HTTP traffic on a trusted private network.
+address or an HTTPS reverse proxy address, without credentials, a path, or a query string.
+HTTPS verifies the certificate against system trust and verifies the hostname. Redirects
+are refused. Keep printer HTTP traffic on a trusted private network.
 
 ```toml
 [backend]

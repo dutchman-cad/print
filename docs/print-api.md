@@ -671,3 +671,7 @@ not followed. The JSON schemas are unchanged.
 Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
 Their G-code TIME seconds and filament metres populate the existing estimate seconds
 and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
+
+PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
+HTTPS verifies system certificate trust and the hostname; redirects are refused.
+Authentication, confirmation requirements, and request deadlines are unchanged.
