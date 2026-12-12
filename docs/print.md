@@ -1934,7 +1934,7 @@ inputs and pure parsing helpers without contacting printers. See
 
 ## Read-only checklist command
 
-Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
+The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
 4,000 ms budget, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
