@@ -1116,3 +1116,175 @@ mod listed_envelopes {
         assert_eq!(ack_meaning(1), "busy");
     }
 }
+
+#[cfg(test)]
+mod command_delivery_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn client() -> Client {
+        Client::new(crate::config::Printer {
+            kind: Some("elegoo-sdcp".into()),
+            host: Some("127.0.0.1".into()),
+            profile: Some("resin".into()),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn failed_connection_drains_command_without_sending() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Hold the listener open but reject the WebSocket handshake on the test socket.
+        let rejecting = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            drop(tcp);
+        });
+        let c = client();
+        let rx = c.command_rx.lock().await.take().unwrap();
+        let link = Link {
+            url: format!("ws://{address}"),
+            profile: Profile::Resin,
+            expected: None,
+            timing: Timing::default(),
+            state: c.state.clone(),
+            replies: c.replies.clone(),
+        };
+        let (sent, done) = oneshot::channel();
+        c.commands
+            .send(Outgoing {
+                text: "must not be sent".into(),
+                generation: 0,
+                sent,
+            })
+            .await
+            .unwrap();
+        let worker = tokio::spawn(run(link, rx));
+        let result = tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "The printer connection was lost before the command was sent. It was not sent; read fresh status.");
+        assert!(!c.state.borrow().connected);
+        worker.abort();
+        let _ = worker.await;
+        rejecting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closed_command_queue_is_unavailable() {
+        let c = client();
+        drop(c.command_rx.lock().await.take());
+        let t = c.state.borrow().clone();
+        assert!(matches!(
+            c.command(STOP, "Stop", "board", &t).await,
+            Err(Error::Unavailable)
+        ));
+        c.begin().await;
+        assert!(c.worker.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn command_filters_unrelated_replies_and_refuses_missing_ack() {
+        for ack in [None, Some(0)] {
+            let c = client();
+            let mut rx = c.command_rx.lock().await.take().unwrap();
+            let t = c.state.borrow().clone();
+            let command = c.command(STOP, "Stop", "board", &t);
+            let worker = async {
+                let out = rx.recv().await.unwrap();
+                let wire: Value = serde_json::from_str(&out.text).unwrap();
+                let request = wire
+                    .get("Data")
+                    .unwrap()
+                    .get("RequestID")
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                out.sent.send(Ok(())).unwrap();
+                c.replies
+                    .send(Inbound::Response {
+                        request: "unrelated".into(),
+                        mainboard: "board".into(),
+                        cmd: STOP,
+                        ack: Some(0),
+                    })
+                    .unwrap();
+                c.replies
+                    .send(Inbound::Response {
+                        request,
+                        mainboard: "board".into(),
+                        cmd: STOP,
+                        ack,
+                    })
+                    .unwrap();
+                assert!(rx.try_recv().is_err(), "Commands must never be resent");
+            };
+            let (result, ()) = tokio::join!(command, worker);
+            if ack.is_some() {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn websocket_refuses_old_generation_without_sending_command() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::Binary(vec![1, 2, 3].into()))
+                .await
+                .unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                if let Message::Text(text) = message {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(value.get("Data").unwrap().get("Cmd").unwrap(), STATUS);
+                }
+            }
+        });
+        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        let c = client();
+        let link = Link {
+            url: String::new(),
+            profile: Profile::Resin,
+            expected: None,
+            timing: Timing::default(),
+            state: c.state.clone(),
+            replies: c.replies.clone(),
+        };
+        let mut rx = c.command_rx.lock().await.take().unwrap();
+        let (sent, done) = oneshot::channel();
+        c.commands
+            .send(Outgoing {
+                text: "must not be sent".into(),
+                generation: u64::MAX,
+                sent,
+            })
+            .await
+            .unwrap();
+        let serving = tokio::spawn(async move { serve(&link, socket, &mut rx).await });
+        assert_eq!(done.await.unwrap().unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+        // A second queued command also gets refused: the first did not terminate the worker.
+        let (sent, done) = oneshot::channel();
+        c.commands
+            .send(Outgoing {
+                text: "also must not be sent".into(),
+                generation: u64::MAX,
+                sent,
+            })
+            .await
+            .unwrap();
+        assert_eq!(done.await.unwrap().unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+        serving.abort();
+        let _ = serving.await;
+        server.await.unwrap();
+    }
+}
