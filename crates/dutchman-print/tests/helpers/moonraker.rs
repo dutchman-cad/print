@@ -377,6 +377,10 @@ async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
 }
 impl Fake {
     pub async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::with_listener(listener).await
+    }
+    pub async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
                 reply: None,
@@ -430,9 +434,9 @@ impl Fake {
             ws_messages: tokio::sync::broadcast::channel(32).0,
             baseline_release: Notify::new(),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/proxy/", listener.local_addr().unwrap());
         let app = Router::new().fallback(handle).with_state(shared.clone());
+        let app = super::ipv6::check_host(app, &listener);
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
