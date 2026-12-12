@@ -682,6 +682,31 @@ mod state_mapping_coverage {
     #![allow(clippy::unwrap_used)]
     use super::*;
     #[test]
+    fn corrupt_checksum_is_discarded_before_next_valid_packet() {
+        let request = Packet::request(42, SYSTEM, MODULE_INFO);
+        let valid = request.encode().unwrap();
+        let mut corrupt = valid.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        let mut decoder = Decoder::default();
+        decoder.push(&corrupt);
+        decoder.push(&valid);
+        assert_eq!(decoder.next_packet(), Some(request));
+        assert_eq!(decoder.rejected(), corrupt.len());
+        assert_eq!(decoder.buffered(), 0);
+        let machine = MachineInfo {
+            model: 4,
+            hardware: 0,
+            firmware: String::new(),
+        };
+        let printer = status(&crate::config::Printer::default(), &[], Some(&machine));
+        assert_eq!(printer.state, PrinterState::Attention);
+        assert_eq!(
+            printer.detail.as_deref(),
+            Some(format!("NO PRINTING MODULE; Snapmaker J1; {NOT_A_PRINTER}").as_str())
+        );
+    }
+
+    #[test]
     fn synthetic_modules_never_claim_readiness() {
         let config = crate::config::Printer::default();
         assert_eq!(status(&config, &[], None).state, PrinterState::Attention);

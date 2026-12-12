@@ -24,8 +24,7 @@ pub const ACTIVE: &str = "online, job active";
 pub const PAUSE: &str = "Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server.";
 pub const RESUME: &str = "Repetier-Server reports no paused state, so a paused job cannot be verified. Resume the job in Repetier-Server.";
 pub const STOP: &str = "Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server.";
-trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+use crate::proxy::Stream;
 
 pub struct Client {
     config: crate::config::Printer,
@@ -230,7 +229,7 @@ impl Client {
                         .map_err(|_| Error::Unavailable)?,
                 )
             } else {
-                Box::new(socket)
+                socket
             };
             let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
                 crate::progress::Stream::new(stream, progress),
