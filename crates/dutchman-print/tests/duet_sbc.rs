@@ -14,7 +14,7 @@ use axum::{
     Router,
 };
 use dutchman_print::{
-    backend::{Backend, Options, PrinterState},
+    backend::{Backend, Error, Options, PrinterState},
     duet::Client,
     printers::Printers,
     safety::Safety,
@@ -731,6 +731,47 @@ async fn checklist_sends_no_control_or_upload() {
         .iter()
         .all(|(path, _)| ["/machine/connect", "/machine/model"].contains(&path.as_str())));
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn listed_model_paths_and_file_refusals() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    assert_eq!(c.model("state.status").await.unwrap(), json!("idle"));
+    assert!(matches!(
+        c.model("missing.subtree").await,
+        Err(Error::Unavailable)
+    ));
+    for name in ["../escape", "", "bad/name.gcode"] {
+        assert!(matches!(c.stored(name).await, Err(Error::Unavailable)));
+        assert!(matches!(
+            c.upload(name, b"synthetic").await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(c.delete(name).await, Err(Error::Unavailable)));
+    }
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(path, _)| !path.starts_with("/machine/file")));
+    c.upload("part.gcode", b"synthetic").await.unwrap();
+    assert_eq!(c.stored("part.gcode").await.unwrap(), Some(9));
+    f.shared.machine.lock().await.bad_info = true;
+    assert!(matches!(
+        c.stored("part.gcode").await,
+        Err(Error::Unavailable)
+    ));
+    f.shared.machine.lock().await.bad_info = false;
+    f.shared.machine.lock().await.delete_err = true;
+    assert!(matches!(
+        c.delete("part.gcode").await,
+        Err(Error::Unavailable)
+    ));
+    c.shutdown().await.unwrap();
 }
 
 #[tokio::test]

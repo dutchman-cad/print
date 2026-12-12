@@ -1,0 +1,80 @@
+name: Mutation testing
+
+on:
+  schedule:
+    # Fuzz starts at 06:00 UTC on Sundays.
+    - cron: '0 8 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Check installed command options
+        shell: bash
+        run: |
+          cargo mutants --help > mutants-help.txt
+          for option in --package --file --timeout --no-shuffle; do
+            if ! grep -Fq -- "$option" mutants-help.txt; then
+              echo "Installed cargo-mutants does not document $option. Check its CLI before updating this workflow." >&2
+              exit 1
+            fi
+          done
+      - name: Test safety mutations
+        shell: bash
+        env:
+          NO_COLOR: '1'
+        run: |
+          set +e
+          cargo mutants -p dutchman-print --file crates/dutchman-print/src/safety.rs --file crates/dutchman-print/src/confirmation.rs --timeout 300 --no-shuffle > mutants-report.txt 2>&1
+          status=$?
+          cat mutants-report.txt
+          # cargo-mutants uses 2 for missed mutants. Other errors must fail the job.
+          if [[ "$status" -ne 0 && "$status" -ne 2 ]]; then
+            exit "$status"
+          fi
+      - name: Summarize mutation results
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '## Safety mutation testing'
+            echo
+            echo 'The report below includes outcome counts and missed mutations with source locations.'
+            echo
+            echo '```text'
+            if [[ -f mutants-report.txt ]]; then
+              cat mutants-report.txt
+            else
+              echo 'Mutation testing did not start. See the failed setup step.'
+            fi
+            echo '```'
+            if [[ -f mutants.out/missed.txt ]]; then
+              echo
+              echo '### Every missed mutant'
+              echo
+              echo '```text'
+              cat mutants.out/missed.txt
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload mutation results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants
+          path: |
+            mutants.out/
+            mutants-report.txt
+            mutants-help.txt
+          if-no-files-found: warn
+          retention-days: 14

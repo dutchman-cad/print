@@ -18,6 +18,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
+| `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
 | `POST /api/v1/jobs` | Raw 3MF or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
@@ -331,6 +332,36 @@ Stop can also overtake its own printer's pending Start, pause, or resume outcome
 the earlier request reconciles to the confirmed cancellation without resending a command.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
+
+## Read-only checklist
+
+`GET /api/v1/printers/{id}/check` reads one printer's status twice and returns the report that
+[`check --json`](print.md#read-only-checklist-command) prints. It only reads status: no
+confirmation, upload, or machine action, and it does not consume or grant bed clearance. It may
+be called while a job runs. Authentication and origin rules are those of the other GET routes.
+The route takes no preparation file, so `estimate_present` and `estimate` are always null.
+
+```json
+{"printer":"workbench","budget_ms":4000,"reads":[{"step":1,"elapsed_ms":12,"within_budget":true,"status":{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}},{"step":2,"elapsed_ms":9,"within_budget":true,"status":{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}}],"stable_state":true,"estimate_present":null,"estimate":null}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `printer` | string | Printer ID that was checked |
+| `budget_ms` | integer | Time budget for each read, 4000 |
+| `reads` | array | Two reads, in order |
+| `reads[].step` | integer | 1 or 2 |
+| `reads[].elapsed_ms` | integer | Time the read took |
+| `reads[].within_budget` | boolean | Whether `elapsed_ms` is at most `budget_ms` |
+| `reads[].status` | object | [Printer object](#printer-json) without `job_id`, `job_name`, or `job_path`; `needs_clearing`, when present, is the backend's own flag, not the server's bed clearance |
+| `stable_state` | boolean | Whether both reads have the same `state` and `detail` |
+| `estimate_present` | null | Set only by the command line's `--prepare` |
+| `estimate` | null | Set only by the command line's `--prepare` |
+
+A slow or changing printer is reported in these fields with status 200. An unknown printer is
+404. Each read is limited to 15 seconds, so a request's reads take at most 30 seconds; a read
+that reaches its limit, or a backend that cannot report status, is 503. Backends that can
+describe an unreachable printer return 200 with `state` `offline`.
 
 ## Job JSON and states
 

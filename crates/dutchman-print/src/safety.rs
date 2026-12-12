@@ -436,17 +436,7 @@ impl Safety {
     pub async fn restore(&self, path: &Path) -> Result<(), String> {
         match read_state(path).await {
             Ok(bytes) if bytes.len() <= 16 << 20 => {
-                let state: State = serde_json::from_slice(&bytes)
-                    .map_err(|_| "Cannot read safety state. Check the private data folder.")?;
-                if state.reviews.len() > 5000
-                    || state.observed.len() > 64
-                    || state.job_names.len() > 64
-                    || state.terminal_seen.len() > 64
-                {
-                    return Err(
-                        "Safety state exceeds its limits. Check the private data folder.".into(),
-                    );
-                }
+                let state = parse_safety(&bytes)?;
                 *self.state.lock().await = state;
                 if let Some(pending) = self.history_pending_path() {
                     self.history_pending.restore(&pending, Some(&bytes)).await;
@@ -459,7 +449,7 @@ impl Safety {
                 }
                 Ok(())
             }
-            _ => Err("Cannot read safety state. Check the private data folder.".into()),
+            _ => Err("Cannot read safety.json. Check the private data folder and restore a valid backup.".into()),
         }
     }
     pub async fn save(&self, path: &Path) -> Result<(), String> {
@@ -949,6 +939,32 @@ impl Backend for Safety {
     }
 }
 
+fn parse_safety(bytes: &[u8]) -> Result<State, String> {
+    if bytes.len() > 16 << 20 {
+        return Err(
+            "Cannot read safety.json. Check the private data folder and restore a valid backup."
+                .into(),
+        );
+    }
+    let state: State = serde_json::from_slice(bytes).map_err(|_| {
+        "Cannot read safety.json. Check the private data folder and restore a valid backup."
+    })?;
+    if state.reviews.len() > 5000
+        || state.observed.len() > 64
+        || state.job_names.len() > 64
+        || state.terminal_seen.len() > 64
+    {
+        return Err(
+            "Safety state in safety.json exceeds its limits. Check the private data folder.".into(),
+        );
+    }
+    Ok(state)
+}
+#[doc(hidden)]
+pub fn fuzz_safety(bytes: &[u8]) {
+    let _ = parse_safety(bytes);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1333,7 +1349,7 @@ mod tests {
         let safety = Safety::new(Arc::new(BlockingStart::new()));
         assert_eq!(
             safety.restore(&path).await.unwrap_err(),
-            "Cannot read safety state. Check the private data folder."
+            "Cannot read safety.json. Check the private data folder and restore a valid backup."
         );
         // Opening a directory fails on Windows; reading it fails on Unix.
         assert!(matches!(
@@ -1343,7 +1359,7 @@ mod tests {
         tokio::fs::write(&path, b"invalid json").await.unwrap();
         assert_eq!(
             safety.restore(&path).await.unwrap_err(),
-            "Cannot read safety state. Check the private data folder."
+            "Cannot read safety.json. Check the private data folder and restore a valid backup."
         );
         assert!(safety.restore(&dir.path().join("absent")).await.is_ok());
     }
@@ -1371,7 +1387,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 safety.restore(&path).await.unwrap_err(),
-                "Safety state exceeds its limits. Check the private data folder."
+                "Safety state in safety.json exceeds its limits. Check the private data folder."
             );
             assert!(safety.state.lock().await.reviews.contains_key("job0"));
         }
@@ -1506,5 +1522,22 @@ mod tests {
         let state = safety.state.lock().await;
         assert_eq!(state.cleared.get("missing"), Some(&false));
         assert!(!state.clearance.contains_key("missing"));
+    }
+}
+
+#[cfg(test)]
+mod state_parser_tests {
+    use super::*;
+    #[test]
+    fn malformed_state_messages() {
+        for bytes in [
+            b"{".as_slice(),
+            b"false",
+            b"{\"version\":999}",
+            &vec![b' '; (16 << 20) + 1],
+        ] {
+            let result = parse_safety(bytes);
+            assert_eq!(result.err().unwrap(), "Cannot read safety.json. Check the private data folder and restore a valid backup.");
+        }
     }
 }
