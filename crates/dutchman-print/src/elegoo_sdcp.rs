@@ -1082,3 +1082,37 @@ mod state_mapping_coverage {
         assert_eq!(centauri(&json!({})).0, PrinterState::Error);
     }
 }
+
+#[cfg(test)]
+mod listed_envelopes {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    #[tokio::test]
+    async fn default_urls_and_closed_worker() {
+        let mut p = crate::config::Printer {
+            kind: Some("elegoo-sdcp".into()),
+            host: Some("::1".into()),
+            profile: Some("resin".into()),
+            ..Default::default()
+        };
+        assert_eq!(url(&p, Profile::Resin), "ws://[::1]:3030/websocket");
+        assert_eq!(url(&p, Profile::Centauri), "ws://[::1]/websocket");
+        p.port = Some(3031);
+        assert_eq!(url(&p, Profile::Resin), "ws://[::1]:3031/websocket");
+        let c = Client::new(p).unwrap();
+        assert_eq!(c.profile(), Profile::Resin);
+        c.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        c.begin().await;
+        assert!(c.worker.lock().await.is_none());
+    }
+    #[test]
+    fn public_envelope_adapter_handles_bounds_and_acknowledgements() {
+        fuzz_envelope(&vec![b' '; 65_537]);
+        fuzz_envelope(&[255]);
+        fuzz_envelope(b"{");
+        fuzz_envelope(br#"{"MainboardID":"synthetic-board","Status":{"CurrentStatus":[0]}}"#);
+        fuzz_envelope(br#"{"Data":{"MainboardID":"synthetic-board","RequestID":"r","Cmd":130,"Data":{"Ack":0}}}"#);
+        // The adapter dispatches to the same acknowledgement mapping as the worker.
+        assert_eq!(ack_meaning(1), "busy");
+    }
+}
