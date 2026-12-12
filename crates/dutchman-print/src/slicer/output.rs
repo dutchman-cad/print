@@ -256,6 +256,14 @@ fn thumbnail(text: &str) -> Option<Vec<u8>> {
     None
 }
 
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse(text);
+        let _ = thumbnail(text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
