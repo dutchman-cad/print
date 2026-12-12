@@ -2516,3 +2516,304 @@ fn checklist_cli_prepares_without_starting() {
     assert_eq!(report["reads"][0]["status"]["state"], "idle");
     assert!(!dir.path().join("data/cli-jobs.json").exists());
 }
+
+async fn exact_problem(app: &Router, request: Request<Body>, status: u16, message: &str) {
+    assert_eq!(
+        accepted(app, request, status).await,
+        json!({"error":message})
+    );
+}
+
+#[tokio::test]
+async fn queue_write_failures_restore_membership_and_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let first = queue_add(&app, "any").await;
+    let second = queue_add(&app, "any").await;
+    let before = accepted(&app, get("/api/v1/queue"), 200).await;
+    std::fs::remove_file(dir.path().join("queue.json")).unwrap();
+    std::fs::create_dir(dir.path().join("queue.json")).unwrap();
+    let message = "Cannot keep the job files. Check the private data folder.";
+    exact_problem(
+        &app,
+        Request::delete(format!("/api/v1/queue/{}", first["id"].as_str().unwrap()))
+            .body(Body::empty())
+            .unwrap(),
+        500,
+        message,
+    )
+    .await;
+    exact_problem(
+        &app,
+        queue_json(
+            &format!("/api/v1/queue/{}/move", second["id"].as_str().unwrap()),
+            json!({"position":0}),
+        ),
+        500,
+        message,
+    )
+    .await;
+    let job = accepted(
+        &app,
+        upload(&[("part.3mf", &model())], &[("printer", "demo")]),
+        201,
+    )
+    .await;
+    exact_problem(
+        &app,
+        queue_json("/api/v1/queue", json!({"job":job["id"],"target":"any"})),
+        500,
+        message,
+    )
+    .await;
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, before);
+}
+
+#[tokio::test]
+async fn queue_capacity_restore_and_field_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let id = "0123456789abcdef0123456789abcdef";
+    let entry = json!({"id":id,"job":id,"target":"any","profile":null,"kind":null,"reason":null,"prepared":null,"attempted":false});
+    for count in [5001, 5000] {
+        std::fs::write(
+            dir.path().join("queue.json"),
+            serde_json::to_vec(&vec![entry.clone(); count]).unwrap(),
+        )
+        .unwrap();
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        if count == 5001 {
+            exact_problem(
+                &app,
+                get("/api/v1/queue"),
+                500,
+                "Cannot keep the job files. Check the private data folder.",
+            )
+            .await;
+        } else {
+            exact_problem(
+                &app,
+                queue_json("/api/v1/queue", json!({"job":id,"target":"any"})),
+                503,
+                "The queue is full. Remove entries first.",
+            )
+            .await;
+            assert_eq!(
+                accepted(&app, get("/api/v1/queue"), 200)
+                    .await
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                5000
+            );
+        }
+    }
+    std::fs::remove_file(dir.path().join("queue.json")).unwrap();
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    for (field, value) in [
+        ("target", "".to_owned()),
+        ("profile", "a".repeat(257)),
+        ("kind", "bad\nkind".to_owned()),
+    ] {
+        let mut input = json!({"job":id,"target":"any"});
+        input[field] = json!(value);
+        exact_problem(
+            &app,
+            queue_json("/api/v1/queue", input),
+            400,
+            "Use nonempty queue fields of at most 256 plain text bytes.",
+        )
+        .await;
+    }
+    for request in [
+        Request::delete("/api/v1/queue/missing")
+            .body(Body::empty())
+            .unwrap(),
+        queue_json("/api/v1/queue/missing/move", json!({"position":0})),
+    ] {
+        exact_problem(
+            &app,
+            request,
+            404,
+            "Queue entry not found. List the queue again.",
+        )
+        .await;
+    }
+    let entry = queue_add(&app, "any").await;
+    exact_problem(
+        &app,
+        queue_json(
+            &format!("/api/v1/queue/{}/move", entry["id"].as_str().unwrap()),
+            json!({"position":1}),
+        ),
+        400,
+        "Use a zero-based position inside the queue.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn confirmation_parser_refuses_ambiguous_or_oversized_requests_without_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let token = "a".repeat(64);
+    for (suffix, body, message) in [
+        ("?unknown=x", "".to_owned(), "Use a confirmation id."),
+        ("", "{".to_owned(), "Use a confirmation id in JSON."),
+        (
+            "?confirmation=x",
+            "{\"confirmation\":\"y\"}".to_owned(),
+            "Send confirmation once.",
+        ),
+        ("", "x".repeat(4097), "Use a small confirmation body."),
+    ] {
+        exact_problem(
+            &app,
+            Request::post(format!("/api/v1/printers/demo/clear{suffix}"))
+                .header("Plugin-Confirmation", &token)
+                .body(Body::from(body))
+                .unwrap(),
+            400,
+            message,
+        )
+        .await;
+    }
+    let message = "This action needs confirmation in SolidCraft (or --yes on the command line).";
+    for value in ["A".repeat(64), "g".repeat(64), "a".repeat(63)] {
+        exact_problem(
+            &app,
+            Request::post("/api/v1/printers/demo/clear")
+                .header("Plugin-Confirmation", value)
+                .body(Body::empty())
+                .unwrap(),
+            403,
+            message,
+        )
+        .await;
+    }
+    exact_problem(
+        &app,
+        Request::post("/api/v1/printers/demo/clear")
+            .header("Plugin-Confirmation", &token)
+            .header("Plugin-Confirmation", &token)
+            .body(Body::empty())
+            .unwrap(),
+        403,
+        message,
+    )
+    .await;
+    assert_eq!(
+        accepted(&app, get("/api/v1/printers"), 200).await[0]["needs_clearing"],
+        true
+    );
+}
+
+#[tokio::test]
+async fn restored_preview_missing_and_oversized_files_are_private_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let id = "0123456789abcdef0123456789abcdef";
+    std::fs::write(
+        dir.path().join("saved.json"),
+        serde_json::to_vec(
+            &json!({id:{"created":{"secs":0,"nanos":0},"preview":"preview.png","options":{}}}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let path = format!("/api/v1/jobs/{id}/preview.png");
+    exact_problem(
+        &app,
+        get(&path),
+        500,
+        "Cannot keep the job files. Check the private data folder.",
+    )
+    .await;
+    let job_dir = dutchman_print::job_dir(dir.path(), id).unwrap();
+    std::fs::create_dir_all(&job_dir).unwrap();
+    std::fs::File::create(job_dir.join("preview.png"))
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    exact_problem(
+        &app,
+        get(&path),
+        500,
+        "Cannot keep the job files. Check the private data folder.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn queue_unreviewed_dispatch_persists_reason_without_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let entry = queue_add(&app, "any").await;
+    let id = entry["id"].as_str().unwrap();
+    let message = "Request a queue confirmation before dispatch.";
+    exact_problem(
+        &app,
+        Request::post(format!("/api/v1/queue/{id}/dispatch"))
+            .header("Plugin-Confirmation", "a".repeat(64))
+            .body(Body::empty())
+            .unwrap(),
+        409,
+        message,
+    )
+    .await;
+    let entries = accepted(&app, get("/api/v1/queue"), 200).await;
+    assert_eq!(entries[0]["reason"], message);
+    assert_eq!(entries[0]["attempted"], false);
+    assert!(entries[0]["prepared"].is_null());
+    assert_eq!(
+        accepted(
+            &app,
+            get(&format!("/api/v1/jobs/{}", entry["job"].as_str().unwrap())),
+            200
+        )
+        .await["state"],
+        "ready"
+    );
+    drop(app);
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, entries);
+}
+
+#[tokio::test]
+async fn unreadable_and_malformed_service_state_fails_closed() {
+    for filename in ["queue.json", "saved.json"] {
+        for directory in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(filename);
+            if directory {
+                std::fs::create_dir(&path).unwrap();
+            } else {
+                std::fs::write(&path, b"{invalid").unwrap();
+            }
+            let clock = Arc::new(TestClock::default());
+            let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+            exact_problem(
+                &app,
+                get("/api/v1/queue"),
+                500,
+                "Cannot keep the job files. Check the private data folder.",
+            )
+            .await;
+            // A failed initialization is retried, rather than accepting empty state.
+            std::fs::remove_dir_all(&path)
+                .or_else(|_| std::fs::remove_file(&path))
+                .unwrap();
+            assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+        }
+    }
+}
