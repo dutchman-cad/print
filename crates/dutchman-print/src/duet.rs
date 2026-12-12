@@ -924,3 +924,107 @@ mod tests {
         assert_eq!(encode("p&w=d#"), "p%26w%3Dd%23");
     }
 }
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    #[test]
+    fn synthetic_state_branches() {
+        assert_eq!(
+            parse_state(Some("idle")).0,
+            PrinterState::Idle,
+            "input: {:?}",
+            Some("idle")
+        );
+        assert_eq!(
+            parse_state(Some("processing")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("processing")
+        );
+        assert_eq!(
+            parse_state(Some("pausing")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("pausing")
+        );
+        assert_eq!(
+            parse_state(Some("resuming")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("resuming")
+        );
+        assert_eq!(
+            parse_state(Some("cancelling")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("cancelling")
+        );
+        assert_eq!(
+            parse_state(Some("changingTool")).0,
+            PrinterState::Printing,
+            "input: {:?}",
+            Some("changingTool")
+        );
+        assert_eq!(
+            parse_state(Some("paused")).0,
+            PrinterState::Paused,
+            "input: {:?}",
+            Some("paused")
+        );
+        assert_eq!(
+            parse_state(Some("busy")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("busy")
+        );
+        assert_eq!(
+            parse_state(Some("starting")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("starting")
+        );
+        assert_eq!(
+            parse_state(Some("updating")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("updating")
+        );
+        assert_eq!(
+            parse_state(Some("simulating")).0,
+            PrinterState::Busy,
+            "input: {:?}",
+            Some("simulating")
+        );
+        assert_eq!(
+            parse_state(Some("halted")).0,
+            PrinterState::Error,
+            "input: {:?}",
+            Some("halted")
+        );
+        assert_eq!(
+            parse_state(Some("unknown")).0,
+            PrinterState::Error,
+            "input: {:?}",
+            Some("unknown")
+        );
+        assert_eq!(
+            parse_state(Some("off")).0,
+            PrinterState::Offline,
+            "input: {:?}",
+            Some("off")
+        );
+        assert_eq!(
+            parse_state(Some("disconnected")).0,
+            PrinterState::Offline,
+            "input: {:?}",
+            Some("disconnected")
+        );
+        assert_eq!(
+            parse_state(None).0,
+            PrinterState::Error,
+            "input: {:?}",
+            None::<&str>
+        );
+    }
+}

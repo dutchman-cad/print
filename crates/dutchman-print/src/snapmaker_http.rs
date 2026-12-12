@@ -498,3 +498,35 @@ async fn connection(link: &Link) -> &'static str {
         tokio::time::sleep(pause).await;
     }
 }
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn synthetic_state_branches() {
+        let config = crate::config::Printer::default();
+        for not_printing in [false, true] {
+            let machine = Machine {
+                not_printing,
+                ..Default::default()
+            };
+            for (reply, expected) in [
+                (
+                    json!({"status":"IDLE"}),
+                    if not_printing {
+                        PrinterState::Attention
+                    } else {
+                        PrinterState::Idle
+                    },
+                ),
+                (json!({"status":"PRINTING"}), PrinterState::Error),
+                (json!({"status":3}), PrinterState::Error),
+                (json!({"status":" "}), PrinterState::Error),
+                (json!({}), PrinterState::Error),
+            ] {
+                assert_eq!(status(&config, &reply, &machine).state, expected);
+            }
+        }
+    }
+}

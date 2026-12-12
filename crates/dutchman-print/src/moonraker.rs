@@ -327,13 +327,7 @@ impl Client {
         let connected = server.get("klippy_connected").and_then(Value::as_bool);
         let klippy = server.get("klippy_state").and_then(Value::as_str);
         if connected != Some(true) || klippy != Some("ready") {
-            printer.state = if klippy == Some("startup") {
-                PrinterState::Busy
-            } else if connected == Some(false) || klippy == Some("disconnected") {
-                PrinterState::Offline
-            } else {
-                PrinterState::Error
-            };
+            printer.state = connection_state(connected, klippy);
             printer.detail = Some(
                 match klippy {
                     Some("disconnected") => "Klippy disconnected. Restore the printer connection.",
@@ -373,18 +367,7 @@ impl Client {
         let active = objects
             .pointer("/virtual_sdcard/is_active")
             .and_then(Value::as_bool);
-        printer.state = if webhook == Some("startup") {
-            PrinterState::Busy
-        } else if webhook != Some("ready") {
-            PrinterState::Error
-        } else {
-            match (state, active) {
-                (Some("standby" | "complete" | "cancelled"), Some(false)) => PrinterState::Idle,
-                (Some("printing"), Some(true)) => PrinterState::Printing,
-                (Some("paused"), Some(false)) => PrinterState::Paused,
-                _ => PrinterState::Error,
-            }
-        };
+        printer.state = mapped_state(webhook, state, active);
         printer.detail = Some(
             if webhook != Some("ready") {
                 match webhook {
@@ -801,7 +784,81 @@ pub fn ready(live: &Snapshot) -> Result<(), Error> {
     Ok(())
 }
 
+fn mapped_state(webhook: Option<&str>, state: Option<&str>, active: Option<bool>) -> PrinterState {
+    if webhook == Some("startup") {
+        PrinterState::Busy
+    } else if webhook != Some("ready") {
+        PrinterState::Error
+    } else {
+        match (state, active) {
+            (Some("standby" | "complete" | "cancelled"), Some(false)) => PrinterState::Idle,
+            (Some("printing"), Some(true)) => PrinterState::Printing,
+            (Some("paused"), Some(false)) => PrinterState::Paused,
+            _ => PrinterState::Error,
+        }
+    }
+}
+
+fn connection_state(connected: Option<bool>, klippy: Option<&str>) -> PrinterState {
+    if klippy == Some("startup") {
+        PrinterState::Busy
+    } else if connected == Some(false) || klippy == Some("disconnected") {
+        PrinterState::Offline
+    } else {
+        PrinterState::Error
+    }
+}
+
 #[doc(hidden)]
 pub fn fuzz_parse(data: &[u8]) {
     let _ = result(data);
+}
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    #[test]
+    fn synthetic_state_branches() {
+        for (connected, klippy, expected) in [
+            (Some(false), Some("startup"), PrinterState::Busy),
+            (Some(false), Some("ready"), PrinterState::Offline),
+            (Some(true), Some("disconnected"), PrinterState::Offline),
+            (None, None, PrinterState::Error),
+            (Some(true), Some("shutdown"), PrinterState::Error),
+        ] {
+            assert_eq!(connection_state(connected, klippy), expected);
+        }
+        for webhook in [None, Some("startup"), Some("shutdown"), Some("ready")] {
+            for state in [
+                None,
+                Some("standby"),
+                Some("complete"),
+                Some("cancelled"),
+                Some("printing"),
+                Some("paused"),
+                Some("error"),
+                Some("unknown"),
+            ] {
+                for active in [None, Some(false), Some(true)] {
+                    let expected = match webhook {
+                        Some("startup") => PrinterState::Busy,
+                        Some("ready") => match (state, active) {
+                            (Some("standby" | "complete" | "cancelled"), Some(false)) => {
+                                PrinterState::Idle
+                            }
+                            (Some("printing"), Some(true)) => PrinterState::Printing,
+                            (Some("paused"), Some(false)) => PrinterState::Paused,
+                            _ => PrinterState::Error,
+                        },
+                        _ => PrinterState::Error,
+                    };
+                    assert_eq!(
+                        mapped_state(webhook, state, active),
+                        expected,
+                        "{webhook:?} {state:?} {active:?}"
+                    );
+                }
+            }
+        }
+    }
 }

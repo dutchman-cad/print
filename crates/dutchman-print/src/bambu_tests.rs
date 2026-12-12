@@ -465,3 +465,54 @@ async fn stages_and_dual_nozzle_deltas_are_bounded_and_visible() {
         .unwrap();
     }
 }
+
+#[test]
+fn synthetic_mapping_priority_and_freshness() {
+    let config = crate::config::Printer::default();
+    let fresh = Duration::from_secs(60);
+    for (wire, expected) in [
+        ("IDLE", PrinterState::Idle),
+        ("FINISH", PrinterState::Idle),
+        ("FAILED", PrinterState::Idle),
+        ("PREPARE", PrinterState::Printing),
+        ("RUNNING", PrinterState::Printing),
+        ("PAUSE", PrinterState::Paused),
+        ("unknown", PrinterState::Error),
+    ] {
+        let mut telemetry = Telemetry {
+            connected: true,
+            received: Some(Instant::now()),
+            ..Default::default()
+        };
+        telemetry.fields.insert("gcode_state".into(), json!(wire));
+        assert_eq!(telemetry.printer(&config, fresh).state, expected);
+        telemetry.fields.insert("print_error".into(), json!(42));
+        assert_eq!(telemetry.printer(&config, fresh).state, PrinterState::Error);
+        telemetry.fields.insert("print_error".into(), json!(0));
+        telemetry
+            .fields
+            .insert("hms".into(), json!([{"attr":0,"code":1}]));
+        assert_eq!(
+            telemetry.printer(&config, fresh).state,
+            if wire == "PAUSE" {
+                PrinterState::Attention
+            } else {
+                PrinterState::Error
+            }
+        );
+        telemetry.connected = false;
+        assert_eq!(
+            telemetry.printer(&config, fresh).state,
+            PrinterState::Offline
+        );
+        telemetry.connected = true;
+        assert_eq!(
+            telemetry.printer(&config, Duration::ZERO).state,
+            PrinterState::Offline
+        );
+    }
+    assert_eq!(
+        Telemetry::default().printer(&config, fresh).state,
+        PrinterState::Offline
+    );
+}
