@@ -677,6 +677,10 @@ optional local preparation without any machine action or upload. It adds no HTTP
 or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
 [the command guide](print.md#read-only-checklist-command).
 
+HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this does
+not change job API fields or machine confirmation requirements. Proxy refusals
+return credential-free transport errors and never authorize an automatic start retry.
+
 PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
 HTTPS verifies system certificate trust and the hostname; redirects are refused.
 Authentication, confirmation requirements, and request deadlines are unchanged.
