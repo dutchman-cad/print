@@ -87,7 +87,7 @@ and presets you saved there. Dutchman keeps no profile set. Job options (CLI fla
 fields) override each printer's corresponding name. Omitted names leave the input project's
 settings and slicer defaults in effect. Profile names must contain 1–256 bytes of nonempty
 plain text without control characters and cannot start with `-`. This applies to config,
-CLI flags, and both API upload forms; refusal says "Profile names can't start with '-'."
+CLI flags, and both API upload forms; refusal says "Profile names can't start with '-'. Choose a name without a leading hyphen."
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
 Unknown slicer kinds produce an error naming the kind.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
@@ -1923,3 +1923,5 @@ Developers can run `scripts/fuzz-run.sh all 60` with
 nightly Rust and cargo-fuzz. The twelve targets use synthetic
 inputs and pure parsing helpers without contacting printers. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
+
+A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.

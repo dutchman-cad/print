@@ -671,3 +671,5 @@ not followed. The JSON schemas are unchanged.
 Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
 Their G-code TIME seconds and filament metres populate the existing estimate seconds
 and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
+
+Profile names beginning with a hyphen are refused with "Profile names can't start with '-'. Choose a name without a leading hyphen." The same correction applies to CLI and configured profiles.
