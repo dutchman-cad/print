@@ -1952,6 +1952,32 @@ wire dumps. Credentials are excluded by the backend report contract; private job
 names and paths are removed. Existing files are refused; choose a fresh folder.
 If a later step fails, earlier saved reads remain available for diagnosis.
 
+## Forward proxies for HTTPS printers
+
+OctoPrint, Moonraker (including WebSocket monitoring), Duet, and Repetier-Server
+accept an optional `proxy = "http://proxy-host:3128"` in their printer table.
+The printer `url` must use HTTPS. Print opens an HTTP CONNECT tunnel, then
+verifies the printer hostname and certificate using the same system trust and
+TLS settings as a direct connection. No certificate exceptions are added.
+Proxy connections have a three-second deadline and an 8 KiB reply-header limit.
+Refusals distinguish authentication (407), access rules (403), and upstream
+availability (502), without including proxy addresses or credentials.
+
+For Basic proxy authentication, use `http://username:password@proxy-host:3128`
+as in any URL: write `%40` for `@`, `%3A` for `:` and `%25` for `%` in the name or password.
+Keep the configuration private.
+The proxy connection itself is unencrypted, so use it only on a trusted network.
+TLS connections to the proxy itself and forwarding plain HTTP requests are not
+supported yet. Proxies are explicitly configured; environment proxy variables
+are not read.
+
+## Test coverage
+
+CI includes an advisory Ubuntu coverage job using `cargo llvm-cov -p dutchman-print
+--summary-only`. Its job summary lists coverage by source file; a coverage failure does
+not block CI. State mapping unit tests use synthetic replies, including unknown states
+and conflicting readiness signals. They do not establish compatibility with real hardware.
+
 The GitHub Actions **Fuzz** workflow also runs every Sunday at 06:00 UTC.
 Start it manually from **Actions → Fuzz → Run workflow**; optional `seconds`
 sets the duration per target (default 300, allowed 1–3600). Open a target job
