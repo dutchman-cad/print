@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn malformed_authorities_and_credentials_are_refused() {
         for value in [
-            "https://localhost:80",
+            "ftp://localhost:80",
             "http://localhost",
             "http://localhost:0",
             "http://localhost:80/path",
