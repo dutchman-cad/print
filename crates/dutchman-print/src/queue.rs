@@ -514,3 +514,88 @@ mod state_parser_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    fn entry(job: &str) -> Entry {
+        Entry {
+            id: "a".repeat(32),
+            job: job.into(),
+            target: "any".into(),
+            profile: None,
+            kind: None,
+            reason: None,
+            prepared: None,
+            attempted: false,
+        }
+    }
+    #[tokio::test]
+    async fn matching_rejects_unready_unbound_and_missing_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let mut printer = crate::backend::coverage_tests::printer();
+        let mut e = entry("ready");
+        e.attempted = true;
+        assert!(!matches(&app, &e, &printer).await);
+        e.attempted = false;
+        e.prepared = Some("ready".into());
+        printer.id = "other".into();
+        assert!(!matches(&app, &e, &printer).await);
+        printer.id = "p".into();
+        e.prepared = None;
+        for job in ["missing", "done", "ready"] {
+            e.job = job.into();
+            assert!(!matches(&app, &e, &printer).await);
+        }
+    }
+    #[tokio::test]
+    async fn add_refuses_duplicates_untracked_jobs_and_unconfigured_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let id = "b".repeat(32);
+        app.queue.lock().await.push(entry(&id));
+        let input = || {
+            Json(Add {
+                job: id.clone(),
+                target: "p".into(),
+                profile: None,
+                kind: None,
+            })
+        };
+        assert_eq!(
+            add(State(app.clone()), input()).await.err().unwrap(),
+            refused("This job is already queued.")
+        );
+        app.queue.lock().await.clear();
+        assert_eq!(
+            add(State(app.clone()), input()).await.err().unwrap(),
+            refused("Queue a prepared, ready service job.")
+        );
+        app.saved.lock().await.insert(
+            id.clone(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        assert_eq!(
+            add(State(app.clone()), input()).await.err().unwrap(),
+            bad("Choose a configured printer or any.")
+        );
+        assert!(app.queue.lock().await.is_empty());
+    }
+    #[tokio::test]
+    async fn oversized_queue_state_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let mut e = entry("ready");
+        e.reason = Some("x".repeat(16 << 20));
+        assert_eq!(
+            save(&app, &[e]).await,
+            Err(internal("queue state capacity"))
+        );
+        assert!(!dir.path().join("queue.json").exists());
+    }
+}

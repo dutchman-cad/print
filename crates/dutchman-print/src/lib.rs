@@ -183,6 +183,49 @@ mod tls_tests {
     }
 }
 
+#[cfg(test)]
+mod expiry_coverage_tests {
+    use super::*;
+    #[test]
+    fn report_includes_progress_and_time() {
+        assert_eq!(
+            text_report(&[backend::coverage_tests::printer()]),
+            "Printer: idle, 12.5%, 42s left\n"
+        );
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_removes_only_old_generated_job_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("a".repeat(32));
+        let fresh = root.path().join("b".repeat(32));
+        let unrelated = root.path().join("not-a-job");
+        for path in [&old, &fresh, &unrelated] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for path in [&old, &unrelated] {
+            std::fs::File::open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(aged))
+                .unwrap();
+        }
+        remove_older_than(root.path(), std::time::Duration::from_secs(60));
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        assert!(unrelated.exists());
+        remove_older_than(&root.path().join("absent"), std::time::Duration::ZERO);
+        // Drive the public repeating worker through its first cleanup and sleep.
+        let task = tokio::spawn(remove_expired(
+            root.path().to_owned(),
+            std::time::Duration::from_secs(60),
+        ));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+}
+
 /// Socket addresses and TLS IP names omit the brackets retained by HTTP authorities.
 fn http_host(uri: &axum::http::Uri) -> Option<&str> {
     uri.host().map(|host| host.trim_matches(['[', ']']))
