@@ -371,36 +371,8 @@ impl Client {
             return Err(Error::Unavailable);
         }
         let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
-        if self.transport == Transport::Standalone {
-            match reply.get("err").and_then(Value::as_u64) {
-                Some(0) => {}
-                Some(1) => return Err(Error::Authentication),
-                Some(2) => return Err(refuse(SESSIONS_FULL)),
-                _ => return Err(Error::Unavailable),
-            }
-        }
-        let key = match reply.get("sessionKey") {
-            None | Some(Value::Null) => None,
-            Some(Value::Number(n)) => Some(n.to_string()),
-            Some(Value::String(s))
-                if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()) =>
-            {
-                Some(s.clone())
-            }
-            Some(_) => return Err(Error::Unavailable),
-        };
-        if self.transport == Transport::Sbc && key.is_none() {
-            return Err(Error::Unavailable);
-        }
-        session.timeout = if self.transport == Transport::Sbc {
-            DEFAULT_SESSION
-        } else {
-            reply
-                .get("sessionTimeout")
-                .and_then(Value::as_u64)
-                .filter(|t| *t > 0)
-                .map_or(DEFAULT_SESSION, |t| Duration::from_millis(t.min(3_600_000)))
-        };
+        let (key, timeout) = login_reply(self.transport, &reply)?;
+        session.timeout = timeout;
         session.key = key;
         session.connected = true;
         session.last = Instant::now();
@@ -877,6 +849,52 @@ fn parse_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {
         Some("halted") => (PrinterState::Error, raw),
         Some("off" | "disconnected") => (PrinterState::Offline, raw),
         _ => (PrinterState::Error, None),
+    }
+}
+
+fn login_reply(transport: Transport, reply: &Value) -> Result<(Option<String>, Duration), Error> {
+    if transport == Transport::Standalone {
+        match reply.get("err").and_then(Value::as_u64) {
+            Some(0) => {}
+            Some(1) => return Err(Error::Authentication),
+            Some(2) => return Err(refuse(SESSIONS_FULL)),
+            _ => return Err(Error::Unavailable),
+        }
+    }
+    let key = match reply.get("sessionKey") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => Some(n.to_string()),
+        Some(Value::String(s))
+            if !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            Some(s.clone())
+        }
+        Some(_) => return Err(Error::Unavailable),
+    };
+    if transport == Transport::Sbc && key.is_none() {
+        return Err(Error::Unavailable);
+    }
+    let timeout = if transport == Transport::Sbc {
+        DEFAULT_SESSION
+    } else {
+        reply
+            .get("sessionTimeout")
+            .and_then(Value::as_u64)
+            .filter(|t| *t > 0)
+            .map_or(DEFAULT_SESSION, |t| Duration::from_millis(t.min(3_600_000)))
+    };
+    Ok((key, timeout))
+}
+
+#[doc(hidden)]
+pub fn fuzz_login(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    if let Ok(reply) = serde_json::from_slice::<Value>(data) {
+        for transport in [Transport::Standalone, Transport::Sbc] {
+            let _ = login_reply(transport, &reply);
+        }
     }
 }
 
