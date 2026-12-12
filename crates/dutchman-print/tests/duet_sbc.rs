@@ -4,6 +4,8 @@
 mod controls;
 #[path = "helpers/duet_sbc.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{
@@ -770,4 +772,14 @@ async fn listed_model_paths_and_file_refusals() {
         Err(Error::Unavailable)
     ));
     c.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }

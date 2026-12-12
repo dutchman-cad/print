@@ -618,3 +618,98 @@ AA==
     p.ca_file = Some(dir.path().to_owned());
     assert!(tls(&p).is_err());
 }
+
+#[test]
+fn every_documented_stage_has_specific_detail() {
+    let labels = [
+        (1, "Bed leveling"),
+        (2, "Heating bed"),
+        (3, "XY vibration calibration"),
+        (4, "Changing filament"),
+        (5, "G-code pause"),
+        (6, "Filament runout"),
+        (7, "Heating nozzle"),
+        (8, "Extrusion calibration"),
+        (9, "Scanning bed"),
+        (10, "First layer inspection"),
+        (11, "Identifying plate"),
+        (12, "Lidar calibration"),
+        (13, "Homing"),
+        (14, "Cleaning nozzle"),
+        (15, "Checking temperatures"),
+        (16, "User pause"),
+        (17, "Front cover open"),
+        (18, "Lidar calibration"),
+        (19, "Flow calibration"),
+        (20, "Nozzle temperature fault"),
+        (21, "Bed temperature fault"),
+        (99, "Stage 99"),
+    ];
+    for (stage, label) in labels {
+        let mut t = Telemetry::default();
+        assert!(t.report(
+            &serde_json::to_vec(&json!({"print":{"gcode_state":"RUNNING","stg_cur":stage}}))
+                .unwrap()
+        ));
+        let p = t.printer(&Default::default(), Duration::from_secs(60));
+        assert_eq!(p.state, PrinterState::Printing);
+        assert_eq!(p.detail, Some(format!("RUNNING; {label}")));
+    }
+}
+
+#[test]
+fn malformed_deltas_invalidate_only_bounded_cached_fields() {
+    let mut t = Telemetry::default();
+    for input in [b"invalid".as_slice(), b"{}", b"{\"print\":[]}"] {
+        assert!(!t.report(input));
+        assert!(t.fields.is_empty());
+        assert!(!t.connected);
+    }
+    let report = |t: &mut Telemetry, value: Value| {
+        assert!(t.report(&serde_json::to_vec(&json!({"print":value})).unwrap()));
+    };
+    report(
+        &mut t,
+        json!({"gcode_state":"IDLE","subtask_name":"old","gcode_start_time":42,
+        "nozzle_temper":210,"device":{"extruder":{"info":[{"id":0,"temp":220},{"id":1,"temp":230}]}},
+        "ams":{"ams":[{"id":"0","tray":[{"id":"0","tray_type":"PLA"}]}]}}),
+    );
+    report(
+        &mut t,
+        json!({"subtask_name":"new","device":{"extruder":{"info":[{"id":0,"temp":null},{"id":1,"temp":4294967296u64}]}},
+        "ams":{"ams":[{"id":0,"tray":[]}]}}),
+    );
+    for key in [
+        "gcode_start_time",
+        "nozzle_temper",
+        "nozzle_temperature_0",
+        "nozzle_temperature_1",
+        "tray_0",
+    ] {
+        assert!(!t.fields.contains_key(key), "{key}");
+    }
+    report(
+        &mut t,
+        json!({"device":{"extruder":{"info":null}},"vt_tray":{"tray_type":"x".repeat(129)}}),
+    );
+    assert_eq!(t.fields.get("external_tray"), Some(&Value::Null));
+    report(
+        &mut t,
+        json!({"mc_percent":101,"mc_remaining_time":u64::MAX,"bed_temper":{"unexpected":1},"hms":[{"attr":0}]}),
+    );
+    let p = t.printer(&Default::default(), Duration::from_secs(60));
+    assert_eq!(p.state, PrinterState::Error);
+    assert_eq!(p.progress, None);
+    assert_eq!(p.seconds_left, None);
+    assert_eq!(p.bed_temperature, None);
+    assert_eq!(
+        p.detail.as_deref(),
+        Some("IDLE; HMS status is invalid. Read fresh status")
+    );
+    report(&mut t, json!({"hms":[]}));
+    assert_eq!(
+        t.printer(&Default::default(), Duration::from_secs(60))
+            .state,
+        PrinterState::Idle
+    );
+}

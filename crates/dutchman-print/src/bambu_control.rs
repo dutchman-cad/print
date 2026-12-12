@@ -302,7 +302,7 @@ pub(crate) fn start_payload(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use super::*;
     fn archive(filaments: Value) -> Vec<u8> {
         use std::io::Write as _;
@@ -454,5 +454,150 @@ mod tests {
         assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes).is_err());
         config.start_profile.ams_convention = "per-filament".into();
         assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes).is_ok());
+    }
+    fn raw_archive(settings: &[u8], gcode: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in [
+            ("Metadata/project_settings.config", settings),
+            ("Metadata/plate_1.gcode", gcode),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn refusal<T: std::fmt::Debug>(result: Result<T, Error>, message: &str) {
+        match result.unwrap_err() {
+            Error::Refused(actual) => assert_eq!(actual, message),
+            other => panic!("Unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn archive_and_start_metadata_refusals() {
+        let config = crate::config::Printer::default();
+        let start = |bytes: &[u8]| start_payload(&config, "job.gcode.3mf", "job", bytes);
+        refusal(start(b"invalid zip"), "Choose a sliced 3MF archive.");
+        refusal(
+            start(&raw_archive(b"{", b"G1")),
+            "Cannot read sliced filament settings. Prepare again.",
+        );
+        for filaments in [Value::Null, json!([]), json!(vec!["PLA"; 65])] {
+            refusal(start(&archive(filaments)), "Sliced filament list is unknown. Prepare with filament_type metadata before starting.");
+        }
+        for filaments in [json!([null]), json!(["x".repeat(129)]), json!(["PLA\n"])] {
+            refusal(
+                start(&archive(filaments)),
+                "Use plain filament names of at most 128 bytes.",
+            );
+        }
+        let settings = br#"{"filament_type":["PLA"]}"#;
+        refusal(
+            start(&raw_archive(settings, &[255])),
+            "Use text plate G-code in the sliced 3MF.",
+        );
+        refusal(
+            start(&raw_archive(settings, b"T1\n")),
+            "Plate tool selection exceeds its filament metadata. Prepare and review again.",
+        );
+        assert!(start(&raw_archive(settings, b"T0\nT254\nT255\nTbad\n")).is_ok());
+        refusal(
+            start(&raw_archive(&vec![b' '; (1 << 20) + 1], b"G1")),
+            "Sliced 3MF metadata exceeds the size limit.",
+        );
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("unrelated", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"x").unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        refusal(
+            start(&bytes),
+            "Sliced 3MF metadata is missing. Prepare and review it again.",
+        );
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for index in 0..4097 {
+            zip.start_file(index.to_string(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        refusal(start(&bytes), "Sliced 3MF has too many entries.");
+        refusal(
+            check_materials(&config, &bytes, &serde_json::Map::new()),
+            "Sliced 3MF has too many entries.",
+        );
+    }
+
+    #[test]
+    fn material_validation_reports_exact_refusals_and_ams_locations() {
+        let mut config = crate::config::Printer::default();
+        let fields = json!({"nozzle_diameter":0.4,"nozzle_type":"steel","tray_2":"pla"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let check = |config: &crate::config::Printer, settings: Value, gcode: &[u8]| {
+            check_materials(
+                config,
+                &raw_archive(settings.to_string().as_bytes(), gcode),
+                &fields,
+            )
+        };
+        refusal(
+            check_materials(&config, b"bad", &fields),
+            "Choose a sliced 3MF archive.",
+        );
+        refusal(
+            check_materials(&config, &raw_archive(b"{", b""), &fields),
+            "Cannot read sliced settings. Prepare again.",
+        );
+        refusal(
+            check_materials(&config, &raw_archive(b"{}", &[255]), &fields),
+            "Use text plate G-code in the sliced 3MF.",
+        );
+        for value in [json!("x".repeat(129)), json!("0.4\n")] {
+            refusal(
+                check(&config, json!({"nozzle_diameter":value}), b""),
+                "Sliced nozzle setting is invalid. Prepare again.",
+            );
+        }
+        refusal(check(&config, json!({"nozzle_diameter":0.4,"nozzle_type":"brass"}), b""), "Sliced nozzle material brass differs from installed nozzle material steel. Fit a matching nozzle or prepare again.");
+        for filament in [json!(null), json!([]), json!(vec!["PLA"; 65])] {
+            refusal(
+                check(
+                    &config,
+                    json!({"nozzle_diameter":0.4,"filament_type":filament}),
+                    b"",
+                ),
+                "Sliced filament list is unknown. Prepare again.",
+            );
+        }
+        for filament in [
+            json!(null),
+            json!(""),
+            json!("x".repeat(129)),
+            json!("PLA\n"),
+        ] {
+            refusal(
+                check(
+                    &config,
+                    json!({"nozzle_diameter":0.4,"filament_type":[filament]}),
+                    b"",
+                ),
+                "Sliced filament material is invalid. Prepare again.",
+            );
+        }
+        let settings = json!({"nozzle_diameter":0.4,"filament_type":["PLA"]});
+        config.ams_mapping.insert("1".into(), 16);
+        refusal(
+            check(&config, settings.clone(), b""),
+            "Map every filament with ams_mapping before starting.",
+        );
+        config.ams_mapping.insert("1".into(), 1);
+        refusal(check(&config, settings.clone(), b""), "Sliced filament 1 (PLA) differs from AMS slot 1 material unknown. Load matching material or prepare again.");
+        config.ams_mapping.insert("1".into(), 2);
+        assert!(check(&config, settings, b"; nozzle_diameter = 0.4\n").is_ok());
     }
 }

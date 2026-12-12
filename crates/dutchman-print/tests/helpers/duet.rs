@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub replies: BTreeMap<String, Value>,
     pub password: Option<String>,
     pub sessions_full: bool,
     pub session_timeout: u64,
@@ -128,6 +129,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     if path == "/rr_connect" {
         m.connects += 1;
+        if let Some(reply) = m.replies.get(&path) {
+            return axum::Json(reply.clone()).into_response();
+        }
         assert_eq!(query.get("sessionKey").map(String::as_str), Some("yes"));
         if m.sessions_full {
             return axum::Json(json!({"err":2})).into_response();
@@ -166,6 +170,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         shared.entered.notify_one();
         shared.release.notified().await;
         m = shared.machine.lock().await;
+    }
+    if let Some(reply) = m.replies.get(&path) {
+        return axum::Json(reply.clone()).into_response();
     }
     let value = match path.as_str() {
         "/rr_disconnect" => {
@@ -297,8 +304,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
 }
 impl Fake {
     pub async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::with_listener(listener).await
+    }
+    pub async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
+                replies: BTreeMap::new(),
                 password: Some("secret".into()),
                 sessions_full: false,
                 session_timeout: 60_000,
@@ -331,9 +343,9 @@ impl Fake {
             release: Notify::new(),
             polled: Notify::new(),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/duet/", listener.local_addr().unwrap());
         let app = Router::new().fallback(handle).with_state(shared.clone());
+        let app = super::ipv6::check_host(app, &listener);
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
