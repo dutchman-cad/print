@@ -676,3 +676,32 @@ fn apply(link: &Link, outstanding: &mut Vec<(u16, u8)>, packet: Packet) -> bool 
         }
     }
 }
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    #[test]
+    fn synthetic_modules_never_claim_readiness() {
+        let config = crate::config::Printer::default();
+        assert_eq!(status(&config, &[], None).state, PrinterState::Attention);
+        for id in [0, 13, 1, 999] {
+            let modules = [ModuleInfo {
+                key: 0,
+                module_id: id,
+                index: 0,
+                state: 0,
+                serial: 0,
+                hardware: 0,
+                firmware: String::new(),
+            }];
+            assert_eq!(
+                status(&config, &modules, None).state,
+                if id == 0 || id == 13 {
+                    PrinterState::Busy
+                } else {
+                    PrinterState::Attention
+                }
+            );
+        }
+    }
+}
