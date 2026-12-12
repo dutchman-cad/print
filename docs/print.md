@@ -1951,3 +1951,9 @@ Read, file and preparation errors exit unsuccessfully.
 wire dumps. Credentials are excluded by the backend report contract; private job ids,
 names and paths are removed. Existing files are refused; choose a fresh folder.
 If a later step fails, earlier saved reads remain available for diagnosis.
+
+## Documentation link checks
+
+The offline `docs_links` integration test checks relative links and heading anchors in
+README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
+`cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
