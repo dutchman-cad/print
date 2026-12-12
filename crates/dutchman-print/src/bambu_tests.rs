@@ -518,6 +518,108 @@ fn synthetic_mapping_priority_and_freshness() {
 }
 
 #[test]
+fn listed_telemetry_deltas_clear_obsolete_values() {
+    let mut t = Telemetry::default();
+    assert!(!t.report(b"{"));
+    assert!(!t.report(b"{}"));
+    assert!(t.report(br#"{"print":{"gcode_state":"RUNNING","hms":false}}"#));
+    assert!(t.serious_hms());
+    assert_eq!(t.hms_detail(), "HMS status is invalid. Read fresh status");
+    for frame in [
+        json!({"ams":{"ams":[{"id":0,"tray":[{"id":0,"tray_type":"PLA"}]}]}}),
+        json!({"ams":{"ams":[{"id":0,"tray":[{"id":0}]}]}}),
+    ] {
+        assert!(t.report(&serde_json::to_vec(&json!({"print":frame})).unwrap()));
+    }
+    assert_eq!(t.fields.get("tray_0"), Some(&Value::Null));
+    assert!(t.report(br#"{"print":{"ams":{"ams":[{"id":0,"tray":[]}]}}}"#));
+    assert!(!t.fields.contains_key("tray_0"));
+    assert!(t.report(br#"{"print":{"vt_tray":{"tray_type":"PLA"}}}"#));
+    assert!(t.report(br#"{"print":{"vt_tray":{}}}"#));
+    assert_eq!(t.fields.get("external_tray"), Some(&Value::Null));
+    assert!(t.report(
+        br#"{"print":{"device":{"extruder":{"info":[{"id":0,"temp":200},{"id":1,"temp":210}]}}}}"#
+    ));
+    assert_eq!(t.fields.get("nozzle_temperature_0"), Some(&json!(200)));
+    assert!(t.report(br#"{"print":{"device":{"extruder":{"info":[{"id":0,"temp":null}]}}}}"#));
+    assert!(!t.fields.contains_key("nozzle_temperature_0"));
+    assert!(t.report(br#"{"print":{"device":{"extruder":{}},"bed_temper":[]}}"#));
+    assert!(!t.fields.contains_key("nozzle_temperature_1"));
+    assert!(!t.fields.contains_key("bed_temper"));
+}
+#[test]
+fn listed_stage_labels_and_fuzz_frames() {
+    let mut t = Telemetry::default();
+    for (stage, label) in [
+        (2, "Heating bed"),
+        (3, "XY vibration calibration"),
+        (4, "Changing filament"),
+        (5, "G-code pause"),
+        (6, "Filament runout"),
+        (8, "Extrusion calibration"),
+        (9, "Scanning bed"),
+        (10, "First layer inspection"),
+        (11, "Identifying plate"),
+        (12, "Lidar calibration"),
+        (18, "Lidar calibration"),
+        (14, "Cleaning nozzle"),
+        (15, "Checking temperatures"),
+        (16, "User pause"),
+        (17, "Front cover open"),
+        (19, "Flow calibration"),
+        (20, "Nozzle temperature fault"),
+        (21, "Bed temperature fault"),
+    ] {
+        assert!(t.report(
+            &serde_json::to_vec(&json!({"print":{"gcode_state":"RUNNING","stg_cur":stage}}))
+                .unwrap()
+        ));
+        assert_eq!(
+            t.printer(&crate::config::Printer::default(), Duration::from_secs(30))
+                .detail,
+            Some(format!("RUNNING; {label}"))
+        );
+    }
+    // Exercise the public newline framing adapter with the same accepted/rejected reports.
+    fuzz_parse(b"{}\n{\n{\"print\":{\"gcode_state\":\"IDLE\"}}");
+    assert!(t.connected);
+}
+#[test]
+fn listed_ca_file_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ca.pem");
+    let mut p = crate::config::Printer {
+        ca_file: Some(path.clone()),
+        ..Default::default()
+    };
+    assert_eq!(tls(&p).unwrap_err(), "Cannot open Bambu ca_file.");
+    std::fs::write(&path, vec![b' '; (1 << 20) + 1]).unwrap();
+    assert_eq!(tls(&p).unwrap_err(), "Bambu ca_file exceeds 1 MiB.");
+    std::fs::write(&path, b"").unwrap();
+    assert_eq!(
+        tls(&p).unwrap_err(),
+        "Add a PEM CA certificate to Bambu ca_file."
+    );
+    std::fs::write(
+        &path,
+        b"-----BEGIN CERTIFICATE-----
+AA==
+-----END CERTIFICATE-----
+",
+    )
+    .unwrap();
+    assert_eq!(tls(&p).unwrap_err(), "Cannot trust Bambu CA certificate.");
+    p.ca_file = None;
+    p.serial = Some("invalid serial name".into());
+    assert_eq!(
+        tls(&p).unwrap_err(),
+        "Check the Bambu serial certificate name."
+    );
+    p.ca_file = Some(dir.path().to_owned());
+    assert!(tls(&p).is_err());
+}
+
+#[test]
 fn every_documented_stage_has_specific_detail() {
     let labels = [
         (1, "Bed leveling"),
