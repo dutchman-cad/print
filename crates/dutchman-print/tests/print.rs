@@ -2580,6 +2580,80 @@ fn checklist_cli_prepares_without_starting() {
     assert!(!dir.path().join("data/cli-jobs.json").exists());
 }
 
+#[test]
+fn cli_external_stop_requires_confirmation_and_reports_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(
+        dir.path(),
+        &format!("{CONFIG}external_job = \"Synthetic external part\"\n"),
+    );
+    let refused = cli(&path, &["stop", "demo"]);
+    assert!(!refused.status.success());
+    assert_eq!(String::from_utf8_lossy(&refused.stderr), "dutchman-print: This action needs confirmation on a terminal. Use --yes to confirm on the command line.\n");
+    let listed = cli(&path, &["printers", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed.stdout).unwrap()[0]["state"],
+        "printing"
+    );
+    let stopped = cli(&path, &["stop", "demo", "--yes"]);
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stdout).unwrap()["state"],
+        "idle"
+    );
+}
+
+#[test]
+fn cli_preparation_refuses_missing_wrong_and_oversized_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(dir.path(), CONFIG);
+    let input = dir.path().join("part.3mf");
+    let wrong = dir.path().join("part.stl");
+    for (file, message) in [
+        (&wrong, "Choose a .3mf file."),
+        (&input, "Cannot read the 3MF file."),
+    ] {
+        let out = cli(
+            &path,
+            &[
+                "print",
+                file.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--json",
+            ],
+        );
+        assert!(!out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("dutchman-print: {message}\n")
+        );
+    }
+    let file = std::fs::File::create(&input).unwrap();
+    file.set_len(dutchman_print::StorageConfig::default().max_upload + 1)
+        .unwrap();
+    let out = cli(
+        &path,
+        &["check", "demo", "--prepare", input.to_str().unwrap()],
+    );
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "dutchman-print: The 3MF file is too big.\n"
+    );
+    assert!(std::fs::read_dir(dir.path().join("data"))
+        .unwrap()
+        .all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("job-")));
+}
+
 async fn exact_problem(app: &Router, request: Request<Body>, status: u16, message: &str) {
     assert_eq!(
         accepted(app, request, status).await,
