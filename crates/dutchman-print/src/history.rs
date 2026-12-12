@@ -1351,4 +1351,59 @@ url = "http://127.0.0.1/?token=private-token"
             assert_eq!(status, StatusCode::UNAUTHORIZED);
         }
     }
+    #[tokio::test]
+    async fn journal_limits_and_storage_failures_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("history.jsonl");
+        let message = "Cannot store print history. Check permissions and available space in the private data folder.";
+        let blocked = root.join("blocked");
+        std::fs::write(&blocked, b"keep").unwrap();
+        assert_eq!(read(&blocked).await.err().unwrap().to_string(), message);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_BYTES + 1).unwrap();
+        assert_eq!(read(root).await.err().unwrap().to_string(), message);
+        drop(file);
+        let mut line = vec![b' '; MAX_LINE];
+        line.push(b'\n');
+        std::fs::write(&path, line).unwrap();
+        assert_eq!(read(root).await.err().unwrap().to_string(), message);
+        let mut bytes = serde_json::to_vec(&record(0)).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(&path, bytes.repeat(KEEP + 1)).unwrap();
+        assert_eq!(read(root).await.err().unwrap().to_string(), message);
+        std::fs::remove_file(&path).unwrap();
+        let mut oversized = record(1);
+        oversized.job_name = Some("x".repeat(MAX_LINE));
+        assert_eq!(
+            append(root, &oversized).await.unwrap_err().to_string(),
+            message
+        );
+        assert!(!path.exists());
+        std::fs::create_dir(root.join("history.lock")).unwrap();
+        assert_eq!(lock(root).await.err().unwrap().to_string(), message);
+        std::fs::remove_dir(root.join("history.lock")).unwrap();
+        let held = lock(root).await.unwrap();
+        assert_eq!(lock(root).await.err().unwrap().to_string(), message);
+        drop(held);
+        assert!(lock(root).await.is_ok());
+    }
+
+    #[test]
+    fn unknown_outcome_and_invalid_time_do_not_invent_summary_values() {
+        let mut r = record(0);
+        r.outcome = "future_outcome".into();
+        r.ended_at = "invalid".into();
+        r.duration_seconds = None;
+        let summary = summarize(&[r]);
+        assert_eq!(summary.total.jobs, 1);
+        assert_eq!(summary.total.done, 0);
+        assert_eq!(summary.total.last_finished_at, None);
+        assert_eq!(summary.total.timed_jobs, 0);
+        assert!(summary
+            .table()
+            .lines()
+            .skip(1)
+            .all(|line| line.contains('-')));
+    }
 }

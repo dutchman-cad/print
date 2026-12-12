@@ -151,3 +151,45 @@ impl WriteHook {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn malformed_or_unreadable_pending_and_legacy_leave_records_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        let pending = Pending::default();
+        std::fs::write(&path, b"invalid json").unwrap();
+        pending.restore(&path, Some(b"invalid legacy")).await;
+        assert!(pending.records.lock().await.is_empty());
+        assert!(!pending.migrated.load(Ordering::Acquire));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        pending.restore(&path, None).await;
+        assert!(pending.records.lock().await.is_empty());
+        assert!(!pending.migrated.load(Ordering::Acquire));
+        pending.changed(&path.join("missing").join("state"), &Records::new());
+        pending.flush().await;
+        assert!(!pending.migrated.load(Ordering::Acquire));
+        assert!(!path.join("missing").exists());
+    }
+
+    #[tokio::test]
+    async fn saturated_writer_preserves_queued_snapshot_and_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        let pending = Pending::default();
+        pending.hook.block.store(true, Ordering::Release);
+        pending.changed(&path, &Records::new());
+        pending.hook.entered.notified().await;
+        for _ in 0..65 {
+            pending.changed(&path, &Records::new());
+        }
+        pending.hook.release.notify_one();
+        pending.flush().await;
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        assert!(pending.migrated.load(Ordering::Acquire));
+    }
+}
