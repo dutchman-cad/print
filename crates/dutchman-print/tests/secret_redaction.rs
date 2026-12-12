@@ -199,8 +199,8 @@ fn https_proxy_url_credentials_are_rejected_without_echoing() {
     // URL userinfo is deliberately unsupported: no HTTP request may be made.
     for kind in ["octoprint", "moonraker", "duet", "repetier"] {
         let url = format!("https://{USER}:{PASS}@127.0.0.1:443/proxy");
-        let (settings, _) = config(kind, &url);
-        let error = settings.validate().err().unwrap();
+        let (_, text) = config(kind, &url);
+        let error = Config::from_text(&text, None).err().unwrap();
         clean(&error.to_string());
         clean(&format!("{error:?}"));
     }
