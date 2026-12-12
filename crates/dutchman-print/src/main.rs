@@ -1037,7 +1037,7 @@ mod tests {
                 .contains("The 3MF file is too big.")
         );
         assert!(!dir.exists());
-        assert!(hardening_storage(root.path(), u64::MAX, u64::MAX)
+        assert!(hardening_storage(root.path(), 0, 0)
             .unwrap_err()
             .to_string()
             .contains("Too little job storage. Remove old simulated jobs."));
