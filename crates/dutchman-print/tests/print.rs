@@ -786,7 +786,10 @@ fn config_permissions_are_checked_before_parsing() {
         let output = cli(&path, &["printers"]);
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("chmod 600"));
+        assert!(error.contains(&format!(
+            "Config is accessible to group or others. Run chmod 600 on {}.",
+            path.display()
+        )));
         assert!(!error.contains(SECRET));
     }
 }
@@ -1127,7 +1130,7 @@ async fn option_like_profiles_are_refused_by_api_cli_and_config() {
     let input = dir.path().join("part.3mf");
     std::fs::write(&input, model()).unwrap();
     let path = private_config(dir.path(), CONFIG);
-    let message = "Profile names can't start with '-'.";
+    let message = "Profile names can't start with '-'. Choose a name without a leading hyphen.";
     for field in ["printer_profile", "print_profile", "filament_profile"] {
         let error = accepted(
             &app,
@@ -1186,7 +1189,10 @@ fn profile_validation_keeps_plain_text_and_length_limits() {
                 ..Default::default()
             }
             .validate(),
-            Err("Profile names can't start with '-'.".into())
+            Err(
+                "Profile names can't start with '-'. Choose a name without a leading hyphen."
+                    .into()
+            )
         );
     }
     for value in ["Fine - quality", "PLA; name=value", &"a".repeat(256)] {

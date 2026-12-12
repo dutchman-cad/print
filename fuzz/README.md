@@ -17,6 +17,32 @@ writes logs under fuzz/logs and failures under fuzz/artifacts/<target>.
 A nonzero target exit makes the runner fail.
 Summary crash counts include retained artifacts from earlier runs.
 
+## Scheduled runs and results
+
+The GitHub Actions **Fuzz** workflow runs all twelve targets every Sunday at
+06:00 UTC on the default branch. To run it manually, open **Actions → Fuzz →
+Run workflow**, choose a branch and optionally set `seconds` (default 300 per
+target; integer from 1 to 3600). Each target has its own Ubuntu job, nightly Rust,
+a cached cargo-fuzz installation and a 2 GiB RSS limit. Jobs have a 90-minute
+limit including installation and compilation; one failure does not cancel others.
+
+Open the run and select a target job to read its output. A failed target uploads
+any inputs in `fuzz/artifacts/<target>/` as `fuzz-<target>` on the run summary,
+retained for 14 days. Setup failures or job timeouts may have no crash artifact;
+read the failing step's log. Download and extract an artifact, then reproduce
+and minimize the input before adding a synthetic regression test:
+
+```sh
+cd fuzz
+cargo +nightly fuzz run sacp /path/to/crash-input
+cargo +nightly fuzz tmin sacp /path/to/crash-input
+```
+
+Replace `sacp` with the failed target. These targets never contact printers.
+When adding or removing a `[[bin]]` in `fuzz/Cargo.toml`, update the explicit
+matrix in `.github/workflows/fuzz.yml`. CI checks agreement with
+`python3 scripts/check-fuzz-matrix.py` (Python 3.11+ and PyYAML required).
+
 ## Target coverage
 
 | Target | Pure entry points |

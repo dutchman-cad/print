@@ -881,3 +881,72 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    #[test]
+    fn synthetic_state_branches() {
+        assert_eq!(
+            parse_state("IDLE"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "IDLE"
+        );
+        assert_eq!(
+            parse_state("READY"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "READY"
+        );
+        assert_eq!(
+            parse_state("FINISHED"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "FINISHED"
+        );
+        assert_eq!(
+            parse_state("STOPPED"),
+            PrinterState::Idle,
+            "input: {:?}",
+            "STOPPED"
+        );
+        assert_eq!(
+            parse_state("PRINTING"),
+            PrinterState::Printing,
+            "input: {:?}",
+            "PRINTING"
+        );
+        assert_eq!(
+            parse_state("BUSY"),
+            PrinterState::Busy,
+            "input: {:?}",
+            "BUSY"
+        );
+        assert_eq!(
+            parse_state("PAUSED"),
+            PrinterState::Paused,
+            "input: {:?}",
+            "PAUSED"
+        );
+        assert_eq!(
+            parse_state("ATTENTION"),
+            PrinterState::Attention,
+            "input: {:?}",
+            "ATTENTION"
+        );
+        assert_eq!(
+            parse_state("ERROR"),
+            PrinterState::Error,
+            "input: {:?}",
+            "ERROR"
+        );
+        assert_eq!(
+            parse_state("unknown"),
+            PrinterState::Error,
+            "input: {:?}",
+            "unknown"
+        );
+        assert_eq!(parse_state(""), PrinterState::Error, "input: {:?}", "");
+    }
+}
