@@ -21,7 +21,8 @@ pub(crate) use control::start_payload;
 pub use control::StartProfile;
 
 #[path = "bambu_ftps.rs"]
-mod ftps;
+#[doc(hidden)]
+pub mod ftps;
 
 pub fn unsupported() -> Error {
     Error::Refused(
@@ -1218,3 +1219,11 @@ pub async fn fingerprint(p: &crate::config::Printer) -> Result<Fingerprint, Stri
 #[cfg(test)]
 #[path = "bambu_tests.rs"]
 mod tests;
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    let mut telemetry = Telemetry::default();
+    for frame in data.split(|b| *b == b'\n') {
+        let _ = telemetry.report(frame);
+    }
+}
