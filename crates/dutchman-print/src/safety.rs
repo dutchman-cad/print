@@ -963,6 +963,7 @@ mod tests {
         release: Semaphore,
         calls: AtomicUsize,
         actions: AtomicUsize,
+        fail_status: std::sync::atomic::AtomicBool,
     }
 
     impl BlockingStart {
@@ -973,6 +974,7 @@ mod tests {
                 release: Semaphore::new(0),
                 calls: AtomicUsize::new(0),
                 actions: AtomicUsize::new(0),
+                fail_status: std::sync::atomic::AtomicBool::new(false),
             }
         }
 
@@ -992,18 +994,24 @@ mod tests {
 
         fn printers(&self) -> Reply<'_, Vec<Printer>> {
             Box::pin(async {
+                if self.fail_status.load(Ordering::SeqCst) {
+                    return Err(Error::Unavailable);
+                }
                 let jobs = self.jobs.lock().await;
                 Ok(["one", "two"]
                     .into_iter()
                     .map(|id| {
-                        let active = jobs
-                            .values()
-                            .find(|job| job.printer == id && job.state == JobState::Printing);
+                        let active = jobs.values().find(|job| {
+                            job.printer == id
+                                && matches!(job.state, JobState::Printing | JobState::Paused)
+                        });
                         Printer {
                             id: id.into(),
                             name: id.into(),
                             model: "Test printer".into(),
-                            state: if active.is_some() {
+                            state: if active.is_some_and(|job| job.state == JobState::Paused) {
+                                PrinterState::Paused
+                            } else if active.is_some() {
                                 PrinterState::Printing
                             } else {
                                 PrinterState::Idle
@@ -1506,5 +1514,139 @@ mod tests {
         let state = safety.state.lock().await;
         assert_eq!(state.cleared.get("missing"), Some(&false));
         assert!(!state.clearance.contains_key("missing"));
+    }
+    #[tokio::test]
+    async fn checklist_summary_and_output_failures_are_specific() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let mut report = crate::check::read(&*backend, "one", None).await.unwrap();
+        report.reads[0].elapsed_ms = 12;
+        report.reads[1].elapsed_ms = 4001;
+        report.reads[1].within_budget = false;
+        report.estimate_present = Some(false);
+        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle (None); nozzle None C, bed None C; 12 ms / 4000 ms: within budget\nRead 2: idle (None); nozzle None C, bed None C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
+        report.estimate_present = None;
+        assert!(!report.summary().contains("Preparation only"));
+        let file = dir.path().join("occupied");
+        std::fs::write(&file, b"keep").unwrap();
+        assert_eq!(
+            crate::check::read(&*backend, "one", Some(&file))
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            "Cannot create status output folder. Check its permissions."
+        );
+        let out = dir.path().join("status");
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("one-1.json"), b"keep").unwrap();
+        assert_eq!(
+            crate::check::read(&*backend, "one", Some(&out))
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            "Cannot save status read. Choose a fresh output folder."
+        );
+        assert_eq!(std::fs::read(out.join("one-1.json")).unwrap(), b"keep");
+        assert!(!out.join("one-2.json").exists());
+        assert_eq!(
+            crate::check::read(&*backend, "missing", None)
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            Error::NotFound.to_string()
+        );
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        drop(safety);
+    }
+
+    #[tokio::test]
+    async fn cancelled_start_and_failed_checkpoint_send_nothing() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        safety.stops.lock().await.insert("job0".into(), true);
+        assert!(
+            matches!(safety.start("job0").await, Err(Error::Refused(message)) if message == "Start was cancelled. Prepare a new job.")
+        );
+        safety.stops.lock().await.clear();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"keep").unwrap();
+        assert_eq!(
+            safety.save(&blocker.join("state")).await.unwrap_err(),
+            "Cannot save safety state."
+        );
+        let safety = safety.with_store(blocker.join("state"));
+        assert!(matches!(
+            safety.start("job0").await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);
+    }
+
+    #[tokio::test]
+    async fn accepted_clear_forget_and_backend_pause_are_forwarded() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        assert_eq!(safety.controls("one"), backend.controls("one"));
+        safety.clear("one").await.unwrap();
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 1);
+        assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&true));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        assert!(matches!(safety.pause("one").await, Err(Error::Busy)));
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 2);
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Paused;
+        assert!(matches!(safety.resume("one").await, Err(Error::Busy)));
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 3);
+        safety.forget("job0").await.unwrap();
+        assert!(matches!(backend.job("job0").await, Err(Error::NotFound)));
+        assert!(!safety.state.lock().await.reviews.contains_key("job0"));
+    }
+
+    #[tokio::test]
+    async fn deferred_started_history_and_inflight_stop_reconcile() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        safety
+            .prepare(
+                "job0",
+                &dir.path().join("reviewed.3mf"),
+                "one",
+                Options::default(),
+            )
+            .await
+            .unwrap();
+        let records = safety.history_pending.records.lock().await;
+        let start = spawn_start(&safety, "job0");
+        backend.wait_for_start().await;
+        safety.stops.lock().await.insert("job0".into(), true);
+        backend.release.add_permits(1);
+        let result = start.await.unwrap().unwrap();
+        assert_eq!(result.state, JobState::Cancelled);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+        drop(records);
+        safety.flush_history().await;
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "cancelled");
+        assert!(records[0].started_at.is_some());
+    }
+    #[tokio::test]
+    async fn failed_fleet_status_removes_all_bed_acknowledgements() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        safety.clear("one").await.unwrap();
+        backend.fail_status.store(true, Ordering::SeqCst);
+        assert!(matches!(safety.printers().await, Err(Error::Unavailable)));
+        assert!(safety.state.lock().await.cleared.is_empty());
+        assert!(safety.state.lock().await.clearance.is_empty());
+        assert!(matches!(
+            safety.start("job0").await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 1);
     }
 }
