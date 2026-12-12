@@ -676,3 +676,8 @@ The standalone `check <printer>` command uses fresh backend printer reports twic
 optional local preparation without any machine action or upload. It adds no HTTP route
 or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
 [the command guide](print.md#read-only-checklist-command).
+
+Network printer status reads have a four-second deadline even when a peer accepts a
+connection but leaves its reply incomplete. A failed HTTP read maps to an offline
+printer report; telemetry monitors report offline when no fresh report is available.
+Bambu one-shot cleanup uses the same read budget. No schema fields change.
