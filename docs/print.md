@@ -27,6 +27,8 @@ Background reconnects do not extend the status read deadline.
 
 ## Config
 
+HTTP printer addresses accept IPv6 literals, for example `url = "http://[fd00::12]:8080"`; Snapmaker HTTP uses an unbracketed `host = "fd00::12"` and a separate `port`.
+
 Choose a file with `--config FILE` or `DUTCHMAN_PRINT_CONFIG`; the option takes precedence.
 Print reads only that file. Create it with private permissions (`chmod 600` on Unix).
 Group and other permissions are refused before reading, even for the simulator. Backend
@@ -1939,8 +1941,10 @@ to 5,000 entries; matching has a 30-second deadline.
 ### Fuzzing
 
 Developers can run `scripts/fuzz-run.sh all 60` with
-nightly Rust and cargo-fuzz. The twelve targets use synthetic
-inputs and pure parsing helpers without contacting printers. See
+nightly Rust and cargo-fuzz. The fifteen targets use synthetic
+inputs and in-memory parsing helpers without contacting printers. Coverage includes
+PrusaLink Digest challenges, Duet session-login replies, and SDCP reply/ack
+envelopes. Repetier API-key reply validation is covered by its existing target. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
 
 ## Read-only checklist command
