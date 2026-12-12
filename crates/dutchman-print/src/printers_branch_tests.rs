@@ -156,6 +156,8 @@ async fn prusalink_observation_preserves_identity_and_maps_terminal_states() {
 struct Mock {
     live: Mutex<Value>,
     requests: Mutex<Vec<String>>,
+    queued: Mutex<Value>,
+    removal: Mutex<String>,
 }
 async fn reply(
     State(mock): State<Arc<Mock>>,
@@ -170,7 +172,19 @@ async fn reply(
         "stateList" => {
             json!({"bench":{"activeExtruder":0,"extruder":[{"tempRead":20,"tempSet":0}],"heatedBed":{"tempRead":20,"tempSet":0}}})
         }
-        "listJobs" | "listModels" => json!({"data":[]}),
+        "listJobs" => json!({"data":mock.queued.lock().await.clone()}),
+        "listModels" => json!({"data":[]}),
+        "removeJob" => {
+            if *mock.removal.lock().await == "start" {
+                *mock.live.lock().await = json!(target().filename);
+            }
+            json!({})
+        }
+        "stopJob" => json!({"error":"Synthetic refusal"}),
+        "version" => json!({"name":"Synthetic server"}),
+        "getPrinterConfig" => {
+            json!({"general":{"slug":"bench","firmwareName":"Synthetic firmware"},"extruders":[{}],"movement":{"xMin":0,"xMax":200,"yMin":0,"yMax":200,"zMin":0,"zMax":200}})
+        }
         _ => json!({}),
     })
 }
@@ -178,6 +192,8 @@ async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
     let state = Arc::new(Mock {
         live: Mutex::new(json!("none")),
         requests: Mutex::new(vec![]),
+        queued: Mutex::new(json!([])),
+        removal: Mutex::new(String::new()),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = empty();
@@ -189,6 +205,9 @@ async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
         url: Some(format!("http://{}", listener.local_addr().unwrap())),
         api_key: Some(format!("synthetic-{}", std::process::id())),
         slug: Some("bench".into()),
+        printer_profile: Some("Printer".into()),
+        print_profile: Some("Print".into()),
+        filament_profile: Some("Filament".into()),
         nozzle_diameter: Some(0.4),
         ..Default::default()
     };
@@ -443,6 +462,7 @@ struct PrusaMock {
     name: String,
     requests: Mutex<Vec<(Method, String)>>,
     delete_code: Mutex<StatusCode>,
+    after_delete: Mutex<Option<(String, Option<u64>)>>,
 }
 async fn prusa_reply(
     State(m): State<Arc<PrusaMock>>,
@@ -455,8 +475,14 @@ async fn prusa_reply(
     if method == Method::DELETE {
         let code = *m.delete_code.lock().await;
         if code == StatusCode::NO_CONTENT {
-            *m.detail.lock().await = "STOPPED".into();
-            *m.identity.lock().await = None;
+            let (detail, identity) = m
+                .after_delete
+                .lock()
+                .await
+                .clone()
+                .unwrap_or(("STOPPED".into(), None));
+            *m.detail.lock().await = detail;
+            *m.identity.lock().await = identity;
         }
         return code.into_response();
     }
@@ -476,6 +502,7 @@ async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>)
         name: target().filename,
         requests: Mutex::new(vec![]),
         delete_code: Mutex::new(StatusCode::NO_CONTENT),
+        after_delete: Mutex::new(None),
     });
     let p = crate::config::Printer {
         id: "test".into(),
@@ -652,5 +679,230 @@ async fn readiness_transfer_and_unsupported_actions_have_specific_refusals() {
         .await
         .iter()
         .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn recovered_stop_binds_the_preparation_before_cancel() {
+    for state in ["PRINTING", "PAUSED"] {
+        let (backend, m, task) = prusa_mock().await;
+        *m.detail.lock().await = state.into();
+        *m.identity.lock().await = Some(7);
+        let mut p = target();
+        p.attempted = true;
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.stop_live("test", "7", &m.name, None).await.unwrap();
+        assert_eq!(result.state, PrinterState::Idle);
+        assert_eq!(result.detail.as_deref(), Some("STOPPED"));
+        let saved = backend.tracked("one").await.unwrap();
+        assert_eq!(saved.remote.as_deref(), Some("7"));
+        assert_eq!(saved.job.state, JobState::Cancelled);
+        assert_eq!(
+            m.requests
+                .lock()
+                .await
+                .iter()
+                .filter(|(method, _)| *method != Method::GET)
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![(Method::DELETE, "/api/v1/job/7".into())]
+        );
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn pending_stop_refuses_replacement_or_timeout_without_resending() {
+    for replacement in [true, false] {
+        let (backend, m, task) = prusa_mock().await;
+        *m.detail.lock().await = "PRINTING".into();
+        *m.identity.lock().await = Some(7);
+        *m.after_delete.lock().await =
+            Some(("PRINTING".into(), Some(if replacement { 8 } else { 7 })));
+        refused(
+            backend.stop_live("test", "7", &m.name, None).await,
+            if replacement {
+                "Live job changed while Stop was pending. Read fresh status."
+            } else {
+                "Stop is not confirmed after waiting. Read fresh status; do not repeat the command."
+            },
+        );
+        assert_eq!(
+            m.requests
+                .lock()
+                .await
+                .iter()
+                .filter(|(method, _)| *method != Method::GET)
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![(Method::DELETE, "/api/v1/job/7".into())]
+        );
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn cleanup_rejects_invalid_storage_and_failed_delete() {
+    let (backend, m, task) = prusa_mock().await;
+    for storage in ["", "bad.storage", "usb"] {
+        let mut p = target();
+        p.job.state = JobState::Cancelled;
+        p.staged = Some(format!("/api/v1/files/{storage}/{}", p.filename));
+        *m.delete_code.lock().await = StatusCode::INTERNAL_SERVER_ERROR;
+        m.requests.lock().await.clear();
+        let staged = p.staged.clone();
+        backend.cleanup_staged(&mut p).await;
+        assert_eq!(p.staged, staged);
+        assert_eq!(p.job.detail.as_deref(), Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+        assert_eq!(
+            m.requests
+                .lock()
+                .await
+                .iter()
+                .filter(|(method, _)| *method == Method::DELETE)
+                .count(),
+            usize::from(storage == "usb")
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_fallback_identity_and_queue_removal_race_are_explicit() {
+    let (backend, m, task) = mock().await;
+    let mut p = target();
+    p.attempted = true;
+    *m.live.lock().await = json!(p.filename);
+    backend.reconcile_repetier(&mut p).await.unwrap();
+    assert_eq!(p.remote.as_deref(), Some(p.filename.as_str()));
+    assert_eq!(p.job.state, JobState::Printing);
+    *m.queued.lock().await = json!([{"id":9,"name":p.filename}]);
+    backend.reconcile_repetier(&mut p).await.unwrap();
+    assert_eq!(p.remote.as_deref(), Some("9"));
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    backend
+        .review_repetier(
+            backend.repetier.get("test").unwrap(),
+            "cancel",
+            "test",
+            None,
+        )
+        .await
+        .unwrap();
+    for started in [false, true] {
+        let mut p = target();
+        p.attempted = true;
+        p.history = json!({"job":9});
+        *m.live.lock().await = json!("none");
+        *m.queued.lock().await = json!([{"id":9,"name":p.filename}]);
+        *m.removal.lock().await = if started { "start" } else { "" }.into();
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        m.requests.lock().await.clear();
+        refused(
+            backend.repetier_control(&mut p, "cancel").await,
+            if started {
+                "The queued job started while its removal was pending. Read fresh status before another action."
+            } else {
+                "Removing the queued job is not confirmed. Read fresh status before another action."
+            },
+        );
+        assert_eq!(
+            m.requests
+                .lock()
+                .await
+                .iter()
+                .filter(|a| !matches!(a.as_str(), "listPrinter" | "stateList" | "listJobs"))
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["removeJob"]
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_start_detects_changed_review_and_bytes_before_upload() {
+    let (backend, m, task) = mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = target();
+    p.path = dir.path().join("job.gcode");
+    std::fs::write(&p.path, b"; nozzle_diameter = 0.4\n").unwrap();
+    p.profiles = backend.profiles("test").unwrap();
+    refused(backend.start_repetier(&mut p, &mut None).await,
+        "Server, machine configuration, build volume, or tooling changed. Prepare and review again.");
+    p.info = backend
+        .repetier
+        .get("test")
+        .unwrap()
+        .review()
+        .await
+        .unwrap();
+    refused(
+        backend.start_repetier(&mut p, &mut None).await,
+        "Prepared G-code changed. Prepare and review again.",
+    );
+    assert!(m.requests.lock().await.iter().all(|a| matches!(
+        a.as_str(),
+        "listPrinter" | "stateList" | "listJobs" | "version" | "getPrinterConfig"
+    )));
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_start_rejects_consumed_attempt_and_changed_profiles_without_io() {
+    let (backend, m, task) = mock().await;
+    let mut p = target();
+    p.attempted = true;
+    refused(backend.start_duet(&mut p, &mut None).await,
+        "Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated.");
+    p.attempted = false;
+    refused(
+        backend.start_duet(&mut p, &mut None).await,
+        "Printer model, tooling, material, or plate profiles changed. Prepare and review again.",
+    );
+    assert!(m.requests.lock().await.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_cancel_refusal_is_returned_without_retry() {
+    let (backend, m, task) = mock().await;
+    let mut p = target();
+    p.attempted = true;
+    *m.live.lock().await = json!(p.filename);
+    backend.reconcile_repetier(&mut p).await.unwrap();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.repetier_control(&mut p, "cancel").await,
+        "Repetier-Server refused the request. Read fresh status before another action.",
+    );
+    assert!(p.cancelling);
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|a| !matches!(a.as_str(), "listPrinter" | "stateList" | "listJobs"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["stopJob"]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_unconfirmed_start_waits_and_never_sends_a_command() {
+    let (backend, m, task) = mock().await;
+    let mut p = target();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(backend.wait_repetier(&mut p, "start").await,
+        "Repetier-Server command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+    assert_eq!(p.job.state, JobState::Ready);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|a| matches!(a.as_str(), "listPrinter" | "stateList" | "listJobs")));
     task.abort();
 }

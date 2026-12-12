@@ -708,7 +708,9 @@ optional local preparation without any machine action or upload. It adds no HTTP
 or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
 [the command guide](print.md#read-only-checklist-command).
 
-HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this does
+REST printer transports can use a configured HTTPS CONNECT proxy for HTTP or HTTPS
+printers, or an HTTP CONNECT proxy for HTTPS printers. Proxy TLS verifies the proxy
+hostname using system trust before sending credentials or CONNECT. This does
 not change job API fields or machine confirmation requirements. Proxy refusals
 return credential-free transport errors and never authorize an automatic start retry.
 

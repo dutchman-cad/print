@@ -279,6 +279,69 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     #[test]
+    fn missing_preview_and_invalid_archives_have_specific_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.3mf");
+        let gcode = dir.path().join("output.gcode");
+        let output = dir.path().join("output.3mf");
+        archive(&output, &[("Metadata/plate_1.gcode", b";TIME:17")]);
+        let prepared = finish(&input, &gcode, &output, OutputKind::Gcode, true).unwrap();
+        assert_eq!(prepared.estimate.seconds, Some(17));
+        assert!(prepared.estimate.preview.is_none());
+        assert!(!dir.path().join("preview.png").exists());
+        archive(&input, &[("model", b"keep")]);
+        finish(&input, &gcode, &output, OutputKind::ThreeMf, false).unwrap();
+        let mut zip = open_zip(&output).unwrap();
+        assert!(matches!(
+            zip.by_name("Metadata/plate_1.png"),
+            Err(zip::result::ZipError::FileNotFound)
+        ));
+        drop(zip);
+        std::fs::write(&input, b"not a zip").unwrap();
+        let expected = zip_error(
+            zip::ZipArchive::new(File::open(&input).unwrap())
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(open_zip(&input).err().unwrap(), expected);
+        assert!(expected.starts_with("Cannot read or save slicer 3MF: "));
+    }
+
+    #[test]
+    fn corrupt_preview_local_header_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.3mf");
+        let gcode = dir.path().join("output.gcode");
+        let output = dir.path().join("output.3mf");
+        archive(
+            &output,
+            &[
+                ("Metadata/plate_1.gcode", b";TIME:17"),
+                ("Metadata/plate_1.png", PNG),
+            ],
+        );
+        let mut bytes = std::fs::read(&output).unwrap();
+        let local = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, b)| *b == b"PK\x03\x04")
+            .nth(1)
+            .unwrap()
+            .0;
+        bytes[local] = 0;
+        std::fs::write(&output, bytes).unwrap();
+        let mut zip = open_zip(&output).unwrap();
+        let error = zip.by_name("Metadata/plate_1.png").err().unwrap();
+        assert_eq!(
+            finish(&input, &gcode, &output, OutputKind::Gcode, true)
+                .err()
+                .unwrap(),
+            format!("Cannot read plate preview: {error}")
+        );
+        assert!(!dir.path().join("preview.png").exists());
+    }
+
+    #[test]
     fn cura_comments() {
         let estimate = parse(";FLAVOR:Marlin\n;TIME:123\n;Filament used: 1.2m\n");
         assert_eq!(estimate.seconds, Some(123));
