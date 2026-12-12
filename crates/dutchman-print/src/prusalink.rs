@@ -431,14 +431,7 @@ impl Client {
             .pointer("/printer/state")
             .and_then(Value::as_str)
             .ok_or(Error::Unavailable)?;
-        let state = match detail {
-            "IDLE" | "READY" | "FINISHED" | "STOPPED" => PrinterState::Idle,
-            "PRINTING" => PrinterState::Printing,
-            "BUSY" => PrinterState::Busy,
-            "PAUSED" => PrinterState::Paused,
-            "ATTENTION" => PrinterState::Attention,
-            _ => PrinterState::Error,
-        };
+        let state = parse_state(detail);
         let job = if status.get("job").is_some_and(|j| !j.is_null()) {
             let value = self.json("/api/v1/job").await?;
             if value.get("id") != status.pointer("/job/id") {
@@ -635,6 +628,24 @@ fn digest(
         auth.push_str(&format!(", opaque=\"{}\"", quoted(opaque)));
     }
     Ok(auth)
+}
+
+fn parse_state(detail: &str) -> PrinterState {
+    match detail {
+        "IDLE" | "READY" | "FINISHED" | "STOPPED" => PrinterState::Idle,
+        "PRINTING" => PrinterState::Printing,
+        "BUSY" => PrinterState::Busy,
+        "PAUSED" => PrinterState::Paused,
+        "ATTENTION" => PrinterState::Attention,
+        _ => PrinterState::Error,
+    }
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse_state(text);
+    }
 }
 
 #[cfg(test)]

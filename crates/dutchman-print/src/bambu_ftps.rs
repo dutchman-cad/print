@@ -29,16 +29,8 @@ async fn reply(control: &mut Control) -> Result<(u16, String), Error> {
                 "Cannot read the FTPS reply. Check printer compatibility.",
             ));
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| Error::Unavailable)?;
-        let code = text.get(..3).and_then(|s| s.parse::<u16>().ok());
-        if first.is_none() {
-            first = code;
-            if first.is_none() || !matches!(bytes.get(3), Some(b' ' | b'-')) {
-                return Err(Error::Unavailable);
-            }
-        }
-        if code == first && bytes.get(3) == Some(&b' ') {
-            return Ok((code.ok_or(Error::Unavailable)?, text.trim_end().into()));
+        if let Some(reply) = parse_reply_line(&bytes, &mut first)? {
+            return Ok(reply);
         }
     }
     Err(refused(
@@ -270,3 +262,36 @@ pub(super) async fn delete(config: &crate::config::Printer, filename: &str) -> R
 #[cfg(test)]
 #[path = "bambu_ftps_tests.rs"]
 mod tests;
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    let mut first = None;
+    for line in data.split_inclusive(|b| *b == b'\n').take(32) {
+        match parse_reply_line(line, &mut first) {
+            Ok(None) => {}
+            _ => break,
+        }
+    }
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = passive_port(text);
+    }
+}
+
+// The caller bounds line length and multiline count before this pure parse step.
+fn parse_reply_line(bytes: &[u8], first: &mut Option<u16>) -> Result<Option<(u16, String)>, Error> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::Unavailable)?;
+    let code = text.get(..3).and_then(|s| s.parse::<u16>().ok());
+    if first.is_none() {
+        *first = code;
+        if first.is_none() || !matches!(bytes.get(3), Some(b' ' | b'-')) {
+            return Err(Error::Unavailable);
+        }
+    }
+    if code == *first && bytes.get(3) == Some(&b' ') {
+        return Ok(Some((
+            code.ok_or(Error::Unavailable)?,
+            text.trim_end().into(),
+        )));
+    }
+    Ok(None)
+}
