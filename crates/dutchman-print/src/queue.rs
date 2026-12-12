@@ -496,6 +496,33 @@ mod coverage_tests {
         }
     }
     #[tokio::test]
+    async fn direct_start_refuses_original_and_prepared_queue_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let mut e = entry("original");
+        e.prepared = Some("prepared".into());
+        app.queue.lock().await.push(e);
+        for id in ["original", "prepared"] {
+            let error = super::super::start(
+                State(app.clone()),
+                Path(id.into()),
+                HeaderMap::new(),
+                Request::new(axum::body::Body::empty()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                error,
+                (
+                    StatusCode::CONFLICT,
+                    "Use queue dispatch for this job.".into()
+                )
+            );
+        }
+        assert!(!app.queue.lock().await[0].attempted);
+        assert!(!dir.path().join("queue.json").exists());
+    }
+    #[tokio::test]
     async fn matching_rejects_unready_unbound_and_missing_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let app = super::super::coverage_tests::app(dir.path());
@@ -509,7 +536,7 @@ mod coverage_tests {
         assert!(!matches(&app, &e, &printer).await);
         printer.id = "p".into();
         e.prepared = None;
-        for job in ["missing", "done", "ready"] {
+        for job in ["missing", "done", "ready", "profiled"] {
             e.job = job.into();
             assert!(!matches(&app, &e, &printer).await);
         }

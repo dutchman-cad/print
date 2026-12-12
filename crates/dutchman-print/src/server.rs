@@ -932,6 +932,72 @@ mod coverage_tests {
             runs: Semaphore::new(1),
         })
     }
+    #[tokio::test]
+    async fn truncated_multipart_fields_report_read_failures() {
+        for (disposition, message) in [
+            (
+                "name=\"file\"; filename=\"part.3mf\"",
+                "Cannot read the file upload.",
+            ),
+            ("name=\"name\"", "Cannot read a job field."),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = app(dir.path());
+            let request = Request::builder()
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=test")
+                .body(axum::body::Body::from(format!(
+                    "--test\r\nContent-Disposition: form-data; {disposition}\r\n\r\ntruncated"
+                )))
+                .unwrap();
+            let error = create_in(&app, &"a".repeat(32), dir.path(), request)
+                .await
+                .unwrap_err();
+            assert_eq!(error, bad(message));
+            assert!(app.saved.lock().await.is_empty());
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn background_expiry_checkpoints_initialized_server() {
+        use tower::ServiceExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let router = router(
+            Arc::new(crate::backend::coverage_tests::Bare),
+            ServerConfig {
+                storage: StorageConfig {
+                    data_dir: dir.path().to_owned(),
+                    min_free: 0,
+                    ..StorageConfig::default()
+                },
+                ..ServerConfig::default()
+            },
+        );
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/printers")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let saved = dir.path().join("saved.json");
+        if saved.exists() {
+            tokio::fs::remove_file(&saved).await.unwrap();
+        }
+        tokio::time::advance(Duration::from_secs(301)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !saved.exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tokio::fs::read(&saved).await.unwrap(), b"{}");
+        drop(router);
+    }
     #[test]
     fn invalid_job_text_is_rejected_without_insertion() {
         for (value, message) in [

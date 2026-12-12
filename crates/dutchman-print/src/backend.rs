@@ -273,6 +273,9 @@ pub(crate) mod coverage_tests {
     use super::*;
     pub struct Bare;
     impl Backend for Bare {
+        fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
+            (printer == "profiled").then(|| ("synthetic".into(), Options::default()))
+        }
         fn printers(&self) -> Reply<'_, Vec<Printer>> {
             Box::pin(async { Ok(vec![printer()]) })
         }
@@ -307,7 +310,11 @@ pub(crate) mod coverage_tests {
                 }
                 Ok(Job {
                     id: id.into(),
-                    printer: "p".into(),
+                    printer: if id == "profiled" {
+                        "profiled".into()
+                    } else {
+                        "p".into()
+                    },
                     name: "Part".into(),
                     state: if id == "done" {
                         JobState::Done
@@ -342,6 +349,31 @@ pub(crate) mod coverage_tests {
             nozzle_temperature: None,
             bed_temperature: None,
         }
+    }
+    #[tokio::test]
+    async fn bare_backend_reports_exact_results() {
+        let backend = Bare;
+        let printers = backend.printers().await.unwrap();
+        assert_eq!(printers.len(), 1);
+        assert_eq!(printers[0].id, "p");
+        let estimate = backend
+            .prepare("job", Path::new("input.3mf"), "p", Options::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(estimate).unwrap(),
+            serde_json::to_value(Estimate::default()).unwrap()
+        );
+        for result in [
+            backend.start("job").await,
+            backend.cancel("job").await,
+            backend.pause("p").await,
+            backend.resume("p").await,
+            backend.job("offline").await,
+        ] {
+            assert!(matches!(result, Err(Error::Unavailable)));
+        }
+        backend.forget("job").await.unwrap();
     }
     #[tokio::test]
     async fn conservative_defaults_and_state_names() {

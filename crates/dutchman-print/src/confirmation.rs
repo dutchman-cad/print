@@ -386,6 +386,41 @@ mod coverage_tests {
         }
     }
     #[tokio::test]
+    async fn issue_refuses_job_owned_by_a_different_printer() {
+        let c = Confirmations::new(None);
+        let input = Intent {
+            action: "start".into(),
+            job: Some("profiled".into()),
+            ..intent()
+        };
+        assert_eq!(
+            c.issue(&safety(), input, Duration::ZERO, Duration::from_secs(60))
+                .await
+                .unwrap_err()
+                .to_string(),
+            refused().to_string()
+        );
+        assert!(c.ledger.lock().await.is_none());
+    }
+    #[tokio::test]
+    async fn issue_refuses_full_live_challenge_ledger_without_replacing_entries() {
+        let c = Confirmations::new(None);
+        let mut ledger = Ledger::default();
+        for n in 0..10000 {
+            ledger.challenges.insert(n.to_string(), entry());
+        }
+        *c.ledger.lock().await = Some(ledger);
+        assert!(matches!(
+            c.issue(&safety(), intent(), Duration::ZERO, Duration::from_secs(60))
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(
+            c.ledger.lock().await.as_ref().unwrap().challenges.len(),
+            10000
+        );
+    }
+    #[tokio::test]
     async fn ledger_refuses_unreadable_oversized_and_unwritable_state() {
         let dir = tempfile::tempdir().unwrap();
         let c = Confirmations::new(Some(dir.path().to_owned()));
