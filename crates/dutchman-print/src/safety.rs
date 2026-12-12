@@ -980,6 +980,9 @@ mod tests {
         calls: AtomicUsize,
         actions: AtomicUsize,
         fail_status: std::sync::atomic::AtomicBool,
+        remove_prepared: std::sync::atomic::AtomicBool,
+        stop_loses_status: std::sync::atomic::AtomicBool,
+        history_metadata: std::sync::atomic::AtomicBool,
     }
 
     impl BlockingStart {
@@ -991,6 +994,9 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 actions: AtomicUsize::new(0),
                 fail_status: std::sync::atomic::AtomicBool::new(false),
+                remove_prepared: std::sync::atomic::AtomicBool::new(false),
+                stop_loses_status: std::sync::atomic::AtomicBool::new(false),
+                history_metadata: std::sync::atomic::AtomicBool::new(false),
             }
         }
 
@@ -1054,7 +1060,7 @@ mod tests {
         fn prepare<'a>(
             &'a self,
             id: &'a str,
-            _path: &'a Path,
+            path: &'a Path,
             printer: &'a str,
             _options: Options,
         ) -> Reply<'a, Estimate> {
@@ -1072,7 +1078,19 @@ mod tests {
                         detail: None,
                     },
                 );
+                if self.remove_prepared.load(Ordering::SeqCst) {
+                    tokio::fs::remove_file(path).await.unwrap();
+                }
                 Ok(Estimate::default())
+            })
+        }
+
+        fn history_file<'a>(&'a self, _id: &'a str) -> Reply<'a, Option<(String, u64)>> {
+            Box::pin(async {
+                Ok(self
+                    .history_metadata
+                    .load(Ordering::SeqCst)
+                    .then(|| ("output.gcode".into(), 123)))
             })
         }
 
@@ -1107,7 +1125,13 @@ mod tests {
             _path: Option<&'a str>,
         ) -> Reply<'a, Printer> {
             // No live execution yet: still return promptly while Start is blocked.
-            Box::pin(async move { self.printer(printer).await })
+            Box::pin(async move {
+                let result = self.printer(printer).await;
+                if self.stop_loses_status.load(Ordering::SeqCst) {
+                    self.fail_status.store(true, Ordering::SeqCst);
+                }
+                result
+            })
         }
 
         fn clear<'a>(&'a self, _printer: &'a str) -> Reply<'a, ()> {
@@ -1173,6 +1197,155 @@ mod tests {
     ) -> tokio::task::JoinHandle<Result<Job, Error>> {
         let safety = safety.clone();
         tokio::spawn(async move { safety.start(id).await })
+    }
+
+    #[tokio::test]
+    async fn history_metadata_and_missing_source_do_not_send_machine_actions() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let path = dir.path().join("reviewed.3mf");
+        backend.history_metadata.store(true, Ordering::SeqCst);
+        safety
+            .prepare("metadata", &path, "one", Options::default())
+            .await
+            .unwrap();
+        let records = safety.history_pending.records.lock().await;
+        let record = records.get("metadata").unwrap();
+        assert_eq!(record.file_name.as_deref(), Some("output.gcode"));
+        assert_eq!(record.file_size, Some(123));
+        drop(records);
+        backend.history_metadata.store(false, Ordering::SeqCst);
+        backend.remove_prepared.store(true, Ordering::SeqCst);
+        safety
+            .prepare("removed", &path, "one", Options::default())
+            .await
+            .unwrap();
+        assert!(!safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .contains_key("removed"));
+        assert!(safety.review_digest(Some("removed")).await.is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+        safety.flush_history().await;
+    }
+
+    #[tokio::test]
+    async fn successful_stop_still_requires_bed_check_when_status_disappears() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        backend.stop_loses_status.store(true, Ordering::SeqCst);
+        let reply = safety.stop("one", "", "", None).await.unwrap();
+        assert_eq!(reply.needs_clearing, Some(true));
+        assert_eq!(reply.state, PrinterState::Idle);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn history_without_identity_and_saturated_queue_preserve_state() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let job = backend.job("job0").await.unwrap();
+        safety.record_job(&job, None).await.unwrap();
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let record = crate::history::Record {
+            printer: "one".into(),
+            printer_kind: "simulated".into(),
+            job_id: None,
+            job_name: None,
+            file_name: None,
+            file_size: None,
+            source: None,
+            outcome: String::new(),
+            started_at: None,
+            ended_at: String::new(),
+            duration_seconds: None,
+            estimate: None,
+        };
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("orphan".into(), record.clone());
+        safety
+            .poll_history_records(false, vec![record.clone()])
+            .await
+            .unwrap();
+        assert_eq!(safety.history_pending.records.lock().await.len(), 1);
+        let permit = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        safety.queue_history(HistoryTask::Clear(record));
+        assert!(!dir.path().join("history.jsonl").exists());
+        drop(permit);
+        safety.flush_history().await;
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn nonterminal_history_poll_keeps_pending_and_unknown_jobs() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let path = dir.path().join("reviewed.3mf");
+        safety
+            .prepare("job0", &path, "one", Options::default())
+            .await
+            .unwrap();
+        let records = safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        safety.poll_history_records(false, records).await.unwrap();
+        assert_eq!(safety.history_pending.records.lock().await.len(), 1);
+        backend.jobs.lock().await.remove("job0");
+        let mut records = safety.history_pending.records.lock().await;
+        records.get_mut("job0").unwrap().started_at = Some(crate::history::now());
+        drop(records);
+        safety.poll_history(false).await.unwrap();
+        assert_eq!(safety.history_pending.records.lock().await.len(), 1);
+        safety.flush_history().await;
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn pending_capacity_does_not_discard_review_or_existing_history() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let path = dir.path().join("reviewed.3mf");
+        safety
+            .prepare("job0", &path, "one", Options::default())
+            .await
+            .unwrap();
+        let mut records = safety.history_pending.records.lock().await;
+        let record = records.get("job0").unwrap().clone();
+        for i in 1..5000 {
+            records.insert(format!("pending{i}"), record.clone());
+        }
+        drop(records);
+        safety
+            .prepare("extra", &path, "one", Options::default())
+            .await
+            .unwrap();
+        assert!(safety.review_digest(Some("extra")).await.unwrap().is_some());
+        assert_eq!(safety.history_pending.records.lock().await.len(), 5000);
+        assert!(!safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .contains_key("extra"));
+        safety.flush_history().await;
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

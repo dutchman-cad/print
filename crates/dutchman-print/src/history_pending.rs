@@ -157,6 +157,24 @@ impl WriteHook {
 mod tests {
     use super::*;
 
+    #[test]
+    fn excessive_record_counts_have_specific_errors() {
+        let record = serde_json::json!({
+            "printer": "one", "printer_kind": "simulated",
+            "outcome": "", "ended_at": ""
+        });
+        let records: serde_json::Map<String, serde_json::Value> = (0..5001)
+            .map(|i| (format!("job{i}"), record.clone()))
+            .collect();
+        let bytes = serde_json::to_vec(&records).unwrap();
+        assert_eq!(parse_pending(&bytes).err(), Some(READ_ERROR));
+        let legacy = serde_json::to_vec(&serde_json::json!({"history": records})).unwrap();
+        assert_eq!(
+            parse_legacy(&legacy).err(),
+            Some("Cannot read legacy history in safety.json. Check the private data folder.")
+        );
+    }
+
     #[tokio::test]
     async fn malformed_or_unreadable_pending_and_legacy_leave_records_empty() {
         let dir = tempfile::tempdir().unwrap();
