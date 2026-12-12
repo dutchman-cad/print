@@ -1492,3 +1492,62 @@ async fn checklist_sends_no_control_or_upload() {
         .all(|(method, _, _)| method == "GET"));
     backend.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_real_backend_lists_restores_checks_and_reports_missing_jobs() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&path)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for args in [
+        vec!["printers"],
+        vec!["printers", "--json"],
+        vec!["history", "--json"],
+        vec!["printers"],
+        vec!["printers", "--json"],
+        vec!["check", "test"],
+        vec!["check", "test", "--json"],
+    ] {
+        let out = run(&args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if args[0] == "printers" {
+            if args.contains(&"--json") {
+                let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(value[0]["id"], "test");
+                assert_eq!(value[0]["state"], "idle");
+            } else {
+                assert!(String::from_utf8_lossy(&out.stdout).contains("Test printer: idle"));
+            }
+        }
+    }
+    let out = run(&["check", "missing"]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "dutchman-print: Printer not found. Check its configured id.\n"
+    );
+    assert!(!out.status.success());
+    assert!(
+        f.commands().await.is_empty(),
+        "Read-only CLI commands sent a machine action"
+    );
+}

@@ -1339,6 +1339,305 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn answer_caps_and_choices_are_checked() {
+        assert_eq!(
+            finish_answer("").unwrap_err(),
+            "Stopped before every question was answered. No file was written."
+        );
+        assert_eq!(
+            finish_answer(&"x".repeat(MAX_ANSWER as usize + 1)).unwrap_err(),
+            "That answer is too long. No file was written."
+        );
+        assert_eq!(finish_answer("  answer\n").unwrap(), "answer");
+        assert_eq!(
+            finish_answer(&"x".repeat(MAX_ANSWER as usize))
+                .unwrap()
+                .len(),
+            MAX_ANSWER as usize
+        );
+        let mut script = Script::new(&["0", "99", "unknown", "SECOND"]);
+        let mut session = Session {
+            ask: Some(&mut script),
+        };
+        assert_eq!(
+            session.choose("Pick", &["first", "second"], None).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            script
+                .shown
+                .matches("Choose a number from 1 to 2, or type the name.")
+                .count(),
+            3
+        );
+        let mut session = Session { ask: None };
+        assert_eq!(
+            session.choose("Pick", &[], None).unwrap_err(),
+            "Cannot ask without a terminal."
+        );
+    }
+
+    #[test]
+    fn unused_flags_and_conflicting_credentials_are_refused() {
+        let simulated = kind_by_name("simulated").unwrap();
+        let cases = [
+            (
+                "port",
+                Flags {
+                    port: Some(80),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "api-key",
+                Flags {
+                    api_key: Some("secret".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "storage",
+                Flags {
+                    storage: Some("local".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "username",
+                Flags {
+                    username: Some("maker".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "password",
+                Flags {
+                    password: Some("secret".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "serial",
+                Flags {
+                    serial: Some("serial".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "access-code",
+                Flags {
+                    access_code: Some("secret".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "cert-sha256",
+                Flags {
+                    cert_sha256: Some("secret".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "ca-file",
+                Flags {
+                    ca_file: Some("ca.pem".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "profile",
+                Flags {
+                    profile: Some("resin".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "nozzle-diameter",
+                Flags {
+                    nozzle_diameter: Some(0.4),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "slug",
+                Flags {
+                    slug: Some("one".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "slicer",
+                Flags {
+                    slicer: Some("orca".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "printer-profile",
+                Flags {
+                    printer_profile: Some("one".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "print-profile",
+                Flags {
+                    print_profile: Some("one".into()),
+                    ..Flags::default()
+                },
+            ),
+            (
+                "filament-profile",
+                Flags {
+                    filament_profile: Some("one".into()),
+                    ..Flags::default()
+                },
+            ),
+        ];
+        for (flag, flags) in cases {
+            assert_eq!(
+                check_flags(&flags, simulated).unwrap_err(),
+                format!("--{flag} does not apply to simulated printers.")
+            );
+        }
+        for (kind, flags, message) in [
+            (
+                "simulated",
+                Flags {
+                    url: Some("address".into()),
+                    ..Flags::default()
+                },
+                "--url does not apply to simulated printers.",
+            ),
+            (
+                "simulated",
+                Flags {
+                    host: Some("address".into()),
+                    ..Flags::default()
+                },
+                "--host does not apply to simulated printers.",
+            ),
+            (
+                "moonraker",
+                Flags {
+                    host: Some("address".into()),
+                    ..Flags::default()
+                },
+                "Use --url, not --host, for moonraker printers.",
+            ),
+            (
+                "prusalink",
+                Flags {
+                    api_key: Some("secret".into()),
+                    username: Some("maker".into()),
+                    ..Flags::default()
+                },
+                "Use either --api-key or --username and --password, not both.",
+            ),
+            (
+                "bambu",
+                Flags {
+                    cert_sha256: Some("secret".into()),
+                    ca_file: Some("ca.pem".into()),
+                    ..Flags::default()
+                },
+                "Use either --cert-sha256 or --ca-file, not both.",
+            ),
+        ] {
+            assert_eq!(
+                check_flags(&flags, kind_by_name(kind).unwrap()).unwrap_err(),
+                message
+            );
+        }
+    }
+
+    #[test]
+    fn write_refusals_preserve_existing_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        std::fs::write(&file, "original").unwrap();
+        assert_eq!(
+            write(&file, "replacement", false).unwrap_err(),
+            format!(
+                "{} already exists. Use --force to replace it.",
+                file.display()
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        assert_eq!(
+            write(dir.path(), "replacement", true).unwrap_err(),
+            format!(
+                "{} is a folder. Choose a file with --output.",
+                dir.path().display()
+            )
+        );
+        let blocked = file.join("child");
+        assert!(write(&blocked, "replacement", false)
+            .unwrap_err()
+            .starts_with("Cannot create the folder for "));
+        let staged = file.with_file_name(format!("config.toml.init-{}", std::process::id()));
+        std::fs::create_dir(&staged).unwrap();
+        assert!(write(&file, "replacement", true)
+            .unwrap_err()
+            .starts_with("Cannot write "));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "original");
+        assert!(staged.is_dir());
+    }
+
+    #[test]
+    fn interactive_required_answers_retry_and_defaults_are_used() {
+        let mut script = Script::new(&["", "value", "", "", "secret", ""]);
+        let mut session = Session {
+            ask: Some(&mut script),
+        };
+        assert_eq!(
+            session.required(None, "name", "Name", None).unwrap(),
+            "value"
+        );
+        assert_eq!(
+            session
+                .required(None, "name", "Name", Some("default"))
+                .unwrap(),
+            "default"
+        );
+        assert_eq!(
+            session
+                .secret(None, "password", "Password", true)
+                .unwrap()
+                .as_deref(),
+            Some("secret")
+        );
+        assert_eq!(
+            session.secret(None, "password", "Password", false).unwrap(),
+            None
+        );
+        assert_eq!(script.secrets.len(), 3);
+        let mut script = Script::new(&["", "bogus", "0", "0.6"]);
+        let mut session = Session {
+            ask: Some(&mut script),
+        };
+        assert_eq!(
+            session
+                .choose("Slicer", &["prusa", "orca"], Some(1))
+                .unwrap(),
+            "orca"
+        );
+        assert_eq!(nozzle(&Flags::default(), &mut session).unwrap(), 0.6);
+        assert_eq!(script.shown.matches("Set the nozzle diameter").count(), 2);
+    }
+
+    #[test]
+    fn names_and_strings_are_bounded_and_escaped() {
+        assert_eq!(slug("!!!"), "printer");
+        assert_eq!(slug(&"A".repeat(100)), "a".repeat(64));
+        let original = "\"\\\n\t\r\u{0001}";
+        let text = format!("value = {}", quote(original));
+        let parsed: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(parsed["value"].as_str(), Some(original));
+        assert_eq!(shell_path(Path::new("a b.toml")), "\"a b.toml\"");
+    }
+
     /// Scripted answers; records which prompts were asked as secrets.
     struct Script {
         answers: std::collections::VecDeque<&'static str>,
