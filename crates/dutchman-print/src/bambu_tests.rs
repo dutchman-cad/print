@@ -952,34 +952,12 @@ async fn fingerprint_refuses_an_unusable_serial_and_unreadable_certificate() {
     );
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
 
-    // TLS only compares the signature algorithm bytes; the certificate report parses them.
+    // TLS reads only the key from the certificate; the details report parses its dates.
     let key = rcgen::generate_simple_self_signed(vec!["TESTSERIAL".into()]).unwrap();
     let mut der = key.cert.der().to_vec();
-    // Retag both copies of the signature algorithm identifier, read from the DER itself.
-    fn tlv(bytes: &[u8]) -> (usize, usize) {
-        let first = usize::from(bytes[1]);
-        if first < 0x80 {
-            return (2, first);
-        }
-        let n = first & 0x7f;
-        let len = bytes[2..2 + n]
-            .iter()
-            .fold(0, |len, b| len << 8 | usize::from(*b));
-        (2 + n, len)
-    }
-    let (outer, _) = tlv(&der);
-    let (tbs_header, tbs_len) = tlv(&der[outer..]);
-    let at = outer + tbs_header + tbs_len;
-    let (algorithm_header, algorithm_len) = tlv(&der[at..]);
-    let algorithm = der[at + algorithm_header..at + algorithm_header + algorithm_len].to_vec();
-    assert_eq!(algorithm[0], 0x06);
-    let places: Vec<_> = (0..der.len() - algorithm.len())
-        .filter(|i| der[*i..].starts_with(&algorithm))
-        .collect();
-    assert_eq!(places.len(), 2);
-    for place in places {
-        der[place] = 0x04;
-    }
+    // Put a letter into the first validity date (a 13-byte UTCTime).
+    let date = der.windows(2).position(|w| w == [0x17, 0x0d]).unwrap();
+    der[date + 2] = b'X';
     let server = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
         .with_safe_default_protocol_versions()
         .unwrap()
