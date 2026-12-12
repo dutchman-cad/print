@@ -14,8 +14,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
 const DEFAULT_SESSION: Duration = Duration::from_secs(8);
 pub const SESSIONS_FULL: &str = "Duet has no free sessions. Close another connected client or wait for its session to expire, then read status again.";
 const EXPIRED: &str = "The Duet session expired before the command was accepted. It was not resent; read fresh status before another action.";
-trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+use crate::proxy::Stream;
 
 struct Session {
     key: Option<String>,
@@ -254,7 +253,7 @@ impl Http {
                         .map_err(|_| Error::Unavailable)?,
                 )
             } else {
-                Box::new(socket)
+                socket
             };
             let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
                 crate::progress::Stream::new(stream, progress),

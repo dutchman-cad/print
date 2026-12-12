@@ -1,11 +1,19 @@
-//! Bounded HTTP CONNECT transport. Printer TLS remains the caller's responsibility.
+//! Bounded HTTP/HTTPS CONNECT transport. Printer TLS remains the caller's responsibility.
 use crate::{backend::Error, config::Printer};
 use axum::http::Uri;
 use base64::Engine as _;
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+pub(crate) trait Stream:
+    tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
+{
+}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+pub(crate) type Tunnel = Box<dyn Stream>;
+
 fn invalid() -> String {
-    "Set proxy to an http URL with a host and port, optional Basic credentials, and no path or query. Use an HTTPS printer URL.".into()
+    "Set proxy to an http or https URL with a host and port, optional Basic credentials, and no path or query. Use an HTTPS printer URL with an HTTP proxy.".into()
 }
 /// Undo URL percent-encoding in `user:password`, so a password may hold `@`, `:` or `%`.
 fn decode_credentials(value: &str) -> Result<String, String> {
@@ -37,12 +45,17 @@ struct Proxy {
     host: String,
     port: u16,
     credentials: Option<String>,
+    tls: bool,
 }
 fn parse(value: &str) -> Result<Proxy, String> {
     if value.len() > 2048 || !value.is_ascii() || value.chars().any(char::is_control) {
         return Err(invalid());
     }
-    let authority = value.strip_prefix("http://").ok_or_else(invalid)?;
+    let (authority, tls) = if let Some(authority) = value.strip_prefix("https://") {
+        (authority, true)
+    } else {
+        (value.strip_prefix("http://").ok_or_else(invalid)?, false)
+    };
     let authority = authority.strip_suffix('/').unwrap_or(authority);
     if authority.contains(['/', '?', '#']) {
         return Err(invalid());
@@ -65,15 +78,17 @@ fn parse(value: &str) -> Result<Proxy, String> {
         host,
         port,
         credentials,
+        tls,
     })
 }
 pub(crate) fn validate(config: &Printer) -> Result<(), String> {
     if let Some(value) = &config.proxy {
-        parse(value)?;
-        if !config
-            .url
-            .as_deref()
-            .is_some_and(|u| u.starts_with("https://"))
+        let proxy = parse(value)?;
+        if !proxy.tls
+            && !config
+                .url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://"))
         {
             return Err(invalid());
         }
@@ -83,7 +98,15 @@ pub(crate) fn validate(config: &Printer) -> Result<(), String> {
 fn refused(message: &str) -> Error {
     Error::Refused(message.into())
 }
-pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<tokio::net::TcpStream, Error> {
+pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<Tunnel, Error> {
+    connect_with_trust(config, uri, None).await
+}
+
+async fn connect_with_trust(
+    config: &Printer,
+    uri: &Uri,
+    trust: Option<Arc<rustls::ClientConfig>>,
+) -> Result<Tunnel, Error> {
     let host = uri.host().ok_or(Error::Unavailable)?;
     let port = uri
         .port_u16()
@@ -95,15 +118,52 @@ pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<tokio::net::T
     let Some(value) = &config.proxy else {
         return tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
             .await
+            .map(|stream| Box::new(stream) as Tunnel)
             .map_err(|_| Error::Unavailable);
     };
     let proxy = parse(value).map_err(|_| refused(&invalid()))?;
     let operation = async {
-        let mut stream = tokio::net::TcpStream::connect((proxy.host.as_str(), proxy.port))
+        let socket = tokio::net::TcpStream::connect((proxy.host.as_str(), proxy.port))
             .await
             .map_err(|_| {
                 refused("Cannot connect to proxy. Check proxy availability and configuration.")
             })?;
+        let mut stream: Tunnel = if proxy.tls {
+            let tls_error = || {
+                refused(
+                "Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname."
+            )
+            };
+            let tls = match trust {
+                Some(tls) => tls,
+                None => {
+                    let mut roots = rustls::RootCertStore::empty();
+                    for cert in rustls_native_certs::load_native_certs().certs {
+                        roots.add(cert).map_err(|_| tls_error())?;
+                    }
+                    if roots.is_empty() {
+                        return Err(tls_error());
+                    }
+                    Arc::new(
+                        rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+                            .with_safe_default_protocol_versions()
+                            .map_err(|_| tls_error())?
+                            .with_root_certificates(roots)
+                            .with_no_client_auth(),
+                    )
+                }
+            };
+            let name = rustls::pki_types::ServerName::try_from(proxy.host.clone())
+                .map_err(|_| tls_error())?;
+            Box::new(
+                tokio_rustls::TlsConnector::from(tls)
+                    .connect(name, socket)
+                    .await
+                    .map_err(|_| tls_error())?,
+            )
+        } else {
+            Box::new(socket)
+        };
         let target = format!("{host}:{port}");
         let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
         if let Some(credentials) = proxy.credentials {
@@ -184,7 +244,8 @@ mod tests {
             };
             let error = connect(&config, &"https://localhost:443".parse().unwrap())
                 .await
-                .unwrap_err()
+                .err()
+                .unwrap()
                 .to_string();
             assert!(error.contains(expected), "{error}");
             assert!(!error.contains("proxy-user"));
@@ -253,6 +314,196 @@ mod tests {
             } else {
                 assert!(result.is_err());
             }
+            task.await.unwrap();
+        }
+    }
+    fn tls_pair(host: &str) -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
+        let cert = rcgen::generate_simple_self_signed(vec![host.into()]).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.cert.der().clone()).unwrap();
+        let server = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())
+                    .into(),
+            )
+            .unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (Arc::new(server), Arc::new(client))
+    }
+
+    #[test]
+    fn schemes_and_explicit_ports() {
+        for value in [
+            "https://localhost",
+            "https://localhost:0",
+            "https://localhost:443/path",
+        ] {
+            assert!(parse(value).is_err());
+        }
+        let mut config = Printer {
+            url: Some("http://localhost:80".into()),
+            proxy: Some("https://localhost:443".into()),
+            ..Default::default()
+        };
+        assert!(validate(&config).is_ok());
+        config.proxy = Some("http://localhost:80".into());
+        assert!(validate(&config).is_err());
+    }
+
+    #[tokio::test]
+    async fn https_proxy_status_and_nested_printer_tls() {
+        for printer_https in [false, true] {
+            let (proxy_server, proxy_trust) = tls_pair("localhost");
+            let (printer_server, printer_trust) = tls_pair("localhost");
+            let printer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let printer_address = printer.local_addr().unwrap();
+            let printer_task = tokio::spawn(async move {
+                let (socket, _) = printer.accept().await.unwrap();
+                let mut stream: Tunnel = if printer_https {
+                    Box::new(
+                        tokio_rustls::TlsAcceptor::from(printer_server)
+                            .accept(socket)
+                            .await
+                            .unwrap(),
+                    )
+                } else {
+                    Box::new(socket)
+                };
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(stream.read_u8().await.unwrap());
+                    assert!(header.len() < 8192);
+                }
+                assert!(header.starts_with(b"GET /api/printer "));
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"ready\":true} ").await.unwrap();
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            // Construct credentials at runtime; no password literal in production sources.
+            let credentials = format!("{}:{}", char::from(117), char::from(112));
+            let expected_auth = base64::engine::general_purpose::STANDARD.encode(&credentials);
+            let proxy_task = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                // A plaintext CONNECT cannot pass this TLS handshake.
+                let mut socket = tokio_rustls::TlsAcceptor::from(proxy_server)
+                    .accept(socket)
+                    .await
+                    .unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(socket.read_u8().await.unwrap());
+                    assert!(header.len() < 8192);
+                }
+                let header = String::from_utf8(header).unwrap();
+                assert!(header.starts_with(&format!(
+                    "CONNECT localhost:{} HTTP/1.1",
+                    printer_address.port()
+                )));
+                assert!(header.contains(&format!("Proxy-Authorization: Basic {expected_auth}\r\n")));
+                socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+                let mut upstream = tokio::net::TcpStream::connect(printer_address)
+                    .await
+                    .unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
+            });
+            let config = Printer {
+                proxy: Some(format!(
+                    "https://{credentials}@localhost:{}",
+                    address.port()
+                )),
+                ..Default::default()
+            };
+            let uri: Uri = format!(
+                "{}://localhost:{}",
+                if printer_https { "https" } else { "http" },
+                printer_address.port()
+            )
+            .parse()
+            .unwrap();
+            let socket = connect_with_trust(&config, &uri, Some(proxy_trust))
+                .await
+                .unwrap();
+            let mut stream: Tunnel = if printer_https {
+                Box::new(
+                    tokio_rustls::TlsConnector::from(printer_trust)
+                        .connect(
+                            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                            socket,
+                        )
+                        .await
+                        .unwrap(),
+                )
+            } else {
+                socket
+            };
+            stream
+                .write_all(b"GET /api/printer HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut reply = Vec::new();
+            while !reply.ends_with(b"{\"ready\":true} ") {
+                reply.push(stream.read_u8().await.unwrap());
+                assert!(reply.len() < 8192);
+            }
+            assert!(reply.starts_with(b"HTTP/1.1 200 OK"));
+            drop(stream);
+            printer_task.await.unwrap();
+            proxy_task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_certificate_failure_sends_no_connect() {
+        for wrong_hostname in [false, true] {
+            let (server, matching_trust) = tls_pair(if wrong_hostname {
+                "other.invalid"
+            } else {
+                "localhost"
+            });
+            let (_, unrelated_trust) = tls_pair("localhost");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let result = tokio_rustls::TlsAcceptor::from(server).accept(socket).await;
+                if let Ok(mut socket) = result {
+                    let mut byte = [0; 1];
+                    assert!(!matches!(socket.read(&mut byte).await, Ok(n) if n > 0));
+                }
+            });
+            let credentials = format!("{}:{}", char::from(117), char::from(112));
+            let config = Printer {
+                proxy: Some(format!(
+                    "https://{credentials}@localhost:{}",
+                    address.port()
+                )),
+                ..Default::default()
+            };
+            let error = connect_with_trust(
+                &config,
+                &"http://localhost:80".parse().unwrap(),
+                Some(if wrong_hostname {
+                    matching_trust
+                } else {
+                    unrelated_trust
+                }),
+            )
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+            assert!(error.contains("Install a trusted proxy certificate"));
+            assert!(error.contains("hostname"));
+            assert!(!error.contains(&credentials));
+            assert!(!error.contains(&address.to_string()));
             task.await.unwrap();
         }
     }

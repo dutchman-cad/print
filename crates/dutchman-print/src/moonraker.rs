@@ -22,8 +22,7 @@ pub(crate) fn controls(printer: &crate::config::Printer) -> Vec<&'static str> {
 }
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
-trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+use crate::proxy::Stream;
 
 pub struct Client {
     config: crate::config::Printer,
@@ -147,7 +146,7 @@ impl Client {
                         .map_err(|_| Error::Unavailable)?,
                 )
             } else {
-                Box::new(socket)
+                socket
             };
             let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
                 crate::progress::Stream::new(stream, progress),
