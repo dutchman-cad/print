@@ -1941,7 +1941,8 @@ status requests or monitoring subscriptions. No confirmation or bed acknowledgem
 `--json` emits an object with `printer`, `budget_ms`, `reads`, `stable_state`,
 `estimate_present` and `estimate`. Each read has `step` (1 or 2), `elapsed_ms`,
 `within_budget` and `status` (the normalized printer report, including state, detail
-and available temperatures). `estimate_present` and `estimate` are null unless preparation
+and available temperatures). Optional status fields, including `detail` and temperatures,
+are omitted when unavailable. `estimate_present` and `estimate` are null unless preparation
 was requested; estimate fields are `seconds`, `filament_mm`, `filament_g` and `layers`
 when available. Budget and stability failures are reported as values, not command errors.
 Read, file and preparation errors exit unsuccessfully.
