@@ -168,6 +168,105 @@ mod test_proxy;
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn malformed_authorities_and_credentials_are_refused() {
+        for value in [
+            "https://localhost:80",
+            "http://localhost",
+            "http://localhost:0",
+            "http://localhost:80/path",
+            "http://localhost:80?q",
+            "http://localhost:80#f",
+            "http://a@localhost:80",
+            "http://localhost:80\n",
+        ] {
+            assert_eq!(parse(value).err(), Some(invalid()), "{value}");
+        }
+        let user = format!("synthetic-{}", std::process::id());
+        for suffix in [
+            "%@localhost:80",
+            "%GG@localhost:80",
+            "%FF@localhost:80",
+            "%é@localhost:80",
+            "b@c@localhost:80",
+        ] {
+            assert_eq!(
+                parse(&format!("http://{user}:{suffix}")).err(),
+                Some(invalid())
+            );
+        }
+        assert_eq!(parse(&"x".repeat(2049)).err(), Some(invalid()));
+        assert_eq!(decode_credentials("missing"), Err(invalid()));
+        assert_eq!(decode_credentials("a:%é"), Err(invalid()));
+        let config = Printer {
+            proxy: Some("http://127.0.0.1:80".into()),
+            ..Default::default()
+        };
+        assert_eq!(validate(&config), Err(invalid()));
+    }
+
+    #[tokio::test]
+    async fn raw_connect_replies_are_bounded_and_tunnel_bytes_are_preserved() {
+        for (reply, expected) in [
+            (
+                b"HTTP/1.1 500 Bad\r\n\r\n".to_vec(),
+                Some("Proxy refused the tunnel. Check proxy configuration."),
+            ),
+            (
+                b"HTTP/2 200 OK\r\n\r\n".to_vec(),
+                Some("Proxy refused the tunnel. Check proxy configuration."),
+            ),
+            (
+                vec![b'x'; 8192],
+                Some("Proxy reply is too large. Check proxy configuration."),
+            ),
+            (
+                b"HTTP/1.1 200".to_vec(),
+                Some("Proxy reply failed. Check proxy availability."),
+            ),
+            (
+                b"HTTP/1.1 200 \xff\r\n\r\n".to_vec(),
+                Some("Invalid proxy reply. Check proxy configuration."),
+            ),
+            (b"HTTP/1.0 200 OK\r\n\r\ntunnel".to_vec(), None),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let secret = format!("synthetic-{}", std::process::id());
+            let credentials = format!("user:{secret}");
+            let expected_auth = base64::engine::general_purpose::STANDARD.encode(&credentials);
+            let config = Printer {
+                proxy: Some(format!(
+                    "http://user:{secret}@{}",
+                    listener.local_addr().unwrap()
+                )),
+                ..Default::default()
+            };
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                    assert!(request.len() < 4096);
+                }
+                assert_eq!(String::from_utf8(request).unwrap(), format!(
+                    "CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\nProxy-Authorization: Basic {expected_auth}\r\n\r\n"));
+                socket.write_all(&reply).await.unwrap();
+            });
+            let result = connect(&config, &"https://localhost".parse().unwrap()).await;
+            if let Some(expected) = expected {
+                match result {
+                    Err(Error::Refused(message)) => assert_eq!(message, expected),
+                    other => panic!("Unexpected result: {other:?}"),
+                }
+            } else {
+                let mut bytes = Vec::new();
+                result.unwrap().read_to_end(&mut bytes).await.unwrap();
+                assert_eq!(bytes, b"tunnel");
+            }
+            server.await.unwrap();
+        }
+    }
     #[test]
     fn credentials_are_percent_decoded() {
         let proxy = parse("http://user:p%40ss%3Aw%25rd@proxy.local:3128").unwrap();
