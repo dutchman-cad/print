@@ -173,3 +173,28 @@ mod tls_tests {
         );
     }
 }
+
+/// Socket addresses and TLS IP names omit the brackets retained by HTTP authorities.
+fn http_host(uri: &axum::http::Uri) -> Option<&str> {
+    uri.host().map(|host| host.trim_matches(['[', ']']))
+}
+
+#[cfg(test)]
+mod ipv6_tests {
+    #[test]
+    fn ipv6_authority_and_tls_server_name() {
+        use rustls::pki_types::ServerName;
+        for url in ["https://[::1]:8080", "https://[fd00::12]"] {
+            let uri: axum::http::Uri = url.parse().unwrap();
+            let host = super::http_host(&uri).unwrap();
+            assert!(!host.contains(['[', ']']));
+            assert!(matches!(
+                ServerName::try_from(host.to_owned()).unwrap(),
+                ServerName::IpAddress(_)
+            ));
+            assert!(uri.authority().unwrap().as_str().starts_with('['));
+        }
+        let uri = "https://printer.example:443".parse().unwrap();
+        assert_eq!(super::http_host(&uri), Some("printer.example"));
+    }
+}
