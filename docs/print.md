@@ -2009,6 +2009,14 @@ for logs, and download `fuzz-<target>` from the run summary for failing inputs
 (retained 14 days). Setup failures and timeouts may have no artifact. See
 `fuzz/README.md` for reproduction, minimization and matrix maintenance.
 
+The **Mutation testing** workflow runs every Sunday at 08:00 UTC, after the
+fuzz schedule, and can also be started with **Run workflow**. It uses
+`cargo-mutants` to check whether tests catch changes to `safety.rs` and
+`confirmation.rs`. Open the job summary for outcome counts and every missed
+mutation with its source location, or download the `mutants` artifact for
+`mutants.out` and the full report (retained 14 days). Missed mutants are
+advisory; build, baseline test, and tool failures still fail the job.
+
 A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.
 
 ## Documentation link checks
