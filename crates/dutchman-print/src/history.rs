@@ -1380,6 +1380,7 @@ url = "http://127.0.0.1/?token=private-token"
             message
         );
         assert!(!path.exists());
+        let _ = std::fs::remove_file(root.join("history.lock"));
         std::fs::create_dir(root.join("history.lock")).unwrap();
         assert_eq!(lock(root).await.err().unwrap().to_string(), message);
         std::fs::remove_dir(root.join("history.lock")).unwrap();
