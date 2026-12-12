@@ -691,3 +691,59 @@ pub fn fuzz_parse(data: &[u8]) {
         );
     }
 }
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn synthetic_state_branches() {
+        for (text, expected) in [
+            ("Error", PrinterState::Error),
+            ("Offline after error", PrinterState::Error),
+            ("Operational", PrinterState::Idle),
+            ("Paused", PrinterState::Paused),
+            ("Printing", PrinterState::Printing),
+            ("Printing from SD", PrinterState::Printing),
+            ("Pausing", PrinterState::Printing),
+            ("Cancelling", PrinterState::Printing),
+            ("Starting", PrinterState::Printing),
+            ("Starting print from SD", PrinterState::Printing),
+            ("Resuming", PrinterState::Printing),
+            ("Finishing", PrinterState::Printing),
+            ("Opening serial connection", PrinterState::Busy),
+            ("Connecting", PrinterState::Busy),
+            ("Detecting", PrinterState::Busy),
+            ("Detecting serial port", PrinterState::Busy),
+            ("Detecting baudrate", PrinterState::Busy),
+            ("Sending file to SD", PrinterState::Busy),
+            ("Starting to send file to SD", PrinterState::Busy),
+            ("Transferring file to SD", PrinterState::Busy),
+            ("Transferring file to printer", PrinterState::Busy),
+            ("unknown", PrinterState::Offline),
+        ] {
+            assert_eq!(summary(None, text), expected, "{text}");
+        }
+        let base = json!({"operational":true,"ready":true,"printing":false,"paused":false,"pausing":false,"cancelling":false,"error":false,"closedOrError":false});
+        assert_eq!(summary(Some(&base), "Operational"), PrinterState::Idle);
+        for (key, value, expected) in [
+            ("error", true, PrinterState::Error),
+            ("closedOrError", true, PrinterState::Offline),
+            ("pausing", true, PrinterState::Printing),
+            ("cancelling", true, PrinterState::Printing),
+            ("paused", true, PrinterState::Paused),
+            ("printing", true, PrinterState::Printing),
+            ("operational", false, PrinterState::Offline),
+            ("ready", false, PrinterState::Offline),
+        ] {
+            let mut reply = base.clone();
+            reply[key] = json!(value);
+            assert_eq!(summary(Some(&reply), "Operational"), expected);
+        }
+        for key in base.as_object().unwrap().keys() {
+            let mut reply = base.clone();
+            reply.as_object_mut().unwrap().remove(key);
+            assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+        }
+    }
+}

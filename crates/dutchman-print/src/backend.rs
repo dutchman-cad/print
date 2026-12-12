@@ -100,7 +100,9 @@ pub struct Options {
 /// Validates a preset name before it can reach an external slicer.
 pub(crate) fn validate_profile_name(name: &str) -> Result<(), String> {
     if name.starts_with('-') {
-        return Err("Profile names can't start with '-'.".into());
+        return Err(
+            "Profile names can't start with '-'. Choose a name without a leading hyphen.".into(),
+        );
     }
     if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
         return Err("Use plain profile names of 1–256 bytes.".into());
