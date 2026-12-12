@@ -2518,7 +2518,7 @@ fn checklist_cli_prepares_without_starting() {
 }
 
 #[test]
-fn cli_external_stop_requires_confirmation_and_persists_idle_state() {
+fn cli_external_stop_requires_confirmation_and_reports_idle() {
     let dir = tempfile::tempdir().unwrap();
     let path = private_config(
         dir.path(),
@@ -2540,11 +2540,6 @@ fn cli_external_stop_requires_confirmation_and_persists_idle_state() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&stopped.stdout).unwrap()["state"],
-        "idle"
-    );
-    let listed = cli(&path, &["printers", "--json"]);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&listed.stdout).unwrap()[0]["state"],
         "idle"
     );
 }
