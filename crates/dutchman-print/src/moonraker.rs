@@ -1,7 +1,8 @@
 //! Moonraker HTTP commands and WebSocket monitoring from public protocol facts.
 
 #[path = "moonraker_monitor.rs"]
-mod monitor;
+#[doc(hidden)]
+pub mod monitor;
 
 use crate::backend::{Error, Printer, PrinterState};
 use axum::body::Bytes;
@@ -798,4 +799,9 @@ pub fn ready(live: &Snapshot) -> Result<(), Error> {
         return Err(refuse("Moonraker readiness is unknown or the printer is busy. Restore Klippy ready status before starting."));
     }
     Ok(())
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    let _ = result(data);
 }
