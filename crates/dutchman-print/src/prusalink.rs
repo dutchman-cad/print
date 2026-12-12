@@ -679,7 +679,8 @@ pub fn fuzz_digest(data: &[u8]) {
     }
     // Input: challenge, then an optional newline and the password, so both are fuzzed.
     if let Ok(text) = std::str::from_utf8(data) {
-        let (challenge, password) = text.split_once('\n').unwrap_or((text, ""));
+        let (challenge, rest) = text.split_at(text.find('\n').unwrap_or(text.len()));
+        let password = rest.strip_prefix('\n').unwrap_or(rest);
         let _ = digest(
             challenge,
             "synthetic-user",
