@@ -97,3 +97,24 @@ path = "fuzz_targets/sdcp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "prusalink_digest"
+path = "fuzz_targets/prusalink_digest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sdcp_envelope"
+path = "fuzz_targets/sdcp_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "duet_login"
+path = "fuzz_targets/duet_login.rs"
+test = false
+doc = false
+bench = false

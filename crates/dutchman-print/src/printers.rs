@@ -2555,3 +2555,7 @@ mod bed_rule_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "printers_branch_tests.rs"]
+mod branch_tests;
