@@ -947,8 +947,89 @@ pub fn fuzz_envelope(data: &[u8]) {
 
 #[cfg(test)]
 mod state_mapping_coverage {
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use serde_json::json;
+    #[test]
+    fn frames_filter_topics_boards_and_route_acknowledgements() {
+        let (state, _) = watch::channel(Telemetry {
+            connected: true,
+            generation: 1,
+            status: None,
+            received: None,
+            mainboard: None,
+            brand: String::new(),
+            reason: WAITING,
+            changed: false,
+            observed: None,
+        });
+        let (replies, mut receiver) = broadcast::channel(8);
+        let link = Link {
+            url: String::new(),
+            profile: Profile::Resin,
+            expected: Some("board".into()),
+            timing: Timing::default(),
+            state,
+            replies,
+        };
+        for frame in [
+            "pong",
+            "{",
+            "{}",
+            r#"{"Data":{}}"#,
+            r#"{"Topic":"wrong","Status":{}}"#,
+            r#"{"Topic":"wrong","Data":{"RequestID":"r","Cmd":130}}"#,
+        ] {
+            assert!(!receive(&link, frame));
+        }
+        assert!(receiver.try_recv().is_err());
+        assert!(link.state.borrow().status.is_none());
+        assert!(!receive(&link, r#"{"MainboardID":"other","Status":{}}"#));
+        assert_eq!(link.state.borrow().reason, OTHER_BOARD);
+        assert!(link.state.borrow().status.is_none());
+        assert!(receive(
+            &link,
+            r#"{"MainboardID":"board","Status":{"CurrentStatus":[0]}}"#
+        ));
+        assert!(!link.state.borrow().changed);
+        assert!(receive(
+            &link,
+            r#"{"MainboardID":"board","Status":{"CurrentStatus":[1]}}"#
+        ));
+        assert!(link.state.borrow().changed);
+        assert!(!receive(
+            &link,
+            r#"{"Id":"brand","Data":{"RequestID":"r","Cmd":130,"MainboardID":"board","Data":{"Ack":7}}}"#
+        ));
+        assert_eq!(link.state.borrow().brand, "brand");
+        match receiver.try_recv().unwrap() {
+            Inbound::Response {
+                request,
+                mainboard,
+                cmd,
+                ack,
+            } => {
+                assert_eq!(
+                    (request.as_str(), mainboard.as_str(), cmd, ack),
+                    ("r", "board", 130, Some(7))
+                );
+            }
+            Inbound::Lost => panic!("unexpected disconnect"),
+        }
+        for (code, message) in [
+            (1, "busy"),
+            (2, "file not found"),
+            (3, "MD5 verification failed"),
+            (4, "file read failed"),
+            (5, "resolution mismatch"),
+            (6, "unrecognized file format"),
+            (7, "machine model mismatch"),
+            (99, "code 99"),
+        ] {
+            assert_eq!(ack_meaning(code), message);
+        }
+    }
+
     #[test]
     fn synthetic_state_branches() {
         for code in 0..=10 {

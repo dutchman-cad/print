@@ -589,3 +589,160 @@ fn remove_job_files(path: &Path, id: &str) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn backend() -> Simulated {
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+        )
+        .unwrap();
+        Simulated::new(config, Arc::new(SystemClock::default())).unwrap()
+    }
+
+    fn running(printer: &str, created: Duration) -> Running {
+        Running {
+            job: Job {
+                id: "job".into(),
+                printer: printer.into(),
+                name: "Part".into(),
+                state: JobState::Ready,
+                estimate: Estimate {
+                    seconds: Some(60),
+                    filament_mm: None,
+                    filament_g: None,
+                    layers: None,
+                    preview: None,
+                },
+                progress: Some(0.0),
+                seconds_left: Some(60),
+                detail: None,
+            },
+            created,
+            elapsed: Duration::ZERO,
+            since: None,
+        }
+    }
+
+    #[test]
+    fn snapshot_limits_errors_and_unknown_printers() {
+        let backend = backend();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        backend.restore(&path).unwrap();
+        std::fs::write(&path, b"invalid").unwrap();
+        assert_eq!(
+            backend.restore(&path).unwrap_err(),
+            "Cannot read simulated jobs. Remove the simulation state file to reset it."
+        );
+        std::fs::write(&path, vec![b' '; (16 << 20) + 1]).unwrap();
+        assert_eq!(
+            backend.restore(&path).unwrap_err(),
+            "Simulated job storage is too big."
+        );
+        let jobs: BTreeMap<_, _> = (0..5001)
+            .map(|i| (i.to_string(), running("demo", Duration::ZERO)))
+            .collect();
+        std::fs::write(&path, serde_json::to_vec(&jobs).unwrap()).unwrap();
+        assert_eq!(
+            backend.restore(&path).unwrap_err(),
+            "Too many simulated jobs."
+        );
+        let jobs = BTreeMap::from([("job", running("removed", Duration::ZERO))]);
+        std::fs::write(&path, serde_json::to_vec(&jobs).unwrap()).unwrap();
+        backend.restore_for_history(&path).unwrap();
+        assert!(backend.jobs().unwrap().is_empty());
+        assert_eq!(
+            backend.save(&dir.path().join("missing/state")).unwrap_err(),
+            "Cannot save simulated jobs."
+        );
+    }
+
+    #[test]
+    fn snapshots_expire_history_and_remove_job_files() {
+        struct Later;
+        impl Clock for Later {
+            fn now(&self) -> Duration {
+                Duration::from_secs(3602)
+            }
+        }
+        let mut backend = backend();
+        backend.clock = Arc::new(Later);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let jobs = BTreeMap::from([("job", running("demo", Duration::ZERO))]);
+        std::fs::write(&path, serde_json::to_vec(&jobs).unwrap()).unwrap();
+        backend.restore_for_history(&path).unwrap();
+        assert_eq!(backend.jobs().unwrap().len(), 1);
+        backend.save(&path).unwrap();
+        assert!(backend.jobs().unwrap().is_empty());
+        std::fs::write(&path, serde_json::to_vec(&jobs).unwrap()).unwrap();
+        backend.restore(&path).unwrap();
+        assert!(backend.jobs().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            serde_json::to_string(&jobs).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn saved_job_caps_and_terminal_refusals() {
+        let backend = backend();
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("part.3mf");
+        std::fs::write(&input, b"synthetic").unwrap();
+        backend
+            .prepare("job", &input, "demo", Options::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            backend
+                .prepare("job", &input, "demo", Options::default())
+                .await
+                .unwrap_err()
+                .to_string(),
+            "This job id is already in use."
+        );
+        {
+            let mut jobs = backend.jobs.lock().unwrap();
+            for i in 0..4999 {
+                jobs.insert(format!("extra-{i}"), running("demo", Duration::ZERO));
+            }
+        }
+        assert_eq!(
+            backend
+                .prepare("overflow", &input, "demo", Options::default())
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Too many saved jobs. Wait for jobs to expire."
+        );
+        backend.cancel("job").await.unwrap();
+        assert_eq!(
+            backend.cancel("job").await.unwrap_err().to_string(),
+            "This job has already ended."
+        );
+        assert_eq!(
+            backend.start("job").await.unwrap_err().to_string(),
+            "Only a ready job can be started."
+        );
+        assert_eq!(
+            backend.pause("demo").await.unwrap_err().to_string(),
+            "The printer has no active job."
+        );
+        assert!(matches!(
+            backend.pause("missing").await,
+            Err(Error::NotFound)
+        ));
+        assert!(matches!(
+            backend.job_printer("missing").await,
+            Err(Error::NotFound)
+        ));
+        assert_eq!(backend.job_printer("job").await.unwrap(), "demo");
+        backend.forget("job").await.unwrap();
+        assert!(matches!(backend.job("job").await, Err(Error::NotFound)));
+    }
+}
