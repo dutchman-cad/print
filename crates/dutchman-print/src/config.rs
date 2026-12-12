@@ -50,6 +50,8 @@ pub struct Printer {
     pub kind: Option<String>,
     pub slicer: Option<String>,
     pub url: Option<String>,
+    /// HTTP CONNECT proxy for HTTPS printer endpoints. May contain Basic credentials.
+    pub proxy: Option<String>,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub ftps_port: Option<u16>,
@@ -234,6 +236,16 @@ impl Config {
         }
         let mut ids = HashSet::new();
         for printer in &self.printers {
+            if printer.proxy.is_some()
+                && (self.backend.kind != "printers"
+                    || !matches!(
+                        printer.kind.as_deref(),
+                        Some("octoprint" | "moonraker" | "duet" | "duet-sbc" | "repetier")
+                    ))
+            {
+                return Err("Proxy configuration is not supported yet for this printer kind. Use OctoPrint, Moonraker, Duet, or Repetier-Server.".into());
+            }
+
             if self.backend.kind == "simulated" {
                 printer.validate_scenario()?;
             } else if printer.has_scenario() {
