@@ -955,8 +955,24 @@ async fn fingerprint_refuses_an_unusable_serial_and_unreadable_certificate() {
     // TLS only compares the signature algorithm bytes; the certificate report parses them.
     let key = rcgen::generate_simple_self_signed(vec!["TESTSERIAL".into()]).unwrap();
     let mut der = key.cert.der().to_vec();
-    // Retag both copies of the signature algorithm (ecdsa-with-SHA256) identifier.
-    let algorithm = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+    // Retag both copies of the signature algorithm identifier, read from the DER itself.
+    fn tlv(bytes: &[u8]) -> (usize, usize) {
+        let first = usize::from(bytes[1]);
+        if first < 0x80 {
+            return (2, first);
+        }
+        let n = first & 0x7f;
+        let len = bytes[2..2 + n]
+            .iter()
+            .fold(0, |len, b| len << 8 | usize::from(*b));
+        (2 + n, len)
+    }
+    let (outer, _) = tlv(&der);
+    let (tbs_header, tbs_len) = tlv(&der[outer..]);
+    let at = outer + tbs_header + tbs_len;
+    let (algorithm_header, algorithm_len) = tlv(&der[at..]);
+    let algorithm = der[at + algorithm_header..at + algorithm_header + algorithm_len].to_vec();
+    assert_eq!(algorithm[0], 0x06);
     let places: Vec<_> = (0..der.len() - algorithm.len())
         .filter(|i| der[*i..].starts_with(&algorithm))
         .collect();

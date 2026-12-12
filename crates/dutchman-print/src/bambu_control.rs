@@ -623,7 +623,7 @@ mod tests {
             check_materials(&config, &damaged, &serde_json::Map::new()),
             "Cannot read sliced 3MF metadata.",
         );
-        // The directory claims ten bytes but the entry inflates past the limit.
+        // The directory claims ten bytes; the reader stops there and the checksum refuses it.
         let size = (1 << 20) + 100;
         let mut understated = one_entry(&vec![b' '; size], zip::CompressionMethod::Deflated);
         let declared = u32::try_from(size).unwrap().to_le_bytes();
@@ -636,7 +636,7 @@ mod tests {
         }
         refusal(
             check_materials(&config, &understated, &serde_json::Map::new()),
-            "Sliced 3MF metadata exceeds the size limit.",
+            "Cannot read sliced 3MF metadata.",
         );
     }
 
