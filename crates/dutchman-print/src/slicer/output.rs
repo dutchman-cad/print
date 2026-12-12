@@ -173,6 +173,16 @@ fn parse(text: &str) -> Estimate {
         let key = key.trim();
         let value = value.trim();
         match key {
+            "TIME" => estimate.seconds = value.parse().ok(),
+            "Filament used" => {
+                // Cura reports metres; never interpret cubic-volume units as length.
+                estimate.filament_mm = value
+                    .strip_suffix('m')
+                    .and_then(numbers)
+                    .map(|metres| metres * 1000.0)
+                    .filter(|mm| mm.is_finite());
+            }
+            "FLAVOR" => (), // Dialect metadata carries no estimate.
             "estimated printing time (normal mode)"
             | "model printing time"
             | "total estimated time" => {
@@ -268,6 +278,18 @@ pub fn fuzz_parse(data: &[u8]) {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[test]
+    fn cura_comments() {
+        let estimate = parse(";FLAVOR:Marlin\n;TIME:123\n;Filament used: 1.2m\n");
+        assert_eq!(estimate.seconds, Some(123));
+        assert_eq!(estimate.filament_mm, Some(1200.0));
+        for value in ["NaNm", "-1m", "1e309m", "1m3", "nonsense"] {
+            assert!(parse(&format!(";Filament used: {value}"))
+                .filament_mm
+                .is_none());
+        }
+        assert!(parse(";TIME:18446744073709551616").seconds.is_none());
+    }
     #[test]
     fn comments() {
         let prusa = parse(
