@@ -30,6 +30,7 @@ enum Transport {
     Sbc,
 }
 struct Http {
+    config: crate::config::Printer,
     uri: Uri,
     tls: Arc<rustls::ClientConfig>,
 }
@@ -202,6 +203,7 @@ impl Client {
             .map_err(|_| "Cannot configure HTTPS.")?
             .with_root_certificates(roots)
             .with_no_client_auth();
+        let http_config = config.clone();
         Ok(Self {
             transport: if config.kind.as_deref() == Some("duet-sbc") {
                 Transport::Sbc
@@ -210,6 +212,7 @@ impl Client {
             },
             config,
             http: Arc::new(Http {
+                config: http_config,
                 uri,
                 tls: Arc::new(tls),
             }),
