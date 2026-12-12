@@ -810,8 +810,41 @@ pub fn fuzz_parse(data: &[u8]) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod state_mapping_coverage {
     use super::*;
+    #[test]
+    fn tool_configuration_refusals_are_specific() {
+        let incomplete =
+            "Toolhead configuration is incomplete. Review the printer's extruder settings.";
+        for settings in [
+            json!({}),
+            json!({"extruder1":{"nozzle_diameter":0.4}}),
+            json!({"extruder":{"nozzle_diameter":0}}),
+            json!({"extruder":{"nozzle_diameter":"0.4"}}),
+            Value::Object(
+                (0..17)
+                    .map(|i| (format!("extruder{i}"), json!({"nozzle_diameter":0.4})))
+                    .collect(),
+            ),
+        ] {
+            assert!(
+                matches!(tools(settings.as_object().unwrap(), Some("extruder")),
+                Err(Error::Refused(message)) if message == incomplete)
+            );
+        }
+        let settings =
+            json!({"extruder":{"nozzle_diameter":0.4},"extruder1":{"nozzle_diameter":0.6}});
+        for active in [None, Some("extruder2")] {
+            assert!(matches!(tools(settings.as_object().unwrap(), active),
+                Err(Error::Refused(message)) if message == "The active toolhead is unknown. Read fresh status and review the printer."));
+        }
+        assert_eq!(
+            tools(settings.as_object().unwrap(), Some("extruder1")).unwrap(),
+            vec![0.4, 0.6]
+        );
+    }
+
     #[test]
     fn synthetic_state_branches() {
         for (connected, klippy, expected) in [

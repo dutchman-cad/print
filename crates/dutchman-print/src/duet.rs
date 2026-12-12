@@ -905,6 +905,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bounded_text_and_offline_readiness_do_not_trust_backend_values() {
+        for value in [
+            json!(null),
+            json!(42),
+            json!(""),
+            json!("x".repeat(257)),
+            json!("private\naddress"),
+        ] {
+            assert_eq!(text(Some(&value)), None);
+        }
+        assert_eq!(text(None), None);
+        assert_eq!(text(Some(&json!("x".repeat(256)))), Some("x".repeat(256)));
+        let client = Client::new(crate::config::Printer {
+            url: Some("http://127.0.0.1:1".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        for (error, detail) in [
+            (
+                Error::Authentication,
+                "Authentication failed. Check the Duet password.",
+            ),
+            (refuse(SESSIONS_FULL), SESSIONS_FULL),
+            (
+                refuse("private backend reply"),
+                "Fresh Duet telemetry unavailable.",
+            ),
+        ] {
+            let printer = client.offline(&error);
+            assert_eq!(printer.state, PrinterState::Offline);
+            assert_eq!(printer.detail.as_deref(), Some(detail));
+        }
+        let mut live = Snapshot {
+            printer: client.offline(&Error::Unavailable),
+            status: Some("idle".into()),
+            file: None,
+            last_file: None,
+        };
+        let message = "Duet readiness is unknown or the printer is busy. Wait for fresh idle status before starting.";
+        assert!(matches!(ready(&live), Err(Error::Refused(s)) if s == message));
+        live.printer.state = PrinterState::Idle;
+        live.status = None;
+        assert!(matches!(ready(&live), Err(Error::Refused(s)) if s == message));
+        live.status = Some("idle".into());
+        assert!(ready(&live).is_ok());
+    }
+
+    #[test]
     fn crc32_matches_the_standard_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
