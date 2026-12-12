@@ -24,8 +24,7 @@ pub const ACTIVE: &str = "online, job active";
 pub const PAUSE: &str = "Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server.";
 pub const RESUME: &str = "Repetier-Server reports no paused state, so a paused job cannot be verified. Resume the job in Repetier-Server.";
 pub const STOP: &str = "Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server.";
-trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+use crate::proxy::Stream;
 
 pub struct Client {
     config: crate::config::Printer,
@@ -230,7 +229,7 @@ impl Client {
                         .map_err(|_| Error::Unavailable)?,
                 )
             } else {
-                Box::new(socket)
+                socket
             };
             let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
                 crate::progress::Stream::new(stream, progress),
@@ -643,6 +642,53 @@ fn mapped_state(entry: &Value) -> (PrinterState, String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tls_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='repetier'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nslug='bench'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("https://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+        });
+        assert!(matches!(
+            client.command("version", json!({}), false).await,
+            Err(Error::Unavailable)
+        ));
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='repetier'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nslug='bench'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("http://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(
+                tokio::io::AsyncReadExt::read(&mut socket, &mut request)
+                    .await
+                    .unwrap()
+                    > 0
+            );
+            drop(socket);
+        });
+        assert!(matches!(
+            client.command("version", json!({}), false).await,
+            Err(Error::Unavailable)
+        ));
+        peer.await.unwrap();
+    }
 
     #[test]
     fn malformed_lists_are_rejected_and_names_are_bounded() {

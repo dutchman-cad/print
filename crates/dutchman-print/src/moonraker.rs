@@ -22,8 +22,7 @@ pub(crate) fn controls(printer: &crate::config::Printer) -> Vec<&'static str> {
 }
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
-trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+use crate::proxy::Stream;
 
 pub struct Client {
     config: crate::config::Printer,
@@ -147,7 +146,7 @@ impl Client {
                         .map_err(|_| Error::Unavailable)?,
                 )
             } else {
-                Box::new(socket)
+                socket
             };
             let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
                 crate::progress::Stream::new(stream, progress),
@@ -814,6 +813,55 @@ pub fn fuzz_parse(data: &[u8]) {
 #[allow(clippy::unwrap_used)]
 mod state_mapping_coverage {
     use super::*;
+    #[tokio::test]
+    async fn tls_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("https://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+        });
+        assert!(matches!(client.snapshot().await, Err(Error::Unavailable)));
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("http://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(
+                tokio::io::AsyncReadExt::read(&mut socket, &mut request)
+                    .await
+                    .unwrap()
+                    > 0
+            );
+            drop(socket);
+        });
+        assert!(matches!(client.snapshot().await, Err(Error::Unavailable)));
+        peer.await.unwrap();
+    }
+
+    #[test]
+    fn oversized_tool_number_and_encoded_names_have_exact_outcomes() {
+        assert!(
+            matches!(check_tools(b"T1000\n", &[json!(0.4)]), Err(Error::Refused(message)) if message == "Sliced G-code selects an unknown tool. Slice for an installed tool.")
+        );
+        assert_eq!(encode("part /é.gcode"), "part%20%2F%C3%A9.gcode");
+    }
+
     #[test]
     fn tool_configuration_refusals_are_specific() {
         let incomplete =
