@@ -4,6 +4,8 @@
 mod controls;
 #[path = "helpers/duet.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -1036,4 +1038,14 @@ async fn malformed_models_and_file_list_pagination_are_unavailable() {
     let before = f.shared.machine.lock().await.connects;
     assert!(matches!(c.model("state").await, Err(Error::Unavailable)));
     assert_eq!(f.shared.machine.lock().await.connects, before);
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }
