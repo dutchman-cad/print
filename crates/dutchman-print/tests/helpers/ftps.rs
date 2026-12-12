@@ -92,12 +92,16 @@ impl Fake {
                         return;
                     };
                     let mut control = BufReader::new(socket);
-                    if control
-                        .get_mut()
-                        .write_all(b"220 Synthetic FTPS\r\n")
-                        .await
-                        .is_err()
-                    {
+                    // Synthetic greeting faults exercise bounded reply handling.
+                    let greeting = match data_mode {
+                        5 => b"220 Missing CRLF\n".to_vec(),
+                        6 => vec![b'x'; 4097],
+                        7 => b"220-Multiline\r\n".repeat(32),
+                        8 => b"not a reply\r\n".to_vec(),
+                        9 => b"220-First\r\nintermediate\r\n220 Ready\r\n".to_vec(),
+                        _ => b"220 Synthetic FTPS\r\n".to_vec(),
+                    };
+                    if control.get_mut().write_all(&greeting).await.is_err() {
                         return;
                     }
                     let mut passive = None;
@@ -109,7 +113,12 @@ impl Fake {
                         let response = match line.trim_end() {
                             "USER bblp" => {
                                 auth.fetch_add(1, Ordering::SeqCst);
-                                "331 Password\r\n".to_string()
+                                if data_mode == 10 {
+                                    "230 Accepted\r\n"
+                                } else {
+                                    "331 Password\r\n"
+                                }
+                                .to_string()
                             }
                             "PASS test-access" => "230 Accepted\r\n".into(),
                             command if command.starts_with("PASS ") => {
@@ -173,7 +182,12 @@ impl Fake {
                             ),
                             command if command.starts_with("DELE ") => {
                                 deletion.fetch_add(1, Ordering::SeqCst);
-                                "250 Deleted\r\n".into()
+                                if data_mode == 11 {
+                                    "550 Refused\r\n"
+                                } else {
+                                    "250 Deleted\r\n"
+                                }
+                                .into()
                             }
                             "QUIT" => {
                                 control.get_mut().write_all(b"221 Bye\r\n").await.unwrap();
