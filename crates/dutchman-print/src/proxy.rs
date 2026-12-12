@@ -7,6 +7,32 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 fn invalid() -> String {
     "Set proxy to an http URL with a host and port, optional Basic credentials, and no path or query. Use an HTTPS printer URL.".into()
 }
+/// Undo URL percent-encoding in `user:password`, so a password may hold `@`, `:` or `%`.
+fn decode_credentials(value: &str) -> Result<String, String> {
+    let (user, password) = value.split_once(':').ok_or_else(invalid)?;
+    let decode = |part: &str| -> Result<String, String> {
+        let mut out = Vec::with_capacity(part.len());
+        let mut bytes = part.bytes();
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let pair = [
+                    bytes.next().ok_or_else(invalid)?,
+                    bytes.next().ok_or_else(invalid)?,
+                ];
+                let text = std::str::from_utf8(&pair).map_err(|_| invalid())?;
+                out.push(u8::from_str_radix(text, 16).map_err(|_| invalid())?);
+            } else {
+                out.push(byte);
+            }
+        }
+        String::from_utf8(out).map_err(|_| invalid())
+    };
+    let user = decode(user)?;
+    if user.contains(':') {
+        return Err(invalid());
+    }
+    Ok(format!("{user}:{}", decode(password)?))
+}
 struct Proxy {
     host: String,
     port: u16,
@@ -23,7 +49,7 @@ fn parse(value: &str) -> Result<Proxy, String> {
     }
     let (credentials, address) = match authority.rsplit_once('@') {
         Some((credentials, address)) if credentials.contains(':') && !credentials.contains('@') => {
-            (Some(credentials.to_owned()), address)
+            (Some(decode_credentials(credentials)?), address)
         }
         Some(_) => return Err(invalid()),
         None => (None, authority),
@@ -135,6 +161,15 @@ mod test_proxy;
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[test]
+    fn credentials_are_percent_decoded() {
+        let proxy = parse("http://user:p%40ss%3Aw%25rd@proxy.local:3128").unwrap();
+        assert_eq!(proxy.credentials.as_deref(), Some("user:p@ss:w%rd"));
+        assert_eq!(proxy.host, "proxy.local");
+        assert_eq!(proxy.port, 3128);
+        assert!(parse("http://user:bad%4@proxy.local:3128").is_err());
+        assert!(parse("http://us%3Aer:pw@proxy.local:3128").is_err());
+    }
     #[tokio::test]
     async fn refusal_and_timeout_redact_credentials() {
         for (status, stall, expected) in [

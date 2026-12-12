@@ -1936,7 +1936,8 @@ Refusals distinguish authentication (407), access rules (403), and upstream
 availability (502), without including proxy addresses or credentials.
 
 For Basic proxy authentication, use `http://username:password@proxy-host:3128`
-with literal ASCII credentials (no URL decoding). Keep the configuration private.
+as in any URL: write `%40` for `@`, `%3A` for `:` and `%25` for `%` in the name or password.
+Keep the configuration private.
 The proxy connection itself is unencrypted, so use it only on a trusted network.
 TLS connections to the proxy itself and forwarding plain HTTP requests are not
 supported yet. Proxies are explicitly configured; environment proxy variables
