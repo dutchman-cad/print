@@ -1,0 +1,1 @@
+Digest realm="synthetic", nonce="nonce", algorithm=MD5-sess, qop="auth-int, auth", opaque="test"
