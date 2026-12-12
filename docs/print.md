@@ -1954,6 +1954,8 @@ showing state, detail, nozzle and bed temperatures, elapsed milliseconds against
 4,000 ms budget, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
 This runs the automated read-only steps of the hardware checklist; manual checks remain.
+The companion's HTTP API returns the same report from
+[`GET /api/v1/printers/{id}/check`](print-api.md#read-only-checklist), without `--prepare`.
 
 Add `--prepare model.3mf` to validate and prepare locally with configured slicer profiles.
 It reports the estimate and whether any estimate metric is present, then removes the

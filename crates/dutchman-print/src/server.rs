@@ -184,6 +184,7 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
         )
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
+        .route("/api/v1/printers/{id}/check", get(checklist))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -387,6 +388,21 @@ async fn expire(app: &App) -> Result<(), Problem> {
 
 async fn printers(State(app): State<Shared>) -> Result<impl IntoResponse, Problem> {
     Ok(Json(app.backend.printers().await.map_err(backend_error)?))
+}
+/// Reads the backend directly, like the command line: no safety state, locks, or actions.
+async fn checklist(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::check::Report>, Problem> {
+    use crate::check::Failure;
+    let report = crate::check::read(app.raw.as_ref(), &id, None).await;
+    report.map(Json).map_err(|failure| match failure {
+        // Configuration refuses such ids, so no printer can have one.
+        Failure::Id => backend_error(Error::NotFound),
+        Failure::Backend(error) => backend_error(error),
+        Failure::Timeout => (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()),
+        Failure::Files(_) => (StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
+    })
 }
 async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Job>, Problem> {
     Ok(Json(app.backend.job(&id).await.map_err(backend_error)?))
