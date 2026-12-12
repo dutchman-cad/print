@@ -5,6 +5,8 @@
 mod controls;
 #[path = "helpers/snapmaker.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -992,4 +994,21 @@ async fn checklist_sends_only_monitoring_requests() {
         .iter()
         .all(|r| r.set == sacp::SYSTEM && [sacp::MODULE_INFO, sacp::MACHINE_INFO].contains(&r.id)));
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_literal_http_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake2::with_listener(Approval::Immediate, listener).await;
+    let mut config = f.printer();
+    config.host = Some("::1".into());
+    let c = http::Client::new(config).unwrap();
+    until("IPv6 status", || async {
+        c.snapshot().await.state == PrinterState::Idle
+    })
+    .await;
+    assert!(f.count("/api/v1/status").await > 0);
+    c.shutdown().await;
 }

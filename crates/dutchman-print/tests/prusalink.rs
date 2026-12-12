@@ -3,6 +3,8 @@
 
 #[path = "helpers/controls.rs"]
 mod controls;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
@@ -229,6 +231,10 @@ async fn handle(
 }
 impl Fake {
     async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::with_listener(listener).await
+    }
+    async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
                 state: "IDLE".into(),
@@ -262,9 +268,9 @@ impl Fake {
             release: Notify::new(),
             polled: Notify::new(),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new().fallback(handle).with_state(shared.clone());
+        let app = ipv6::check_host(app, &listener);
         let task = tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -1999,4 +2005,46 @@ async fn checklist_sends_no_control_or_upload() {
         .iter()
         .all(|r| r.method == Method::GET));
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn storage_edge_cases_are_specific_and_make_no_requests() {
+    use dutchman_print::backend::Error;
+    let fake = Fake::new().await;
+    let client = Client::new(fake.config().printers.remove(0)).unwrap();
+    for (report, message) in [
+        (json!({}), "Printer storage is unavailable. Read storage again."),
+        (json!({"storage_list":[]}), "No available writable storage matches the configuration. Check printer storage and the storage setting."),
+        (json!({"storage_list":[{"available":true,"read_only":false,"path":"/bad/path","free_space":10}]}), "Printer storage path is not supported. Check printer storage."),
+        (json!({"storage_list":[{"available":true,"read_only":false,"path":"/usb"}]}), "Storage has insufficient or unknown free space. Check printer storage."),
+        (json!({"storage_list":[{"available":true,"read_only":false,"path":"/usb","free_space":9}]}), "Storage has insufficient or unknown free space. Check printer storage."),
+    ] {
+        assert!(matches!(client.storage(&report,10), Err(Error::Refused(actual)) if actual == message));
+    }
+    let report = json!({"storage_list":[{"available":true,"read_only":false,"path":"/usb/","free_space":10}]});
+    assert_eq!(client.storage(&report, 10).unwrap(), "usb");
+    for (error, message) in [
+        (
+            Error::Authentication,
+            "Authentication failed. Check printer credentials.",
+        ),
+        (
+            Error::Refused("synthetic".into()),
+            "Telemetry could not be reconciled. Read fresh status.",
+        ),
+        (Error::Unavailable, "Fresh telemetry unavailable."),
+    ] {
+        assert_eq!(client.offline(&error).detail.as_deref(), Some(message));
+    }
+    assert!(fake.shared.machine.lock().await.records.is_empty());
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
 }
