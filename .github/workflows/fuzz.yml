@@ -1,0 +1,58 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '0 6 * * 0'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds per target (integer, 1–3600)'
+        required: false
+        default: '300'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [prusalink, duet, repetier, octoprint, moonraker, bambu, ftps, slicer, config, sacp, snapmaker_http, sdcp]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate duration
+        env:
+          SECONDS_INPUT: ${{ inputs.seconds || '300' }}
+        run: |
+          if [[ ! "$SECONDS_INPUT" =~ ^[0-9]{1,4}$ ]] || (( 10#$SECONDS_INPUT < 1 || 10#$SECONDS_INPUT > 3600 )); then
+            echo 'Seconds must be an integer from 1 to 3600. Run the workflow again with a valid value.' >&2
+            exit 1
+          fi
+          echo "FUZZ_SECONDS=$((10#$SECONDS_INPUT))" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Cache cargo-fuzz
+        id: cargo-fuzz
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-${{ runner.arch }}-v1
+      - name: Install cargo-fuzz
+        if: steps.cargo-fuzz.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --locked
+      - name: Run target
+        working-directory: fuzz
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: cargo fuzz run "$FUZZ_TARGET" -- -max_total_time="$FUZZ_SECONDS" -rss_limit_mb=2048
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+          retention-days: 14

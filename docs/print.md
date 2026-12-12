@@ -1923,3 +1923,10 @@ Developers can run `scripts/fuzz-run.sh all 60` with
 nightly Rust and cargo-fuzz. The twelve targets use synthetic
 inputs and pure parsing helpers without contacting printers. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
+
+The GitHub Actions **Fuzz** workflow also runs every Sunday at 06:00 UTC.
+Start it manually from **Actions → Fuzz → Run workflow**; optional `seconds`
+sets the duration per target (default 300, allowed 1–3600). Open a target job
+for logs, and download `fuzz-<target>` from the run summary for failing inputs
+(retained 14 days). Setup failures and timeouts may have no artifact. See
+`fuzz/README.md` for reproduction, minimization and matrix maintenance.
