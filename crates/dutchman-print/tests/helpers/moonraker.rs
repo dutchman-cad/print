@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub reply: Option<(StatusCode, String)>,
     pub state: String,
     pub klippy: String,
     pub webhook: String,
@@ -95,6 +96,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     m.records
         .push((parts.method.to_string(), path.clone(), body.clone()));
+    if let Some((code, body)) = &m.reply {
+        return (*code, body.clone()).into_response();
+    }
     if m.auth || (m.require_key && parts.headers.get("x-api-key").is_none_or(|v| v != "secret")) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -344,7 +348,15 @@ async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
                 message = messages.recv() => {
                     let value = message.unwrap();
                     if value == json!("drop") {break;}
-                    if socket.send(Message::Text(value.to_string().into())).await.is_err() {break;}
+                    let frame = match value.as_str() {
+                        Some("ping") => Message::Ping(vec![1].into()),
+                        Some("pong") => Message::Pong(vec![1].into()),
+                        Some("binary") => Message::Binary(vec![1].into()),
+                        Some("invalid-json") => Message::Text("{".into()),
+                        Some("close") => Message::Close(None),
+                        _ => Message::Text(value.to_string().into()),
+                    };
+                    if socket.send(frame).await.is_err() {break;}
                 }
                 frame = socket.next() => match frame {
                     Some(Ok(Message::Ping(bytes))) => { if socket.send(Message::Pong(bytes)).await.is_err() {break;} }
@@ -365,8 +377,13 @@ async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
 }
 impl Fake {
     pub async fn new() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::with_listener(listener).await
+    }
+    pub async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
+                reply: None,
                 state: "standby".into(),
                 klippy: "ready".into(),
                 webhook: "ready".into(),
@@ -417,9 +434,9 @@ impl Fake {
             ws_messages: tokio::sync::broadcast::channel(32).0,
             baseline_release: Notify::new(),
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/proxy/", listener.local_addr().unwrap());
         let app = Router::new().fallback(handle).with_state(shared.clone());
+        let app = super::ipv6::check_host(app, &listener);
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });

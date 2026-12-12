@@ -61,6 +61,9 @@ pub fn idle() -> Value {
 impl Fake2 {
     pub async fn new(approval: Approval) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::with_listener(approval, listener).await
+    }
+    pub async fn with_listener(approval: Approval, listener: tokio::net::TcpListener) -> Self {
         let port = listener.local_addr().unwrap().port();
         let machine = Arc::new(Mutex::new(Machine2 {
             approval,
@@ -80,6 +83,7 @@ impl Fake2 {
                 async move { handle(machine, approved, method, uri, body).await }
             }
         });
+        let app = super::ipv6::check_host(app, &listener);
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
