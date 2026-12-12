@@ -692,3 +692,15 @@ async fn api_reports_controls_and_refuses_unsupported_actions_without_reads() {
     assert!(f.shared.machine.lock().await.records.is_empty());
     controls::listed(&app, &["start", "cancel", "clear"]).await;
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new().await;
+    let backend = Printers::one_shot(f.config()).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert!(f.commands().await.is_empty());
+    backend.shutdown().await.unwrap();
+}
