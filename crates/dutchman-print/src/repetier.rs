@@ -614,21 +614,10 @@ pub fn ready(live: &Snapshot) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn query_values_are_escaped() {
-        assert_eq!(encode("{\"id\":3}"), "%7B%22id%22%3A3%7D");
-        assert_eq!(encode("a b&c"), "a%20b%26c");
-    }
-
-    #[test]
-    fn staged_names_match_with_or_without_extension() {
-        assert!(named("dutchman-ab", "dutchman-ab.gcode"));
-        assert!(named("dutchman-ab.gcode", "dutchman-ab.gcode"));
-        assert!(!named("dutchman-a", "dutchman-ab.gcode"));
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(value) = Client::checked(StatusCode::OK, data) {
+        let _ = entries(&value);
     }
 }
 
@@ -656,6 +645,24 @@ fn mapped_state(entry: &Value) -> (PrinterState, String, Option<String>) {
             None => (PrinterState::Error, unknown(), None),
         },
         _ => (PrinterState::Error, unknown(), None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_values_are_escaped() {
+        assert_eq!(encode("{\"id\":3}"), "%7B%22id%22%3A3%7D");
+        assert_eq!(encode("a b&c"), "a%20b%26c");
+    }
+
+    #[test]
+    fn staged_names_match_with_or_without_extension() {
+        assert!(named("dutchman-ab", "dutchman-ab.gcode"));
+        assert!(named("dutchman-ab.gcode", "dutchman-ab.gcode"));
+        assert!(!named("dutchman-a", "dutchman-ab.gcode"));
     }
 }
 

@@ -680,6 +680,22 @@ pub fn history_date(history: &Value) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if let Ok(value) = serde_json::from_slice::<Value>(data) {
+        let _ = file_identity(&value);
+        let _ = history(&value);
+        let _ = history_date(&value);
+        let _ = summary(
+            value.get("flags"),
+            value
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod state_mapping_coverage {
     use super::*;

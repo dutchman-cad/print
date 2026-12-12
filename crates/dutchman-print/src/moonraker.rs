@@ -1,7 +1,8 @@
 //! Moonraker HTTP commands and WebSocket monitoring from public protocol facts.
 
 #[path = "moonraker_monitor.rs"]
-mod monitor;
+#[doc(hidden)]
+pub mod monitor;
 
 use crate::backend::{Error, Printer, PrinterState};
 use axum::body::Bytes;
@@ -810,6 +811,11 @@ fn connection_state(connected: Option<bool>, klippy: Option<&str>) -> PrinterSta
     } else {
         PrinterState::Error
     }
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    let _ = result(data);
 }
 
 #[cfg(test)]
