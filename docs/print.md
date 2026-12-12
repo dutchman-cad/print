@@ -19,6 +19,12 @@ It is not released yet; testing uses simulated printers. Put the executable besi
 `dutchman` or on `PATH` to use `dutchman printers` and `dutchman print`.
 Before relying on a printer, work through the [hardware checklist](hardware-checklist.md).
 
+Status reads for every network printer have a four-second deadline, including silent
+connections and incomplete responses. Bambu one-shot worker cleanup shares that budget.
+HTTP backends report an unavailable read (shown as `offline` by the printer list);
+monitoring backends return `offline` with a detail when no fresh telemetry arrives.
+Background reconnects do not extend the status read deadline.
+
 ## Config
 
 HTTP printer addresses accept IPv6 literals, for example `url = "http://[fd00::12]:8080"`; Snapmaker HTTP uses an unbracketed `host = "fd00::12"` and a separate `port`.
@@ -186,6 +192,10 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 
 ## Commands
 
+Use `--help` on the executable or any subcommand to see its commands and options.
+The `help` command also shows help, for example `dutchman-print help queue add`.
+Use `--version` on the executable to print its version.
+
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
@@ -232,6 +242,10 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--name`, `--id`, `--model` | Defaults come from the kind; the id defaults to the name in lower case with hyphens |
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
+
+CuraEngine configuration is written by hand using the CuraEngine example above;
+`init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
+names with names installed in the selected slicer before slicing.
 
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
@@ -626,8 +640,9 @@ MK2.5S. Both use `kind = "prusalink"`; configure the address of the printer or P
 Controls: `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
 Configure each printer explicitly. Dutchman does no network discovery. Use its local HTTP
-address, without credentials, a path, or a query string. HTTPS proxies are not supported yet;
-redirects are refused. Keep printer HTTP traffic on a trusted private network.
+address or an HTTPS reverse proxy address, without credentials, a path, or a query string.
+HTTPS verifies the certificate against system trust and verifies the hostname. Redirects
+are refused. Keep printer HTTP traffic on a trusted private network.
 
 ```toml
 [backend]
@@ -1870,6 +1885,10 @@ python3 scripts/check-release-workflow.py
 
 ## Print farm queue
 
+The `queue` command manages prepared work on a running server.
+`list` shows the queue, `proposals` shows possible entry/printer matches, and
+`dispatch` reviews and starts a queued entry after confirmation.
+
 A running server can keep a FIFO queue of prepared jobs in its private data folder.
 Queue commands connect to `--server http://127.0.0.1:8730` by default; they use
 `DUTCHMAN_PRINT_PASSWORD` and `--user dutchman` when the server requires login.
@@ -1928,7 +1947,7 @@ inputs and pure parsing helpers without contacting printers. See
 
 ## Read-only checklist command
 
-Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
+The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
 4,000 ms budget, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
@@ -1943,7 +1962,8 @@ status requests or monitoring subscriptions. No confirmation or bed acknowledgem
 `--json` emits an object with `printer`, `budget_ms`, `reads`, `stable_state`,
 `estimate_present` and `estimate`. Each read has `step` (1 or 2), `elapsed_ms`,
 `within_budget` and `status` (the normalized printer report, including state, detail
-and available temperatures). `estimate_present` and `estimate` are null unless preparation
+and available temperatures). Optional status fields, including `detail` and temperatures,
+are omitted when unavailable. `estimate_present` and `estimate` are null unless preparation
 was requested; estimate fields are `seconds`, `filament_mm`, `filament_g` and `layers`
 when available. Budget and stability failures are reported as values, not command errors.
 Read, file and preparation errors exit unsuccessfully.
@@ -1988,3 +2008,9 @@ for logs, and download `fuzz-<target>` from the run summary for failing inputs
 `fuzz/README.md` for reproduction, minimization and matrix maintenance.
 
 A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.
+
+## Documentation link checks
+
+The offline `docs_links` integration test checks relative links and heading anchors in
+README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
+`cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
