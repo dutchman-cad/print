@@ -1093,7 +1093,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::remove_dir(&dir).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
             // Root can read the file regardless of its mode.
             if std::fs::File::open(&file).is_err() {
                 let error = prepare_cli(&backend, "job", &file, "demo", Options::default(), &dir)
