@@ -595,7 +595,7 @@ mod coverage_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    fn backend() -> Simulated {
+    pub(super) fn backend() -> Simulated {
         let config = toml::from_str(
             "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
         )
@@ -603,7 +603,7 @@ mod coverage_tests {
         Simulated::new(config, Arc::new(SystemClock::default())).unwrap()
     }
 
-    fn running(printer: &str, created: Duration) -> Running {
+    pub(super) fn running(printer: &str, created: Duration) -> Running {
         Running {
             job: Job {
                 id: "job".into(),
@@ -744,5 +744,61 @@ mod coverage_tests {
         assert_eq!(backend.job_printer("job").await.unwrap(), "demo");
         backend.forget("job").await.unwrap();
         assert!(matches!(backend.job("job").await, Err(Error::NotFound)));
+    }
+}
+
+#[cfg(test)]
+mod listed_controls {
+    #![allow(clippy::unwrap_used)]
+    use super::coverage_tests::{backend, running};
+    use super::*;
+    #[tokio::test]
+    async fn controls_refuse_offline_external_and_duplicate_states() {
+        let mut b = backend();
+        b.printers.first_mut().unwrap().offline = true;
+        assert!(matches!(b.refuse_start("demo"), Err(Error::Unavailable)));
+        assert!(matches!(b.change("demo", true), Err(Error::Unavailable)));
+        assert!(matches!(b.check_control("demo"), Err(Error::Unavailable)));
+        assert!(matches!(
+            b.stop("demo", "external", "Part", None).await,
+            Err(Error::Unavailable)
+        ));
+        b.jobs
+            .lock()
+            .unwrap()
+            .insert("job".into(), running("demo", Duration::ZERO));
+        assert!(matches!(b.cancel("job").await, Err(Error::Unavailable)));
+        b.printers.first_mut().unwrap().offline = false;
+        assert!(b.check_control("demo").is_ok());
+        assert!(!b.bed_ready("missing", None));
+        assert_eq!(
+            b.check_action("demo", "invented").unwrap_err().to_string(),
+            "This printer does not support invented. Choose a supported control."
+        );
+        b.printers.first_mut().unwrap().external_job = Some("Part".into());
+        assert!(matches!(b.refuse_start("demo"), Err(Error::Busy)));
+        assert_eq!(
+            b.change("demo", true).unwrap_err().to_string(),
+            "Print did not start this job, so it cannot pause or resume it. Use Stop."
+        );
+        assert_eq!(
+            b.stop("demo", "stale", "Part", None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "The live job changed. Read fresh status and confirm Stop again."
+        );
+        b.printers.first_mut().unwrap().external_job = None;
+        b.jobs.lock().unwrap().get_mut("job").unwrap().job.state = JobState::Paused;
+        assert_eq!(
+            b.change("demo", true).unwrap_err().to_string(),
+            "The job is already in that state."
+        );
+        assert_eq!(b.change("demo", false).unwrap().state, JobState::Printing);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            b.restore(dir.path()).unwrap_err(),
+            "Cannot read simulated jobs."
+        );
     }
 }

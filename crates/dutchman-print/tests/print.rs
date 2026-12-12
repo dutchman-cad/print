@@ -413,6 +413,24 @@ async fn authentication_origin_and_security_headers_cover_routes() {
         ("GET", "/api/v1/jobs/missing/preview.png", "", "", "", 401),
         ("POST", "/api/v1/jobs", "", "", "", 401),
         ("GET", "/api/v1/printers", basic.as_str(), "", "", 200),
+        ("GET", "/api/v1/printers/demo/check", "", "", "", 401),
+        ("GET", "/api/v1/printers/missing/check", "", "", "", 401),
+        (
+            "GET",
+            "/api/v1/printers/demo/check",
+            "Basic broken",
+            "",
+            "",
+            401,
+        ),
+        (
+            "GET",
+            "/api/v1/printers/demo/check",
+            basic.as_str(),
+            "",
+            "",
+            200,
+        ),
         (
             "POST",
             "/api/v1/jobs/missing/start",
@@ -2488,6 +2506,51 @@ async fn checklist_simulated_redacts_and_saves_both_reads() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn checklist_route_reports_during_a_job_and_refuses_unknown_printers() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let report = accepted(&app, get("/api/v1/printers/demo/check"), 200).await;
+    assert_eq!(report["printer"], "demo");
+    assert_eq!(report["budget_ms"], 4000);
+    assert_eq!(report["stable_state"], true);
+    assert!(report["estimate_present"].is_null() && report["estimate"].is_null());
+    let reads = report["reads"].as_array().unwrap();
+    assert_eq!(reads.len(), 2);
+    for (read, step) in reads.iter().zip(1..) {
+        assert_eq!(read["step"], step);
+        assert!(read["elapsed_ms"].is_u64());
+        assert_eq!(read["within_budget"], true);
+        assert_eq!(read["status"]["id"], "demo");
+        assert_eq!(read["status"]["state"], "idle");
+    }
+
+    let job = ready(&app).await;
+    let path = format!("/api/v1/jobs/{}/start", job["id"].as_str().unwrap());
+    let token = dutchman_print::new_job_id().unwrap().repeat(2);
+    let request = confirmed(&app, &path, &token).await;
+    accepted(&app, request, 200).await;
+    let report = accepted(&app, get("/api/v1/printers/demo/check"), 200).await;
+    for read in report["reads"].as_array().unwrap() {
+        assert_eq!(read["status"]["state"], "printing");
+        for private in ["job_id", "job_name", "job_path"] {
+            assert!(read["status"].get(private).is_none());
+        }
+    }
+    let path = format!("/api/v1/jobs/{}", job["id"].as_str().unwrap());
+    assert_eq!(accepted(&app, get(&path), 200).await["state"], "printing");
+
+    for id in ["missing", "not.an.id"] {
+        let path = format!("/api/v1/printers/{id}/check");
+        let problem = accepted(&app, get(&path), 404).await;
+        assert!(problem["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
 }
 
 #[test]

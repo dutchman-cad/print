@@ -1,5 +1,5 @@
 //! Read-only checklist. This module calls only the backend's telemetry method.
-use crate::backend::{Backend, Estimate, Printer};
+use crate::backend::{Backend, Error, Estimate, Printer};
 use serde::Serialize;
 use std::path::Path;
 use std::time::Instant;
@@ -49,11 +49,24 @@ impl Report {
         text
     }
 }
+/// Why the checklist could not produce a report.
+#[derive(Debug, thiserror::Error)]
+pub enum Failure {
+    #[error("Use a printer id containing letters, digits, hyphens or underscores.")]
+    Id,
+    #[error("Status read timed out. Check connectivity and try again.")]
+    Timeout,
+    #[error("{0}")]
+    Files(&'static str),
+    #[error(transparent)]
+    Backend(#[from] Error),
+}
+
 pub async fn read(
     backend: &dyn Backend,
     printer: &str,
     out: Option<&Path>,
-) -> Result<Report, String> {
+) -> Result<Report, Failure> {
     // IDs become filenames. Refuse path components even for direct library callers.
     if printer.is_empty()
         || printer.len() > 128
@@ -61,11 +74,12 @@ pub async fn read(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return Err("Use a printer id containing letters, digits, hyphens or underscores.".into());
+        return Err(Failure::Id);
     }
     if let Some(out) = out {
-        std::fs::create_dir_all(out)
-            .map_err(|_| "Cannot create status output folder. Check its permissions.")?;
+        std::fs::create_dir_all(out).map_err(|_| {
+            Failure::Files("Cannot create status output folder. Check its permissions.")
+        })?;
     }
     let mut reads = Vec::new();
     for step in 1..=2 {
@@ -73,16 +87,15 @@ pub async fn read(
         let mut status =
             tokio::time::timeout(std::time::Duration::from_secs(15), backend.printer(printer))
                 .await
-                .map_err(|_| "Status read timed out. Check connectivity and try again.")?
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| Failure::Timeout)??;
         let elapsed_ms = start.elapsed().as_millis();
         // Backend reports contain no credentials. Remove private job identifiers and paths too.
         status.job_path = None;
         status.job_name = None;
         status.job_id = None;
         if let Some(out) = out {
-            let bytes =
-                serde_json::to_vec_pretty(&status).map_err(|_| "Cannot encode status report.")?;
+            let bytes = serde_json::to_vec_pretty(&status)
+                .map_err(|_| Failure::Files("Cannot encode status report."))?;
             let path = out.join(format!("{printer}-{step}.json"));
             // Never follow or overwrite an existing file (including a symlink).
             use std::io::Write as _;
@@ -90,9 +103,11 @@ pub async fn read(
                 .write(true)
                 .create_new(true)
                 .open(path)
-                .map_err(|_| "Cannot save status read. Choose a fresh output folder.")?;
+                .map_err(|_| {
+                    Failure::Files("Cannot save status read. Choose a fresh output folder.")
+                })?;
             file.write_all(&bytes)
-                .map_err(|_| "Cannot save status read. Check available space.")?;
+                .map_err(|_| Failure::Files("Cannot save status read. Check available space."))?;
         }
         reads.push(Read {
             step,
