@@ -670,3 +670,15 @@ async fn shutdown_closes_sdcp_socket_without_machine_commands() {
     assert_eq!(f.machine.lock().await.connections, 1);
     assert_eq!(f.controls().await, 0);
 }
+
+#[tokio::test]
+async fn checklist_sends_no_control_or_upload() {
+    let f = Fake::new(resin(&[0], 9, "task-a", "part.ctb", 0)).await;
+    let backend = Printers::one_shot(f.config("resin")).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    assert_eq!(report.reads.len(), 2);
+    assert_eq!(f.controls().await, 0);
+    backend.shutdown().await.unwrap();
+}
