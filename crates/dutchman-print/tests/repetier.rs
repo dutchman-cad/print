@@ -708,6 +708,42 @@ async fn checklist_sends_no_control_or_upload() {
 }
 
 #[tokio::test]
+async fn missing_slug_and_invalid_review_metadata_fail_closed() {
+    let f = Fake::new().await;
+    let client = dutchman_print::repetier::Client::new(f.config().printers.remove(0)).unwrap();
+    f.shared.machine.lock().await.listed = false;
+    let live = client.snapshot().await.unwrap();
+    assert_eq!(
+        live.printer.state,
+        dutchman_print::backend::PrinterState::Error
+    );
+    assert_eq!(
+        live.printer.detail.as_deref(),
+        Some("Repetier-Server lists no printer with the configured slug. Check slug.")
+    );
+    assert!(live.jobs.is_empty());
+    f.shared.machine.lock().await.listed = true;
+    f.shared.machine.lock().await.config_extruders = 0;
+    let error = client.review().await.unwrap_err();
+    assert!(
+        matches!(error, dutchman_print::backend::Error::Refused(ref message) if message ==
+        "Material slot assignments are unresolved. Use a reviewed single-extruder printer."),
+        "{error}"
+    );
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.config_extruders = 1;
+        m.firmware.clear();
+    }
+    let error = client.review().await.unwrap_err();
+    assert!(
+        matches!(error, dutchman_print::backend::Error::Refused(ref message) if message ==
+        "Server version, firmware, or build volume is missing. Review the Repetier-Server printer configuration."),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn ipv6_literal_status_read() {
     let Some(listener) = ipv6::listener().await else {
         return;
