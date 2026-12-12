@@ -4,6 +4,8 @@
 mod controls;
 #[path = "helpers/moonraker.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -1491,4 +1493,172 @@ async fn checklist_sends_no_control_or_upload() {
         .iter()
         .all(|(method, _, _)| method == "GET"));
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    f.shared.machine.lock().await.websocket = true;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+    websocket_baseline(&f, &c).await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_http_replies_and_local_upload_refusals() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    for name in ["", "../job.gcode", "job_name.gcode", &"a".repeat(129)] {
+        assert!(matches!(
+            c.upload(name, b"G1").await,
+            Err(Error::Unavailable)
+        ));
+    }
+    assert!(f.shared.machine.lock().await.records.is_empty());
+    for (code, body) in [
+        (StatusCode::UNAUTHORIZED, "{}"),
+        (StatusCode::BAD_GATEWAY, "{}"),
+        (StatusCode::OK, "{"),
+        (StatusCode::OK, "{}"),
+    ] {
+        f.shared.machine.lock().await.reply = Some((code, body.into()));
+        let error = c.json("/server/info").await.unwrap_err();
+        assert!(if code == StatusCode::UNAUTHORIZED {
+            matches!(error, Error::Authentication)
+        } else {
+            matches!(error, Error::Unavailable)
+        });
+    }
+    for (code, body) in [
+        (StatusCode::CONFLICT, "{}"),
+        (StatusCode::OK, r#"{"result":"refused"}"#),
+    ] {
+        f.shared.machine.lock().await.reply = Some((code, body.into()));
+        assert!(matches!(c.command("/printer/print/pause").await,
+            Err(Error::Refused(message)) if message == "Moonraker refused the command. Read fresh status before another action."));
+    }
+    for body in [
+        r#"{"result":{"item":{"path":"other","root":"gcodes"}}}"#,
+        r#"{"result":{"item":{"path":"job.gcode","root":"other"}}}"#,
+    ] {
+        f.shared.machine.lock().await.reply = Some((StatusCode::OK, body.into()));
+        assert!(matches!(
+            c.delete("job.gcode").await,
+            Err(Error::Unavailable)
+        ));
+    }
+    f.shared.machine.lock().await.reply = Some((StatusCode::NOT_FOUND, "{".into()));
+    c.delete("job.gcode").await.unwrap();
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn review_requires_complete_machine_identity_and_controller_information() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    let live = c.snapshot().await.unwrap();
+    c.review(&live).await.unwrap();
+    for (pointer, replacement, expected) in [
+        ("/configfile/settings", Value::Null, "Machine configuration is missing. Review the printer before preparing."),
+        ("/toolhead/extruder", json!("extruder9"), "Material slot assignments are unresolved. Use a reviewed single-extruder printer."),
+        ("/mcu", Value::Null, "Controller firmware information is missing. Read fresh status and review the printer."),
+        ("/mcu/mcu_version", json!(""), "Controller firmware information is missing. Read fresh status and review the printer."),
+        ("/toolhead/axis_minimum", json!([]), "Machine identity, firmware, build volume, or nozzle information is missing. Review the printer configuration."),
+        ("/toolhead/axis_maximum", json!([0,0,0]), "Machine identity, firmware, build volume, or nozzle information is missing. Review the printer configuration."),
+        ("/configfile/settings/extruder/nozzle_diameter", json!(0), "Machine identity, firmware, build volume, or nozzle information is missing. Review the printer configuration."),
+        ("/configfile/config", Value::Null, "Machine identity, firmware, build volume, or nozzle information is missing. Review the printer configuration."),
+    ] {
+        let mut altered = c.snapshot().await.unwrap();
+        *altered.objects.pointer_mut(pointer).unwrap() = replacement;
+        assert!(matches!(c.review(&altered).await, Err(Error::Refused(message)) if message == expected), "{pointer}");
+    }
+    assert!(f.commands().await.is_empty());
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn websocket_invalid_updates_discard_cached_baseline() {
+    for message in [
+        json!("binary"),
+        json!("invalid-json"),
+        json!("close"),
+        json!({"method":"notify_status_update","params":null}),
+        json!({"method":"notify_status_update","params":[{},-1]}),
+        json!({"method":"notify_status_update","params":[{},0]}),
+        json!({"method":"notify_status_update","params":[{"heater_bed":false},3000]}),
+    ] {
+        let f = Fake::new().await;
+        f.shared.machine.lock().await.websocket = true;
+        let c = Client::new(f.config().printers.remove(0)).unwrap();
+        c.snapshot().await.unwrap();
+        websocket_baseline(&f, &c).await;
+        f.shared.machine.lock().await.state = "paused".into();
+        f.shared.ws_messages.send(message.clone()).unwrap();
+        until(async || {
+            c.snapshot()
+                .await
+                .is_ok_and(|s| s.printer.state == PrinterState::Paused)
+        })
+        .await;
+        assert!(f.commands().await.is_empty(), "{message}");
+        c.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn websocket_heartbeats_and_unrelated_replies_preserve_the_baseline() {
+    let f = Fake::new().await;
+    f.shared.machine.lock().await.websocket = true;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+    websocket_baseline(&f, &c).await;
+    for value in [json!("ping"), json!("pong"), json!({"id":99,"result":{}})] {
+        f.shared.ws_messages.send(value).unwrap();
+    }
+    // The following marker is ordered after the heartbeat frames on the socket.
+    f.shared.ws_messages.send(json!({"method":"notify_status_update","params":[{"heater_bed":{"temperature":64}},3000]})).unwrap();
+    until(async || {
+        c.snapshot()
+            .await
+            .is_ok_and(|s| s.printer.bed_temperature == Some(64.0))
+    })
+    .await;
+    assert_eq!(f.shared.machine.lock().await.ws_connections, 1);
+    assert!(f.commands().await.is_empty());
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn readiness_and_offline_details_give_specific_next_steps() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    let mut live = c.snapshot().await.unwrap();
+    dutchman_print::moonraker::ready(&live).unwrap();
+    for state in [
+        PrinterState::Busy,
+        PrinterState::Offline,
+        PrinterState::Printing,
+        PrinterState::Paused,
+        PrinterState::Error,
+    ] {
+        live.printer.state = state;
+        assert!(
+            matches!(dutchman_print::moonraker::ready(&live), Err(Error::Refused(message))
+            if message == "Moonraker readiness is unknown or the printer is busy. Restore Klippy ready status before starting.")
+        );
+    }
+    assert_eq!(
+        c.offline(&Error::Authentication).detail.as_deref(),
+        Some("Authentication failed. Check the Moonraker API key.")
+    );
+    assert_eq!(
+        c.offline(&Error::Unavailable).detail.as_deref(),
+        Some("Fresh Moonraker telemetry unavailable.")
+    );
+    assert!(f.commands().await.is_empty());
+    c.shutdown().await;
 }
