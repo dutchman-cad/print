@@ -184,6 +184,10 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 
 ## Commands
 
+Use `--help` on the executable or any subcommand to see its commands and options.
+The `help` command also shows help, for example `dutchman-print help queue add`.
+Use `--version` on the executable to print its version.
+
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
@@ -1868,6 +1872,10 @@ python3 scripts/check-release-workflow.py
 
 ## Print farm queue
 
+The `queue` command manages prepared work on a running server.
+`list` shows the queue, `proposals` shows possible entry/printer matches, and
+`dispatch` reviews and starts a queued entry after confirmation.
+
 A running server can keep a FIFO queue of prepared jobs in its private data folder.
 Queue commands connect to `--server http://127.0.0.1:8730` by default; they use
 `DUTCHMAN_PRINT_PASSWORD` and `--user dutchman` when the server requires login.
@@ -1926,7 +1934,7 @@ inputs and pure parsing helpers without contacting printers. See
 
 ## Read-only checklist command
 
-Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
+The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
 4,000 ms budget, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
@@ -1987,3 +1995,9 @@ for logs, and download `fuzz-<target>` from the run summary for failing inputs
 `fuzz/README.md` for reproduction, minimization and matrix maintenance.
 
 A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.
+
+## Documentation link checks
+
+The offline `docs_links` integration test checks relative links and heading anchors in
+README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
+`cargo test -p dutchman-print --test docs_links`. External URLs are skipped.

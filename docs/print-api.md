@@ -512,7 +512,7 @@ Slicer selection belongs to the companion's private configuration: named
 `[slicers.<name>]` tables and each printer's optional `slicer` name determine preparation.
 The API does not accept a slicer override. Certificate enrollment uses the standalone
 `dutchman-print fingerprint <printer> [--json]` command described in
-[the companion guide](print.md#bambu-lab-lan-monitoring); it adds no HTTP route.
+[the companion guide](print.md#bambu-lab-lan-control-experimental); it adds no HTTP route.
 
 For PrusaLink, preparation reads the resolved `nozzle_diameter` setting from PrusaSlicer's
 output text G-code comments (first and last 256 KiB). Missing, ambiguous, or multiple-nozzle
