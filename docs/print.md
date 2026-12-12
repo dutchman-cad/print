@@ -1959,6 +1959,8 @@ showing state, detail, nozzle and bed temperatures, elapsed milliseconds against
 4,000 ms budget, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
 This runs the automated read-only steps of the hardware checklist; manual checks remain.
+The companion's HTTP API returns the same report from
+[`GET /api/v1/printers/{id}/check`](print-api.md#read-only-checklist), without `--prepare`.
 
 Add `--prepare model.3mf` to validate and prepare locally with configured slicer profiles.
 It reports the estimate and whether any estimate metric is present, then removes the
@@ -2015,6 +2017,14 @@ sets the duration per target (default 300, allowed 1–3600). Open a target job
 for logs, and download `fuzz-<target>` from the run summary for failing inputs
 (retained 14 days). Setup failures and timeouts may have no artifact. See
 `fuzz/README.md` for reproduction, minimization and matrix maintenance.
+
+The **Mutation testing** workflow runs every Sunday at 08:00 UTC, after the
+fuzz schedule, and can also be started with **Run workflow**. It uses
+`cargo-mutants` to check whether tests catch changes to `safety.rs` and
+`confirmation.rs`. Open the job summary for outcome counts and every missed
+mutation with its source location, or download the `mutants` artifact for
+`mutants.out` and the full report (retained 14 days). Missed mutants are
+advisory; build, baseline test, and tool failures still fail the job.
 
 A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.
 

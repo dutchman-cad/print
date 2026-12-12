@@ -1496,6 +1496,38 @@ async fn checklist_sends_no_control_or_upload() {
 }
 
 #[tokio::test]
+async fn api_checklist_only_reads_status() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().to_path_buf();
+    settings.storage.min_free = 0;
+    let app = dutchman_print::router(Arc::new(Printers::new(f.config()).unwrap()), settings);
+    for (id, expected) in [("test", StatusCode::OK), ("missing", StatusCode::NOT_FOUND)] {
+        let request = axum::http::Request::get(format!("/api/v1/printers/{id}/check"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        if expected == StatusCode::OK {
+            assert_eq!(body["printer"], "test");
+            assert_eq!(body["reads"].as_array().unwrap().len(), 2);
+            assert_eq!(body["reads"][0]["status"]["state"], "idle");
+        } else {
+            assert!(body["error"].is_string());
+        }
+    }
+    let machine = f.shared.machine.lock().await;
+    assert!(!machine.records.is_empty());
+    assert!(machine.records.iter().all(|(method, _, _)| method == "GET"));
+}
+
+#[tokio::test]
 async fn ipv6_literal_status_read() {
     let Some(listener) = ipv6::listener().await else {
         return;
