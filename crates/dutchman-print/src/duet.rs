@@ -1007,7 +1007,7 @@ mod state_mapping_coverage {
             parse_state(None).0,
             PrinterState::Error,
             "input: {:?}",
-            None
+            None::<&str>
         );
     }
 }
