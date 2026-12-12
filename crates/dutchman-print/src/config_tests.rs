@@ -1209,3 +1209,37 @@ timeout_seconds=0"###, "Set slicer.timeout_seconds between 1 and 86400."),
         }
     }
 }
+
+#[test]
+fn missing_and_nonregular_config_files_have_specific_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.toml");
+    assert!(Config::load(&missing)
+        .err()
+        .unwrap()
+        .starts_with(&format!("Cannot open config {}:", missing.display())));
+    #[cfg(unix)]
+    assert_eq!(
+        Config::load(dir.path()).err().unwrap(),
+        "Choose a config file that is a regular file."
+    );
+}
+
+#[test]
+fn proxy_is_refused_for_simulation_and_unsupported_printer_kinds() {
+    for (backend, kind) in [("simulated", "octoprint"), ("printers", "prusalink")] {
+        let text = format!(
+            r#"
+[backend]
+kind = "{backend}"
+[[printers]]
+id = "p"
+name = "Printer"
+model = "Synthetic"
+kind = "{kind}"
+proxy = "http://127.0.0.1:12345"
+"#
+        );
+        assert_eq!(Config::from_text(&text, None).err().unwrap(), "Proxy configuration is not supported yet for this printer kind. Use OctoPrint, Moonraker, Duet, or Repetier-Server.");
+    }
+}
