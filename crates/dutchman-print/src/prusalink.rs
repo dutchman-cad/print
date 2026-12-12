@@ -42,6 +42,7 @@ fn refused(message: &str) -> Error {
 }
 
 pub fn validate(config: &crate::config::Printer) -> Result<(), String> {
+    crate::proxy::validate_prusalink(config)?;
     let uri: Uri = config
         .url
         .as_deref()
@@ -220,10 +221,7 @@ impl Client {
                 let host = self.uri.host().ok_or(Error::Unavailable)?;
                 let host = host.trim_start_matches('[').trim_end_matches(']');
                 let https = self.uri.scheme_str() == Some("https");
-                let port = self.uri.port_u16().unwrap_or(if https { 443 } else { 80 });
-                let socket = tokio::net::TcpStream::connect((host, port))
-                    .await
-                    .map_err(|_| Error::Unavailable)?;
+                let socket = crate::proxy::connect(&self.config, &self.uri).await?;
                 let stream: Box<dyn Stream> = if https {
                     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                         .map_err(|_| refused("Check the HTTPS hostname."))?;
@@ -680,10 +678,138 @@ pub fn fuzz_parse(data: &[u8]) {
 }
 
 #[cfg(test)]
+#[path = "../tests/helpers/connect_proxy.rs"]
+mod test_proxy;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    use super::test_proxy;
+
+    #[tokio::test]
+    async fn proxy_status_and_upload_http_and_https() {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::Arc;
+        for https in [false, true] {
+            let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+            let server_config = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+                        cert.signing_key.serialize_der(),
+                    )),
+                )
+                .unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                for upload in [false, true] {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let stream: Box<dyn Stream> = if https {
+                        Box::new(
+                            tokio_rustls::TlsAcceptor::from(Arc::new(server_config.clone()))
+                                .accept(socket)
+                                .await
+                                .unwrap(),
+                        )
+                    } else {
+                        Box::new(socket)
+                    };
+                    let mut socket = BufReader::new(stream);
+                    let mut headers = String::new();
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        headers.push_str(&line);
+                    }
+                    assert!(headers.to_lowercase().contains("x-api-key: printer-secret"));
+                    assert!(!headers.to_lowercase().contains("proxy-authorization:"));
+                    if upload {
+                        assert!(headers.starts_with("PUT /api/v1/files/usb/test.gcode "));
+                        let mut body = [0; 4];
+                        socket.read_exact(&mut body).await.unwrap();
+                        assert_eq!(&body, b"G28\n");
+                    } else {
+                        assert!(headers.starts_with("GET /api/v1/status "));
+                    }
+                    socket
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                        .await
+                        .unwrap();
+                }
+            });
+            let mut client = Client::new(crate::config::Printer {
+                url: Some(format!(
+                    "{}://{address}",
+                    if https { "https" } else { "http" }
+                )),
+                proxy: Some(test_proxy::spawn(Some(address.to_string()), 200, false).await),
+                api_key: Some("printer-secret".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(cert.cert.der().clone()).unwrap();
+            client.tls = Arc::new(
+                rustls::ClientConfig::builder_with_provider(crate::tls_provider())
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            );
+            client.json("/api/v1/status").await.unwrap();
+            client.config.proxy =
+                Some(test_proxy::spawn(Some(address.to_string()), 200, false).await);
+            let (status, _) = client
+                .request(
+                    Method::PUT,
+                    "/api/v1/files/usb/test.gcode",
+                    Bytes::from_static(b"G28\n"),
+                    true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::OK);
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_refusals_are_actionable_and_private() {
+        for code in [403, 407, 502] {
+            let client = Client::new(crate::config::Printer {
+                url: Some("http://127.0.0.1:1".into()),
+                proxy: Some(test_proxy::spawn(None, code, false).await),
+                username: Some("printer-user".into()),
+                password: Some("printer-password".into()),
+                api_key: Some("printer-secret".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let error = format!("{:?}", client.json("/api/v1/status").await.unwrap_err());
+            assert!(error.contains("Check"));
+            for secret in [
+                "proxy-user",
+                "proxy-password",
+                "printer-user",
+                "printer-password",
+                "printer-secret",
+                "127.0.0.1",
+            ] {
+                assert!(!error.contains(secret), "{error}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn https_status_authentication_and_certificate_trust() {
@@ -705,6 +831,10 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mut client = Client::new(crate::config::Printer {
                 url: Some(format!("https://{}", listener.local_addr().unwrap())),
+                proxy: Some(
+                    test_proxy::spawn(Some(listener.local_addr().unwrap().to_string()), 200, false)
+                        .await,
+                ),
                 api_key: (!digest_auth).then(|| "synthetic-key".into()),
                 username: digest_auth.then(|| "synthetic-user".into()),
                 password: digest_auth.then(|| format!("synthetic-{}", std::process::id())),

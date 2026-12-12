@@ -631,6 +631,11 @@ resolved settings and output for inspection. Orca's effective settings are expor
 
 ## PrusaLink
 
+An optional `proxy = "http://proxy-host:3128"` in the printer table routes HTTP
+and HTTPS connections through a CONNECT proxy. HTTPS still verifies the printer
+certificate and hostname; login and API key authentication work as with direct connections.
+See [Forward proxies for printers](#forward-proxies-for-printers) for proxy authentication.
+
 Embedded PrusaLink runs in MINI/MINI+, MK4, XL, and CORE One firmware. Pi-hosted
 PrusaLink runs on a Raspberry Pi connected to older printers such as MK3S/MK3S+ and
 MK2.5S. Both use `kind = "prusalink"`; configure the address of the printer or Pi.
@@ -1972,11 +1977,12 @@ wire dumps. Credentials are excluded by the backend report contract; private job
 names and paths are removed. Existing files are refused; choose a fresh folder.
 If a later step fails, earlier saved reads remain available for diagnosis.
 
-## Forward proxies for HTTPS printers
+## Forward proxies for printers
 
-OctoPrint, Moonraker (including WebSocket monitoring), Duet, and Repetier-Server
+PrusaLink, OctoPrint, Moonraker (including WebSocket monitoring), Duet, and Repetier-Server
 accept an optional `proxy = "http://proxy-host:3128"` in their printer table.
-The printer `url` must use HTTPS. Print opens an HTTP CONNECT tunnel, then
+The printer `url` must use HTTPS except for PrusaLink, which also accepts HTTP.
+Print opens an HTTP CONNECT tunnel, then, for HTTPS,
 verifies the printer hostname and certificate using the same system trust and
 TLS settings as a direct connection. No certificate exceptions are added.
 Proxy connections have a three-second deadline and an 8 KiB reply-header limit.
@@ -1987,6 +1993,7 @@ For Basic proxy authentication, use `http://username:password@proxy-host:3128`
 as in any URL: write `%40` for `@`, `%3A` for `:` and `%25` for `%` in the name or password.
 Keep the configuration private.
 The proxy connection itself is unencrypted, so use it only on a trusted network.
+PrusaLink HTTP connections use CONNECT too; the printer traffic is unencrypted.
 TLS connections to the proxy itself and forwarding plain HTTP requests are not
 supported yet. Proxies are explicitly configured; environment proxy variables
 are not read.

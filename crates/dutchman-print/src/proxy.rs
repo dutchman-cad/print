@@ -68,12 +68,19 @@ fn parse(value: &str) -> Result<Proxy, String> {
     })
 }
 pub(crate) fn validate(config: &Printer) -> Result<(), String> {
+    validate_transport(config, false)
+}
+pub(crate) fn validate_prusalink(config: &Printer) -> Result<(), String> {
+    validate_transport(config, true)
+}
+fn validate_transport(config: &Printer, allow_http: bool) -> Result<(), String> {
     if let Some(value) = &config.proxy {
         parse(value)?;
-        if !config
-            .url
-            .as_deref()
-            .is_some_and(|u| u.starts_with("https://"))
+        if !allow_http
+            && !config
+                .url
+                .as_deref()
+                .is_some_and(|u| u.starts_with("https://"))
         {
             return Err(invalid());
         }
