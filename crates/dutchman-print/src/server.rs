@@ -184,6 +184,7 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
         )
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
+        .route("/api/v1/printers/{id}/check", get(checklist))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -387,6 +388,21 @@ async fn expire(app: &App) -> Result<(), Problem> {
 
 async fn printers(State(app): State<Shared>) -> Result<impl IntoResponse, Problem> {
     Ok(Json(app.backend.printers().await.map_err(backend_error)?))
+}
+/// Reads the backend directly, like the command line: no safety state, locks, or actions.
+async fn checklist(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::check::Report>, Problem> {
+    use crate::check::Failure;
+    let report = crate::check::read(app.raw.as_ref(), &id, None).await;
+    report.map(Json).map_err(|failure| match failure {
+        // Configuration refuses such ids, so no printer can have one.
+        Failure::Id => backend_error(Error::NotFound),
+        Failure::Backend(error) => backend_error(error),
+        Failure::Timeout => (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()),
+        Failure::Files(_) => (StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
+    })
 }
 async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Job>, Problem> {
     Ok(Json(app.backend.job(&id).await.map_err(backend_error)?))
@@ -905,3 +921,117 @@ async fn history_summary(
 
 #[path = "queue.rs"]
 mod queue;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    pub(super) fn app(dir: &std::path::Path) -> Shared {
+        let raw: Arc<dyn Backend> = Arc::new(crate::backend::coverage_tests::Bare);
+        Arc::new(App {
+            backend: Arc::new(crate::safety::Safety::new(raw.clone())),
+            raw,
+            initialized: Mutex::new(true),
+            actions: Mutex::new(()),
+            expiring: Mutex::new(()),
+            config: ServerConfig {
+                storage: StorageConfig {
+                    data_dir: dir.to_owned(),
+                    min_free: 0,
+                    ..StorageConfig::default()
+                },
+                ..ServerConfig::default()
+            },
+            confirmations: Confirmations::new(None),
+            saved: Mutex::new(HashMap::new()),
+            queue: Mutex::new(Vec::new()),
+            uploads: Semaphore::new(1),
+            runs: Semaphore::new(1),
+        })
+    }
+    #[test]
+    fn invalid_job_text_is_rejected_without_insertion() {
+        for (value, message) in [
+            (
+                "x".repeat(257),
+                "Job fields are limited to 256 bytes of plain text.",
+            ),
+            (" \t".into(), "Use nonempty plain text job fields."),
+            ("part\nname".into(), "Use nonempty plain text job fields."),
+        ] {
+            let mut fields = HashMap::new();
+            assert_eq!(
+                job_field(&mut fields, "name".into(), value),
+                Err(bad(message))
+            );
+            assert!(fields.is_empty());
+        }
+    }
+    #[tokio::test]
+    async fn expiry_defers_while_queue_or_expiry_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        app.saved.lock().await.insert(
+            "a".repeat(32),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        let guard = app.expiring.lock().await;
+        expire(&app).await.unwrap();
+        drop(guard);
+        let guard = app.queue.lock().await;
+        expire(&app).await.unwrap();
+        drop(guard);
+        assert_eq!(app.saved.lock().await.len(), 1);
+    }
+    #[tokio::test]
+    async fn upload_refuses_saved_job_capacity_before_reading_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        for n in 0..5000 {
+            app.saved.lock().await.insert(
+                format!("{n:032x}"),
+                Saved {
+                    options: Options::default(),
+                    created: Duration::ZERO,
+                    preview: None,
+                },
+            );
+        }
+        let result = create(State(app), Request::new(axum::body::Body::empty())).await;
+        assert_eq!(
+            result.err().unwrap(),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too many saved jobs. Wait for jobs to expire.".into()
+            )
+        );
+    }
+    #[tokio::test]
+    async fn malformed_multipart_uploads_return_specific_errors() {
+        let cases = [
+            ("multipart/form-data", String::new(), "Cannot read the multipart upload."),
+            ("multipart/form-data; boundary=test", "broken".into(), "Cannot read the multipart upload."),
+            ("multipart/form-data; boundary=test", "--test\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\npart\r\n--test--\r\n".into(), "Choose one .3mf file."),
+            ("multipart/form-data; boundary=test", format!("--test\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n{}\r\n--test--\r\n", "x".repeat(257)), "Job fields are limited to 256 bytes of plain text."),
+            ("multipart/form-data; boundary=test", "--test\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nPart\r\n--test--\r\n".into(), "Choose one .3mf file."),
+        ];
+        for (content_type, body, message) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let app = app(dir.path());
+            let request = Request::builder()
+                .header(header::CONTENT_TYPE, content_type)
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            assert_eq!(
+                create_in(&app, &"a".repeat(32), dir.path(), request)
+                    .await
+                    .unwrap_err(),
+                bad(message)
+            );
+            assert!(app.saved.lock().await.is_empty());
+        }
+    }
+}

@@ -357,3 +357,120 @@ impl Confirmations {
         Ok(observed)
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    fn intent() -> Intent {
+        Intent {
+            action: "clear".into(),
+            printer: "p".into(),
+            job: None,
+        }
+    }
+    fn safety() -> Safety {
+        Safety::new(std::sync::Arc::new(crate::backend::coverage_tests::Bare))
+    }
+    fn entry() -> Entry {
+        Entry {
+            challenge: Challenge {
+                id: "review".into(),
+                intent: intent(),
+                summary: "Clear bed".into(),
+                observed: crate::backend::coverage_tests::printer().into(),
+                expires_at: 100,
+            },
+            digest: None,
+            used: false,
+            job_state: None,
+        }
+    }
+    #[tokio::test]
+    async fn ledger_refuses_unreadable_oversized_and_unwritable_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Confirmations::new(Some(dir.path().to_owned()));
+        assert!(matches!(c.load(&mut None).await, Err(Error::Unavailable)));
+        let c = Confirmations::new(None);
+        let mut ledger = Ledger::default();
+        for n in 0..10001 {
+            ledger.headers.insert(n.to_string(), 100);
+        }
+        assert!(matches!(
+            c.load(&mut Some(ledger)).await,
+            Err(Error::Unavailable)
+        ));
+        let c = Confirmations::new(Some(dir.path().join("missing").join("ledger.json")));
+        // A regular file as the parent forces persistence failure on every platform.
+        std::fs::write(dir.path().join("missing"), b"file").unwrap();
+        assert!(matches!(
+            c.save(&Ledger::default()).await,
+            Err(Error::Unavailable)
+        ));
+        let c = Confirmations::new(Some(dir.path().join("ledger.json")));
+        let mut ledger = Ledger::default();
+        let mut e = entry();
+        e.challenge.summary = "x".repeat(16 << 20);
+        ledger.challenges.insert("review".into(), e);
+        assert!(matches!(c.save(&ledger).await, Err(Error::Unavailable)));
+        assert!(!dir.path().join("ledger.json").exists());
+    }
+    #[tokio::test]
+    async fn oversized_intent_and_mismatched_printer_are_refused() {
+        let c = Confirmations::new(None);
+        let safety = safety();
+        for input in [
+            Intent {
+                printer: "p".repeat(65),
+                ..intent()
+            },
+            Intent {
+                job: Some("j".repeat(65)),
+                ..intent()
+            },
+            Intent {
+                action: "unknown".into(),
+                ..intent()
+            },
+        ] {
+            assert_eq!(
+                c.issue(&safety, input, Duration::ZERO, Duration::from_secs(60))
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                refused().to_string()
+            );
+        }
+    }
+    #[tokio::test]
+    async fn consume_refuses_reused_headers_and_header_capacity() {
+        let c = Confirmations::new(None);
+        let safety = safety();
+        let mut ledger = Ledger::default();
+        ledger.challenges.insert("review".into(), entry());
+        let header = format!("synthetic-{}", std::process::id());
+        ledger
+            .headers
+            .insert(crate::safety::hash(header.as_bytes()), 100);
+        *c.ledger.lock().await = Some(ledger);
+        assert_eq!(
+            c.consume(&safety, "review", &intent(), Some(&header), Duration::ZERO)
+                .await
+                .unwrap_err()
+                .to_string(),
+            refused().to_string()
+        );
+        let mut guard = c.ledger.lock().await;
+        let ledger = guard.as_mut().unwrap();
+        ledger.headers.clear();
+        for n in 0..10000 {
+            ledger.headers.insert(n.to_string(), 100);
+        }
+        drop(guard);
+        assert!(matches!(
+            c.consume(&safety, "review", &intent(), None, Duration::ZERO)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(!c.ledger.lock().await.as_ref().unwrap().challenges["review"].used);
+    }
+}
