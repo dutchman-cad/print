@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
     pub reply: Option<(StatusCode, String)>,
+    pub path_replies: std::collections::HashMap<String, Value>,
     pub state: String,
     pub klippy: String,
     pub webhook: String,
@@ -96,6 +97,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     m.records
         .push((parts.method.to_string(), path.clone(), body.clone()));
+    if let Some(reply) = m.path_replies.get(&path) {
+        return axum::Json(json!({"result":reply})).into_response();
+    }
     if let Some((code, body)) = &m.reply {
         return (*code, body.clone()).into_response();
     }
@@ -384,6 +388,7 @@ impl Fake {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
                 reply: None,
+                path_replies: Default::default(),
                 state: "standby".into(),
                 klippy: "ready".into(),
                 webhook: "ready".into(),
