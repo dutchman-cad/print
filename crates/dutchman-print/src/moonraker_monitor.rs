@@ -337,6 +337,67 @@ pub fn fuzz_parse(data: &[u8]) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn generation_checks_reject_changes_missing_data_staleness_and_shutdown() {
+        let monitor = Monitor::new();
+        assert!(monitor.check(None).is_ok());
+        let fresh = State {
+            data: Some((json!({}), json!({}))),
+            received: Some(Instant::now()),
+            generation: 7,
+            fault: false,
+        };
+        monitor.state.send_replace(fresh.clone());
+        assert!(monitor.check(Some(7)).is_ok());
+        assert!(matches!(monitor.check(Some(6)), Err(Error::Unavailable)));
+        for state in [
+            State {
+                received: None,
+                ..fresh.clone()
+            },
+            State {
+                received: Some(Instant::now() - FRESH),
+                ..fresh.clone()
+            },
+            State {
+                data: None,
+                ..fresh.clone()
+            },
+            State {
+                fault: true,
+                ..fresh.clone()
+            },
+        ] {
+            monitor.state.send_replace(state);
+            assert!(matches!(monitor.check(Some(7)), Err(Error::Unavailable)));
+        }
+        // A worker which cannot observe stop must still be aborted and joined.
+        *monitor.worker.lock().await = Some(tokio::spawn(std::future::pending()));
+        monitor.shutdown().await;
+        assert!(monitor.worker.lock().await.is_none());
+        assert!(monitor.state.borrow().data.is_none());
+        assert!(matches!(monitor.check(None), Err(Error::Unavailable)));
+        monitor.shutdown().await;
+    }
+
+    #[test]
+    fn malformed_merge_targets_and_eventtimes_are_unavailable() {
+        let names = vec!["print_stats".into()];
+        for mut target in [Value::Null, json!({"print_stats":false})] {
+            assert!(matches!(
+                merge(&mut target, &json!({"print_stats":{}}), &names),
+                Err(Error::Unavailable)
+            ));
+        }
+        for value in [json!(null), json!("1"), json!(-1), json!({})] {
+            assert!(matches!(eventtime(Some(&value)), Err(Error::Unavailable)));
+        }
+        assert!(matches!(
+            baseline(&json!({"eventtime":0}), &names),
+            Err(Error::Unavailable)
+        ));
+    }
+
     #[test]
     fn freshness_requires_a_baseline_and_recent_message_and_faults_block_fallback() {
         let mut state = State::default();
