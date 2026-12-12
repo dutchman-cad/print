@@ -12,6 +12,8 @@ fn config(dir: &Path, kind: &str) -> Config {
         kind: kind.into(),
         path: Some(PathBuf::from(env!("CARGO_BIN_EXE_dutchman-fake-slicer"))),
         datadir: Some(dir.join("presets")),
+        definition: None,
+        settings: Vec::new(),
         timeout_seconds: 10,
     }
 }
@@ -415,4 +417,106 @@ async fn simulated_mixed_slicers_prepare_independently() {
         );
         assert!(root.join(id).join("started").is_file());
     }
+}
+
+#[tokio::test]
+async fn cura_prepares_a_simulated_job_with_estimates() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let input = input(&dir);
+    let definition = dir.join("machine definition.json");
+    let settings = dir.join("material settings.json");
+    std::fs::write(&definition, "{}").unwrap();
+    std::fs::write(&settings, "{}").unwrap();
+    let mut slicer = config(&dir, "cura");
+    slicer.datadir = None;
+    slicer.definition = Some(definition.clone());
+    slicer.settings = vec![settings.clone()];
+    let args: Vec<String> = vec![
+        "slice".into(),
+        "-j".into(),
+        definition.display().to_string(),
+        "-j".into(),
+        settings.display().to_string(),
+        "-o".into(),
+        dir.join("sliced.gcode").display().to_string(),
+        "-l".into(),
+        input.display().to_string(),
+    ];
+    std::fs::write(
+        dir.join("expected.json"),
+        serde_json::to_vec(&args).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("output.gcode"),
+        ";FLAVOR:Marlin
+;TIME:123
+;Filament used: 0.45m
+G1 X0
+",
+    )
+    .unwrap();
+    let mut p = printer();
+    p.printer_profile = None;
+    p.print_profile = None;
+    p.filament_profile = None;
+    let cfg = dutchman_print::config::Config {
+        backend: dutchman_print::config::Backend {
+            kind: "simulated".into(),
+            slice: true,
+        },
+        slicer: Some(slicer),
+        slicers: Default::default(),
+        printers: vec![p],
+    };
+    let backend = dutchman_print::simulated::Simulated::new(
+        cfg,
+        Arc::new(dutchman_print::simulated::SystemClock::default()),
+    )
+    .unwrap();
+    let estimate = backend
+        .prepare("cura", &input, "demo", Options::default())
+        .await
+        .unwrap();
+    assert_eq!(estimate.seconds, Some(123));
+    assert_eq!(estimate.filament_mm, Some(450.0));
+    assert_eq!(
+        backend.job("cura").await.unwrap().estimate.seconds,
+        Some(123)
+    );
+}
+
+#[test]
+fn cura_config_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path(), "cura");
+    assert!(Slicer::new(cfg.clone()).err().unwrap().contains("datadir"));
+    cfg.datadir = None;
+    assert!(Slicer::new(cfg.clone())
+        .err()
+        .unwrap()
+        .contains("definition"));
+    cfg.definition = Some(dir.path().join("missing.json"));
+    assert!(Slicer::new(cfg.clone())
+        .err()
+        .unwrap()
+        .contains("existing files"));
+    let file = dir.path().join("definition.json");
+    std::fs::write(&file, "{}").unwrap();
+    cfg.definition = Some(file.clone());
+    cfg.settings = vec![file; 33];
+    assert!(Slicer::new(cfg.clone()).err().unwrap().contains("32"));
+    cfg.settings.clear();
+    cfg.timeout_seconds = 0;
+    assert!(Slicer::new(cfg.clone())
+        .err()
+        .unwrap()
+        .contains("timeout_seconds"));
+    cfg.timeout_seconds = 10;
+    cfg.kind = "prusaslicer".into();
+    assert!(Slicer::new(cfg)
+        .err()
+        .unwrap()
+        .contains("only with kind cura"));
 }

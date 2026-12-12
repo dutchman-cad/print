@@ -57,9 +57,9 @@ Without `--config`, the config path is:
 
 ## Slicer
 
-Install PrusaSlicer or OrcaSlicer separately and set it up in its own application first.
+Install PrusaSlicer, OrcaSlicer or CuraEngine separately and set it up in its own application first.
 Dutchman runs its public command line as a separate program; it does not include or link
-slicer code. The slicer's AGPL licence stays with that program. Cura is not supported yet.
+slicer code. The slicer's AGPL licence stays with that program. CuraEngine also runs only as a user-installed external program.
 PrusaLink requires PrusaSlicer and text G-code.
 
 ```toml
@@ -94,7 +94,7 @@ Configure slicers with `[slicers.<name>]` tables, each containing `kind`, option
 optional `datadir`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
 one. Without a name, Dutchman selects the only slicer of the required kind: PrusaLink needs
 `prusaslicer`, Bambu needs `orcaslicer`. Missing or ambiguous choices are refused.
-OctoPrint, Moonraker, Snapmaker U1, Duet, and Repetier-Server accept either kind; select a named slicer when more than one is configured.
+OctoPrint, Moonraker, Snapmaker U1, Duet, and Repetier-Server accept all three kinds; select a named slicer when more than one is configured.
 The simulator with `slice = true` uses the same per-printer selection; a simulated printer
 without a kind can use the only configured slicer, or select one explicitly.
 `[slicer]` remains a single-slicer shorthand; it cannot be combined with named slicers,
@@ -119,6 +119,30 @@ For other locations, including AppImages, set `slicer.path` to the executable fi
 A missing executable error tells you to set that field. Relative paths use the companion's
 working folder. `datadir` selects the slicer's data folder; otherwise the slicer uses its
 normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
+
+For CuraEngine, configure the public command line directly (or a local wrapper):
+
+```toml
+[slicer]
+kind = "cura"
+path = "/path/to/CuraEngine"
+definition = "/path/to/printer.def.json"
+settings = ["/path/to/material.json", "/path/to/quality.json"]
+timeout_seconds = 600
+```
+
+Cura runs `slice -j <definition> -j <settings> ... -o <output> -l <input>`
+in the private job folder. Files are loaded in order; later settings override earlier
+ones. Paths resolve from Dutchman's working folder and must name existing files.
+At most 32 settings files are accepted. Do not set `datadir` or printer/print/filament
+profile names for Cura. Install any inherited definitions required by your files.
+Without `path`, Dutchman searches for `CuraEngine` on PATH.
+The engine or wrapper must accept the submitted 3MF model through `-l`; engine
+builds that cannot load 3MF need a wrapper that converts it before invoking the engine.
+PrusaLink and Bambu retain their required slicer kinds.
+Cura `;TIME:` supplies seconds and `;Filament used:` supplies metres, converted
+to mm; `;FLAVOR:` identifies the dialect and supplies no estimate. Missing or invalid
+values remain unavailable; filament volume is not interpreted as length.
 
 Orca profile lookup reads JSON preset files' `name` fields below `datadir/user` and
 `datadir/system`, in `machine`, `process`, or `filament` subfolders. Without `datadir`, the
