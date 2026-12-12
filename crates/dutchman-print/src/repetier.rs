@@ -649,6 +649,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_lists_are_rejected_and_names_are_bounded() {
+        for reply in [
+            json!({}),
+            json!({"data":{}}),
+            json!({"data":[{}]}),
+            json!({"data":[{"id":-1,"name":"file"}]}),
+            json!({"data":[{"id":1,"name":3}]}),
+            json!({"data":vec![json!({"id":1,"name":"file"}); MAX_ENTRIES+1]}),
+        ] {
+            assert!(matches!(entries(&reply), Err(Error::Unavailable)));
+        }
+        let list = entries(&json!({"data":[{"id":7,"name":"é".repeat(300),"length":-1}]})).unwrap();
+        assert_eq!(
+            list,
+            vec![Entry {
+                id: 7,
+                name: "é".repeat(256),
+                length: None
+            }]
+        );
+        assert_eq!(text(Some(&json!("a\n"))), None);
+        assert_eq!(text(Some(&json!("x".repeat(257)))), None);
+        assert_eq!(shown(None), "missing");
+        assert_eq!(shown(Some(&json!(42))), "42");
+    }
+
+    #[test]
+    fn checked_reply_errors_do_not_expose_server_text() {
+        assert!(matches!(
+            Client::checked(StatusCode::BAD_GATEWAY, b"{}"),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            Client::checked(StatusCode::OK, b"{"),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            Client::checked(StatusCode::OK, br#"{"error":"Not AUTHORIZED"}"#),
+            Err(Error::Authentication)
+        ));
+        match Client::checked(StatusCode::OK, br#"{"error":"private server detail"}"#) {
+            Err(Error::Refused(message)) => assert_eq!(
+                message,
+                "Repetier-Server refused the request. Read fresh status before another action."
+            ),
+            _ => panic!("Expected a refusal"),
+        }
+        assert_eq!(Client::checked(StatusCode::OK, b"[]").unwrap(), json!([]));
+    }
+    #[test]
     fn query_values_are_escaped() {
         assert_eq!(encode("{\"id\":3}"), "%7B%22id%22%3A3%7D");
         assert_eq!(encode("a b&c"), "a%20b%26c");

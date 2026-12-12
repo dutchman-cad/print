@@ -964,3 +964,106 @@ async fn checklist_sends_no_control_or_upload() {
         .all(|(path, _)| ["/rr_connect", "/rr_model"].contains(&path.as_str())));
     backend.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn pending_control_refuses_changed_or_ended_live_jobs() {
+    for (status, file, expected) in [
+        ("idle", None, "The job ended while the command was pending. Read fresh status."),
+        ("halted", None, "The job ended while the command was pending. Read fresh status."),
+        ("processing", Some("0:/gcodes/other.gcode"), "Live job changed while the command was pending. Read fresh status."),
+        ("busy", None, "Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command."),
+    ] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        b.start("one").await.unwrap();
+        f.shared.machine.lock().await.command_state =
+            Some((status.into(), file.map(str::to_owned)));
+        let error = b.pause("test").await.unwrap_err();
+        assert!(matches!(error, Error::Refused(ref message) if message == expected), "{error}");
+        assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
+    }
+}
+
+#[tokio::test]
+async fn failed_remote_cleanup_requires_manual_inspection() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(&f, dir.path()).await;
+    b.clear("test").await.unwrap();
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.upload_err = true;
+        m.delete_err = true;
+    }
+    let error = b.start("one").await.unwrap_err();
+    assert!(
+        matches!(error, Error::Refused(ref message) if message ==
+        "Upload failed and remote cleanup is not confirmed. Inspect Duet storage and remove the staged file before preparing again."),
+        "{error}"
+    );
+    assert!(f.commands().await.is_empty());
+    assert_eq!(f.shared.machine.lock().await.files.len(), 1);
+}
+
+#[tokio::test]
+async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() {
+    for changed in [false, true] {
+        let f = Fake::new().await;
+        let b = Printers::new(f.config()).unwrap();
+        f.external("processing").await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.hold_controls = true;
+            if changed {
+                m.command_state = Some(("processing".into(), Some("0:/gcodes/other.gcode".into())));
+            }
+        }
+        let error = b
+            .stop("test", "0:/gcodes/external.gcode", "external.gcode", None)
+            .await
+            .unwrap_err();
+        let expected = if changed {
+            "Live job changed while Stop was pending. Read fresh status."
+        } else {
+            "Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action."
+        };
+        assert!(
+            matches!(error, Error::Refused(ref message) if message == expected),
+            "{error}"
+        );
+        assert_eq!(f.commands().await, vec!["M25"]);
+    }
+}
+
+#[tokio::test]
+async fn stop_waits_for_idle_and_refuses_changed_file_after_m0() {
+    for changed in [false, true] {
+        let f = Fake::new().await;
+        let b = Printers::new(f.config()).unwrap();
+        f.external("paused").await;
+        f.shared.machine.lock().await.command_state = Some((
+            "busy".into(),
+            if changed {
+                Some("0:/gcodes/other.gcode".into())
+            } else {
+                None
+            },
+        ));
+        let error = b
+            .stop("test", "0:/gcodes/external.gcode", "external.gcode", None)
+            .await
+            .unwrap_err();
+        let expected = if changed {
+            "Live job changed while Stop was pending. Read fresh status."
+        } else {
+            "Stop is not confirmed after waiting. Read fresh status; do not repeat the command."
+        };
+        assert!(
+            matches!(error, Error::Refused(ref message) if message == expected),
+            "{error}"
+        );
+        assert_eq!(f.commands().await, vec!["M0"]);
+    }
+}
