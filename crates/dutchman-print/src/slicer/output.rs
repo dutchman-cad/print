@@ -335,4 +335,136 @@ mod tests {
         File::create(&path).unwrap().set_len(MAX_GCODE + 1).unwrap();
         assert!(comment_regions(&path).unwrap_err().contains("512 MiB"));
     }
+    #[test]
+    fn thumbnails_and_invalid_estimates() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        assert_eq!(
+            thumbnail(&format!(
+                "; thumbnail begin 1x1 12\n; {encoded}\n; thumbnail end"
+            )),
+            Some(PNG.to_vec())
+        );
+        for text in [
+            "; thumbnail begin 1x1\n; !\n; thumbnail end",
+            "; thumbnail begin 1x1\n; YQ==\n; thumbnail end",
+            "; thumbnail end",
+            "; thumbnail begin 1x1",
+        ] {
+            assert_eq!(thumbnail(text), None);
+        }
+        for value in [
+            "",
+            "12",
+            "1x",
+            "s",
+            "18446744073709551615d",
+            "18446744073709551615s 1s",
+        ] {
+            assert_eq!(time(value), None, "{value}");
+        }
+        assert_eq!(numbers("1e308,1e308"), None);
+        assert_eq!(
+            parse("; total estimated time = 2m\n; model printing time = 1m").seconds,
+            Some(120)
+        );
+    }
+
+    fn archive(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn archive_extraction_replacement_and_preview_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.3mf");
+        let gcode = dir.path().join("output.gcode");
+        let output = dir.path().join("output.3mf");
+        archive(&output, &[("other", b"keep")]);
+        assert_eq!(
+            finish(&input, &gcode, &output, OutputKind::Gcode, true)
+                .err()
+                .unwrap(),
+            "Slicer 3MF has no Metadata/plate_1.gcode."
+        );
+        archive(
+            &output,
+            &[
+                ("Metadata/plate_1.gcode", b";TIME:42"),
+                ("Metadata/plate_1.png", PNG),
+            ],
+        );
+        let prepared = finish(&input, &gcode, &output, OutputKind::Gcode, true).unwrap();
+        assert_eq!(prepared.estimate.seconds, Some(42));
+        assert_eq!(
+            std::fs::read(prepared.estimate.preview.unwrap()).unwrap(),
+            PNG
+        );
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        let text = format!("; thumbnail begin 1x1\n; {encoded}\n; thumbnail end");
+        archive(
+            &output,
+            &[
+                ("Metadata/plate_1.gcode", text.as_bytes()),
+                ("Metadata/plate_1.png", b"bad"),
+            ],
+        );
+        assert!(finish(&input, &gcode, &output, OutputKind::Gcode, true)
+            .unwrap()
+            .estimate
+            .preview
+            .is_some());
+        archive(
+            &input,
+            &[
+                ("model", b"keep"),
+                ("Metadata/plate_1.gcode", b"old"),
+                ("Metadata/plate_1.png", b"old"),
+            ],
+        );
+        finish(&input, &gcode, &output, OutputKind::ThreeMf, false).unwrap();
+        let mut zip = open_zip(&output).unwrap();
+        assert_eq!(zip.len(), 3);
+        let mut actual = String::new();
+        zip.by_name("Metadata/plate_1.gcode")
+            .unwrap()
+            .read_to_string(&mut actual)
+            .unwrap();
+        assert_eq!(actual, text);
+        assert!(png_file(&dir.path().join("missing")).is_err());
+        File::create(&input)
+            .unwrap()
+            .set_len(MAX_GCODE + 1)
+            .unwrap();
+        assert_eq!(
+            open_zip(&input).err().unwrap(),
+            "Slicer 3MF exceeds 512 MiB."
+        );
+        let mut zip = zip::ZipWriter::new(File::create(&input).unwrap());
+        for n in 0..5001 {
+            zip.start_file(n.to_string(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+        }
+        zip.finish().unwrap();
+        assert_eq!(
+            open_zip(&input).err().unwrap(),
+            "Slicer 3MF exceeds 5,000 entries."
+        );
+    }
+
+    #[test]
+    fn boundary_without_newlines_cannot_make_an_estimate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.gcode");
+        std::fs::write(&path, vec![b'x'; REGION as usize + 10]).unwrap();
+        assert_eq!(comment_regions(&path).unwrap(), "");
+        assert!(copy_bounded(std::io::Cursor::new(b""), dir.path(), 1)
+            .unwrap_err()
+            .starts_with("Cannot read or save slicer output:"));
+    }
 }
