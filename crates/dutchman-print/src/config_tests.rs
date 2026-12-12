@@ -1240,6 +1240,6 @@ kind = "{kind}"
 proxy = "http://127.0.0.1:12345"
 "#
         );
-        assert_eq!(Config::from_text(&text, None).err().unwrap(), "Proxy configuration is not supported yet for this printer kind. Use OctoPrint, Moonraker, Duet, or Repetier-Server.");
+        assert_eq!(Config::from_text(&text, None).err().unwrap(), "Proxy configuration is not supported yet for this printer kind. Use PrusaLink, OctoPrint, Moonraker, Duet, or Repetier-Server.");
     }
 }

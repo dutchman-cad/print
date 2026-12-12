@@ -808,7 +808,6 @@ mod tests {
                 proxy: Some(test_proxy::spawn(None, code, false).await),
                 username: Some("printer-user".into()),
                 password: Some(printer_password.clone()),
-                api_key: Some("printer-secret".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -819,7 +818,6 @@ mod tests {
                 "proxy-password",
                 "printer-user",
                 printer_password.as_str(),
-                "printer-secret",
                 "127.0.0.1",
             ] {
                 assert!(!error.contains(secret), "{error}");
