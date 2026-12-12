@@ -907,3 +907,60 @@ fn receive(link: &Link, frame: &str) -> bool {
     });
     false
 }
+
+#[cfg(test)]
+mod state_mapping_coverage {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn synthetic_state_branches() {
+        for code in 0..=10 {
+            for activity in 0..=4 {
+                let reply = json!({"CurrentStatus":[activity],"PrintInfo":{"Status":code}});
+                let expected = if activity == 1 {
+                    if code == 6 {
+                        PrinterState::Paused
+                    } else {
+                        PrinterState::Printing
+                    }
+                } else if activity != 0 {
+                    PrinterState::Busy
+                } else if [0, 8, 9].contains(&code) {
+                    PrinterState::Idle
+                } else {
+                    PrinterState::Error
+                };
+                assert_eq!(resin(&reply).0, expected, "{reply}");
+            }
+        }
+        for reply in [
+            json!({}),
+            json!({"CurrentStatus":[]}),
+            json!({"CurrentStatus":[5]}),
+            json!({"CurrentStatus":["bad"]}),
+            json!({"CurrentStatus":[0]}),
+            json!({"CurrentStatus":[0],"PrintInfo":{"Status":99}}),
+        ] {
+            assert_eq!(resin(&reply).0, PrinterState::Error);
+        }
+        for error in 1..=6 {
+            assert_eq!(
+                resin(&json!({"CurrentStatus":[1],"PrintInfo":{"Status":6,"ErrorNumber":error}})).0,
+                PrinterState::Error
+            );
+        }
+        for (code, expected) in [
+            (0, PrinterState::Idle),
+            (5, PrinterState::Printing),
+            (8, PrinterState::Printing),
+            (9, PrinterState::Printing),
+            (13, PrinterState::Printing),
+            (20, PrinterState::Printing),
+            (10, PrinterState::Paused),
+            (99, PrinterState::Error),
+        ] {
+            assert_eq!(centauri(&json!({"PrintInfo":{"Status":code}})).0, expected);
+        }
+        assert_eq!(centauri(&json!({})).0, PrinterState::Error);
+    }
+}

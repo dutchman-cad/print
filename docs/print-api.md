@@ -681,6 +681,8 @@ HTTPS REST printer transports can use the configured HTTP CONNECT proxy; this do
 not change job API fields or machine confirmation requirements. Proxy refusals
 return credential-free transport errors and never authorize an automatic start retry.
 
+Profile names beginning with a hyphen are refused with "Profile names can't start with '-'. Choose a name without a leading hyphen." The same correction applies to CLI and configured profiles.
+
 PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
 HTTPS verifies system certificate trust and the hostname; redirects are refused.
 Authentication, confirmation requirements, and request deadlines are unchanged.

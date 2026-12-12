@@ -134,7 +134,7 @@ impl Printer {
             .is_some_and(|s| s == 0 || s > 31_536_000)
         {
             return Err(format!(
-                "Printer {} sets fail_after_seconds outside 1 to 31536000.",
+                "Printer {} sets fail_after_seconds outside 1 to 31536000. Choose a value in that range.",
                 self.id
             ));
         }
@@ -422,3 +422,7 @@ fn unknown_kind() -> String {
         PRINTER_KINDS.join(", ")
     )
 }
+
+#[cfg(test)]
+#[path = "config_tests.rs"]
+mod tests;

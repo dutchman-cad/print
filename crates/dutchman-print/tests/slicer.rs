@@ -332,7 +332,10 @@ async fn slicer_refuses_option_like_profiles_before_running() {
                     .await
                     .err()
                     .unwrap();
-                assert_eq!(error, "Profile names can't start with '-'.");
+                assert_eq!(
+                    error,
+                    "Profile names can't start with '-'. Choose a name without a leading hyphen."
+                );
                 assert!(!dir.path().join("started").exists());
             }
         }

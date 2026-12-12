@@ -87,7 +87,7 @@ and presets you saved there. Dutchman keeps no profile set. Job options (CLI fla
 fields) override each printer's corresponding name. Omitted names leave the input project's
 settings and slicer defaults in effect. Profile names must contain 1–256 bytes of nonempty
 plain text without control characters and cannot start with `-`. This applies to config,
-CLI flags, and both API upload forms; refusal says "Profile names can't start with '-'."
+CLI flags, and both API upload forms; refusal says "Profile names can't start with '-'. Choose a name without a leading hyphen."
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
 Unknown slicer kinds produce an error naming the kind.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
@@ -1971,3 +1971,19 @@ The proxy connection itself is unencrypted, so use it only on a trusted network.
 TLS connections to the proxy itself and forwarding plain HTTP requests are not
 supported yet. Proxies are explicitly configured; environment proxy variables
 are not read.
+
+## Test coverage
+
+CI includes an advisory Ubuntu coverage job using `cargo llvm-cov -p dutchman-print
+--summary-only`. Its job summary lists coverage by source file; a coverage failure does
+not block CI. State mapping unit tests use synthetic replies, including unknown states
+and conflicting readiness signals. They do not establish compatibility with real hardware.
+
+The GitHub Actions **Fuzz** workflow also runs every Sunday at 06:00 UTC.
+Start it manually from **Actions → Fuzz → Run workflow**; optional `seconds`
+sets the duration per target (default 300, allowed 1–3600). Open a target job
+for logs, and download `fuzz-<target>` from the run summary for failing inputs
+(retained 14 days). Setup failures and timeouts may have no artifact. See
+`fuzz/README.md` for reproduction, minimization and matrix maintenance.
+
+A simulated printer with `fail_after_seconds` outside 1–31536000 is refused with a correction to choose a value in that range.
