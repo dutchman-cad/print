@@ -413,6 +413,24 @@ async fn authentication_origin_and_security_headers_cover_routes() {
         ("GET", "/api/v1/jobs/missing/preview.png", "", "", "", 401),
         ("POST", "/api/v1/jobs", "", "", "", 401),
         ("GET", "/api/v1/printers", basic.as_str(), "", "", 200),
+        ("GET", "/api/v1/printers/demo/check", "", "", "", 401),
+        ("GET", "/api/v1/printers/missing/check", "", "", "", 401),
+        (
+            "GET",
+            "/api/v1/printers/demo/check",
+            "Basic broken",
+            "",
+            "",
+            401,
+        ),
+        (
+            "GET",
+            "/api/v1/printers/demo/check",
+            basic.as_str(),
+            "",
+            "",
+            200,
+        ),
         (
             "POST",
             "/api/v1/jobs/missing/start",
@@ -2490,6 +2508,51 @@ async fn checklist_simulated_redacts_and_saves_both_reads() {
     );
 }
 
+#[tokio::test]
+async fn checklist_route_reports_during_a_job_and_refuses_unknown_printers() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let report = accepted(&app, get("/api/v1/printers/demo/check"), 200).await;
+    assert_eq!(report["printer"], "demo");
+    assert_eq!(report["budget_ms"], 4000);
+    assert_eq!(report["stable_state"], true);
+    assert!(report["estimate_present"].is_null() && report["estimate"].is_null());
+    let reads = report["reads"].as_array().unwrap();
+    assert_eq!(reads.len(), 2);
+    for (read, step) in reads.iter().zip(1..) {
+        assert_eq!(read["step"], step);
+        assert!(read["elapsed_ms"].is_u64());
+        assert_eq!(read["within_budget"], true);
+        assert_eq!(read["status"]["id"], "demo");
+        assert_eq!(read["status"]["state"], "idle");
+    }
+
+    let job = ready(&app).await;
+    let path = format!("/api/v1/jobs/{}/start", job["id"].as_str().unwrap());
+    let token = dutchman_print::new_job_id().unwrap().repeat(2);
+    let request = confirmed(&app, &path, &token).await;
+    accepted(&app, request, 200).await;
+    let report = accepted(&app, get("/api/v1/printers/demo/check"), 200).await;
+    for read in report["reads"].as_array().unwrap() {
+        assert_eq!(read["status"]["state"], "printing");
+        for private in ["job_id", "job_name", "job_path"] {
+            assert!(read["status"].get(private).is_none());
+        }
+    }
+    let path = format!("/api/v1/jobs/{}", job["id"].as_str().unwrap());
+    assert_eq!(accepted(&app, get(&path), 200).await["state"], "printing");
+
+    for id in ["missing", "not.an.id"] {
+        let path = format!("/api/v1/printers/{id}/check");
+        let problem = accepted(&app, get(&path), 404).await;
+        assert!(problem["error"].as_str().is_some_and(|e| !e.is_empty()));
+    }
+}
+
 #[test]
 fn checklist_cli_prepares_without_starting() {
     let dir = tempfile::tempdir().unwrap();
@@ -2515,6 +2578,80 @@ fn checklist_cli_prepares_without_starting() {
     assert_eq!(report["estimate_present"], true);
     assert_eq!(report["reads"][0]["status"]["state"], "idle");
     assert!(!dir.path().join("data/cli-jobs.json").exists());
+}
+
+#[test]
+fn cli_external_stop_requires_confirmation_and_reports_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(
+        dir.path(),
+        &format!("{CONFIG}external_job = \"Synthetic external part\"\n"),
+    );
+    let refused = cli(&path, &["stop", "demo"]);
+    assert!(!refused.status.success());
+    assert_eq!(String::from_utf8_lossy(&refused.stderr), "dutchman-print: This action needs confirmation on a terminal. Use --yes to confirm on the command line.\n");
+    let listed = cli(&path, &["printers", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&listed.stdout).unwrap()[0]["state"],
+        "printing"
+    );
+    let stopped = cli(&path, &["stop", "demo", "--yes"]);
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stopped.stdout).unwrap()["state"],
+        "idle"
+    );
+}
+
+#[test]
+fn cli_preparation_refuses_missing_wrong_and_oversized_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(dir.path(), CONFIG);
+    let input = dir.path().join("part.3mf");
+    let wrong = dir.path().join("part.stl");
+    for (file, message) in [
+        (&wrong, "Choose a .3mf file."),
+        (&input, "Cannot read the 3MF file."),
+    ] {
+        let out = cli(
+            &path,
+            &[
+                "print",
+                file.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--json",
+            ],
+        );
+        assert!(!out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("dutchman-print: {message}\n")
+        );
+    }
+    let file = std::fs::File::create(&input).unwrap();
+    file.set_len(dutchman_print::StorageConfig::default().max_upload + 1)
+        .unwrap();
+    let out = cli(
+        &path,
+        &["check", "demo", "--prepare", input.to_str().unwrap()],
+    );
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "dutchman-print: The 3MF file is too big.\n"
+    );
+    assert!(std::fs::read_dir(dir.path().join("data"))
+        .unwrap()
+        .all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("job-")));
 }
 
 async fn exact_problem(app: &Router, request: Request<Body>, status: u16, message: &str) {
@@ -2591,7 +2728,7 @@ async fn queue_capacity_restore_and_field_boundaries() {
                 &app,
                 get("/api/v1/queue"),
                 500,
-                "Cannot keep the job files. Check the private data folder.",
+                "Cannot read queue.json. Check the private data folder and restore a valid backup.",
             )
             .await;
         } else {
@@ -2806,7 +2943,11 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
                 &app,
                 get("/api/v1/queue"),
                 500,
-                "Cannot keep the job files. Check the private data folder.",
+                if filename == "queue.json" {
+                    "Cannot read queue.json. Check the private data folder and restore a valid backup."
+                } else {
+                    "Cannot keep the job files. Check the private data folder."
+                },
             )
             .await;
             // A failed initialization is retried, rather than accepting empty state.
