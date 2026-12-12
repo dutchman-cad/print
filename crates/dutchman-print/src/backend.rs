@@ -267,3 +267,105 @@ pub trait Backend: Send + Sync {
     /// Release expired job state as well as its files.
     fn forget<'a>(&'a self, job_id: &'a str) -> Reply<'a, ()>;
 }
+
+#[cfg(test)]
+pub(crate) mod coverage_tests {
+    use super::*;
+    pub struct Bare;
+    impl Backend for Bare {
+        fn printers(&self) -> Reply<'_, Vec<Printer>> {
+            Box::pin(async { Ok(vec![printer()]) })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Path,
+            _: &'a str,
+            _: Options,
+        ) -> Reply<'a, Estimate> {
+            Box::pin(async { Ok(Estimate::default()) })
+        }
+        fn start<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn cancel<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn pause<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn resume<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+            Box::pin(async move {
+                if id == "missing" {
+                    return Err(Error::NotFound);
+                }
+                if id == "offline" {
+                    return Err(Error::Unavailable);
+                }
+                Ok(Job {
+                    id: id.into(),
+                    printer: "p".into(),
+                    name: "Part".into(),
+                    state: if id == "done" {
+                        JobState::Done
+                    } else {
+                        JobState::Ready
+                    },
+                    estimate: Estimate::default(),
+                    detail: None,
+                    progress: None,
+                    seconds_left: None,
+                })
+            })
+        }
+        fn forget<'a>(&'a self, _: &'a str) -> Reply<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    pub fn printer() -> Printer {
+        Printer {
+            id: "p".into(),
+            name: "Printer".into(),
+            model: "Synthetic".into(),
+            state: PrinterState::Idle,
+            controls: vec!["start".into(), "clear".into()],
+            detail: None,
+            needs_clearing: Some(false),
+            job_id: None,
+            job_name: None,
+            job_path: None,
+            progress: Some(0.125),
+            seconds_left: Some(42),
+            nozzle_temperature: None,
+            bed_temperature: None,
+        }
+    }
+    #[tokio::test]
+    async fn conservative_defaults_and_state_names() {
+        let backend = Bare;
+        assert!(backend.queue_profile("p").is_none());
+        assert!(backend.check_control("p").is_ok());
+        assert_eq!(
+            backend.check_action("p", "dance").unwrap_err().to_string(),
+            "This printer does not support dance. Choose a supported control."
+        );
+        assert_eq!(
+            backend
+                .stop("p", "live", "Part", None)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Printer Stop is unavailable for this backend."
+        );
+        for (state, name) in [
+            (PrinterState::Attention, "attention"),
+            (PrinterState::Error, "error"),
+            (PrinterState::Offline, "offline"),
+        ] {
+            assert_eq!(state.to_string(), name);
+        }
+    }
+}
