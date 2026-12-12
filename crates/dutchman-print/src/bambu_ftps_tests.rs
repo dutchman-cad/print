@@ -49,10 +49,11 @@ async fn rejects_changed_control_identity_before_credentials() {
 #[tokio::test]
 async fn rejected_credentials_are_reported_without_echoing_secrets() {
     let mut fake = Fake::new(false, false, 0).await;
-    fake.config.access_code = Some("wrong-secret".into());
+    let rejected = format!("synthetic-{}", std::process::id());
+    fake.config.access_code = Some(rejected.clone());
     let error = stage(&fake.config).await.unwrap_err();
     assert!(matches!(error, Error::Authentication));
-    assert!(!error.to_string().contains("wrong-secret"));
+    assert!(!error.to_string().contains(&rejected));
     assert_eq!(fake.received.load(Ordering::SeqCst), 0);
 }
 
@@ -152,4 +153,134 @@ async fn slow_progress_succeeds_and_missing_completion_deletes_file() {
     .await
     .is_err());
     assert_eq!(fake.deleted.load(Ordering::SeqCst), 1);
+}
+
+fn assert_refused<T: std::fmt::Debug>(result: Result<T, Error>, expected: &str) {
+    match result.unwrap_err() {
+        Error::Refused(message) => assert_eq!(message, expected),
+        error => panic!("Unexpected error: {error:?}"),
+    }
+}
+
+#[test]
+fn reply_parser_and_passive_address_edge_cases() {
+    for bytes in [
+        b"".as_slice(),
+        b"22",
+        b"220?bad",
+        b"abc reply",
+        &[255, 255, 255, b' '],
+    ] {
+        assert!(matches!(
+            parse_reply_line(bytes, &mut None),
+            Err(Error::Unavailable)
+        ));
+    }
+    let mut first = None;
+    assert_eq!(
+        parse_reply_line(b"220-start\r\n", &mut first).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_reply_line(b"230 unrelated\r\n", &mut first).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_reply_line(b"220 done\r\n", &mut first).unwrap(),
+        Some((220, "220 done".into()))
+    );
+    for text in [
+        "227 missing",
+        "227 (1,2,3,4,5,6",
+        "227 (1,2,3)",
+        "227 (1,2,3,4,x,1)",
+    ] {
+        assert!(matches!(passive_port(text), Err(Error::Unavailable)));
+    }
+    assert_eq!(passive_port("227 (192, 0, 2, 1, 255, 255)").unwrap(), 65535);
+    for code in [530, 532] {
+        assert!(matches!(
+            accepted(code, &[code]),
+            Err(Error::Authentication)
+        ));
+    }
+    assert_refused(accepted(550, &[250]), "Printer refused the FTPS operation. Check storage, LAN control permission, and printer compatibility.");
+}
+
+#[tokio::test]
+async fn bounded_greetings_fail_before_credentials_and_multiline_succeeds() {
+    for (mode, message) in [
+        (
+            5,
+            "Cannot read the FTPS reply. Check printer compatibility.",
+        ),
+        (
+            6,
+            "Cannot read the FTPS reply. Check printer compatibility.",
+        ),
+        (7, "FTPS reply is too long. Check printer compatibility."),
+    ] {
+        let fake = Fake::new(false, false, mode).await;
+        assert_refused(stage(&fake.config).await, message);
+        assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.received.load(Ordering::SeqCst), 0);
+    }
+    let fake = Fake::new(false, false, 8).await;
+    assert!(matches!(stage(&fake.config).await, Err(Error::Unavailable)));
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
+    for mode in [9, 10] {
+        let fake = Fake::new(false, false, mode).await;
+        stage(&fake.config).await.unwrap();
+        delete(&fake.config, "test.gcode.3mf").await.unwrap();
+        assert_eq!(fake.received.load(Ordering::SeqCst), 14);
+        assert_eq!(fake.deleted.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn cleanup_failure_is_explicit_and_missing_access_stops_before_data() {
+    let fake = Fake::new(false, true, 11).await;
+    assert_refused(stage(&fake.config).await, "FTPS upload failed and cleanup is not confirmed. Inspect storage and remove the staged file before preparing again. No print was started.");
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 1);
+    let mut fake = Fake::new(false, false, 0).await;
+    fake.config.access_code = None;
+    assert!(matches!(
+        stage(&fake.config).await,
+        Err(Error::Authentication)
+    ));
+    assert!(matches!(
+        delete(&fake.config, "test.gcode.3mf").await,
+        Err(Error::Authentication)
+    ));
+    assert_eq!(fake.received.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cleanup_rejects_invalid_names_without_sending_a_request() {
+    let fake = Fake::new(false, false, 0).await;
+    for name in [
+        String::new(),
+        "x".repeat(129),
+        "a.3mf".into(),
+        "a..gcode.3mf".into(),
+        "a/evil.gcode.3mf".into(),
+    ] {
+        assert_refused(
+            delete(&fake.config, &name).await,
+            "Use the staged .gcode.3mf basename for cleanup.",
+        );
+        assert_refused(
+            upload(&fake.config, &name, b"x").await,
+            "Use a sliced .gcode.3mf basename and at most 200 MiB of prepared bytes.",
+        );
+    }
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
+    assert_eq!(fake.deleted.load(Ordering::SeqCst), 0);
+    let config = PrinterConfig::default();
+    assert!(matches!(
+        delete(&config, "test.gcode.3mf").await,
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(stage(&config).await, Err(Error::Unavailable)));
 }
