@@ -906,3 +906,270 @@ async fn repetier_unconfirmed_start_waits_and_never_sends_a_command() {
         .all(|a| matches!(a.as_str(), "listPrinter" | "stateList" | "listJobs")));
     task.abort();
 }
+
+struct OctoMock {
+    state: Mutex<String>,
+    requests: Mutex<Vec<Method>>,
+}
+async fn octo_reply(
+    State(m): State<Arc<OctoMock>>,
+    request: axum::extract::Request,
+) -> Json<Value> {
+    m.requests.lock().await.push(request.method().clone());
+    let state = m.state.lock().await.clone();
+    Json(match request.uri().path() {
+        "/api/connection" => {
+            json!({"current":{"state":state,"port":"SYNTHETIC","baudrate":115200,"printerProfile":"test"}})
+        }
+        "/api/printer" => {
+            json!({"state":{"text":state,"flags":{"operational":true,"printing":state=="Printing","paused":state=="Paused","pausing":false,"cancelling":false,"error":false,"ready":state=="Operational","closedOrError":false}}})
+        }
+        "/api/job" => {
+            json!({"state":state,"job":{"file":{"name":target().filename,"path":target().filename,"origin":"local"}}})
+        }
+        "/api/printerprofiles" => {
+            json!({"profiles":{"test":{"id":"test","volume":{"width":180,"depth":180,"height":180},"extruder":{"count":1,"nozzleDiameter":0.4}}}})
+        }
+        "/api/version" => json!({"server":"synthetic"}),
+        _ => json!({}),
+    })
+}
+async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let m = Arc::new(OctoMock {
+        state: Mutex::new("Operational".into()),
+        requests: Mutex::new(vec![]),
+    });
+    let mut backend = empty();
+    let p = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Test".into(),
+        kind: Some("octoprint".into()),
+        url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        api_key: Some(format!("synthetic-{}", std::process::id())),
+        printer_profile: Some("Printer".into()),
+        print_profile: Some("Print".into()),
+        filament_profile: Some("Filament".into()),
+        ..Default::default()
+    };
+    backend.octoprint.insert(
+        "test".into(),
+        Arc::new(crate::octoprint::Client::new(p.clone()).unwrap()),
+    );
+    backend.configs.push(p);
+    backend
+        .machines
+        .insert("test".into(), Arc::new(Mutex::new(())));
+    let app = Router::new()
+        .fallback(any(octo_reply))
+        .with_state(m.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (backend, m, task)
+}
+
+#[tokio::test]
+async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation() {
+    let (backend, m, task) = octo_mock().await;
+    refused(
+        backend.review_action("start", "test", Some("absent")).await,
+        "No matching tracked job. Read status to reconcile the printer.",
+    );
+    let mut p = target();
+    p.attempted = true;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.review_action("start", "test", Some("one")).await,
+        "Start was already attempted. Read status; do not repeat Start.",
+    );
+    refused(
+        backend.review_action("cancel", "test", Some("one")).await,
+        "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+    );
+    p.attempted = false;
+    let dir = tempfile::tempdir().unwrap();
+    p.path = dir.path().join("job.gcode");
+    let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+    std::fs::write(&p.path, bytes).unwrap();
+    let client = backend.octoprint.get("test").unwrap();
+    let live = client.snapshot().await.unwrap();
+    p.info = client.review(&live).await.unwrap();
+    p.profiles = backend.profiles("test").unwrap();
+    for variant in 0..3 {
+        let mut changed = p.clone();
+        changed.digest = hash(bytes);
+        match variant {
+            0 => changed.digest = "different".into(),
+            1 => changed.info = Value::Null,
+            _ => changed.profiles = Value::Null,
+        }
+        backend.jobs.lock().await.insert("one".into(), changed);
+        refused(
+            backend.review_action("start", "test", Some("one")).await,
+            "Prepared file or printer changed. Prepare and review again.",
+        );
+    }
+    refused(
+        backend.start_octoprint(&mut p, &mut None).await,
+        "Prepared G-code changed. Prepare and review again.",
+    );
+    p.digest = hash(bytes);
+    refused(backend.start_octoprint(&mut p,&mut None).await,"OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage.");
+    p.attempted = true;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    *m.state.lock().await = "Printing".into();
+    refused(backend.wait_octoprint(&mut p,"pause").await,"OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn consumed_starts_and_profile_changes_are_rejected_before_network_access() {
+    let (backend, m, task) = prusa_mock().await;
+    for kind in ["prusa", "octo", "moon"] {
+        let mut p = target();
+        p.attempted = true;
+        let result = match kind {
+            "octo" => backend.start_octoprint(&mut p, &mut None).await,
+            "moon" => backend.start_moonraker(&mut p, &mut None).await,
+            _ => backend.start_job(&mut p, &mut None).await,
+        };
+        refused(
+            result,
+            if kind == "prusa" {
+                "Start was already attempted. Read status and reconcile the intended file and job; do not repeat Start."
+            } else {
+                "Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."
+            },
+        );
+        p.attempted = false;
+        let result = match kind {
+            "octo" => backend.start_octoprint(&mut p, &mut None).await,
+            "moon" => backend.start_moonraker(&mut p, &mut None).await,
+            _ => backend.start_job(&mut p, &mut None).await,
+        };
+        refused(result,"Printer model, tooling, material, or plate profiles changed. Prepare and review again.");
+    }
+    assert!(m.requests.lock().await.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn prusalink_control_requires_live_job_transition_and_acceptance() {
+    let (backend, m, task) = prusa_mock().await;
+    let mut p = target();
+    refused(
+        backend.control_job(&mut p, "pause", &mut None).await,
+        "No live job is reported. Read status to reconcile it.",
+    );
+    p.attempted = true;
+    p.remote = Some("7".into());
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    *m.identity.lock().await = Some(7);
+    *m.detail.lock().await = "PAUSED".into();
+    refused(
+        backend.control_job(&mut p, "pause", &mut None).await,
+        "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
+    );
+    *m.detail.lock().await = "PRINTING".into();
+    *m.delete_code.lock().await = StatusCode::CONFLICT;
+    refused(
+        backend.control_job(&mut p, "cancel", &mut None).await,
+        "Printer refused the job command. Read status before another action.",
+    );
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(method, _)| *method != Method::GET)
+            .count(),
+        1
+    );
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(backend.wait_prusalink(&mut p,"pause").await,"PrusaLink command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_idle_reconciliation_refuses_unverified_stored_identity() {
+    let (backend, m, task) = octo_mock().await;
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some(format!("local/{}", p.filename));
+    p.job.state = JobState::Printing;
+    refused(
+        backend.reconcile_octoprint(&mut p).await,
+        "Stored file identity differs from the tracked job. Read fresh status.",
+    );
+    assert_eq!(p.job.state, JobState::Printing);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn prusalink_review_checks_machine_and_profiles_even_with_identical_bytes() {
+    let (mut backend, m, task) = prusa_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = target();
+    let bytes = b"; nozzle_diameter = 0.4\n";
+    p.path = dir.path().join("job.gcode");
+    std::fs::write(&p.path, bytes).unwrap();
+    p.digest = hash(bytes);
+    p.info = backend
+        .review_info(backend.client("test").unwrap())
+        .await
+        .unwrap();
+    p.profiles = backend.profiles("test").unwrap();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    backend
+        .review_action("start", "test", Some("one"))
+        .await
+        .unwrap();
+    let mut changed = p.clone();
+    changed.info = Value::Null;
+    backend.jobs.lock().await.insert("one".into(), changed);
+    refused(
+        backend.review_action("start", "test", Some("one")).await,
+        "Prepared file or printer changed. Prepare and review again.",
+    );
+    backend.jobs.lock().await.insert("one".into(), p);
+    backend.configs[0].print_profile = Some("Other".into());
+    refused(
+        backend.review_action("start", "test", Some("one")).await,
+        "Prepared file or printer changed. Prepare and review again.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn cancelling_an_already_cancelled_job_returns_the_saved_outcome_without_io() {
+    let (backend, m, task) = prusa_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Cancelled;
+    backend.jobs.lock().await.insert("one".into(), p);
+    assert_eq!(
+        backend.cancel("one").await.unwrap().state,
+        JobState::Cancelled
+    );
+    assert!(m.requests.lock().await.is_empty());
+    task.abort();
+}
