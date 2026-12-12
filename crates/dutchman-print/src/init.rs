@@ -1339,6 +1339,38 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminal_tty_child() {
+        let Ok(case) = std::env::var("PRINT_INIT_TTY_CASE") else {
+            return;
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let mut terminal = Terminal::new();
+            assert_eq!(terminal.secret("Secret: ").unwrap(), "synthetic-answer");
+            assert_eq!(case, "answer");
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminal_hides_secrets_and_restores_echo_on_answer_and_interrupt() {
+        let output = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/helpers/terminal_probe.py"
+            ))
+            .arg(std::env::current_exe().unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     // Exercise the real stdin/stderr adapter in an isolated test process, so
     // parallel tests never compete for process-wide standard input.
     #[test]
@@ -1348,6 +1380,10 @@ mod tests {
         };
         let mut terminal = Terminal::default();
         match case.as_str() {
+            "stderr" => assert_eq!(
+                terminal.line("Name: ").unwrap_err(),
+                "Cannot show the question."
+            ),
             "answers" => {
                 terminal.say("Question adapter ready.").unwrap();
                 assert_eq!(terminal.line("Name: ").unwrap(), "Workbench");
@@ -1368,6 +1404,25 @@ mod tests {
             ),
             _ => panic!("unknown pipe case"),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn terminal_reports_failed_prompt_output() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "init::tests::terminal_pipe_child", "--nocapture"])
+            .env("PRINT_INIT_PIPE_CASE", "stderr")
+            .stdin(std::process::Stdio::null())
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open("/dev/full")
+                    .unwrap(),
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
     }
 
     #[test]
