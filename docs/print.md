@@ -231,6 +231,10 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
 
+CuraEngine configuration is written by hand using the CuraEngine example above;
+`init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
+names with names installed in the selected slicer before slicing.
+
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
 Flags can end up in your shell history; on a shared computer, answer the questions instead.
