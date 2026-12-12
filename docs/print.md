@@ -325,6 +325,9 @@ If a command is killed while holding a `.lock` folder, remove that folder once i
 The service persists its separate job state in its private data folder. Only one server may
 use a data folder at once; after a killed process, remove `serve.lock` only once it has stopped. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
+If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
+error names the file. Stop Print, check the folder's permissions and free space, then restore
+that file from a backup of the data folder.
 
 ### Private job paths
 
@@ -632,6 +635,11 @@ resolved settings and output for inspection. Orca's effective settings are expor
 
 
 ## PrusaLink
+
+An optional `proxy = "http://proxy-host:3128"` in the printer table routes HTTP
+and HTTPS connections through a CONNECT proxy. HTTPS still verifies the printer
+certificate and hostname; login and API key authentication work as with direct connections.
+See [Forward proxies for printers](#forward-proxies-for-printers) for proxy authentication.
 
 Embedded PrusaLink runs in MINI/MINI+, MK4, XL, and CORE One firmware. Pi-hosted
 PrusaLink runs on a Raspberry Pi connected to older printers such as MK3S/MK3S+ and
@@ -1980,11 +1988,12 @@ If a later step fails, earlier saved reads remain available for diagnosis.
 
 ## Forward proxies for printers
 
-OctoPrint, Moonraker (including WebSocket monitoring), Duet, and Repetier-Server
-accept an optional `proxy = "http://proxy-host:3128"` or
+PrusaLink, OctoPrint, Moonraker (including WebSocket monitoring), Duet, and
+Repetier-Server accept an optional `proxy = "http://proxy-host:3128"` or
 `proxy = "https://proxy-host:3128"` in their printer table. Both require an
 explicit port. Print opens a CONNECT tunnel. An HTTP proxy requires an HTTPS
-printer URL; an HTTPS proxy supports HTTP and HTTPS printer URLs.
+printer URL, except for PrusaLink, which also accepts HTTP; an HTTPS proxy
+supports HTTP and HTTPS printer URLs.
 For an HTTPS proxy, Print first verifies the proxy hostname and certificate
 using system trust, then sends CONNECT inside TLS. For an HTTPS printer it
 also verifies the printer hostname and certificate in a separate TLS session
@@ -2001,9 +2010,11 @@ With an HTTP proxy, the proxy connection and Basic proxy credentials are
 unencrypted; use it only on a trusted network. With an HTTPS proxy, Basic
 credentials are sent only after proxy TLS verification. Use
 `https://username:password@proxy-host:3128` to protect them in transit.
-An HTTP printer's traffic is encrypted only as far as the HTTPS proxy.
+An HTTP printer's traffic, including PrusaLink over HTTP, is encrypted only as
+far as an HTTPS proxy, and not at all through an HTTP proxy.
 If proxy TLS verification fails, install a normally trusted proxy certificate
 and check that the proxy URL hostname matches it.
+Forwarding plain HTTP requests without CONNECT is not supported yet.
 Proxies are explicitly configured; environment proxy variables are not read.
 
 ## Test coverage

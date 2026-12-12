@@ -50,7 +50,7 @@ pub struct Printer {
     pub kind: Option<String>,
     pub slicer: Option<String>,
     pub url: Option<String>,
-    /// HTTP or HTTPS CONNECT proxy for printer endpoints. May contain Basic credentials.
+    /// HTTP or HTTPS CONNECT proxy for printer endpoints (an HTTP proxy needs an HTTPS printer URL, except for PrusaLink). May contain Basic credentials.
     pub proxy: Option<String>,
     pub host: Option<String>,
     pub port: Option<u16>,
@@ -240,10 +240,17 @@ impl Config {
                 && (self.backend.kind != "printers"
                     || !matches!(
                         printer.kind.as_deref(),
-                        Some("octoprint" | "moonraker" | "duet" | "duet-sbc" | "repetier")
+                        Some(
+                            "prusalink"
+                                | "octoprint"
+                                | "moonraker"
+                                | "duet"
+                                | "duet-sbc"
+                                | "repetier"
+                        )
                     ))
             {
-                return Err("Proxy configuration is not supported yet for this printer kind. Use OctoPrint, Moonraker, Duet, or Repetier-Server.".into());
+                return Err("Proxy configuration is not supported yet for this printer kind. Use PrusaLink, OctoPrint, Moonraker, Duet, or Repetier-Server.".into());
             }
 
             if self.backend.kind == "simulated" {

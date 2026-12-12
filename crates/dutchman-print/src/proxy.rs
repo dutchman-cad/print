@@ -82,9 +82,16 @@ fn parse(value: &str) -> Result<Proxy, String> {
     })
 }
 pub(crate) fn validate(config: &Printer) -> Result<(), String> {
+    validate_transport(config, false)
+}
+pub(crate) fn validate_prusalink(config: &Printer) -> Result<(), String> {
+    validate_transport(config, true)
+}
+fn validate_transport(config: &Printer, allow_http: bool) -> Result<(), String> {
     if let Some(value) = &config.proxy {
         let proxy = parse(value)?;
         if !proxy.tls
+            && !allow_http
             && !config
                 .url
                 .as_deref()
@@ -215,7 +222,7 @@ async fn connect_with_trust(
 
 #[cfg(test)]
 #[path = "../tests/helpers/connect_proxy.rs"]
-mod test_proxy;
+pub(crate) mod test_proxy;
 
 #[cfg(test)]
 mod tests {
