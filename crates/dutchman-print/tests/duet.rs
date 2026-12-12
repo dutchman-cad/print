@@ -1152,3 +1152,344 @@ async fn ipv6_literal_status_read() {
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
 }
+
+/// A TLS front for the plain fake, with its certificate as PEM.
+async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
+    let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![key.cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+    let target = fake
+        .url
+        .strip_prefix("http://")
+        .unwrap()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (acceptor, target) = (acceptor.clone(), target.clone());
+            tokio::spawn(async move {
+                let Ok(mut client) = acceptor.accept(socket).await else {
+                    return;
+                };
+                let mut printer = tokio::net::TcpStream::connect(target).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut printer).await;
+            });
+        }
+    });
+    (port, key.cert.pem(), task)
+}
+
+/// Runs `printers --json` with the given file as the only system certificate trust.
+async fn printers_trusting(dir: &Path, url: &str, pem: &str) -> std::process::Output {
+    let config = dir.join("config.toml");
+    let trust = dir.join("trust.pem");
+    std::fs::write(&trust, pem).unwrap();
+    let slicer = env!("CARGO_BIN_EXE_dutchman-fake-slicer");
+    std::fs::write(
+        &config,
+        format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath={slicer:?}\n[[printers]]\nkind='duet'\nid='test'\nname='Test printer'\nmodel='Test model'\nurl='{url}'\npassword='secret'\nnozzle_diameter=0.4\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(dir.join("data"))
+        .args(["printers", "--json"])
+        .env("SSL_CERT_FILE", &trust)
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_uses_system_trust_and_refuses_an_untrusted_printer() {
+    let f = Fake::new().await;
+    let (port, pem, front) = tls_front(&f).await;
+    let url = format!("https://127.0.0.1:{port}/duet/");
+    let other = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])
+        .unwrap()
+        .cert
+        .pem();
+    for (trust, state) in [(&other, "offline"), (&pem, "idle")] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = printers_trusting(dir.path(), &url, trust).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reports: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reports[0]["state"], state);
+        if state == "offline" {
+            assert_eq!(reports[0]["detail"], "Fresh Duet telemetry unavailable.");
+            assert_eq!(f.shared.machine.lock().await.connects, 0);
+        }
+    }
+    assert_eq!(f.shared.machine.lock().await.connects, 1);
+    front.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_refuses_to_start_without_usable_system_trust() {
+    let invalid = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    for (trust, message) in [
+        ("", "No system certificate trust is available for HTTPS."),
+        (invalid, "Cannot load system certificate trust."),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let output = printers_trusting(dir.path(), "https://127.0.0.1:1/", trust).await;
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn https_name_that_tls_cannot_use_is_unavailable_after_the_tunnel() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+        let mut tunneled = Vec::new();
+        socket.read_to_end(&mut tunneled).await.unwrap();
+        (String::from_utf8(request).unwrap(), tunneled)
+    });
+    let c = Client::new(dutchman_print::config::Printer {
+        url: Some("https://-printer/".into()),
+        proxy: Some(proxy),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(matches!(c.model("state").await, Err(Error::Unavailable)));
+    let (request, tunneled) = server.await.unwrap();
+    assert!(request.starts_with("CONNECT -printer:443 "), "{request}");
+    assert!(tunneled.is_empty());
+}
+
+#[tokio::test]
+async fn late_replies_from_an_old_session_leave_the_new_one_alone() {
+    for refused in [false, true] {
+        let f = Fake::new().await;
+        let c = Arc::new(Client::new(f.config().printers.remove(0)).unwrap());
+        c.model("state").await.unwrap();
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.block = Some("/rr_model".into());
+            m.expire_blocked = refused;
+        }
+        let late = tokio::spawn({
+            let c = c.clone();
+            async move { c.model("state").await }
+        });
+        timeout(Duration::from_secs(3), f.shared.entered.notified())
+            .await
+            .unwrap();
+        // Another request finds the session gone and logs in again.
+        f.shared.machine.lock().await.keys.clear();
+        c.model("state").await.unwrap();
+        assert_eq!(f.shared.machine.lock().await.connects, 2);
+        f.shared.release.notify_one();
+        late.await.unwrap().unwrap();
+        c.model("state").await.unwrap();
+        // The late reply did not expire the new session, so there was no third login.
+        assert_eq!(f.shared.machine.lock().await.connects, 2);
+    }
+}
+
+#[tokio::test]
+async fn a_session_refused_twice_is_an_authentication_failure() {
+    let f = Fake::new().await;
+    f.shared.machine.lock().await.unauthorized = Some("/rr_model".into());
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    assert!(matches!(c.model("state").await, Err(Error::Authentication)));
+    assert_eq!(f.shared.machine.lock().await.connects, 2);
+}
+
+#[tokio::test]
+async fn unconfirmed_replies_and_oversized_requests_are_unavailable() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    // A request line beyond the URL limit is never sent.
+    assert!(matches!(
+        c.gcode(&"x".repeat(70_000)).await,
+        Err(Error::Unavailable)
+    ));
+    assert!(f.commands().await.is_empty());
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.replies.insert("/rr_gcode".into(), json!({"err":1}));
+    }
+    assert!(matches!(c.gcode("M25").await, Err(Error::Unavailable)));
+    f.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("/rr_model".into(), json!("x".repeat(1 << 20)));
+    assert!(matches!(c.model("state").await, Err(Error::Unavailable)));
+}
+
+#[tokio::test]
+async fn listings_that_never_end_or_keep_the_file_are_unavailable() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    {
+        let mut m = f.shared.machine.lock().await;
+        for n in 0..200 {
+            m.files.insert(format!("{n:03}.gcode"), b"G1".to_vec());
+        }
+    }
+    assert!(matches!(
+        c.stored("absent.gcode").await,
+        Err(Error::Unavailable)
+    ));
+    assert_eq!(
+        f.shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(|(p, _)| p == "/rr_filelist")
+            .count(),
+        64
+    );
+    f.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("/rr_delete".into(), json!({"err":1}));
+    assert!(matches!(
+        c.delete("000.gcode").await,
+        Err(Error::Unavailable)
+    ));
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .files
+        .contains_key("000.gcode"));
+}
+
+#[tokio::test]
+async fn slow_status_and_incomplete_machine_identity_are_refused() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    f.shared.machine.lock().await.firmware = String::new();
+    assert!(matches!(
+        c.review().await,
+        Err(Error::Refused(message)) if message == "Machine identity, firmware, build volume, or tool information is missing. Review the printer configuration."
+    ));
+    // Each reply is within the request limit, but the whole status read is not.
+    f.shared.machine.lock().await.model_delay = Duration::from_millis(1500);
+    assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
+}
+
+#[tokio::test]
+async fn stalled_upload_is_unavailable() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut login, _) = listener.accept().await.unwrap();
+        assert!(login.read(&mut [0; 4096]).await.unwrap() > 0);
+        let body = r#"{"err":0,"sessionKey":1}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        login.write_all(reply.as_bytes()).await.unwrap();
+        // The upload connection is accepted but its body is never read.
+        let _upload = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let c = Client::new(dutchman_print::config::Printer {
+        url: Some(url),
+        ..Default::default()
+    })
+    .unwrap();
+    let begin = std::time::Instant::now();
+    let result = timeout(
+        Duration::from_secs(50),
+        c.upload("part.gcode", &vec![b'G'; 64 << 20]),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
+    assert!(begin.elapsed() >= Duration::from_secs(30));
+    server.abort();
+}
+
+#[test]
+fn sbc_client_dropped_outside_a_runtime_sends_no_disconnect() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut paths = Vec::new();
+        for body in [r#"{"sessionKey":"k"}"#, r#"{"state":{}}"#] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = socket.read(&mut request).unwrap();
+            let line = String::from_utf8_lossy(&request[..n]);
+            paths.push(line.split_whitespace().nth(1).unwrap().to_owned());
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        (listener, paths)
+    });
+    let c = Client::new(dutchman_print::config::Printer {
+        kind: Some("duet-sbc".into()),
+        url: Some(url),
+        ..Default::default()
+    })
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(c.model("state")).unwrap();
+    drop(c);
+    let (listener, paths) = server.join().unwrap();
+    assert!(paths[0].starts_with("/machine/connect"), "{paths:?}");
+    assert_eq!(paths[1], "/machine/model");
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().err().unwrap().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
