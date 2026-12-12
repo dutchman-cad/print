@@ -752,3 +752,75 @@ async fn ipv6_literal_status_read() {
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
 }
+
+#[tokio::test]
+async fn exact_upload_review_and_cleanup_refusals() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    f.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("canUploadGCodeWithSize".into(), json!({"ok":false}));
+    assert!(
+        matches!(c.can_upload(10).await, Err(Error::Refused(message)) if message == "Repetier-Server reports too little free disk space for this G-code. Free space on the server, then start again.")
+    );
+    assert!(matches!(
+        c.upload("../bad.gcode", b"G28").await,
+        Err(Error::Unavailable)
+    ));
+    assert!(f.shared.machine.lock().await.commands.is_empty());
+    f.shared.machine.lock().await.upload_status = Some(StatusCode::BAD_REQUEST);
+    assert!(
+        matches!(c.upload("part.gcode", b"G28").await, Err(Error::Refused(message)) if message == "Repetier-Server refused the upload. Inspect its model list before preparing again.")
+    );
+    for (config, expected) in [
+        (json!({"general":{"slug":"other"}}), "Repetier-Server returned another printer's configuration. Check slug."),
+        (json!({"general":{"slug":SLUG}}), "Repetier-Server printer configuration lists no extruders. Review the printer configuration."),
+    ] {
+        f.shared.machine.lock().await.replies.insert("getPrinterConfig".into(), config);
+        assert!(matches!(c.review().await, Err(Error::Refused(message)) if message == expected));
+    }
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.jobs.push(fake::Item {
+            id: 7,
+            name: "part".into(),
+            bytes: vec![],
+        });
+        m.jobs.push(fake::Item {
+            id: 8,
+            name: "keep".into(),
+            bytes: vec![],
+        });
+    }
+    c.delete("part.gcode").await.unwrap();
+    let m = f.shared.machine.lock().await;
+    assert_eq!(m.jobs.len(), 1);
+    assert_eq!(m.jobs[0].name, "keep");
+    assert!(m
+        .records
+        .iter()
+        .any(|r| r.action.as_deref() == Some("removeJob")
+            && r.data == json!({"id":7})
+            && r.method == "POST"));
+    drop(m);
+    f.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("listPrinter".into(), json!(vec![json!({}); 5001]));
+    assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
+    f.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("listJobs".into(), json!({"data":[{"id":9,"name":"part"}]}));
+    assert!(matches!(
+        c.delete("part.gcode").await,
+        Err(Error::Unavailable)
+    ));
+}

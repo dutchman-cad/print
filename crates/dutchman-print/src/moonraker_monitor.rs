@@ -334,6 +334,39 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn tls_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("https://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+        });
+        assert!(matches!(connect(&client).await, Err(Error::Unavailable)));
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopped_worker_resets_state_without_connecting() {
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nurl='http://127.0.0.1:1'").unwrap();
+        let client = Client::new(config.printers.into_iter().next().unwrap()).unwrap();
+        let (state, _) = watch::channel(State {
+            fault: true,
+            generation: 9,
+            ..State::default()
+        });
+        let (_stop, receiver) = watch::channel(true);
+        run(client, state.clone(), receiver).await;
+        assert!(!state.borrow().fault);
+        assert_eq!(state.borrow().generation, 0);
+        assert!(state.borrow().data.is_none());
+    }
+
+    #[tokio::test]
     async fn generation_checks_reject_changes_missing_data_staleness_and_shutdown() {
         let monitor = Monitor::new();
         assert!(monitor.check(None).is_ok());

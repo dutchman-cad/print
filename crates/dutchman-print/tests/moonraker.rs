@@ -1662,3 +1662,77 @@ async fn readiness_and_offline_details_give_specific_next_steps() {
     assert!(f.commands().await.is_empty());
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn exact_snapshot_identity_and_object_bounds() {
+    let f = Fake::new().await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    // HTTP fallback is intentional: no socket baseline is installed by this fixture.
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.webhook = "startup".into();
+        m.progress = json!(0.6);
+    }
+    let snapshot = c.snapshot().await.unwrap();
+    assert_eq!(
+        snapshot.printer.detail.as_deref(),
+        Some("Klippy startup. Wait for fresh ready status.")
+    );
+    assert_eq!(snapshot.printer.progress, Some(0.6));
+    for (path, reply) in [
+        (
+            "/printer/objects/list",
+            json!({"objects":vec!["extruder";1025]}),
+        ),
+        (
+            "/printer/objects/list",
+            json!({"objects":[format!("mcu {}", "x".repeat(129))]}),
+        ),
+        ("/server/history/list", json!({"jobs":[{"start_time":-1}]})),
+    ] {
+        f.shared
+            .machine
+            .lock()
+            .await
+            .path_replies
+            .insert(path.into(), reply);
+        assert!(
+            matches!(c.snapshot().await, Err(Error::Unavailable)),
+            "{path}"
+        );
+        f.shared.machine.lock().await.path_replies.clear();
+    }
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "part.gcode".into();
+        m.id = Some("abc".into());
+    }
+    for (path, reply) in [
+        ("/server/files/metadata", json!({"filename":"other.gcode"})),
+        (
+            "/server/history/job",
+            json!({"job":{"job_id":"other","filename":"part.gcode"}}),
+        ),
+    ] {
+        f.shared
+            .machine
+            .lock()
+            .await
+            .path_replies
+            .insert(path.into(), reply);
+        assert!(
+            matches!(c.snapshot().await, Err(Error::Unavailable)),
+            "{path}"
+        );
+        f.shared.machine.lock().await.path_replies.clear();
+    }
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|r| r.0 == "GET"));
+    c.shutdown().await;
+}

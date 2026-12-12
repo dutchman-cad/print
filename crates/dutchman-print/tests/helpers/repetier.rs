@@ -32,6 +32,8 @@ pub struct Record {
 }
 pub struct Machine {
     pub key: String,
+    pub replies: BTreeMap<String, Value>,
+    pub upload_status: Option<axum::http::StatusCode>,
     pub online: Value,
     pub active: Value,
     pub job: Value,
@@ -198,6 +200,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         m.next_id += 1;
         let id = m.next_id;
         m.models.push(Item { id, name, bytes });
+        if let Some(status) = m.upload_status {
+            return status.into_response();
+        }
         if m.upload_lost {
             return lost();
         }
@@ -217,6 +222,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         m.commands.push(format!("{action} {data}"));
     }
     let id = data.get("id").and_then(Value::as_u64);
+    if let Some(reply) = m.replies.get(&action) {
+        return axum::Json(reply.clone()).into_response();
+    }
     let value = match action.as_str() {
         "listPrinter" => {
             // A pending change becomes visible after `delay_reads` further reads.
@@ -329,6 +337,8 @@ impl Fake {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
                 key: KEY.into(),
+                replies: BTreeMap::new(),
+                upload_status: None,
                 online: json!(1),
                 active: json!(true),
                 job: json!("none"),

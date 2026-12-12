@@ -644,6 +644,48 @@ fn mapped_state(entry: &Value) -> (PrinterState, String, Option<String>) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn tls_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='repetier'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nslug='bench'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("https://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            drop(socket);
+        });
+        assert!(matches!(
+            client.command("version", json!({}), false).await,
+            Err(Error::Unavailable)
+        ));
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_peer_disconnect_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='repetier'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nslug='bench'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("http://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(tokio::io::AsyncReadExt::read(&mut socket, &mut request).await.unwrap() > 0);
+            drop(socket);
+        });
+        assert!(matches!(
+            client.command("version", json!({}), false).await,
+            Err(Error::Unavailable)
+        ));
+        peer.await.unwrap();
+    }
+
     #[test]
     fn malformed_lists_are_rejected_and_names_are_bounded() {
         for reply in [
