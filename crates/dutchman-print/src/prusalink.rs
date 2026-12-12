@@ -685,6 +685,63 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+    #[test]
+    fn digest_variants_and_refusals() {
+        let password = format!("synthetic-{}", std::process::id());
+        for (challenge, message) in [
+            ("Basic realm=test", "Printer needs Digest authentication."),
+            ("Digest nonce=n", "Digest realm is missing."),
+            ("Digest realm=r", "Digest nonce is missing."),
+            ("Digest realm=r, nonce=\"\"", "Digest nonce is missing."),
+            (
+                "Digest realm=r, nonce=n, algorithm=SHA-256",
+                "Printer Digest algorithm is not supported yet.",
+            ),
+            (
+                "Digest realm=r, nonce=n, qop=auth-int",
+                "Printer Digest protection is not supported yet.",
+            ),
+        ] {
+            assert!(
+                matches!(digest(challenge, "user", &password, "GET", "/", 1),
+                Err(Error::Refused(actual)) if actual == message)
+            );
+        }
+        for algorithm in ["MD5", "MD5-sess"] {
+            for qop in ["", ", qop=\"auth-int, auth\""] {
+                let challenge = format!("Digest realm=\"r\\\"x\", nonce=n, algorithm={algorithm}, opaque=\"o\\\\p\"{qop}");
+                let auth = digest(&challenge, "u", &password, "GET", "/", 7).unwrap();
+                let fields: std::collections::HashMap<_, _> = auth
+                    .strip_prefix("Digest ")
+                    .unwrap()
+                    .split(", ")
+                    .filter_map(|v| v.split_once('='))
+                    .map(|(k, v)| (k, v.trim_matches('"')))
+                    .collect();
+                let cnonce = fields.get("cnonce").copied().unwrap_or_default();
+                let initial = md5(&format!("u:r\"x:{password}"));
+                let ha1 = if algorithm == "MD5-sess" {
+                    md5(&format!("{initial}:n:{cnonce}"))
+                } else {
+                    initial
+                };
+                let ha2 = md5("GET:/");
+                let expected = if qop.is_empty() {
+                    md5(&format!("{ha1}:n:{ha2}"))
+                } else {
+                    md5(&format!("{ha1}:n:00000007:{cnonce}:auth:{ha2}"))
+                };
+                assert_eq!(fields.get("response"), Some(&expected.as_str()));
+                assert!(auth.contains("opaque=\"o\\\\p\""));
+                assert_eq!(fields.contains_key("qop"), !qop.is_empty());
+                assert_eq!(
+                    fields.contains_key("cnonce"),
+                    !qop.is_empty() || algorithm == "MD5-sess"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn https_status_authentication_and_certificate_trust() {
         use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
