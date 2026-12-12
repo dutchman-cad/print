@@ -19,6 +19,12 @@ It is not released yet; testing uses simulated printers. Put the executable besi
 `dutchman` or on `PATH` to use `dutchman printers` and `dutchman print`.
 Before relying on a printer, work through the [hardware checklist](hardware-checklist.md).
 
+Status reads for every network printer have a four-second deadline, including silent
+connections and incomplete responses. Bambu one-shot worker cleanup shares that budget.
+HTTP backends report an unavailable read (shown as `offline` by the printer list);
+monitoring backends return `offline` with a detail when no fresh telemetry arrives.
+Background reconnects do not extend the status read deadline.
+
 ## Config
 
 Choose a file with `--config FILE` or `DUTCHMAN_PRINT_CONFIG`; the option takes precedence.
@@ -632,8 +638,9 @@ MK2.5S. Both use `kind = "prusalink"`; configure the address of the printer or P
 Controls: `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
 Configure each printer explicitly. Dutchman does no network discovery. Use its local HTTP
-address, without credentials, a path, or a query string. HTTPS proxies are not supported yet;
-redirects are refused. Keep printer HTTP traffic on a trusted private network.
+address or an HTTPS reverse proxy address, without credentials, a path, or a query string.
+HTTPS verifies the certificate against system trust and verifies the hostname. Redirects
+are refused. Keep printer HTTP traffic on a trusted private network.
 
 ```toml
 [backend]

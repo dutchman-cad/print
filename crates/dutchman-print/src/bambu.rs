@@ -922,6 +922,7 @@ impl Client {
         })
     }
     pub async fn snapshot(&self) -> Printer {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
         let mut rx = self.state.subscribe();
         let mut worker = self.worker.lock().await;
         if *self.closed.borrow() {
@@ -956,7 +957,7 @@ impl Client {
         }
         drop(worker);
         if rx.borrow().received.is_none() {
-            let _ = tokio::time::timeout(DEADLINE, async {
+            let _ = tokio::time::timeout_at(deadline, async {
                 while rx.borrow().received.is_none() {
                     if rx.changed().await.is_err() {
                         break;
@@ -971,11 +972,14 @@ impl Client {
         if self.oneshot {
             let worker = self.worker.lock().await;
             if let Some(task) = worker.as_ref() {
-                let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                    while !task.is_finished() {
-                        tokio::time::sleep(Duration::from_millis(1)).await;
-                    }
-                })
+                let _ = tokio::time::timeout_at(
+                    deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
+                    async {
+                        while !task.is_finished() {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    },
+                )
                 .await;
             }
         }
