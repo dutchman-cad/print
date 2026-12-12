@@ -1356,7 +1356,7 @@ url = "http://127.0.0.1/?token=private-token"
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let path = root.join("history.jsonl");
-        let message = "Cannot store print history. Check permissions and available space in the private data folder.";
+        let message = storage_error("").to_string();
         let blocked = root.join("blocked");
         std::fs::write(&blocked, b"keep").unwrap();
         assert_eq!(read(&blocked).await.err().unwrap().to_string(), message);

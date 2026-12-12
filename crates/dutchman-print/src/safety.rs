@@ -1532,7 +1532,8 @@ mod tests {
             crate::check::read(&*backend, "one", Some(&file))
                 .await
                 .err()
-                .unwrap(),
+                .unwrap()
+                .to_string(),
             "Cannot create status output folder. Check its permissions."
         );
         let out = dir.path().join("status");
@@ -1542,7 +1543,8 @@ mod tests {
             crate::check::read(&*backend, "one", Some(&out))
                 .await
                 .err()
-                .unwrap(),
+                .unwrap()
+                .to_string(),
             "Cannot save status read. Choose a fresh output folder."
         );
         assert_eq!(std::fs::read(out.join("one-1.json")).unwrap(), b"keep");
@@ -1551,7 +1553,8 @@ mod tests {
             crate::check::read(&*backend, "missing", None)
                 .await
                 .err()
-                .unwrap(),
+                .unwrap()
+                .to_string(),
             Error::NotFound.to_string()
         );
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
