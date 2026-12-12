@@ -679,6 +679,7 @@ fn apply(link: &Link, outstanding: &mut Vec<(u16, u8)>, packet: Packet) -> bool 
 
 #[cfg(test)]
 mod state_mapping_coverage {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     #[test]
     fn synthetic_modules_never_claim_readiness() {
@@ -703,5 +704,124 @@ mod state_mapping_coverage {
                 }
             );
         }
+    }
+    #[test]
+    fn malformed_replies_names_and_packet_limits() {
+        assert_eq!(
+            parse_modules(&[]).unwrap_err(),
+            "the module-info reply has no result byte"
+        );
+        assert_eq!(
+            parse_modules(&[7]).unwrap_err(),
+            "the printer answered module info with result 7"
+        );
+        assert_eq!(
+            parse_modules(&[0, 255]).unwrap_err(),
+            "the module list does not match the documented fields"
+        );
+        assert_eq!(
+            parse_machine(&[9]).unwrap_err(),
+            "the printer answered machine info with result 9"
+        );
+        let mut machine = vec![0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(parse_machine(&machine).unwrap().model, 255);
+        machine.push(0);
+        assert_eq!(
+            parse_machine(&machine).unwrap_err(),
+            "the machine-info reply does not match the documented fields"
+        );
+        for model in 0..6 {
+            assert!(machine_name(model).is_some());
+        }
+        assert_eq!(machine_name(255), None);
+        for id in [0, 1, 2, 7, 13, 14, 16, 19, 20, 518] {
+            assert!(module_name(id).is_some());
+        }
+        assert_eq!(module_name(65535), None);
+        let mut packet = Packet::request(1, SYSTEM, MODULE_INFO);
+        packet.payload = vec![0; 65536];
+        assert_eq!(packet.encode(), None);
+    }
+
+    #[tokio::test]
+    async fn acknowledgements_require_matching_headers_and_outstanding_sequence() {
+        let (state, _) = watch::channel(Telemetry {
+            connected: true,
+            received: None,
+            modules: None,
+            machine: None,
+            reason: WAITING,
+        });
+        let link = Link {
+            host: String::new(),
+            port: PORT,
+            timing: Timing::default(),
+            state,
+        };
+        let mut outstanding = vec![(3, MODULE_INFO), (4, MACHINE_INFO)];
+        let reply = Packet {
+            receiver: SOFTWARE,
+            sender: CONTROLLER,
+            attribute: ACK,
+            sequence: 3,
+            set: SYSTEM,
+            id: MODULE_INFO,
+            payload: vec![0],
+        };
+        for field in 0..4 {
+            let mut wrong = reply.clone();
+            match field {
+                0 => wrong.receiver = CONTROLLER,
+                1 => wrong.attribute = REQUEST,
+                2 => wrong.set = 0,
+                _ => wrong.sequence = 2,
+            }
+            assert!(!apply(&link, &mut outstanding, wrong));
+            assert_eq!(outstanding.len(), 2);
+            assert!(link.state.borrow().received.is_none());
+        }
+        assert!(apply(&link, &mut outstanding, reply.clone()));
+        assert!(!apply(&link, &mut outstanding, reply));
+        assert_eq!(link.state.borrow().modules, Some(Ok(vec![])));
+        let mut machine = Packet::request(4, SYSTEM, MACHINE_INFO);
+        machine.receiver = SOFTWARE;
+        machine.attribute = ACK;
+        assert!(!apply(&link, &mut outstanding, machine));
+        assert!(outstanding.is_empty());
+        assert!(link.state.borrow().machine.is_none());
+    }
+
+    #[tokio::test]
+    async fn closed_client_cannot_restart_and_timing_is_bounded() {
+        let config = crate::config::Printer {
+            kind: Some("snapmaker-j1".into()),
+            host: Some("127.0.0.1".into()),
+            ..Default::default()
+        };
+        let client = Client::new(config).unwrap().with_timing(Timing {
+            fresh: Duration::ZERO,
+            poll: Duration::MAX,
+            reply: Duration::ZERO,
+            connect: Duration::MAX,
+            backoff: Duration::ZERO,
+        });
+        assert_eq!(client.timing.fresh, Duration::from_millis(10));
+        assert_eq!(client.timing.poll, Duration::from_secs(3600));
+        client.shutdown().await;
+        client.shutdown().await;
+        client.begin().await;
+        assert!(client.worker.lock().await.is_none());
+        assert_eq!(client.snapshot().await.state, PrinterState::Offline);
+        let t = Telemetry {
+            connected: true,
+            received: Some(Instant::now()),
+            modules: Some(Err("synthetic invalid reply".into())),
+            machine: None,
+            reason: WAITING,
+        };
+        assert_eq!(client.printer(&t).state, PrinterState::Error);
+        let mut stale = t;
+        stale.received = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(client.printer(&stale).state, PrinterState::Offline);
     }
 }
