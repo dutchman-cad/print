@@ -1,4 +1,3 @@
 ### Command line and install
 
-- Connect to HTTP and HTTPS PrusaLink printers through the optional printer proxy.
-  docs/print.md describes configuration and certificate checks.
+- PrusaLink printers can now connect through the optional printer proxy, over HTTP or HTTPS.
