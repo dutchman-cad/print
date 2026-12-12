@@ -1227,7 +1227,7 @@ fn missing_and_nonregular_config_files_have_specific_errors() {
 
 #[test]
 fn proxy_is_refused_for_simulation_and_unsupported_printer_kinds() {
-    for (backend, kind) in [("simulated", "octoprint"), ("printers", "prusalink")] {
+    for (backend, kind) in [("simulated", "octoprint"), ("printers", "bambu")] {
         let text = format!(
             r#"
 [backend]
