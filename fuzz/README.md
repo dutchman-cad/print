@@ -1,6 +1,6 @@
 # Printer response fuzzing
 
-Fifteen independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
+Nineteen independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
 JSON, TOML, Digest headers, G-code comments, FTP text and binary bytes in the shapes used by crate tests.
 No target constructs a client, opens a file, runs a slicer or connects to a printer.
 
@@ -19,7 +19,7 @@ Summary crash counts include retained artifacts from earlier runs.
 
 ## Scheduled runs and results
 
-The GitHub Actions **Fuzz** workflow runs all twelve targets every Sunday at
+The GitHub Actions **Fuzz** workflow runs all nineteen targets every Sunday at
 06:00 UTC on the default branch. To run it manually, open **Actions → Fuzz →
 Run workflow**, choose a branch and optionally set `seconds` (default 300 per
 target; integer from 1 to 3600). Each target has its own Ubuntu job, nightly Rust,
@@ -96,3 +96,5 @@ correlation and machine actions remain outside its scope.
 | progress.rs | `progress.rs:channel`, `progress.rs:touch`, `progress.rs:new`, `progress.rs:poll_read`, `progress.rs:poll_write`, `progress.rs:poll_flush`, `progress.rs:poll_shutdown`, `progress.rs:timeout` |
 | config.rs | `config.rs:has_scenario`, `config.rs:validate_scenario`, `config.rs:load`, `config.rs:load_for_fingerprint`, `config.rs:load_mode`, `config.rs:from_text`, `config.rs:validate`, `config.rs:validate_mode`, `config.rs:slicer_for`, `config.rs:sliceless`, `config.rs:default_path`, `config.rs:unknown_kind` |
 | slicer/output.rs | `slicer/output.rs:finish`, `slicer/output.rs:io_error`, `slicer/output.rs:zip_error`, `slicer/output.rs:open_zip`, `slicer/output.rs:copy_bounded`, `slicer/output.rs:png_file`, `slicer/output.rs:comment_regions`, `slicer/output.rs:parse`, `slicer/output.rs:numbers`, `slicer/output.rs:time`, `slicer/output.rs:thumbnail` |
+
+The `queue`, `safety`, `history_pending` and `history` targets exercise bounded state-file parsers, including legacy pending metadata in safety snapshots. History preserves recovery of an incomplete final JSONL line.

@@ -2728,7 +2728,7 @@ async fn queue_capacity_restore_and_field_boundaries() {
                 &app,
                 get("/api/v1/queue"),
                 500,
-                "Cannot keep the job files. Check the private data folder.",
+                "Cannot read queue.json. Check the private data folder and restore a valid backup.",
             )
             .await;
         } else {
@@ -2943,7 +2943,11 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
                 &app,
                 get("/api/v1/queue"),
                 500,
-                "Cannot keep the job files. Check the private data folder.",
+                if filename == "queue.json" {
+                    "Cannot read queue.json. Check the private data folder and restore a valid backup."
+                } else {
+                    "Cannot keep the job files. Check the private data folder."
+                },
             )
             .await;
             // A failed initialization is retried, rather than accepting empty state.

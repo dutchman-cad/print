@@ -325,6 +325,9 @@ If a command is killed while holding a `.lock` folder, remove that folder once i
 The service persists its separate job state in its private data folder. Only one server may
 use a data folder at once; after a killed process, remove `serve.lock` only once it has stopped. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
+If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
+error names the file. Stop Print, check the folder's permissions and free space, then restore
+that file from a backup of the data folder.
 
 ### Private job paths
 

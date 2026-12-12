@@ -58,22 +58,9 @@ fn refused(message: &str) -> Problem {
 }
 pub(super) async fn load(app: &App) -> Result<Vec<Entry>, Problem> {
     match crate::safety::read_state(&app.config.storage.data_dir.join("queue.json")).await {
-        Ok(bytes) => {
-            let entries: Vec<Entry> = serde_json::from_slice(&bytes).map_err(internal)?;
-            if entries.len() > 5000 {
-                return Err(internal("queue capacity"));
-            }
-            for entry in &entries {
-                crate::validate_job_id(&entry.id).map_err(internal)?;
-                crate::validate_job_id(&entry.job).map_err(internal)?;
-                if let Some(id) = &entry.prepared {
-                    crate::validate_job_id(id).map_err(internal)?;
-                }
-            }
-            Ok(entries)
-        }
+        Ok(bytes) => parse_queue(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(internal(e)),
+        Err(_) => Err(queue_error()),
     }
 }
 async fn save(app: &App, entries: &[Entry]) -> Result<(), Problem> {
@@ -476,6 +463,54 @@ pub(super) async fn dispatch(
             }
             save(&app, &entries).await?;
             Err(error)
+        }
+    }
+}
+
+fn queue_error() -> Problem {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Cannot read queue.json. Check the private data folder and restore a valid backup.".into(),
+    )
+}
+fn parse_queue(bytes: &[u8]) -> Result<Vec<Entry>, Problem> {
+    if bytes.len() > 16 << 20 {
+        return Err(queue_error());
+    }
+    let entries: Vec<Entry> = serde_json::from_slice(bytes).map_err(|_| queue_error())?;
+    if entries.len() > 5000 {
+        return Err(queue_error());
+    }
+    for entry in &entries {
+        crate::validate_job_id(&entry.id).map_err(|_| queue_error())?;
+        crate::validate_job_id(&entry.job).map_err(|_| queue_error())?;
+        if let Some(id) = &entry.prepared {
+            crate::validate_job_id(id).map_err(|_| queue_error())?;
+        }
+    }
+    Ok(entries)
+}
+#[doc(hidden)]
+pub fn fuzz_queue(bytes: &[u8]) {
+    let _ = parse_queue(bytes);
+}
+
+#[cfg(test)]
+mod state_parser_tests {
+    use super::*;
+    #[test]
+    fn malformed_state_messages() {
+        for bytes in [
+            b"{".as_slice(),
+            b"false",
+            b"{\"version\":999}",
+            &vec![b' '; (16 << 20) + 1],
+        ] {
+            let result = parse_queue(bytes);
+            assert_eq!(
+                result.err().unwrap().1,
+                "Cannot read queue.json. Check the private data folder and restore a valid backup."
+            );
         }
     }
 }
