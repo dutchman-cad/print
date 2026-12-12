@@ -79,19 +79,19 @@ impl Pending {
     }
     pub async fn restore(&self, path: &Path, safety_bytes: Option<&[u8]>) {
         let records = match crate::safety::read_state(path).await {
-            Ok(bytes) => match serde_json::from_slice::<Records>(&bytes) {
+            Ok(bytes) => match parse_pending(&bytes) {
                 Ok(records) if records.len() <= 5000 => {
                     self.migrated.store(true, Ordering::Release);
                     Some(records)
                 }
                 _ => {
-                    crate::history::log_error();
+                    eprintln!("{READ_ERROR}");
                     None
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => {
-                crate::history::log_error();
+                eprintln!("{READ_ERROR}");
                 None
             }
         };
@@ -100,7 +100,7 @@ impl Pending {
         if let Some(records) = records {
             *self.records.lock().await = records;
         } else if let Some(bytes) = safety_bytes {
-            match serde_json::from_slice::<Legacy>(bytes) {
+            match parse_legacy(bytes) {
                 Ok(legacy) if legacy.history.len() <= 5000 => {
                     if !legacy.history.is_empty() {
                         let _ = self.legacy.set(legacy.history.clone());
@@ -109,7 +109,8 @@ impl Pending {
                         self.changed(path, &records);
                     }
                 }
-                _ => crate::history::log_error(),
+                Err(message) => eprintln!("{message}"),
+                Ok(_) => eprintln!("{READ_ERROR}"),
             }
         }
     }
@@ -149,5 +150,75 @@ impl WriteHook {
             self.release.notified().await;
             self.waiting.store(false, Ordering::Release);
         }
+    }
+}
+
+const READ_ERROR: &str =
+    "Cannot read history-pending.json. Check the private data folder and restore a valid backup.";
+fn parse_pending(bytes: &[u8]) -> Result<Records, &'static str> {
+    if bytes.len() > 16 << 20 {
+        return Err(READ_ERROR);
+    }
+    let records: Records = serde_json::from_slice(bytes).map_err(|_| READ_ERROR)?;
+    if records.len() > 5000 {
+        return Err(READ_ERROR);
+    }
+    Ok(records)
+}
+fn parse_legacy(bytes: &[u8]) -> Result<Legacy, &'static str> {
+    if bytes.len() > 16 << 20 {
+        return Err("Cannot read legacy history in safety.json. Check the private data folder.");
+    }
+    let legacy: Legacy = serde_json::from_slice(bytes)
+        .map_err(|_| "Cannot read legacy history in safety.json. Check the private data folder.")?;
+    if legacy.history.len() > 5000 {
+        return Err("Cannot read legacy history in safety.json. Check the private data folder.");
+    }
+    Ok(legacy)
+}
+#[doc(hidden)]
+pub fn fuzz_pending(bytes: &[u8]) {
+    let _ = parse_pending(bytes);
+    let _ = parse_legacy(bytes);
+}
+
+#[cfg(test)]
+mod state_parser_tests {
+    use super::*;
+    #[test]
+    fn malformed_state_messages() {
+        for bytes in [
+            b"{".as_slice(),
+            b"false",
+            b"{\"version\":999}",
+            &vec![b' '; (16 << 20) + 1],
+        ] {
+            let result = parse_pending(bytes);
+            assert_eq!(result.err().unwrap(), "Cannot read history-pending.json. Check the private data folder and restore a valid backup.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_parser_tests {
+    use super::*;
+    #[test]
+    fn legacy_messages_and_unversioned_compatibility() {
+        for bytes in [
+            b"{".as_slice(),
+            b"false",
+            b"{\"history\":false}",
+            &vec![b' '; (16 << 20) + 1],
+        ] {
+            assert_eq!(
+                parse_legacy(bytes).err().unwrap(),
+                "Cannot read legacy history in safety.json. Check the private data folder."
+            );
+        }
+        // These formats have no version discriminator; unknown fields stay compatible.
+        assert!(parse_legacy(b"{\"version\":999}")
+            .unwrap()
+            .history
+            .is_empty());
     }
 }
