@@ -241,11 +241,7 @@ impl Http {
         let (progress, updates) = crate::progress::channel();
         let size = body.len() as u64;
         let operation = async {
-            let host = self
-                .uri
-                .host()
-                .ok_or(Error::Unavailable)?
-                .trim_matches(['[', ']']);
+            let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
             let socket = crate::proxy::connect(&self.config, &self.uri).await?;
             let stream: Box<dyn Stream> = if https {

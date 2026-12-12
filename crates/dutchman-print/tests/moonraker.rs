@@ -4,6 +4,8 @@
 mod controls;
 #[path = "helpers/moonraker.rs"]
 mod fake;
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{body::Body, http::StatusCode, Router};
@@ -1550,4 +1552,17 @@ async fn cli_real_backend_lists_restores_checks_and_reports_missing_jobs() {
         f.commands().await.is_empty(),
         "Read-only CLI commands sent a machine action"
     );
+}
+
+#[tokio::test]
+async fn ipv6_literal_status_read() {
+    let Some(listener) = ipv6::listener().await else {
+        return;
+    };
+    let f = Fake::with_listener(listener).await;
+    f.shared.machine.lock().await.websocket = true;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+    websocket_baseline(&f, &c).await;
+    c.shutdown().await;
 }
