@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub replies: BTreeMap<String, Value>,
     pub password: Option<String>,
     pub sessions_full: bool,
     pub session_timeout: u64,
@@ -32,6 +33,8 @@ pub struct Machine {
     /// Every authorized request as (path, decoded query).
     pub records: Vec<(String, String)>,
     pub commands: Vec<String>,
+    pub command_state: Option<(String, Option<String>)>,
+    pub delete_err: bool,
     pub upload_err: bool,
     pub upload_lost: bool,
     pub bad_size: bool,
@@ -128,6 +131,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     if path == "/rr_connect" {
         m.connects += 1;
+        if let Some(reply) = m.replies.get(&path) {
+            return axum::Json(reply.clone()).into_response();
+        }
         assert_eq!(query.get("sessionKey").map(String::as_str), Some("yes"));
         if m.sessions_full {
             return axum::Json(json!({"err":2})).into_response();
@@ -166,6 +172,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         shared.entered.notify_one();
         shared.release.notified().await;
         m = shared.machine.lock().await;
+    }
+    if let Some(reply) = m.replies.get(&path) {
+        return axum::Json(reply.clone()).into_response();
     }
     let value = match path.as_str() {
         "/rr_disconnect" => {
@@ -231,6 +240,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             json!({"dir":"0:/gcodes","first":first,"files":page,"next":next,"err":0})
         }
         "/rr_delete" => {
+            if m.delete_err {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
             let name = query.get("name").unwrap();
             let existed = name
                 .strip_prefix("0:/gcodes/")
@@ -289,6 +301,10 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 let file = m.file.clone();
                 apply(&mut m, "idle", None, file);
             }
+            if let Some((status, file)) = m.command_state.take() {
+                m.status = status;
+                m.file = file;
+            }
             json!({"buff":250})
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -303,6 +319,7 @@ impl Fake {
     pub async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
+                replies: BTreeMap::new(),
                 password: Some("secret".into()),
                 sessions_full: false,
                 session_timeout: 60_000,
@@ -321,6 +338,8 @@ impl Fake {
                 files: BTreeMap::new(),
                 records: vec![],
                 commands: vec![],
+                command_state: None,
+                delete_err: false,
                 upload_err: false,
                 upload_lost: false,
                 bad_size: false,

@@ -2008,6 +2008,38 @@ async fn checklist_sends_no_control_or_upload() {
 }
 
 #[tokio::test]
+async fn storage_edge_cases_are_specific_and_make_no_requests() {
+    use dutchman_print::backend::Error;
+    let fake = Fake::new().await;
+    let client = Client::new(fake.config().printers.remove(0)).unwrap();
+    for (report, message) in [
+        (json!({}), "Printer storage is unavailable. Read storage again."),
+        (json!({"storage_list":[]}), "No available writable storage matches the configuration. Check printer storage and the storage setting."),
+        (json!({"storage_list":[{"available":true,"read_only":false,"path":"/bad/path","free_space":10}]}), "Printer storage path is not supported. Check printer storage."),
+        (json!({"storage_list":[{"available":true,"read_only":false,"path":"/usb"}]}), "Storage has insufficient or unknown free space. Check printer storage."),
+        (json!({"storage_list":[{"available":true,"read_only":false,"path":"/usb","free_space":9}]}), "Storage has insufficient or unknown free space. Check printer storage."),
+    ] {
+        assert!(matches!(client.storage(&report,10), Err(Error::Refused(actual)) if actual == message));
+    }
+    let report = json!({"storage_list":[{"available":true,"read_only":false,"path":"/usb/","free_space":10}]});
+    assert_eq!(client.storage(&report, 10).unwrap(), "usb");
+    for (error, message) in [
+        (
+            Error::Authentication,
+            "Authentication failed. Check printer credentials.",
+        ),
+        (
+            Error::Refused("synthetic".into()),
+            "Telemetry could not be reconciled. Read fresh status.",
+        ),
+        (Error::Unavailable, "Fresh telemetry unavailable."),
+    ] {
+        assert_eq!(client.offline(&error).detail.as_deref(), Some(message));
+    }
+    assert!(fake.shared.machine.lock().await.records.is_empty());
+}
+
+#[tokio::test]
 async fn ipv6_literal_status_read() {
     let Some(listener) = ipv6::listener().await else {
         return;
