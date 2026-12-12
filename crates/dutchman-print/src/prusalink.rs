@@ -642,6 +642,23 @@ fn parse_state(detail: &str) -> PrinterState {
 }
 
 #[doc(hidden)]
+pub fn fuzz_digest(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    if let Ok(challenge) = std::str::from_utf8(data) {
+        let _ = digest(
+            challenge,
+            "synthetic-user",
+            "synthetic-password",
+            "GET",
+            "/api/v1/status",
+            1,
+        );
+    }
+}
+
+#[doc(hidden)]
 pub fn fuzz_parse(data: &[u8]) {
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = parse_state(text);

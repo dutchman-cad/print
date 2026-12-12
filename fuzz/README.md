@@ -1,7 +1,7 @@
 # Printer response fuzzing
 
-Twelve independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
-JSON, TOML, G-code comments, FTP text and binary bytes in the shapes used by crate tests.
+Fifteen independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
+JSON, TOML, Digest headers, G-code comments, FTP text and binary bytes in the shapes used by crate tests.
 No target constructs a client, opens a file, runs a slicer or connects to a printer.
 
 Run from the repository root with an existing nightly and cargo-fuzz:
@@ -23,6 +23,9 @@ Summary crash counts include retained artifacts from earlier runs.
 |---|---|
 | prusalink | parse_state |
 | duet | parse_state |
+| prusalink_digest | digest (MD5, MD5-sess, qop and quoted challenge fields) |
+| duet_login | login_reply (standalone and SBC session keys, errors and timeout bounds) |
+| sdcp_envelope | receive (status routing, board matching, response envelope and Ack), ack_meaning |
 | repetier | Client::checked, entries |
 | octoprint | file_identity, history, history_date, summary |
 | moonraker | result, monitor::baseline, merge, eventtime |
@@ -42,9 +45,12 @@ HTTP JSON decoding uses serde_json; targets exercise the protocol helpers after 
 Progress is stream accounting and timeouts, not a response parser. printers_duet and
 printers_repetier reconcile already parsed snapshots; they have no separate wire decoder.
 
-Coverage limits: PrusaLink Digest challenge parsing, FTPS I/O line bounds,
-SDCP envelope routing/acknowledgement, HTTP snapshot composition and network monitor
+Coverage limits: FTPS I/O line bounds, HTTP snapshot composition and network monitor
 event routing remain in I/O methods and are not directly covered by these targets.
+Repetier-Server uses API-key authentication rather than session login; the existing
+repetier target reaches its checked reply parser. New targets cap inputs at 64 KiB.
+The SDCP envelope target uses local channels without starting a worker; command
+correlation and machine actions remain outside its scope.
 
 | File | Functions (including response consumers and validation) |
 |---|---|
