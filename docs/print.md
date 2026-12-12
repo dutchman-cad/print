@@ -1939,8 +1939,10 @@ to 5,000 entries; matching has a 30-second deadline.
 ### Fuzzing
 
 Developers can run `scripts/fuzz-run.sh all 60` with
-nightly Rust and cargo-fuzz. The twelve targets use synthetic
-inputs and pure parsing helpers without contacting printers. See
+nightly Rust and cargo-fuzz. The fifteen targets use synthetic
+inputs and in-memory parsing helpers without contacting printers. Coverage includes
+PrusaLink Digest challenges, Duet session-login replies, and SDCP reply/ack
+envelopes. Repetier API-key reply validation is covered by its existing target. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
 
 ## Read-only checklist command
