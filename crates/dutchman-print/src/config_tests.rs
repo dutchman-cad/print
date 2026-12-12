@@ -495,7 +495,7 @@ model="Model"
 kind="prusalink"
 url="http://["
 api_key="key"
-"###, "Set a printer URL as http://host[:port]."),
+"###, "Set a printer URL as http://host[:port] or https://host[:port]."),
         ("prusalink_url_shape", r###"[backend]
 kind="printers"
 [[printers]]
@@ -505,7 +505,7 @@ model="Model"
 kind="prusalink"
 url="ftp://127.0.0.1"
 api_key="key"
-"###, "Set a printer URL as http://host[:port], without credentials or a path."),
+"###, "Set a printer URL as http://host[:port] or https://host[:port], without credentials or a path."),
         ("prusalink_port", r###"[backend]
 kind="printers"
 [[printers]]

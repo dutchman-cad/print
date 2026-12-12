@@ -687,3 +687,7 @@ Network printer status reads have a four-second deadline even when a peer accept
 connection but leaves its reply incomplete. A failed HTTP read maps to an offline
 printer report; telemetry monitors report offline when no fresh report is available.
 Bambu one-shot cleanup uses the same read budget. No schema fields change.
+
+PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
+HTTPS verifies system certificate trust and the hostname; redirects are refused.
+Authentication, confirmation requirements, and request deadlines are unchanged.
