@@ -858,3 +858,96 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod listed_filesystem_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    #[tokio::test]
+    async fn reserved_output_and_nonremovable_output_are_refused_before_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            kind: "prusaslicer".into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 10,
+        };
+        let s = Slicer {
+            config,
+            executable: dir.path().join("absent-executable"),
+        };
+        let p = crate::config::Printer::default();
+        let input = dir.path().join("sliced.3mf");
+        std::fs::write(&input, b"synthetic").unwrap();
+        assert_eq!(
+            s.prepare(&input, &p, &Options::default(), OutputKind::Gcode)
+                .await
+                .err()
+                .unwrap(),
+            "Choose an input filename other than sliced.3mf or sliced.gcode."
+        );
+        std::fs::remove_file(&input).unwrap();
+        let input = dir.path().join("input.3mf");
+        std::fs::write(&input, b"synthetic").unwrap();
+        std::fs::create_dir(dir.path().join("sliced.gcode")).unwrap();
+        assert!(s
+            .prepare(&input, &p, &Options::default(), OutputKind::Gcode)
+            .await
+            .err()
+            .unwrap()
+            .starts_with("Cannot clear slicer output: "));
+        std::fs::remove_dir(dir.path().join("sliced.gcode")).unwrap();
+        assert!(s
+            .prepare(&input, &p, &Options::default(), OutputKind::Gcode)
+            .await
+            .err()
+            .unwrap()
+            .starts_with("Cannot run slicer: "));
+        let cura = Slicer {
+            config: Config {
+                kind: "cura".into(),
+                ..s.config.clone()
+            },
+            executable: s.executable.clone(),
+        };
+        let options = Options {
+            printer_profile: Some("Machine".into()),
+            ..Options::default()
+        };
+        assert_eq!(cura.prepare(&input,&p,&options,OutputKind::Gcode).await.err().unwrap(), "Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.");
+        assert!(!is_executable(&dir.path().join("absent")));
+        assert!(!is_executable(dir.path()));
+    }
+    #[test]
+    fn missing_parent_and_oversize_merged_presets_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = dir.path().join("machine");
+        std::fs::create_dir(&machine).unwrap();
+        std::fs::write(
+            machine.join("a.json"),
+            br#"{"name":"A","inherits":"Missing"}"#,
+        )
+        .unwrap();
+        assert!(preset(dir.path(), "machine", "A", dir.path())
+            .unwrap_err()
+            .starts_with("Orca profile \"Missing\" was not found."));
+        let parent = serde_json::json!({"name":"Parent","base":"x".repeat(600_000)});
+        let child = serde_json::json!({"name":"A","inherits":"Parent","child":"x".repeat(600_000)});
+        std::fs::write(machine.join("a.json"), serde_json::to_vec(&child).unwrap()).unwrap();
+        std::fs::write(
+            machine.join("parent.json"),
+            serde_json::to_vec(&parent).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            preset(dir.path(), "machine", "A", dir.path()).unwrap_err(),
+            "Resolved Orca preset exceeds 1 MiB."
+        );
+        #[cfg(unix)]
+        assert!(read_preset(dir.path(), &mut 0)
+            .unwrap_err()
+            .starts_with("Cannot read Orca preset: "));
+    }
+}
