@@ -30,6 +30,7 @@ use std::{
 use tokio::sync::{Mutex, Notify};
 
 struct Machine {
+    replies: std::collections::HashMap<String, Value>,
     state: String,
     connection: Option<String>,
     flags: Option<Value>,
@@ -100,6 +101,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     m.records
         .push((parts.method.clone(), path.clone(), body.clone()));
+    if let Some(reply) = m.replies.get(&path) {
+        return axum::Json(reply.clone()).into_response();
+    }
     if m.auth || parts.headers.get("x-api-key").is_none_or(|v| v != "secret") {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -210,6 +214,7 @@ impl Fake {
     async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
             machine: Mutex::new(Machine {
+                replies: Default::default(),
                 state: "Operational".into(),
                 connection: None,
                 flags: None,
@@ -1485,6 +1490,133 @@ async fn checklist_sends_no_control_or_upload() {
         .iter()
         .all(|(method, _, _)| *method == axum::http::Method::GET));
     backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn file_history_caps_and_missing_identity_refuse_fresh_status() {
+    let fake = Fake::new().await;
+    let client = Client::new(fake.config().printers.remove(0)).unwrap();
+    let mut deep = json!({});
+    for _ in 0..34 {
+        deep = json!({"children":[deep]});
+    }
+    let cases = [
+        json!({}),
+        json!({"files":vec![json!({});5001]}),
+        json!({"files":[{"children":vec![json!({});5001]}]}),
+        json!({"files":[deep]}),
+        json!({"files":[{"prints":{"last":{"date":1}},"origin":"local"}]}),
+        json!({"files":[{"prints":{"last":{"date":1}},"path":"a.gcode"}]}),
+    ];
+    for reply in cases {
+        fake.shared
+            .machine
+            .lock()
+            .await
+            .replies
+            .insert("/api/files".into(), reply);
+        assert!(matches!(
+            client.snapshot().await,
+            Err(dutchman_print::backend::Error::Unavailable)
+        ));
+    }
+    fake.shared.machine.lock().await.replies.insert(
+        "/api/files".into(),
+        json!({"files":[{"name":"a.gcode","origin":"local","print":{"last":{"date":1.25}}}]}),
+    );
+    assert_eq!(
+        client.snapshot().await.unwrap().printer.needs_clearing,
+        Some(false)
+    );
+    assert!(fake
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(method, _, _)| *method == Method::GET));
+}
+
+#[tokio::test]
+async fn review_refusals_and_invalid_upload_send_no_machine_commands() {
+    use dutchman_print::backend::Error;
+    let fake = Fake::new().await;
+    let client = Client::new(fake.config().printers.remove(0)).unwrap();
+    let snapshot = client.snapshot().await.unwrap();
+    let profile = fake.shared.machine.lock().await.profile.clone();
+    for (reply, message) in [
+        (json!({}), "OctoPrint printer profile is missing. Review its configuration."),
+        (json!({"profiles":{"test":{}}}), "OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration."),
+        (json!({"profiles":{"test":{"id":"test","volume":{"width":180,"depth":180,"height":180},"extruder":{"nozzleDiameter":0.4,"count":2}}}}), "Material slot assignments are unresolved. Use a reviewed single-extruder printer."),
+    ] {
+        fake.shared.machine.lock().await.replies.insert("/api/printerprofiles".into(), reply);
+        assert!(matches!(client.review(&snapshot).await, Err(Error::Refused(actual)) if actual == message));
+    }
+    fake.shared.machine.lock().await.replies.insert(
+        "/api/printerprofiles".into(),
+        json!({"profiles":{"test":profile}}),
+    );
+    let mut missing_identity = client.snapshot().await.unwrap();
+    missing_identity.connection = json!({"current":{}});
+    assert!(
+        matches!(client.review(&missing_identity).await, Err(Error::Refused(actual)) if actual == "OctoPrint printer identity is missing. Review its connection and profile.")
+    );
+    for name in ["../a.gcode", "a_b.gcode", "a\r\n.gcode"] {
+        assert!(matches!(
+            client.upload(name, b"synthetic").await,
+            Err(Error::Unavailable)
+        ));
+    }
+    assert!(fake
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(method, _, _)| *method == Method::GET));
+    assert_eq!(
+        client.offline(&Error::Authentication).detail.as_deref(),
+        Some("Authentication failed. Check OctoPrint API key permissions.")
+    );
+}
+
+#[tokio::test]
+async fn transport_refusals_and_incomplete_telemetry_remain_errors() {
+    use dutchman_print::backend::Error;
+    let fake = Fake::new().await;
+    let client = Client::new(fake.config().printers.remove(0)).unwrap();
+    assert!(matches!(
+        client.json("/missing").await,
+        Err(Error::Unavailable)
+    ));
+    assert!(matches!(client.command("/missing", json!({})).await,
+        Err(Error::Refused(message)) if message == "OctoPrint refused the command. Read fresh status before another action."));
+    fake.shared.machine.lock().await.delete_fails = true;
+    assert!(matches!(
+        client.delete("synthetic.gcode").await,
+        Err(Error::Unavailable)
+    ));
+    // A syntactically valid response still needs explicit upload validation.
+    fake.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("/api/files/local".into(), json!({}));
+    assert!(
+        matches!(client.upload("synthetic.gcode", b"synthetic").await,
+        Err(Error::Refused(message)) if message == "OctoPrint upload validation failed. Read status and inspect storage.")
+    );
+    fake.shared
+        .machine
+        .lock()
+        .await
+        .replies
+        .insert("/api/job".into(), json!({"state":null}));
+    assert!(matches!(client.snapshot().await, Err(Error::Unavailable)));
+    assert!(fake.commands().await.is_empty());
 }
 
 #[tokio::test]
