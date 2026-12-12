@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [prusalink, duet, repetier, octoprint, moonraker, bambu, ftps, slicer, config, sacp, snapmaker_http, sdcp]
+        target: [prusalink, duet, repetier, octoprint, moonraker, bambu, ftps, slicer, config, sacp, snapmaker_http, sdcp, prusalink_digest, sdcp_envelope, duet_login]
     steps:
       - uses: actions/checkout@v7
       - name: Validate duration
