@@ -1827,3 +1827,69 @@ async fn exact_snapshot_identity_and_object_bounds() {
         .all(|r| r.0 == "GET"));
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    let b = Printers::new(f.config()).unwrap();
+    let check = |result: Result<(), Error>, expected: &str| match result {
+        Err(Error::Refused(message)) => assert_eq!(message, expected),
+        other => panic!("Expected {expected}, got {other:?}"),
+    };
+    check(
+        b.review_action("start", "test", Some("absent")).await,
+        "No matching tracked job. Read status to reconcile the printer.",
+    );
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    let saved = dir.path().join("saved.json");
+    b.save(&saved).await.unwrap();
+    let original: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    for field in ["attempted", "digest", "info", "profiles"] {
+        let mut state = original.clone();
+        state["one"][field] = match field {
+            "attempted" => json!(true),
+            "digest" => json!("changed"),
+            _ => Value::Null,
+        };
+        std::fs::write(&saved, serde_json::to_vec(&state).unwrap()).unwrap();
+        b.restore(&saved).await.unwrap();
+        check(
+            b.review_action("start", "test", Some("one")).await,
+            if field == "attempted" {
+                "Start was already attempted. Read status; do not repeat Start."
+            } else {
+                "Prepared file or printer changed. Prepare and review again."
+            },
+        );
+        if field == "digest" {
+            match b.start("one").await {
+                Err(Error::Refused(message)) => assert_eq!(
+                    message,
+                    "Prepared G-code changed. Prepare and review again."
+                ),
+                other => panic!("Expected changed bytes refusal, got {other:?}"),
+            }
+        }
+    }
+    let mut state = original;
+    state["one"]["attempted"] = json!(true);
+    std::fs::write(&saved, serde_json::to_vec(&state).unwrap()).unwrap();
+    b.restore(&saved).await.unwrap();
+    check(
+        b.review_action("cancel", "test", Some("one")).await,
+        "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+    );
+    assert!(f.commands().await.is_empty());
+    assert!(f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .all(|(method, _, _)| method == "GET"));
+}
