@@ -31,7 +31,8 @@ fn empty() -> Printers {
 fn refused<T>(result: Result<T, Error>, message: &str) {
     match result {
         Err(Error::Refused(actual)) => assert_eq!(actual, message),
-        _ => panic!("Expected refusal: {message}"),
+        Err(other) => panic!("Expected refusal: {message}; got {other:?}"),
+        Ok(_) => panic!("Expected refusal: {message}; got success"),
     }
 }
 
@@ -931,6 +932,7 @@ async fn octo_reply(
             json!({"profiles":{"test":{"id":"test","volume":{"width":180,"depth":180,"height":180},"extruder":{"count":1,"nozzleDiameter":0.4}}}})
         }
         "/api/version" => json!({"server":"synthetic"}),
+        "/api/files" => json!({"files":[]}),
         _ => json!({}),
     })
 }
