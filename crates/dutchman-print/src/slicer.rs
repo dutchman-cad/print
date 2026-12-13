@@ -643,6 +643,117 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    #[tokio::test]
+    async fn diagnostics_read_failure_is_reported() {
+        struct Broken;
+        impl tokio::io::AsyncRead for Broken {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Err(std::io::Error::other("synthetic read failure")))
+            }
+        }
+        let mut retained = b"earlier diagnostics".to_vec();
+        assert_eq!(
+            tail(Broken, &mut retained).await.unwrap_err(),
+            "Cannot read slicer diagnostics."
+        );
+        assert_eq!(retained, b"earlier diagnostics");
+    }
+
+    #[test]
+    fn preset_catalog_entry_count_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir(&user).unwrap();
+        for i in 0..20_001 {
+            std::fs::write(user.join(format!("{i}.txt")), b"").unwrap();
+        }
+        assert_eq!(
+            preset(dir.path(), "machine", "A", dir.path()).unwrap_err(),
+            format!(
+                "Too many Orca preset files. Searched {} and {} (category machine).",
+                user.display(),
+                dir.path().join("system").display()
+            )
+        );
+    }
+
+    #[test]
+    fn relative_paths_and_nonexecutable_files() {
+        assert_eq!(
+            absolute(Path::new("part.3mf")).unwrap(),
+            std::env::current_dir().unwrap().join("part.3mf")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain");
+        std::fs::write(&path, b"synthetic").unwrap();
+        #[cfg(unix)]
+        assert!(!is_executable(&path));
+        let config = Config {
+            kind: "prusaslicer".into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 10,
+        };
+        let candidates = executable_candidates(&config, None, None).unwrap();
+        assert!(!candidates.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preset_search_ignores_symlinked_catalogs() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside/machine");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("a.json"), br#"{"name":"A"}"#).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside"), dir.path().join("user")).unwrap();
+        assert_eq!(preset(dir.path(), "machine", "A", dir.path()).unwrap_err(), format!("Orca profile \"A\" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder.", dir.path().join("user").display(), dir.path().join("system").display()));
+    }
+
+    #[tokio::test]
+    async fn semicolon_preset_path_is_refused_before_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data;folder");
+        std::fs::create_dir_all(root.join("user/machine")).unwrap();
+        std::fs::write(root.join("user/machine/a.json"), br#"{"name":"A"}"#).unwrap();
+        let slicer = Slicer {
+            config: Config {
+                kind: "orcaslicer".into(),
+                path: None,
+                datadir: Some(root),
+                definition: None,
+                settings: vec![],
+                timeout_seconds: 10,
+            },
+            executable: dir.path().join("must-not-run"),
+        };
+        let input = dir.path().join("input.3mf");
+        std::fs::write(&input, b"synthetic").unwrap();
+        let options = Options {
+            printer_profile: Some("A".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            slicer
+                .prepare(
+                    &input,
+                    &crate::config::Printer::default(),
+                    &options,
+                    OutputKind::Gcode
+                )
+                .await
+                .err()
+                .unwrap(),
+            "Orca preset paths cannot contain semicolons. Move slicer.datadir."
+        );
+        assert!(!dir.path().join("sliced.gcode").exists());
+    }
+
     #[test]
     fn configuration_refuses_incompatible_settings() {
         let mut config = Config {
