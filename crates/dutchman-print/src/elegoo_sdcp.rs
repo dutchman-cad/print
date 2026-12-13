@@ -1204,22 +1204,24 @@ mod command_delivery_tests {
                     .unwrap()
                     .to_string();
                 out.sent.send(Ok(())).unwrap();
-                c.replies
+                assert!(c
+                    .replies
                     .send(Inbound::Response {
                         request: "unrelated".into(),
                         mainboard: "board".into(),
                         cmd: STOP,
                         ack: Some(0),
                     })
-                    .unwrap();
-                c.replies
+                    .is_ok());
+                assert!(c
+                    .replies
                     .send(Inbound::Response {
                         request,
                         mainboard: "board".into(),
                         cmd: STOP,
                         ack,
                     })
-                    .unwrap();
+                    .is_ok());
                 assert!(rx.try_recv().is_err(), "Commands must never be resent");
             };
             let (result, ()) = tokio::join!(command, worker);
