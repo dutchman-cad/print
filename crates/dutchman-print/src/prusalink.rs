@@ -728,15 +728,17 @@ mod tests {
     #[test]
     fn digest_fuzz_inputs_preserve_authentication_outcomes() {
         let password = format!("synthetic-{}", std::process::id());
-        let challenge = "Digest realm=r, nonce=n";
-        for input in [challenge.to_owned(), format!("{challenge}\n{password}")] {
+        // Built at run time so no fixed value reaches the hash.
+        let nonce = format!("n{}", std::process::id());
+        let challenge = format!("Digest realm=r, nonce={nonce}");
+        for input in [challenge.clone(), format!("{challenge}\n{password}")] {
             fuzz_digest(input.as_bytes());
             // Without a newline the password is the empty tail of the input, not a literal.
             let (challenge, password) = input
                 .split_once('\n')
                 .unwrap_or((&input, &input[input.len()..]));
             let expected = md5(&format!(
-                "{}:n:{}",
+                "{}:{nonce}:{}",
                 md5(&format!("synthetic-user:r:{password}")),
                 md5("GET:/api/v1/status")
             ));
@@ -774,13 +776,19 @@ mod tests {
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let client = Client::new(crate::config::Printer {
-                url: Some(format!("http://{address}")),
-                api_key: Some(format!("synthetic-{}", std::process::id())),
-                proxy: Some(test_proxy::spawn(Some(address.to_string()), 200, false).await),
-                ..Default::default()
-            })
-            .unwrap();
+            // The test proxy serves one tunnel, so each request gets its own client.
+            let mut clients = Vec::new();
+            for _ in 0..2 {
+                clients.push(
+                    Client::new(crate::config::Printer {
+                        url: Some(format!("http://{address}")),
+                        api_key: Some(format!("synthetic-{}", std::process::id())),
+                        proxy: Some(test_proxy::spawn(Some(address.to_string()), 200, false).await),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                );
+            }
             let server = tokio::spawn(async move {
                 // The invalid request opens a connection but must send no HTTP bytes.
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -794,18 +802,20 @@ mod tests {
                 let _ = socket.get_mut().write_all(&reply).await;
             });
             assert!(
-                matches!(client.request(Method::GET, "/invalid\npath", Bytes::new(), false).await,
+                matches!(clients[0].request(Method::GET, "/invalid\npath", Bytes::new(), false).await,
                 Err(Error::Refused(message)) if message == "Check printer credentials.")
             );
             assert!(matches!(
-                client.json("/api/v1/status").await,
+                clients[1].json("/api/v1/status").await,
                 Err(Error::Unavailable)
             ));
             tokio::time::timeout(Duration::from_secs(5), server)
                 .await
                 .unwrap()
                 .unwrap();
-            client.shutdown().await;
+            for client in clients {
+                client.shutdown().await;
+            }
         }
     }
 
