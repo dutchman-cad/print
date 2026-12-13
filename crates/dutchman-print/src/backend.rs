@@ -302,10 +302,10 @@ pub(crate) mod coverage_tests {
         }
         fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
-                if id == "missing" {
+                if id == "missing" || id == "d".repeat(32) {
                     return Err(Error::NotFound);
                 }
-                if id == "offline" {
+                if id == "offline" || id == "e".repeat(32) {
                     return Err(Error::Unavailable);
                 }
                 Ok(Job {
@@ -330,6 +330,54 @@ pub(crate) mod coverage_tests {
         }
         fn forget<'a>(&'a self, _: &'a str) -> Reply<'a, ()> {
             Box::pin(async { Ok(()) })
+        }
+    }
+    pub struct Matching {
+        pub stall: bool,
+    }
+    impl Backend for Matching {
+        fn bed_ready(&self, _: &str, _: Option<&str>) -> bool {
+            true
+        }
+        fn queue_profile(&self, _: &str) -> Option<(String, Options)> {
+            Some(("synthetic".into(), Options::default()))
+        }
+        fn printers(&self) -> Reply<'_, Vec<Printer>> {
+            Box::pin(async move {
+                if self.stall {
+                    std::future::pending::<()>().await;
+                }
+                let mut p = printer();
+                p.id = "profiled".into();
+                Ok(vec![p])
+            })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Path,
+            _: &'a str,
+            _: Options,
+        ) -> Reply<'a, Estimate> {
+            Box::pin(async { Ok(Estimate::default()) })
+        }
+        fn start<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn cancel<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn pause<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn resume<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn forget<'a>(&'a self, _: &'a str) -> Reply<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+            Bare.job(id)
         }
     }
     pub fn printer() -> Printer {

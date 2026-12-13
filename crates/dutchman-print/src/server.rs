@@ -931,7 +931,9 @@ pub fn fuzz_queue(bytes: &[u8]) {
 mod coverage_tests {
     use super::*;
     pub(super) fn app(dir: &std::path::Path) -> Shared {
-        let raw: Arc<dyn Backend> = Arc::new(crate::backend::coverage_tests::Bare);
+        app_with(dir, Arc::new(crate::backend::coverage_tests::Bare))
+    }
+    pub(super) fn app_with(dir: &std::path::Path, raw: Arc<dyn Backend>) -> Shared {
         Arc::new(App {
             backend: Arc::new(crate::safety::Safety::new(raw.clone())),
             raw,
@@ -952,6 +954,42 @@ mod coverage_tests {
             uploads: Semaphore::new(1),
             runs: Semaphore::new(1),
         })
+    }
+    #[tokio::test(start_paused = true)]
+    async fn checklist_timeout_is_service_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with(
+            dir.path(),
+            Arc::new(crate::backend::coverage_tests::Matching { stall: true }),
+        );
+        let error = checklist(State(app), Path("p".into())).await.err().unwrap();
+        assert_eq!(
+            error,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                crate::check::Failure::Timeout.to_string()
+            )
+        );
+    }
+    #[tokio::test]
+    async fn expiry_removes_missing_jobs_but_retains_unavailable_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        Arc::get_mut(&mut app).unwrap().config.storage.keep = Duration::ZERO;
+        for id in ["d".repeat(32), "e".repeat(32)] {
+            app.saved.lock().await.insert(
+                id.into(),
+                Saved {
+                    options: Options::default(),
+                    created: Duration::ZERO,
+                    preview: None,
+                },
+            );
+        }
+        expire(&app).await.unwrap();
+        let saved = app.saved.lock().await;
+        assert!(!saved.contains_key(&"d".repeat(32)));
+        assert!(saved.contains_key(&"e".repeat(32)));
     }
     #[tokio::test]
     async fn truncated_multipart_fields_report_read_failures() {
