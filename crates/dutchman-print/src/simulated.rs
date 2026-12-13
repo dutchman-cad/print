@@ -753,6 +753,37 @@ mod listed_controls {
     use super::coverage_tests::{backend, running};
     use super::*;
     #[tokio::test]
+    async fn missing_input_does_not_create_a_job() {
+        let b = backend();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            b.prepare(
+                "missing",
+                &dir.path().join("absent.3mf"),
+                "demo",
+                Options::default()
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "Cannot read the 3MF file."
+        );
+        assert!(b.jobs().unwrap().is_empty());
+        // Windows reports a path under a regular file as missing, which restores nothing.
+        #[cfg(unix)]
+        {
+            let file = dir.path().join("not-a-directory");
+            std::fs::write(&file, b"synthetic").unwrap();
+            assert_eq!(
+                b.restore(&file.join("state.json")).unwrap_err(),
+                "Cannot read simulated jobs."
+            );
+        }
+        b.history_finish("absent", JobState::Done);
+        assert!(b.jobs().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn controls_refuse_offline_external_and_duplicate_states() {
         let mut b = backend();
         b.printers.first_mut().unwrap().offline = true;
