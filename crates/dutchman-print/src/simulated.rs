@@ -769,12 +769,16 @@ mod listed_controls {
             "Cannot read the 3MF file."
         );
         assert!(b.jobs().unwrap().is_empty());
-        let file = dir.path().join("not-a-directory");
-        std::fs::write(&file, b"synthetic").unwrap();
-        assert_eq!(
-            b.restore(&file.join("state.json")).unwrap_err(),
-            "Cannot read simulated jobs."
-        );
+        // Windows reports a path under a regular file as missing, which restores nothing.
+        #[cfg(unix)]
+        {
+            let file = dir.path().join("not-a-directory");
+            std::fs::write(&file, b"synthetic").unwrap();
+            assert_eq!(
+                b.restore(&file.join("state.json")).unwrap_err(),
+                "Cannot read simulated jobs."
+            );
+        }
         b.history_finish("absent", JobState::Done);
         assert!(b.jobs().unwrap().is_empty());
     }
