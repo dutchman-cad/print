@@ -41,6 +41,12 @@ pub struct Machine {
     pub lost: bool,
     pub block: Option<String>,
     pub hold_controls: bool,
+    /// Every request to this path is refused with 401, even with a fresh session.
+    pub unauthorized: Option<String>,
+    /// A blocked request is refused with 401 once released.
+    pub expire_blocked: bool,
+    /// Each object model reply takes this long.
+    pub model_delay: std::time::Duration,
     pub expire_on_gcode: bool,
     pub delay_reads: usize,
     pub pending: Option<(String, Option<String>, Option<String>)>,
@@ -171,6 +177,18 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         drop(m);
         shared.entered.notify_one();
         shared.release.notified().await;
+        m = shared.machine.lock().await;
+        if std::mem::take(&mut m.expire_blocked) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    if m.unauthorized.as_deref() == Some(path.as_str()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if path == "/rr_model" && !m.model_delay.is_zero() {
+        let delay = m.model_delay;
+        drop(m);
+        tokio::time::sleep(delay).await;
         m = shared.machine.lock().await;
     }
     if let Some(reply) = m.replies.get(&path) {
@@ -346,6 +364,9 @@ impl Fake {
                 lost: false,
                 block: None,
                 hold_controls: false,
+                unauthorized: None,
+                expire_blocked: false,
+                model_delay: std::time::Duration::ZERO,
                 expire_on_gcode: false,
                 delay_reads: 0,
                 pending: None,

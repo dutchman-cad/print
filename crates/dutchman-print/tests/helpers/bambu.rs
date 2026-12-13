@@ -20,6 +20,8 @@ pub struct Fake {
     pub ready: Arc<AtomicBool>,
     pub wrong_sequence: Arc<AtomicBool>,
     pub no_state: Arc<AtomicBool>,
+    /// Sends the full report twice in one write.
+    pub repeat_report: Arc<AtomicBool>,
     pub commands: Arc<Mutex<Vec<serde_json::Value>>>,
     pub cert: rustls::pki_types::CertificateDer<'static>,
     pub pem: String,
@@ -80,7 +82,9 @@ impl Fake {
             serde_json::json!({"print":{"gcode_state":"IDLE","nozzle_diameter":"0.4","nozzle_type":"stainless_steel","vt_tray":{"tray_type":"PLA"},"hms":[],"mc_percent":20,"mc_remaining_time":3,"nozzle_temper":210,"bed_temper":55,"subtask_name":"Test cube"}}),
         ));
         let tasks = Arc::new(Mutex::new(Vec::new()));
+        let repeat_report = Arc::new(AtomicBool::new(false));
         let task = {
+            let repeat_report = repeat_report.clone();
             let wrong_sequence = wrong_sequence.clone();
             let (authorization, lose_reply, ready, commands, live, no_state) = (
                 authorization.clone(),
@@ -121,6 +125,7 @@ impl Fake {
                         no_state.clone(),
                     );
                     let wrong_sequence = wrong_sequence.clone();
+                    let repeat_report = repeat_report.clone();
                     let task = tokio::spawn(async move {
                         let Ok(mut socket) = acceptor.accept(socket).await else {
                             return;
@@ -195,6 +200,14 @@ impl Fake {
                                         Packet::Disconnect => { disconnects.fetch_add(1, Ordering::SeqCst); return; }
                                         _ => panic!("Unexpected MQTT packet"),
                                     };
+                                    let report = matches!(&reply, Packet::Publish(p) if p.topic.ends_with("/report"));
+                                    if report && repeat_report.load(Ordering::SeqCst) {
+                                        let mut bytes = BytesMut::new();
+                                        reply.write(&mut bytes, 1 << 20).unwrap();
+                                        let twice = bytes.repeat(2);
+                                        if socket.write_all(&twice).await.is_err() { return; }
+                                        continue;
+                                    }
                                     if send(&mut socket, reply).await.is_err() { return; }
                                 }
                             }
@@ -210,6 +223,7 @@ impl Fake {
             lose_reply,
             ready,
             no_state,
+            repeat_report,
             wrong_sequence,
             commands,
             port,

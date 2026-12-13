@@ -600,4 +600,55 @@ mod tests {
         config.ams_mapping.insert("1".into(), 2);
         assert!(check(&config, settings, b"; nozzle_diameter = 0.4\n").is_ok());
     }
+
+    fn one_entry(bytes: &[u8], method: zip::CompressionMethod) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file(
+            "Metadata/project_settings.config",
+            zip::write::SimpleFileOptions::default().compression_method(method),
+        )
+        .unwrap();
+        zip.write_all(bytes).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn damaged_and_understated_entries_are_refused() {
+        let config = crate::config::Printer::default();
+        let mut damaged = one_entry(b"UNDAMAGED", zip::CompressionMethod::Stored);
+        let at = damaged.windows(9).position(|w| w == b"UNDAMAGED").unwrap();
+        damaged[at] = b'X';
+        refusal(
+            check_materials(&config, &damaged, &serde_json::Map::new()),
+            "Cannot read sliced 3MF metadata.",
+        );
+        // The directory claims ten bytes; the reader stops there and the checksum refuses it.
+        let size = (1 << 20) + 100;
+        let mut understated = one_entry(&vec![b' '; size], zip::CompressionMethod::Deflated);
+        let declared = u32::try_from(size).unwrap().to_le_bytes();
+        let places: Vec<_> = (0..understated.len() - 3)
+            .filter(|i| understated[*i..*i + 4] == declared)
+            .collect();
+        assert_eq!(places.len(), 2);
+        for place in places {
+            understated[place..place + 4].copy_from_slice(&10u32.to_le_bytes());
+        }
+        refusal(
+            check_materials(&config, &understated, &serde_json::Map::new()),
+            "Cannot read sliced 3MF metadata.",
+        );
+    }
+
+    #[test]
+    fn unreported_installed_nozzle_is_named_unknown() {
+        refusal(
+            check_materials(
+                &crate::config::Printer::default(),
+                &raw_archive(br#"{"nozzle_diameter":"0.4"}"#, b""),
+                &serde_json::Map::new(),
+            ),
+            "Sliced nozzle diameter 0.4 mm differs from installed nozzle diameter unknown mm. Fit a matching nozzle or prepare again.",
+        );
+    }
 }
