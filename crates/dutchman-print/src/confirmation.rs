@@ -455,11 +455,13 @@ mod coverage_tests {
         let safety = safety();
         for (input, expected) in [
             (
+                // The test backend reports every printer unavailable, so reaching it
+                // proves the 64-byte id passed the length check.
                 Intent {
                     printer: "p".repeat(64),
                     ..intent()
                 },
-                Error::NotFound.to_string(),
+                Error::Unavailable.to_string(),
             ),
             (
                 Intent {
