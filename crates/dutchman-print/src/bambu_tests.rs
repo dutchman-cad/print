@@ -713,3 +713,273 @@ fn malformed_deltas_invalidate_only_bounded_cached_fields() {
         PrinterState::Idle
     );
 }
+
+#[test]
+fn partial_tray_and_extruder_deltas_keep_cached_values() {
+    let mut s = Telemetry::default();
+    assert!(s.report(br#"{"print":{"gcode_state":"IDLE","ams":{"ams":[{"id":"0","tray":[{"id":"1","tray_type":"PLA"}]}]},"vt_tray":{"tray_type":"PETG"},"device":{"extruder":{"info":[{"id":0,"temp":200}]}}}}"#));
+    let before = s.fields.clone();
+    // Deltas without a material, a tray list, or a known nozzle change nothing.
+    assert!(s.report(br#"{"print":{"ams":{"ams":[{"id":"0","tray":[{"id":"1","remain":50}]},{"id":"1"}]},"vt_tray":{"id":"254","remain":1},"nozzle_temper":1,"device":{"extruder":{"info":[{"id":5,"temp":300}]}}}}"#));
+    for key in ["tray_1", "external_tray", "nozzle_temperature_0"] {
+        assert_eq!(s.fields.get(key), before.get(key), "{key}");
+    }
+    assert_eq!(s.fields["tray_1"], "PLA");
+    assert!(!s.fields.contains_key("nozzle_temperature_5"));
+    // An impossible slot or a unit without an id makes the cached slots untrustworthy.
+    assert!(s.report(br#"{"print":{"ams":{"ams":[{"id":"0","tray":[{"id":"9","tray_type":"ABS"}]},{"tray":[{"id":"1","tray_type":"ABS"}]}]}}}"#));
+    assert!(!s.fields.keys().any(|key| key.starts_with("tray_")));
+    assert_eq!(s.fields["external_tray"], "PETG");
+}
+
+fn refused(result: Result<(), Error>) -> String {
+    match result {
+        Err(Error::Refused(message)) => message,
+        other => panic!("Expected a refusal: {other:?}"),
+    }
+}
+
+fn control_client(fake: &Fake) -> Client {
+    let mut config = config(fake);
+    config.lan_control = true;
+    Client::new(config, false).unwrap()
+}
+
+#[tokio::test]
+async fn unbuildable_and_closed_commands_send_nothing() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    for payload in [json!({}), json!({"print":1})] {
+        assert_eq!(
+            refused(c.command(payload, "job", "PAUSE", None, &mut None).await),
+            "Cannot build the Bambu command. Review the start profile."
+        );
+    }
+    c.snapshot().await;
+    c.shutdown().await;
+    assert!(matches!(
+        c.command(
+            json!({"print":{"command":"pause"}}),
+            "job",
+            "PAUSE",
+            None,
+            &mut None
+        )
+        .await,
+        Err(Error::Unavailable)
+    ));
+    assert!(fake.commands.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn oversized_command_fails_itself_and_the_queued_command() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    c.snapshot().await;
+    let send = |param: String| {
+        let c = &c;
+        async move {
+            c.command(
+                json!({"print":{"command":"pause","param":param}}),
+                "job",
+                "PAUSE",
+                None,
+                &mut None,
+            )
+            .await
+        }
+    };
+    // The first exceeds the 4096 byte packet limit, closing the connection while the second waits.
+    let (first, second) = tokio::join!(send("x".repeat(5000)), send(String::new()));
+    assert!(matches!(first, Err(Error::Unavailable)), "{first:?}");
+    assert!(matches!(second, Err(Error::Unavailable)), "{second:?}");
+    assert!(fake.commands.lock().await.is_empty());
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_matching_reply_without_a_result_does_not_confirm() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    fake.wrong_sequence.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.reports.send(json!({"print":{"gcode_state":"RUNNING","gcode_start_time":123,"subtask_name":"external"}})).unwrap();
+    state(&c, PrinterState::Printing, "RUNNING").await;
+    let command = tokio::spawn({
+        let c = c.clone();
+        async move {
+            c.command(
+                json!({"print":{"command":"pause","param":""}}),
+                "external",
+                "PAUSE",
+                Some("external:123"),
+                &mut None,
+            )
+            .await
+        }
+    });
+    state(&c, PrinterState::Paused, "PAUSE").await;
+    let sequence = fake.commands.lock().await[0]["print"]["sequence_id"].clone();
+    fake.reports
+        .send(json!({"print":{"sequence_id":sequence,"gcode_state":"PAUSE","subtask_name":"external","print_error":0}}))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!command.is_finished());
+    fake.reports
+        .send(json!({"print":{"sequence_id":sequence,"result":"SUCCESS","gcode_state":"PAUSE","subtask_name":"external"}}))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), command)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_report_without_machine_state_takes_the_printer_offline() {
+    let fake = Fake::new().await;
+    let c = Client::new(config(&fake), false).unwrap();
+    assert_eq!(c.snapshot().await.state, PrinterState::Idle);
+    fake.reports
+        .send(json!({"print":{"gcode_state":null}}))
+        .unwrap();
+    let p = state(
+        &c,
+        PrinterState::Offline,
+        "Bambu telemetry is stale. Wait for fresh reports.",
+    )
+    .await;
+    assert_eq!(p.job_name, None);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn one_shot_disconnects_after_a_second_buffered_report() {
+    let fake = Fake::new().await;
+    fake.repeat_report.store(true, Ordering::SeqCst);
+    let c = Client::new(config(&fake), true).unwrap();
+    assert_eq!(c.snapshot().await.state, PrinterState::Idle);
+    Fake::wait(&fake.disconnects, 1).await;
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn shutdown_during_the_first_snapshot_never_connects() {
+    let fake = Fake::new().await;
+    let c = Client::new(config(&fake), true).unwrap();
+    // The single threaded runtime polls shutdown before the new monitor first runs.
+    let (printer, ()) = tokio::join!(c.snapshot(), c.shutdown());
+    assert_eq!(printer.state, PrinterState::Offline);
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    assert!(c.worker.lock().await.is_none());
+}
+
+/// Accepts connections and keeps them open without ever answering.
+async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        loop {
+            sockets.push(listener.accept().await.unwrap());
+        }
+    });
+    (port, task)
+}
+
+#[tokio::test]
+async fn shutdown_interrupts_a_stalled_handshake() {
+    let fake = Fake::new().await;
+    let (port, server) = silent().await;
+    let mut config = config(&fake);
+    config.port = Some(port);
+    let c = Arc::new(Client::new(config, false).unwrap());
+    let snapshot = tokio::spawn({
+        let c = c.clone();
+        async move { c.snapshot().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let begin = std::time::Instant::now();
+    c.shutdown().await;
+    assert!(begin.elapsed() < Duration::from_secs(1));
+    assert!(c.worker.lock().await.is_none());
+    assert_eq!(snapshot.await.unwrap().state, PrinterState::Offline);
+    server.abort();
+}
+
+#[tokio::test]
+async fn shutdown_aborts_a_monitor_that_does_not_stop() {
+    let fake = Fake::new().await;
+    let c = Client::new(config(&fake), false).unwrap();
+    let alive = Arc::new(());
+    let held = alive.clone();
+    *c.worker.lock().await = Some(tokio::spawn(async move {
+        let _held = held;
+        std::future::pending::<()>().await;
+    }));
+    c.shutdown().await;
+    assert_eq!(Arc::strong_count(&alive), 1);
+    assert!(c.worker.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn delete_gives_up_on_a_silent_printer() {
+    let fake = Fake::new().await;
+    let (port, server) = silent().await;
+    let mut config = config(&fake);
+    config.ftps_port = Some(port);
+    let c = Client::new(config, false).unwrap();
+    let begin = std::time::Instant::now();
+    assert!(matches!(
+        c.delete("job.gcode.3mf").await,
+        Err(Error::Unavailable)
+    ));
+    assert!(begin.elapsed() >= Duration::from_secs(15));
+    server.abort();
+}
+
+#[tokio::test]
+async fn fingerprint_refuses_an_unusable_serial_and_unreadable_certificate() {
+    let fake = Fake::new().await;
+    let mut p = config(&fake);
+    p.cert_sha256 = None;
+    p.serial = Some("-SERIAL".into());
+    assert_eq!(
+        fingerprint(&p).await.err().unwrap(),
+        "Check the Bambu serial certificate name."
+    );
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+
+    // TLS reads only the key from the certificate; the details report parses its dates.
+    let key = rcgen::generate_simple_self_signed(vec!["TESTSERIAL".into()]).unwrap();
+    let mut der = key.cert.der().to_vec();
+    // Put a letter into the first validity date (a 13-byte UTCTime).
+    let date = der.windows(2).position(|w| w == [0x17, 0x0d]).unwrap();
+    der[date + 2] = b'X';
+    let server = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(der)],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+        )
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    p.port = Some(listener.local_addr().unwrap().port());
+    p.serial = Some("TESTSERIAL".into());
+    let task = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _stream = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+            .accept(socket)
+            .await;
+        std::future::pending::<()>().await;
+    });
+    assert_eq!(
+        fingerprint(&p).await.err().unwrap(),
+        "Cannot read the Bambu certificate details."
+    );
+    task.abort();
+}
