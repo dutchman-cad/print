@@ -682,3 +682,28 @@ async fn checklist_sends_no_control_or_upload() {
     assert_eq!(f.controls().await, 0);
     backend.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn stop_accepts_filename_fallback_but_times_out_without_stopped_status() {
+    let f = Fake::new(printing()).await;
+    let mut stopped = resin(&[0], 8, "", "part.ctb", 0);
+    stopped["PrintInfo"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TaskId");
+    f.machine.lock().await.stop_status = Some(stopped);
+    let c = Client::new(f.config("resin").printers.remove(0)).unwrap();
+    assert_eq!(c.snapshot().await.state, PrinterState::Printing);
+    c.stop("task-a", "part.ctb").await.unwrap();
+    assert_eq!(f.commands(130).await.len(), 1);
+
+    let g = Fake::new(printing()).await;
+    g.machine.lock().await.stop_status = Some(printing());
+    let c = Client::new(g.config("resin").printers.remove(0)).unwrap();
+    assert_eq!(c.snapshot().await.state, PrinterState::Printing);
+    assert_eq!(
+        c.stop("task-a", "part.ctb").await.unwrap_err().to_string(),
+        "Stop is not confirmed after waiting. Read fresh status; do not repeat the command."
+    );
+    assert_eq!(g.commands(130).await.len(), 1);
+}
