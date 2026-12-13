@@ -704,6 +704,171 @@ mod tests {
 
     use crate::proxy::test_proxy;
 
+    #[test]
+    fn explicit_ports_and_truncated_digest_escape() {
+        let mut config = crate::config::Printer {
+            url: Some("http://127.0.0.1:8080".into()),
+            api_key: Some(format!("synthetic-{}", std::process::id())),
+            ..Default::default()
+        };
+        assert_eq!(validate(&config), Ok(()));
+        config.url = Some("http://127.0.0.1:0".into());
+        assert_eq!(
+            validate(&config),
+            Err("Set a printer port between 1 and 65535.".into())
+        );
+        let challenge = format!("Digest realm=\"unfinished{}", char::from(92));
+        let password = format!("synthetic-{}", std::process::id());
+        assert!(
+            matches!(digest(&challenge, "user", &password, "GET", "/", 1),
+            Err(Error::Refused(message)) if message == "Digest nonce is missing.")
+        );
+    }
+
+    #[test]
+    fn digest_fuzz_inputs_preserve_authentication_outcomes() {
+        let password = format!("synthetic-{}", std::process::id());
+        // Built at run time so no fixed value reaches the hash.
+        let nonce = format!("n{}", std::process::id());
+        let challenge = format!("Digest realm=r, nonce={nonce}");
+        for input in [challenge.clone(), format!("{challenge}\n{password}")] {
+            fuzz_digest(input.as_bytes());
+            // Without a newline the password is the empty tail of the input, not a literal.
+            let (challenge, password) = input
+                .split_once('\n')
+                .unwrap_or((&input, &input[input.len()..]));
+            let expected = md5(&format!(
+                "{}:{nonce}:{}",
+                md5(&format!("synthetic-user:r:{password}")),
+                md5("GET:/api/v1/status")
+            ));
+            let auth = digest(
+                challenge,
+                "synthetic-user",
+                password,
+                "GET",
+                "/api/v1/status",
+                1,
+            )
+            .unwrap();
+            assert!(auth.contains(&format!("response=\"{expected}\"")));
+            assert!(!auth.contains("cnonce="));
+        }
+        fuzz_digest(b"Basic realm=r");
+        assert!(
+            matches!(digest("Basic realm=r", "synthetic-user", &password, "GET", "/", 1),
+            Err(Error::Refused(message)) if message == "Printer needs Digest authentication.")
+        );
+        // Invalid UTF-8 and oversized buffers are rejected before Digest parsing.
+        fuzz_digest(&[0xff]);
+        fuzz_digest(&vec![b'x'; 65_537]);
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_send_nothing_and_bad_replies_are_unavailable() {
+        for reply in [
+            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{}".to_vec(),
+            [
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".as_slice(),
+                &vec![b'x'; 1_048_577],
+            ]
+            .concat(),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            // The test proxy serves one tunnel, so each request gets its own client.
+            let mut clients = Vec::new();
+            for _ in 0..2 {
+                clients.push(
+                    Client::new(crate::config::Printer {
+                        url: Some(format!("http://{address}")),
+                        api_key: Some(format!("synthetic-{}", std::process::id())),
+                        proxy: Some(test_proxy::spawn(Some(address.to_string()), 200, false).await),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                );
+            }
+            let server = tokio::spawn(async move {
+                // The invalid request opens a connection but must send no HTTP bytes.
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut byte = [0];
+                // The tunnel may close cleanly or reset; either way no byte arrives.
+                assert!(matches!(socket.read(&mut byte).await, Ok(0) | Err(_)));
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                assert!(head(&mut socket).await);
+                // The client may close as soon as its response limit is exceeded.
+                let _ = socket.get_mut().write_all(&reply).await;
+            });
+            assert!(
+                matches!(clients[0].request(Method::GET, "/invalid\npath", Bytes::new(), false).await,
+                Err(Error::Refused(message)) if message == "Check printer credentials.")
+            );
+            assert!(matches!(
+                clients[1].json("/api/v1/status").await,
+                Err(Error::Unavailable)
+            ));
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap();
+            for client in clients {
+                client.shutdown().await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_cache_evicts_oldest_without_refreshing_duplicates() {
+        let current = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let observed = current.clone();
+        let app = axum::Router::new().fallback(move |uri: Uri| {
+            let id = observed.load(std::sync::atomic::Ordering::SeqCst);
+            async move {
+                axum::Json(if uri.path() == "/api/v1/status" {
+                    serde_json::json!({"printer":{"state":"FINISHED"},"job":{"id":id}})
+                } else {
+                    serde_json::json!({"id":id,"file":{"name":"test.gcode"}})
+                })
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            api_key: Some(format!("synthetic-{}", std::process::id())),
+            proxy: Some(test_proxy::spawn(Some(address.to_string()), 200, false).await),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        for id in 0..64 {
+            current.store(id, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                client.snapshot().await.unwrap().printer.state,
+                PrinterState::Idle
+            );
+        }
+        current.store(0, std::sync::atomic::Ordering::SeqCst);
+        client.snapshot().await.unwrap();
+        assert_eq!(client.terminal.lock().unwrap().len(), 64);
+        current.store(64, std::sync::atomic::Ordering::SeqCst);
+        client.snapshot().await.unwrap();
+        assert_eq!(client.terminal("0", "test.gcode"), None);
+        for id in 1..=64 {
+            assert_eq!(
+                client.terminal(&id.to_string(), "test.gcode"),
+                Some(JobState::Done)
+            );
+        }
+        assert_eq!(client.terminal.lock().unwrap().len(), 64);
+        client.shutdown().await;
+        server.abort();
+    }
+
     #[tokio::test]
     async fn proxy_status_and_upload_http_and_https() {
         use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
