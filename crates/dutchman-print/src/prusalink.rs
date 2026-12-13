@@ -731,7 +731,10 @@ mod tests {
         let challenge = "Digest realm=r, nonce=n";
         for input in [challenge.to_owned(), format!("{challenge}\n{password}")] {
             fuzz_digest(input.as_bytes());
-            let (challenge, password) = input.split_once('\n').unwrap_or((&input, ""));
+            // Without a newline the password is the empty tail of the input, not a literal.
+            let (challenge, password) = input
+                .split_once('\n')
+                .unwrap_or((&input, &input[input.len()..]));
             let expected = md5(&format!(
                 "{}:n:{}",
                 md5(&format!("synthetic-user:r:{password}")),
@@ -782,7 +785,8 @@ mod tests {
                 // The invalid request opens a connection but must send no HTTP bytes.
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut byte = [0];
-                assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+                // The tunnel may close cleanly or reset; either way no byte arrives.
+                assert!(matches!(socket.read(&mut byte).await, Ok(0) | Err(_)));
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut socket = BufReader::new(socket);
                 assert!(head(&mut socket).await);
