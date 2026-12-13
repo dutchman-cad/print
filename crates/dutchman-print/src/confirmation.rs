@@ -385,6 +385,213 @@ mod coverage_tests {
             job_state: None,
         }
     }
+    #[test]
+    fn observation_floors_progress_to_two_decimals() {
+        for (progress, expected) in [(0.12345, 0.12), (0.98765, 0.98), (1.0, 1.0)] {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.progress = Some(progress);
+            assert_eq!(Observation::from(printer).progress, Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn load_accepts_exact_capacity_and_refuses_one_over() {
+        for challenges in [true, false] {
+            for count in [10000, 10001] {
+                let mut ledger = Ledger::default();
+                for n in 0..count {
+                    if challenges {
+                        ledger.challenges.insert(n.to_string(), entry());
+                    } else {
+                        ledger.headers.insert(n.to_string(), 100);
+                    }
+                }
+                let result = Confirmations::new(None).load(&mut Some(ledger)).await;
+                if count == 10000 {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(matches!(result, Err(Error::Unavailable)));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn save_accepts_exact_byte_limit_and_refuses_one_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.json");
+        let c = Confirmations::new(Some(path.clone()));
+        let mut ledger = Ledger::default();
+        let mut e = entry();
+        e.challenge.summary.clear();
+        ledger.challenges.insert("review".into(), e);
+        let overhead = serde_json::to_vec(&ledger).unwrap().len();
+        ledger
+            .challenges
+            .get_mut("review")
+            .unwrap()
+            .challenge
+            .summary = "x".repeat((16 << 20) - overhead);
+        assert_eq!(serde_json::to_vec(&ledger).unwrap().len(), 16 << 20);
+        c.save(&ledger).await.unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(saved.len(), 16 << 20);
+        let decoded: Ledger = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(decoded.challenges.len(), 1);
+        ledger
+            .challenges
+            .get_mut("review")
+            .unwrap()
+            .challenge
+            .summary
+            .push('x');
+        assert_eq!(serde_json::to_vec(&ledger).unwrap().len(), (16 << 20) + 1);
+        assert!(matches!(c.save(&ledger).await, Err(Error::Unavailable)));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
+
+    #[tokio::test]
+    async fn intent_byte_limits_accept_boundary_before_action_validation() {
+        let safety = safety();
+        for (input, expected) in [
+            (
+                // The test backend reports every printer unavailable, so reaching it
+                // proves the 64-byte id passed the length check.
+                Intent {
+                    printer: "p".repeat(64),
+                    ..intent()
+                },
+                Error::Unavailable.to_string(),
+            ),
+            (
+                Intent {
+                    printer: "p".repeat(65),
+                    ..intent()
+                },
+                refused().to_string(),
+            ),
+            (
+                Intent {
+                    job: Some("j".repeat(64)),
+                    ..intent()
+                },
+                "This action is not possible now. Read fresh status and check bed clearance."
+                    .into(),
+            ),
+            (
+                Intent {
+                    job: Some("j".repeat(65)),
+                    ..intent()
+                },
+                refused().to_string(),
+            ),
+            (
+                Intent {
+                    action: "unknown".into(),
+                    ..intent()
+                },
+                refused().to_string(),
+            ),
+        ] {
+            let c = Confirmations::new(None);
+            assert_eq!(
+                c.issue(&safety, input, Duration::ZERO, Duration::from_secs(60))
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                expected
+            );
+            assert!(c.ledger.lock().await.is_none());
+        }
+        let c = Confirmations::new(None);
+        let input = Intent {
+            action: "cancel".into(),
+            job: Some("j".repeat(64)),
+            ..intent()
+        };
+        let challenge = c
+            .issue(&safety, input, Duration::ZERO, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(challenge.intent.action.len(), 6);
+        assert_eq!(c.ledger.lock().await.as_ref().unwrap().challenges.len(), 1);
+    }
+
+    // A telemetry-only fixture: every machine action delegates to Bare's refusal.
+    struct Telemetry(Printer);
+    impl Backend for Telemetry {
+        fn printers(&self) -> crate::backend::Reply<'_, Vec<Printer>> {
+            Box::pin(async { Ok(vec![self.0.clone()]) })
+        }
+        fn prepare<'a>(
+            &'a self,
+            id: &'a str,
+            path: &'a std::path::Path,
+            printer: &'a str,
+            options: crate::backend::Options,
+        ) -> crate::backend::Reply<'a, crate::backend::Estimate> {
+            crate::backend::coverage_tests::Bare.prepare(id, path, printer, options)
+        }
+        fn start<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            crate::backend::coverage_tests::Bare.start(id)
+        }
+        fn cancel<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            crate::backend::coverage_tests::Bare.cancel(id)
+        }
+        fn pause<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            crate::backend::coverage_tests::Bare.pause(id)
+        }
+        fn resume<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            crate::backend::coverage_tests::Bare.resume(id)
+        }
+        fn job<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            crate::backend::coverage_tests::Bare.job(id)
+        }
+        fn forget<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, ()> {
+            crate::backend::coverage_tests::Bare.forget(id)
+        }
+    }
+
+    #[tokio::test]
+    async fn clear_and_stop_require_every_precondition() {
+        // Exercise each side of the conjunctions independently, including missing identity.
+        for (action, state, job, identity, name) in [
+            ("clear", PrinterState::Printing, None, None, None),
+            ("clear", PrinterState::Idle, Some("job"), None, None),
+            (
+                "stop",
+                PrinterState::Printing,
+                Some("job"),
+                Some("live"),
+                Some("Part"),
+            ),
+            ("stop", PrinterState::Printing, None, None, Some("Part")),
+            ("stop", PrinterState::Printing, None, Some("live"), None),
+            ("stop", PrinterState::Idle, None, Some("live"), Some("Part")),
+        ] {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = state;
+            printer.job_id = identity.map(str::to_owned);
+            printer.job_name = name.map(str::to_owned);
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer)));
+            let c = Confirmations::new(None);
+            let input = Intent {
+                action: action.into(),
+                job: job.map(str::to_owned),
+                ..intent()
+            };
+            assert_eq!(
+                c.issue(&safety, input, Duration::ZERO, Duration::from_secs(60))
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "This action is not possible now. Read fresh status and check bed clearance.",
+                "{action}, {state}, {job:?}, {identity:?}, {name:?}"
+            );
+            assert!(c.ledger.lock().await.is_none());
+        }
+    }
+
     #[tokio::test]
     async fn issue_refuses_job_owned_by_a_different_printer() {
         let c = Confirmations::new(None);
