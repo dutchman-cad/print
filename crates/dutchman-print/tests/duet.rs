@@ -1439,8 +1439,9 @@ async fn stalled_upload_is_unavailable() {
     })
     .unwrap();
     let begin = std::time::Instant::now();
+    // Windows loopback buffers more of the body, so the stall can start later there.
     let result = timeout(
-        Duration::from_secs(50),
+        Duration::from_secs(180),
         c.upload("part.gcode", &vec![b'G'; 64 << 20]),
     )
     .await
