@@ -13,10 +13,10 @@ def main():
     output.mkdir(exist_ok=True)
     outcomes = {name: [] for name in ('caught', 'missed', 'timeout', 'unviable')}
     errors = []
-    for shard in range(1, count + 1):
+    for shard in range(count):
         artifact = root / f'mutants-{shard}'
         status = artifact / 'mutants-exit-code.txt'
-        if not status.is_file() or status.read_text().strip() not in ('0', '2'):
+        if not status.is_file() or status.read_text().strip() not in ('0', '2', '3'):
             errors.append(f'Shard {shard} failed or did not finish. See its job log.')
         for name, lines in outcomes.items():
             source = artifact / 'mutants.out' / f'{name}.txt'

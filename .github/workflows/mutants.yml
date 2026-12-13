@@ -12,12 +12,12 @@ permissions:
 jobs:
   mutants:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        # 343 mutants / 16 shards = at most 22 mutants per shard.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        # cargo-mutants numbers shards from 0. 343 mutants / 16 shards = at most 22 per shard.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -44,8 +44,8 @@ jobs:
           status=$?
           echo "$status" > mutants-exit-code.txt
           cat mutants-report.txt
-          # cargo-mutants uses 2 for missed mutants. Other errors must fail the job.
-          if [[ "$status" -ne 0 && "$status" -ne 2 ]]; then
+          # cargo-mutants uses 2 for missed and 3 for timed-out mutants. Other errors must fail the job.
+          if [[ "$status" -ne 0 && "$status" -ne 2 && "$status" -ne 3 ]]; then
             exit "$status"
           fi
       - name: Upload mutation results
