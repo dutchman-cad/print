@@ -1,3 +1,3 @@
 ### Docs
 
-- Weekly safety mutation testing now runs in 16 parallel parts and finishes within GitHub's time limit, with one combined summary.
+- Weekly mutation testing now covers Stop and the job queue alongside safety and confirmation, using 24 parallel parts targeting about 22 mutants each, with one combined summary.
