@@ -334,6 +334,63 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn heartbeat_frames_preserve_baseline_and_shutdown_closes_socket() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let config = crate::config::Printer {
+                kind: Some("moonraker".into()),
+                url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                printer_profile: Some("Machine".into()), print_profile: Some("Draft".into()),
+                filament_profile: Some("PLA".into()), ..Default::default()
+            };
+            let client = Client::new(config).unwrap();
+            let (state, mut updates) = watch::channel(State::default());
+            let (stop, stopping) = watch::channel(false);
+            let worker = tokio::spawn(run(client, state, stopping));
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            for (path, result) in [
+                ("/server/info", json!({"klippy_connected":true,"klippy_state":"ready"})),
+                ("/printer/objects/list", json!({"objects":["print_stats"]})),
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                    assert!(request.len() < 8192);
+                }
+                assert!(String::from_utf8(request).unwrap().starts_with(&format!("GET {path} ")));
+                let body = json!({"result":result}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            }
+            let Message::Text(request) = ws.next().await.unwrap().unwrap() else { panic!("Expected subscription") };
+            let request: Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(request["method"], "printer.objects.subscribe");
+            assert_eq!(request["params"]["objects"], json!({"print_stats":null}));
+            ws.send(Message::Text(json!({"id":1,"result":{"eventtime":1,"status":{"print_stats":{"state":"standby"}}}}).to_string().into())).await.unwrap();
+            while updates.borrow_and_update().data.is_none() { updates.changed().await.unwrap(); }
+            let baseline = updates.borrow().data.clone();
+            ws.send(Message::Ping(vec![1,2,3].into())).await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Pong(vec![1,2,3].into()));
+            updates.changed().await.unwrap();
+            assert_eq!(updates.borrow_and_update().data, baseline);
+            ws.send(Message::Pong(vec![4].into())).await.unwrap();
+            updates.changed().await.unwrap();
+            assert_eq!(updates.borrow_and_update().data, baseline);
+            // Unrelated notifications keep the baseline intact.
+            ws.send(Message::Text(json!({"method":"notify_unrelated"}).to_string().into())).await.unwrap();
+            updates.changed().await.unwrap();
+            assert_eq!(updates.borrow_and_update().data, baseline);
+            stop.send(true).unwrap();
+            assert!(matches!(ws.next().await.unwrap().unwrap(), Message::Close(_)));
+            worker.await.unwrap();
+            assert!(updates.borrow().data.is_none());
+            assert_eq!(updates.borrow().generation, 0);
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn connected_websocket_with_unready_server_discards_cache() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
