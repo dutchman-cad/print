@@ -983,3 +983,57 @@ async fn fingerprint_refuses_an_unusable_serial_and_unreadable_certificate() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn consumed_monitor_receiver_returns_cached_status_without_connecting() {
+    let fake = Fake::new().await;
+    let c = client(&fake, false);
+    c.command_rx.lock().await.take();
+    let printer = c.snapshot().await;
+    assert_eq!(printer.state, PrinterState::Offline);
+    assert_eq!(
+        printer.detail.as_deref(),
+        Some("Waiting for fresh Bambu telemetry.")
+    );
+    assert!(c.worker.lock().await.is_none());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    assert!(fake.commands.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn closed_monitor_exits_before_opening_a_socket() {
+    let fake = Fake::new().await;
+    let c = client(&fake, false);
+    c.closed.send_replace(true);
+    monitor(
+        c.options.clone(),
+        "TESTSERIAL".into(),
+        c.state.clone(),
+        false,
+        c.pacing,
+        c.command_rx.lock().await.take().unwrap(),
+        (c.reports.clone(), c.closed.subscribe()),
+    )
+    .await;
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(
+        c.state.borrow().reason,
+        "Waiting for fresh Bambu telemetry."
+    );
+}
+
+#[test]
+fn empty_ams_unit_and_invalid_extruder_slot_remove_only_their_cached_material() {
+    let mut telemetry = Telemetry::default();
+    assert!(telemetry.report(br#"{"print":{"gcode_state":"IDLE","ams":{"ams":[{"id":1,"tray":[{"id":0,"tray_type":"PLA"}]}]},"device":{"extruder":{"info":[{"id":0,"temp":210}]}}}}"#));
+    assert_eq!(telemetry.fields.get("tray_4"), Some(&json!("PLA")));
+    assert_eq!(
+        telemetry.fields.get("nozzle_temperature_0"),
+        Some(&json!(210))
+    );
+    telemetry.report(br#"{"print":{"ams":{"ams":[{"id":1,"tray":[]}]},"device":{"extruder":{"info":[{"id":0,"temp":null}]}}}}"#);
+    assert!(!telemetry.fields.contains_key("tray_4"));
+    assert!(!telemetry.fields.contains_key("nozzle_temperature_0"));
+    assert_eq!(telemetry.fields.get("gcode_state"), Some(&json!("IDLE")));
+}

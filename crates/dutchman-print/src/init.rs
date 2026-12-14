@@ -1495,6 +1495,56 @@ mod tests {
         assert_eq!(script.shown, "Choose [two]: ");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_config_write_child() {
+        let Some(path) = std::env::var_os("PRINT_INIT_WRITE_FAILURE") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let error = write_new(&path, &"x".repeat(4096)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(27)); // EFBIG from the child's file size limit.
+        assert!(!path.exists(), "A partial config must be removed.");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_config_write_removes_partial_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("config.toml");
+        // The child's 1 KiB file size limit would truncate a coverage profile; keep it apart.
+        let profiles = tempfile::tempdir().unwrap();
+        // Isolate process-wide limits and signals from the parallel test runner.
+        let output = std::process::Command::new("python3")
+            .args(["-c", "import os, resource, signal, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024)); signal.signal(signal.SIGXFSZ, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "init::tests::failed_config_write_child", "--nocapture"])
+            .env("PRINT_INIT_WRITE_FAILURE", &path)
+            .env("LLVM_PROFILE_FILE", profiles.path().join("child-%p.profraw"))
+            .output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn required_terminal_answer_repeats_until_nonempty() {
+        let mut script = Script::new(&["", "  ", "Workbench"]);
+        let answer = Session {
+            ask: Some(&mut script),
+        }
+        .required(None, "--name", "Printer name", None)
+        .unwrap();
+        assert_eq!(answer, "Workbench");
+        assert_eq!(script.shown, "Printer name: Printer name: Printer name: ");
+        assert!(script.answers.is_empty());
+    }
+
     #[test]
     fn conflicting_and_inapplicable_flags_have_specific_errors() {
         for (kind, flags, message) in [

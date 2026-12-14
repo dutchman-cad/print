@@ -824,3 +824,81 @@ async fn exact_upload_review_and_cleanup_refusals() {
         Err(Error::Unavailable)
     ));
 }
+
+#[tokio::test]
+async fn unconfirmed_queue_never_starts_or_repeats_copy() {
+    for reply in [json!({}), json!({"error":"synthetic refusal"})] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = api(&f, dir.path()).await;
+        ok(&app, "clear", None).await;
+        f.shared
+            .machine
+            .lock()
+            .await
+            .replies
+            .insert("copyModel".into(), reply.clone());
+        let (code, body) = act(&app, "start", Some("one")).await;
+        assert_eq!(code, StatusCode::CONFLICT, "{body}");
+        let expected = if reply.get("error").is_some() {
+            "Repetier-Server refused the request. Read fresh status before another action."
+        } else {
+            "Queueing the job is not confirmed. Read status to reconcile the intended file and job. Start will not be repeated."
+        };
+        assert_eq!(error(&body), expected);
+        assert_eq!(f.actions().await, vec!["upload", "copyModel"]);
+        let (code, _) = act(&app, "start", Some("one")).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(f.actions().await, vec!["upload", "copyModel"]);
+    }
+}
+
+#[tokio::test]
+async fn failed_upload_with_failed_cleanup_requires_remote_inspection() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = api(&f, dir.path()).await;
+    ok(&app, "clear", None).await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.upload_error = true;
+        m.replies
+            .insert("removeModel".into(), json!({"error":"synthetic refusal"}));
+    }
+    let (code, body) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error(&body), "Upload failed and remote cleanup is not confirmed. Inspect the Repetier-Server model list and remove the staged model before preparing again.");
+    assert_eq!(f.actions().await, vec!["upload", "removeModel"]);
+}
+
+#[tokio::test]
+async fn lost_cancel_reply_is_reconciled_without_repeating_stop() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = api(&f, dir.path()).await;
+    ok(&app, "clear", None).await;
+    ok(&app, "start", Some("one")).await;
+    // A status read records the job as printing, so Cancel sends stopJob.
+    assert_eq!(printer(&app).await["state"], "printing");
+    f.shared.machine.lock().await.stop_lost = true;
+    // The printer stops but the reply is lost; reconciliation sees the job gone.
+    let cancelled = ok(&app, "cancel", Some("one")).await;
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(
+        f.actions()
+            .await
+            .iter()
+            .filter(|a| a.as_str() == "stopJob")
+            .count(),
+        1
+    );
+    let _ = job(&app).await;
+    assert_eq!(
+        f.actions()
+            .await
+            .iter()
+            .filter(|a| a.as_str() == "stopJob")
+            .count(),
+        1
+    );
+}
