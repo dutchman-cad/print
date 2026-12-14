@@ -1173,6 +1173,25 @@ mod command_delivery_tests {
     }
 
     #[tokio::test]
+    async fn dropped_send_receipt_is_unavailable_and_never_retried() {
+        let c = client();
+        let mut rx = c.command_rx.lock().await.take().unwrap();
+        let t = c.state.borrow().clone();
+        let worker = async {
+            let outgoing = rx.recv().await.unwrap();
+            let wire: Value = serde_json::from_str(&outgoing.text).unwrap();
+            assert_eq!(wire.pointer("/Data/Cmd"), Some(&json!(STOP)));
+            drop(outgoing.sent);
+        };
+        let (result, ()) = tokio::join!(c.command(STOP, "Stop", "board", &t), worker);
+        assert!(matches!(result, Err(Error::Unavailable)));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
     async fn closed_command_queue_is_unavailable() {
         let c = client();
         drop(c.command_rx.lock().await.take());
