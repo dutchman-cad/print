@@ -1094,7 +1094,7 @@ mod tests {
         for job_state in [JobState::Ready, JobState::Printing] {
             let (_dir, safety, backend) = prepared(&["one"]).await;
             safety.state.lock().await.cleared.insert("one".into(), true);
-            backend.jobs.lock().await.get_mut("job0").unwrap().state = job_state.clone();
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = job_state;
             assert_eq!(
                 safety.cancel("job0").await.unwrap().state,
                 JobState::Cancelled
