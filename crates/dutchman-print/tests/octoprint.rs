@@ -1644,3 +1644,71 @@ async fn malformed_upload_reply_requires_storage_inspection() {
     assert_eq!(m.records[0].0, Method::POST);
     assert_eq!(m.name.as_deref(), Some("part.gcode"));
 }
+
+#[tokio::test]
+async fn external_stop_rechecks_execution_before_sending_cancel() {
+    let f = Fake::new().await;
+    let b = Printers::new(f.config()).unwrap();
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = Some("external.gcode".into());
+        m.state = "Printing".into();
+        // First status agrees with the caller; the pre-command status has changed.
+        m.transition = Some(("Operational".into(), 1));
+    }
+    let error = b
+        .stop(
+            "test",
+            "local/external.gcode",
+            "external.gcode",
+            Some("external.gcode"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The live job changed. Confirm Stop again."
+    );
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn external_stop_encodes_file_components() {
+    let f = Fake::new().await;
+    let b = Printers::new(f.config()).unwrap();
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = Some("part space.gcode".into());
+        m.state = "Printing".into();
+        m.replies.insert(
+            "/api/files/local/part%20space.gcode".into(),
+            json!({"prints":{"last":{"date":1793059200.0,"success":false}}}),
+        );
+    }
+    // A static historical reply cannot confirm a new cancellation. Test the fresh
+    // execution guard after the encoded metadata read instead of waiting for it.
+    f.shared.machine.lock().await.transition = Some(("Operational".into(), 1));
+    let error = b
+        .stop(
+            "test",
+            "local/part space.gcode",
+            "part space.gcode",
+            Some("part space.gcode"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The live job changed. Confirm Stop again."
+    );
+    let m = f.shared.machine.lock().await;
+    assert!(m
+        .records
+        .iter()
+        .any(|(method, path, _)| *method == Method::GET
+            && path == "/api/files/local/part%20space.gcode"));
+    assert!(!m
+        .records
+        .iter()
+        .any(|(method, _, _)| *method == Method::POST));
+}

@@ -626,3 +626,202 @@ mod coverage_tests {
         assert!(!dir.path().join("queue.json").exists());
     }
 }
+
+#[cfg(test)]
+mod lifecycle_gap_tests {
+    use super::*;
+    #[tokio::test]
+    async fn saved_source_is_required_for_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.id = "profiled".into();
+        let entry = Entry {
+            id: "a".repeat(32),
+            job: "profiled".into(),
+            target: "any".into(),
+            profile: None,
+            kind: None,
+            reason: None,
+            prepared: None,
+            attempted: false,
+        };
+        assert!(!matches(&app, &entry, &printer).await);
+        app.saved.lock().await.insert(
+            "profiled".into(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        assert!(matches(&app, &entry, &printer).await);
+    }
+}
+
+#[cfg(test)]
+mod cross_printer_tests {
+    use super::*;
+    fn entry() -> Entry {
+        Entry {
+            id: "a".repeat(32),
+            job: "ready".into(),
+            target: "any".into(),
+            profile: None,
+            kind: None,
+            reason: None,
+            prepared: None,
+            attempted: false,
+        }
+    }
+    fn app(dir: &std::path::Path, stall: bool) -> Shared {
+        let mut app = super::super::coverage_tests::app_with(
+            dir,
+            Arc::new(crate::backend::coverage_tests::Matching { stall }),
+        );
+        let raw = app.raw.clone();
+        Arc::get_mut(&mut app).unwrap().backend = Arc::new(crate::safety::Safety::new(raw).timing(
+            Arc::new(WallClock),
+            Duration::from_secs(60),
+            Duration::from_secs(300),
+        ));
+        app
+    }
+    async fn saved(app: &App) {
+        app.saved.lock().await.insert(
+            "ready".into(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn matching_deadline_returns_specific_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), true);
+        assert_eq!(
+            propose(&app, &[entry()]).await.err().unwrap(),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Queue matching timed out. Read printer status and try proposals again.".into()
+            )
+        );
+        assert!(app.queue.lock().await.is_empty());
+    }
+    #[tokio::test]
+    async fn attempted_entry_reserves_printer() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), false);
+        saved(&app).await;
+        let mut attempted = entry();
+        attempted.attempted = true;
+        attempted.prepared = Some("profiled".into());
+        let proposals = propose(&app, &[attempted, entry()]).await.unwrap();
+        assert!(proposals.iter().all(|p| p.printer.is_none()));
+        assert_eq!(
+            proposals[1].reason.as_deref(),
+            Some("No compatible idle printer with a cleared bed is available.")
+        );
+    }
+    #[tokio::test]
+    async fn failed_repreparation_removes_new_directory_and_keeps_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), false);
+        let original = "b".repeat(32);
+        let source = crate::job_dir(dir.path(), &original).unwrap();
+        tokio::fs::create_dir(&source).await.unwrap();
+        let path = source.join("input.3mf");
+        tokio::fs::write(&path, b"synthetic invalid archive")
+            .await
+            .unwrap();
+        app.backend
+            .prepare(&original, &path, "p", Options::default())
+            .await
+            .unwrap();
+        app.saved.lock().await.insert(
+            original.clone(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        let mut e = entry();
+        e.job = original.clone();
+        app.queue.lock().await.push(e);
+        let error = challenge(
+            State(app.clone()),
+            Path("a".repeat(32)),
+            Json(Selection {
+                printer: "profiled".into(),
+            }),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error, bad("Choose a 3MF zip file."));
+        assert!(path.exists());
+        assert_eq!(app.saved.lock().await.len(), 1);
+        assert!(app.queue.lock().await[0].prepared.is_none());
+        let mut files = tokio::fs::read_dir(dir.path()).await.unwrap();
+        let mut directories = Vec::new();
+        while let Some(file) = files.next_entry().await.unwrap() {
+            if file.file_type().await.unwrap().is_dir() {
+                directories.push(file.file_name());
+            }
+        }
+        assert_eq!(directories, vec![std::ffi::OsString::from(original)]);
+    }
+    #[tokio::test]
+    async fn challenge_refuses_capacity_storage_and_missing_review() {
+        // dutchman-serve checks free space only on Unix; Windows ignores min_free.
+        let cases: &[&str] = if cfg!(unix) {
+            &["capacity", "storage", "review"]
+        } else {
+            &["capacity", "review"]
+        };
+        for &case in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = app(dir.path(), false);
+            if case == "storage" {
+                Arc::get_mut(&mut app).unwrap().config.storage.min_free = u64::MAX;
+            }
+            saved(&app).await;
+            if case == "capacity" {
+                for n in 0..5000 {
+                    app.saved.lock().await.insert(
+                        format!("{n:032x}"),
+                        Saved {
+                            options: Options::default(),
+                            created: Duration::ZERO,
+                            preview: None,
+                        },
+                    );
+                }
+            }
+            app.queue.lock().await.push(entry());
+            let error = challenge(
+                State(app.clone()),
+                Path("a".repeat(32)),
+                Json(Selection {
+                    printer: "profiled".into(),
+                }),
+            )
+            .await
+            .err()
+            .unwrap();
+            let expected = match case {
+                "capacity" => (StatusCode::SERVICE_UNAVAILABLE,
+                    "Too many saved jobs. Remove entries and wait for jobs to expire.".into()),
+                "storage" => (StatusCode::SERVICE_UNAVAILABLE,
+                    "The server has too little storage. Free space before preparing for another printer.".into()),
+                _ => refused("Prepare and review the original job again."),
+            };
+            assert_eq!(error, expected);
+            assert!(app.queue.lock().await[0].prepared.is_none());
+            assert!(!app.queue.lock().await[0].attempted);
+        }
+    }
+}

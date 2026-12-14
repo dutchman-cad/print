@@ -350,3 +350,38 @@ fn add_refuses_unreadable_directory_and_oversized_file_before_contacting_server(
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn nonterminal_confirmations_send_no_action() {
+    for bed_clear in [false, true] {
+        let mut args = vec!["dispatch", "entry", "--printer", "p"];
+        if bed_clear {
+            args.push("--bed-clear");
+        }
+        let (out, requests) = exchange(
+            &args,
+            &[(
+                201,
+                r#"{"id":"confirmation","summary":"Confirm synthetic action"}"#,
+            )],
+        );
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("This action needs confirmation on a terminal. Use --yes to confirm on the command line."));
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with(if bed_clear {
+            "POST /api/v1/confirmations "
+        } else {
+            "POST /api/v1/queue/entry/confirmations "
+        }));
+    }
+}
+
+#[test]
+fn unavailable_queue_server_has_specific_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}/", listener.local_addr().unwrap());
+    drop(listener);
+    let out = run(&server, &["list"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot connect to the queue server."));
+}
