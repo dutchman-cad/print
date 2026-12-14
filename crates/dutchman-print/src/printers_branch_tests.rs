@@ -923,7 +923,8 @@ struct OctoMock {
 async fn octo_reply(
     State(m): State<Arc<OctoMock>>,
     request: axum::extract::Request,
-) -> Json<Value> {
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
     m.requests.lock().await.push(request.method().clone());
     let path = request.uri().path().to_owned();
     let command = request.method() == Method::POST;
@@ -935,18 +936,19 @@ async fn octo_reply(
             *m.state.lock().await = state;
             *m.history.lock().await = history;
         }
+        return StatusCode::NO_CONTENT.into_response();
     }
     let state = m.state.lock().await.clone();
     if path.starts_with("/api/files/local/") {
-        return Json(json!({"prints":{"last":m.history.lock().await.clone()}}));
+        return Json(json!({"prints":{"last":m.history.lock().await.clone()}})).into_response();
     }
     if path == "/api/job" && !command {
         let mut jobs = m.jobs.lock().await;
         if jobs.len() > 1 {
-            return Json(jobs.pop_front().unwrap());
+            return Json(jobs.pop_front().unwrap()).into_response();
         }
         if let Some(job) = jobs.front() {
-            return Json(job.clone());
+            return Json(job.clone()).into_response();
         }
     }
     Json(match path.as_str() {
@@ -965,7 +967,7 @@ async fn octo_reply(
         "/api/version" => json!({"server":"synthetic"}),
         "/api/files" => json!({"files":[]}),
         _ => json!({}),
-    })
+    }).into_response()
 }
 async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1249,7 +1251,7 @@ async fn stop_does_not_bind_a_different_prepared_filename() {
 }
 
 fn octo_job(name: &str, path: &str, origin: &str) -> Value {
-    json!({"job":{"file":{"name":name,"path":path,"origin":origin}}})
+    json!({"state":"Printing","job":{"file":{"name":name,"path":path,"origin":origin}}})
 }
 
 #[tokio::test]
@@ -1354,6 +1356,7 @@ async fn stop_moon_reply(
     if path == "/printer/print/cancel" {
         *m.commands.lock().await += 1;
         *phase = 2;
+        return Json(json!({"result":"ok"}));
     }
     let changed = *phase > 0;
     let post = *phase == 2;
@@ -1496,7 +1499,12 @@ async fn stop_does_not_rebind_a_preparation_with_another_remote() {
     p.attempted = true;
     p.remote = Some("8".into());
     backend.jobs.lock().await.insert("one".into(), p);
-    backend.stop_live("test", "7", &m.name, None).await.unwrap();
+    // Keep terminal reconciliation out of this binding check.
+    *m.delete_code.lock().await = StatusCode::CONFLICT;
+    refused(
+        backend.stop_live("test", "7", &m.name, None).await,
+        "Printer refused Stop. Read fresh status before another action.",
+    );
     let saved = backend.tracked("one").await.unwrap();
     assert_eq!(saved.remote.as_deref(), Some("8"));
     assert_eq!(saved.job.state, JobState::Ready);
