@@ -2033,10 +2033,12 @@ for logs, and download `fuzz-<target>` from the run summary for failing inputs
 
 The **Mutation testing** workflow runs every Sunday at 08:00 UTC, after the
 fuzz schedule, and can also be started with **Run workflow**. It uses
-`cargo-mutants` to check whether tests catch changes to `safety.rs` and
-`confirmation.rs` across 16 independent shards, each with a 120-minute limit.
-Each shard tests about 22 mutants and takes 20 to 70 minutes including its
-baseline; runner availability can add queue time. Open the final
+`cargo-mutants` to check whether tests catch changes to `safety.rs`,
+`confirmation.rs`, `printers_stop.rs` (Stop), and `queue.rs` (job queue) across
+24 independent shards, each with a 120-minute limit. The estimated total is
+about 520 mutants, targeting about 22 per shard. The earlier two-file run took
+20 to 71 minutes per shard including its baseline; the expanded run still needs
+timing confirmation, and runner availability can add queue time. Open the final
 summary job for combined outcome counts and every missed mutation with its
 source location. Download `mutants-<shard>` artifacts for each shard's
 `mutants.out` and full report, or `mutants-summary` for concatenated outcome
