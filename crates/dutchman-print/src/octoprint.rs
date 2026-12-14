@@ -699,6 +699,23 @@ mod state_mapping_coverage {
     }
 
     #[tokio::test]
+    async fn invalid_upload_filename_does_not_open_a_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        for name in ["../job.gcode", "job\r\n.gcode", "job name.gcode"] {
+            assert!(matches!(
+                client.upload(name, b"synthetic").await,
+                Err(Error::Unavailable)
+            ));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn malformed_header_sends_no_http_request() {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
