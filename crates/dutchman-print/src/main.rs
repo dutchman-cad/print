@@ -1104,6 +1104,24 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn preparation_reports_source_read_failure_before_backend_prepare() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("directory.3mf");
+        std::fs::create_dir(&source).unwrap();
+        let config = toml::from_str("[backend]\nkind = \"simulated\"\n").unwrap();
+        let backend = Simulated::new(config, Arc::new(WallClock)).unwrap();
+        let dir = root.path().join("job");
+        // Unix opens directories as files, but reading their contents fails.
+        let error = prepare_cli(&backend, "job", &source, "demo", Options::default(), &dir)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Cannot keep the 3MF file.");
+        assert_eq!(std::fs::metadata(dir.join("input.3mf")).unwrap().len(), 0);
+        assert!(!dir.join("check").exists());
+    }
+
     #[tokio::test]
     async fn server_stop_disconnects_once_even_with_a_pending_request() {
         use tokio::io::AsyncWriteExt as _;
