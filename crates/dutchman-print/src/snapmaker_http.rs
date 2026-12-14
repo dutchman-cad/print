@@ -505,6 +505,49 @@ mod state_mapping_coverage {
     use super::*;
     use serde_json::json;
     #[tokio::test]
+    async fn invalid_request_target_sends_no_http_bytes() {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (state, _) = watch::channel(Telemetry {
+                running: true,
+                ended: None,
+                status: None,
+                received: None,
+                machine: Machine::default(),
+                reason: WAITING,
+            });
+            let link = Link {
+                host: "127.0.0.1".into(),
+                port: listener.local_addr().unwrap().port(),
+                timing: Timing::default(),
+                state,
+                token: std::sync::Arc::new(Mutex::new(None)),
+            };
+            let peer = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut byte = [0];
+                assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+            });
+            assert!(matches!(
+                link.request(
+                    Method::GET,
+                    "/bad\npath",
+                    None,
+                    Instant::now() + Duration::from_secs(10),
+                    None
+                )
+                .await,
+                Err(Error::Unavailable)
+            ));
+            peer.await.unwrap();
+            assert!(link.token.lock().await.is_none());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn connect_refusal_invalid_json_and_truncated_body_keep_no_token() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for (wire, expected) in [

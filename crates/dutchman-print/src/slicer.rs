@@ -974,6 +974,88 @@ mod tests {
 mod listed_filesystem_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[test]
+    fn isolated_home_fallback_and_removed_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "slicer::listed_filesystem_tests::isolated_environment_child",
+                "--nocapture",
+            ])
+            .env("DUTCHMAN_SLICER_COVERAGE_CHILD", "1")
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env("APPDATA", &home)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("isolated slicer assertions complete")
+        );
+    }
+
+    #[tokio::test]
+    async fn isolated_environment_child() {
+        if std::env::var_os("DUTCHMAN_SLICER_COVERAGE_CHILD").is_none() {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            data_folder("OrcaSlicer"),
+            Some(home.join(".config/OrcaSlicer"))
+        );
+        let folder = std::env::current_dir().unwrap();
+        let input = folder.join("input.3mf");
+        std::fs::write(&input, b"synthetic").unwrap();
+        let slicer = Slicer {
+            config: Config {
+                kind: "orcaslicer".into(),
+                path: None,
+                datadir: None,
+                definition: None,
+                settings: vec![],
+                timeout_seconds: 10,
+            },
+            executable: folder.join("absent-slicer"),
+        };
+        let error = slicer
+            .prepare(
+                &input,
+                &crate::config::Printer::default(),
+                &Options::default(),
+                OutputKind::Gcode,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(error.starts_with("Cannot run slicer: "), "{error}");
+        assert!(!folder.join("sliced.gcode").exists());
+        assert!(!folder.join("sliced.3mf").exists());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(input).unwrap();
+            std::fs::remove_dir(&folder).unwrap();
+            assert_eq!(
+                absolute(Path::new("relative")).unwrap_err(),
+                "Cannot locate the working folder."
+            );
+        }
+        let _ = home;
+        println!("isolated slicer assertions complete");
+    }
+
     #[tokio::test]
     async fn reserved_output_and_nonremovable_output_are_refused_before_spawn() {
         let dir = tempfile::tempdir().unwrap();

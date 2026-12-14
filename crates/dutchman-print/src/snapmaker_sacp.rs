@@ -682,6 +682,66 @@ mod state_mapping_coverage {
     #![allow(clippy::unwrap_used)]
     use super::*;
     #[test]
+    fn ambiguous_module_array_is_refused() {
+        // Both the uncounted and UInt8-counted interpretations consume all bytes,
+        // but place the module fields at different offsets.
+        let mut payload = vec![0; 14];
+        payload[1] = 1;
+        payload[11] = 1;
+        assert_eq!(
+            parse_modules(&payload).unwrap_err(),
+            "the module list can be read in more than one way"
+        );
+    }
+
+    #[tokio::test]
+    async fn eof_after_read_requests_returns_unanswered_and_clears_old_telemetry() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (state, _) = watch::channel(Telemetry {
+            connected: false,
+            received: Some(Instant::now()),
+            modules: Some(Ok(vec![])),
+            machine: None,
+            reason: LOST,
+        });
+        let link = Link {
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            timing: Timing::default(),
+            state,
+        };
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 30];
+            socket.read_exact(&mut bytes).await.unwrap();
+            let mut decoder = Decoder::default();
+            decoder.push(&bytes);
+            assert_eq!(
+                decoder.next_packet(),
+                Some(Packet::request(1, SYSTEM, MODULE_INFO))
+            );
+            assert_eq!(
+                decoder.next_packet(),
+                Some(Packet::request(2, SYSTEM, MACHINE_INFO))
+            );
+            assert_eq!(decoder.buffered(), 0);
+        });
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut sequence = 0;
+        assert!(!tokio::time::timeout(
+            Duration::from_secs(15),
+            serve(&link, stream, &mut sequence)
+        )
+        .await
+        .unwrap());
+        peer.await.unwrap();
+        assert!(link.state.borrow().modules.is_none());
+        assert!(link.state.borrow().received.is_none());
+        assert_eq!(sequence, 2);
+    }
+
+    #[test]
     fn corrupt_checksum_is_discarded_before_next_valid_packet() {
         let request = Packet::request(42, SYSTEM, MODULE_INFO);
         let valid = request.encode().unwrap();
