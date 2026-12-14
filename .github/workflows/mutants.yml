@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # cargo-mutants numbers shards from 0. 343 mutants / 16 shards = at most 22 per shard.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        # cargo-mutants numbers shards from 0. Estimated 520 mutants / 24 shards = about 22 per shard.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -40,7 +40,7 @@ jobs:
           NO_COLOR: '1'
         run: |
           set +e
-          cargo mutants -p dutchman-print --file crates/dutchman-print/src/safety.rs --file crates/dutchman-print/src/confirmation.rs --timeout 300 --no-shuffle --shard "${{ matrix.shard }}/16" > mutants-report.txt 2>&1
+          cargo mutants -p dutchman-print --file crates/dutchman-print/src/safety.rs --file crates/dutchman-print/src/confirmation.rs --file crates/dutchman-print/src/printers_stop.rs --file crates/dutchman-print/src/queue.rs --timeout 300 --no-shuffle --shard "${{ matrix.shard }}/24" > mutants-report.txt 2>&1
           status=$?
           echo "$status" > mutants-exit-code.txt
           cat mutants-report.txt
@@ -77,7 +77,7 @@ jobs:
         if: always()
         env:
           MATRIX_RESULT: ${{ needs.mutants.result }}
-        run: python3 scripts/summarize-mutants.py mutation-shards 16
+        run: python3 scripts/summarize-mutants.py mutation-shards 24
       - name: Upload combined outcomes
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
