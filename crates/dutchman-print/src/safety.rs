@@ -973,6 +973,301 @@ mod tests {
     use tokio::sync::Semaphore;
     use tokio::time::timeout;
 
+    #[test]
+    fn parse_safety_byte_and_collection_boundaries() {
+        let mut bytes = serde_json::to_vec(&State::default()).unwrap();
+        bytes.resize(16 << 20, b' ');
+        assert!(parse_safety(&bytes).is_ok());
+        bytes.push(b' ');
+        assert_eq!(
+            parse_safety(&bytes).err().unwrap(),
+            "Cannot read safety.json. Check the private data folder and restore a valid backup."
+        );
+        for (field, limit, value) in [
+            (
+                "reviews",
+                5000,
+                serde_json::json!({"printer":"one","path":"x","hash":"h"}),
+            ),
+            ("observed", 64, serde_json::json!([null, null])),
+            ("job_names", 64, serde_json::Value::Null),
+            ("terminal_seen", 64, serde_json::json!(false)),
+        ] {
+            for count in [limit, limit + 1] {
+                let mut state = serde_json::to_value(State::default()).unwrap();
+                state[field] = serde_json::Value::Object(
+                    (0..count).map(|n| (n.to_string(), value.clone())).collect(),
+                );
+                let result = parse_safety(&serde_json::to_vec(&state).unwrap());
+                if count == limit {
+                    assert!(result.is_ok(), "{field}");
+                } else {
+                    assert_eq!(result.err().unwrap(),
+                    "Safety state in safety.json exceeds its limits. Check the private data folder.");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn history_pending_uses_custom_store_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let safety =
+            Safety::new(Arc::new(BlockingStart::new())).with_history(dir.path().join("history"));
+        assert_eq!(
+            safety
+                .clone()
+                .with_store(dir.path().join("custom.json"))
+                .history_pending_path(),
+            Some(dir.path().join("custom.history-pending.json"))
+        );
+        assert_eq!(
+            safety
+                .with_store(dir.path().join("safety.json"))
+                .history_pending_path(),
+            Some(dir.path().join("history/history-pending.json"))
+        );
+    }
+
+    struct FixedClock(Duration);
+    impl crate::simulated::Clock for FixedClock {
+        fn now(&self) -> Duration {
+            self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn observe_identity_changes_and_poll_gap_boundary() {
+        let backend = Arc::new(BlockingStart::new());
+        let safety = Safety::new(backend.clone()).timing(
+            Arc::new(FixedClock(Duration::from_secs(10))),
+            Duration::from_secs(5),
+            Duration::from_secs(900),
+        );
+        for case in 0..4 {
+            let mut printer = backend.printer("one").await.unwrap();
+            let mut state = State::default();
+            state.cleared.insert("one".into(), true);
+            state.clearance.insert(
+                "one".into(),
+                (
+                    Duration::ZERO,
+                    if case == 3 {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(1)
+                    },
+                ),
+            );
+            state.observed.insert("one".into(), (None, None));
+            state.job_names.insert("one".into(), None);
+            if case == 0 {
+                printer.detail = Some("changed".into());
+            }
+            if case == 1 {
+                printer.job_name = Some("changed".into());
+            }
+            safety.observe(&mut state, std::slice::from_mut(&mut printer));
+            assert_eq!(state.cleared.get("one"), Some(&(case >= 2)));
+            assert!(state.reviews.is_empty());
+        }
+        let safety = safety.timing(
+            Arc::new(FixedClock(Duration::from_secs(11))),
+            Duration::from_secs(5),
+            Duration::from_secs(900),
+        );
+        let mut state = State::default();
+        state.cleared.insert("one".into(), true);
+        state
+            .clearance
+            .insert("one".into(), (Duration::ZERO, Duration::ZERO));
+        safety.observe(
+            &mut state,
+            std::slice::from_mut(&mut backend.printer("one").await.unwrap()),
+        );
+        assert_eq!(state.cleared.get("one"), Some(&false));
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn cancel_ready_preserves_clearance_but_printing_withdraws_it() {
+        for job_state in [JobState::Ready, JobState::Printing] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            safety.state.lock().await.cleared.insert("one".into(), true);
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = job_state;
+            assert_eq!(
+                safety.cancel("job0").await.unwrap().state,
+                JobState::Cancelled
+            );
+            assert_eq!(
+                safety.state.lock().await.cleared.get("one"),
+                Some(&(job_state == JobState::Ready))
+            );
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fleet_status_allows_more_than_half_a_poll_interval() {
+        let backend = Arc::new(BlockingStart::new());
+        let safety = Safety::new(backend.clone());
+        let guard = backend.jobs.lock().await;
+        let read = tokio::spawn(async move { safety.printers().await });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        drop(guard);
+        assert_eq!(read.await.unwrap().unwrap().len(), 2);
+    }
+
+    fn pending_record(printer: &str, id: &str, started: bool) -> crate::history::Record {
+        crate::history::Record {
+            printer: printer.into(),
+            printer_kind: "simulated".into(),
+            job_id: Some(id.into()),
+            job_name: None,
+            file_name: None,
+            file_size: None,
+            source: None,
+            outcome: String::new(),
+            started_at: started.then(|| "2026-01-01T00:00:00Z".into()),
+            ended_at: String::new(),
+            duration_seconds: None,
+            estimate: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn history_best_effort_and_monitor_write_terminal_outcomes() {
+        for monitor in [false, true] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let root = dir.path().join("history");
+            tokio::fs::create_dir(&root).await.unwrap();
+            let mut safety = safety.with_history(root.clone());
+            safety.interval = Duration::from_millis(5);
+            let safety = Arc::new(safety);
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .insert("job0".into(), pending_record("one", "job0", true));
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+            if monitor {
+                safety.monitor();
+            } else {
+                safety.poll_history_best_effort(false).await;
+            }
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    safety.flush_history().await;
+                    let records = crate::history::query(&root, &crate::history::Filter::default())
+                        .await
+                        .unwrap();
+                    if !records.is_empty() {
+                        assert_eq!(records.len(), 1);
+                        assert_eq!(records[0].outcome, "done");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(safety.history_pending.records.lock().await.is_empty());
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn history_poll_deadline_is_in_the_future() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let root = dir.path().join("history");
+        tokio::fs::create_dir(&root).await.unwrap();
+        let safety = safety.with_history(root.clone());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", true));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+        backend.delayed_job.store(true, Ordering::SeqCst);
+        safety.poll_history(false).await.unwrap();
+        assert!(safety.history_pending.records.lock().await.is_empty());
+        let records = crate::history::query(&root, &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "done");
+        safety.flush_history().await;
+    }
+
+    #[tokio::test]
+    async fn stop_only_marks_started_jobs_on_the_selected_printer() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        {
+            let mut records = safety.history_pending.records.lock().await;
+            for (id, printer, started) in [
+                ("selected", "one", true),
+                ("unstarted", "one", false),
+                ("other", "two", true),
+            ] {
+                records.insert(id.into(), pending_record(printer, id, started));
+            }
+        }
+        safety.stop("one", "", "", None).await.unwrap();
+        let records = safety.history_pending.records.lock().await;
+        assert_eq!(records["selected"].outcome, "stopped");
+        assert_eq!(records["unstarted"].outcome, "");
+        assert_eq!(records["other"].outcome, "");
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn changed_review_during_file_read_refuses_without_consuming_or_saving() {
+        for field in ["printer", "path", "hash"] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let store = dir.path().join("saved.json");
+            let safety = safety.with_store(store.clone());
+            safety.state.lock().await.cleared.insert("one".into(), true);
+            safety
+                .state
+                .lock()
+                .await
+                .clearance
+                .insert("one".into(), (Duration::ZERO, Duration::ZERO));
+            safety.save(&store).await.unwrap();
+            let saved = tokio::fs::read(&store).await.unwrap();
+            // Uncontended backend/state locks complete immediately. The first
+            // pending point is the asynchronous reviewed-file open, after the
+            // review snapshot and before the final review comparison.
+            backend.release.add_permits(1);
+            let mut start = Box::pin(safety.start("job0"));
+            assert!(std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(start.as_mut(), cx))
+            })
+            .await
+            .is_pending());
+            {
+                let mut state = safety.state.lock().await;
+                let review = state.reviews.get_mut("job0").unwrap();
+                match field {
+                    "printer" => review.printer = "two".into(),
+                    "path" => review.path = dir.path().join("different"),
+                    _ => review.hash = "different".into(),
+                }
+            }
+            assert!(matches!(start.await, Err(Error::Refused(message))
+                if message == "Prepared job changed. Prepare and review again."));
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
+            assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&true));
+            assert_eq!(tokio::fs::read(&store).await.unwrap(), saved);
+            assert_eq!(backend.jobs.lock().await["job0"].state, JobState::Ready);
+        }
+    }
+
     struct BlockingStart {
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
@@ -983,6 +1278,7 @@ mod tests {
         remove_prepared: std::sync::atomic::AtomicBool,
         stop_loses_status: std::sync::atomic::AtomicBool,
         history_metadata: std::sync::atomic::AtomicBool,
+        delayed_job: std::sync::atomic::AtomicBool,
     }
 
     impl BlockingStart {
@@ -997,6 +1293,7 @@ mod tests {
                 remove_prepared: std::sync::atomic::AtomicBool::new(false),
                 stop_loses_status: std::sync::atomic::AtomicBool::new(false),
                 history_metadata: std::sync::atomic::AtomicBool::new(false),
+                delayed_job: std::sync::atomic::AtomicBool::new(false),
             }
         }
 
@@ -1157,6 +1454,9 @@ mod tests {
 
         fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
+                if self.delayed_job.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 self.jobs
                     .lock()
                     .await
@@ -1517,11 +1817,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("large");
         let file = tokio::fs::File::create(&path).await.unwrap();
+        file.set_len(200 << 20).await.unwrap();
+        assert_eq!(file_bytes(&path).await.unwrap().len(), 200 << 20);
         file.set_len((200 << 20) + 1).await.unwrap();
         assert!(
             matches!(file_bytes(&path).await, Err(Error::Refused(message))
             if message == "Prepared file exceeds 200 MiB. Prepare a smaller job.")
         );
+        file.set_len(16 << 20).await.unwrap();
+        assert_eq!(read_state(&path).await.unwrap().len(), 16 << 20);
         file.set_len((16 << 20) + 1).await.unwrap();
         assert_eq!(
             read_state(&path).await.unwrap_err().to_string(),
