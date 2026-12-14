@@ -776,7 +776,13 @@ mod cross_printer_tests {
     }
     #[tokio::test]
     async fn challenge_refuses_capacity_storage_and_missing_review() {
-        for case in ["capacity", "storage", "review"] {
+        // dutchman-serve checks free space only on Unix; Windows ignores min_free.
+        let cases: &[&str] = if cfg!(unix) {
+            &["capacity", "storage", "review"]
+        } else {
+            &["capacity", "review"]
+        };
+        for &case in cases {
             let dir = tempfile::tempdir().unwrap();
             let mut app = app(dir.path(), false);
             if case == "storage" {

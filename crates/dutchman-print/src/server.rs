@@ -978,7 +978,7 @@ mod coverage_tests {
         Arc::get_mut(&mut app).unwrap().config.storage.keep = Duration::ZERO;
         for id in ["d".repeat(32), "e".repeat(32)] {
             app.saved.lock().await.insert(
-                id.into(),
+                id,
                 Saved {
                     options: Options::default(),
                     created: Duration::ZERO,
