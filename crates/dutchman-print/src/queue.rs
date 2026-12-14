@@ -617,8 +617,10 @@ mod coverage_tests {
     async fn dispatch_refuses_entry_without_matching_printer_before_confirmation() {
         let dir = tempfile::tempdir().unwrap();
         let app = super::super::coverage_tests::app(dir.path());
-        let mut e = entry("ready");
-        e.prepared = Some("ready".into());
+        // Dispatch persists refusals, so both job IDs must pass queue reload validation.
+        let job = "b".repeat(32);
+        let mut e = entry(&job);
+        e.prepared = Some(job.clone());
         let id = e.id.clone();
         app.queue.lock().await.push(e);
         let mut headers = HeaderMap::new();
@@ -640,6 +642,9 @@ mod coverage_tests {
             refused("The proposal changed. Read fresh status and confirm again.")
         );
         let entries = load(&app).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].job, job);
+        assert_eq!(entries[0].prepared.as_deref(), Some(job.as_str()));
         assert!(!entries[0].attempted);
         assert_eq!(entries[0].reason.as_deref(), Some(error.1.as_str()));
     }
