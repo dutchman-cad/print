@@ -1157,7 +1157,8 @@ mod tests {
             } else {
                 safety.poll_history_best_effort(false).await;
             }
-            timeout(Duration::from_secs(3), async {
+            // Slow Windows runners need more than a few seconds; the loop ends at the first record.
+            timeout(Duration::from_secs(30), async {
                 loop {
                     safety.flush_history().await;
                     let records = crate::history::query(&root, &crate::history::Filter::default())
