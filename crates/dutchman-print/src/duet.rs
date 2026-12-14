@@ -904,6 +904,53 @@ pub fn fuzz_parse(data: &[u8]) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn malformed_http_replies_are_unavailable_after_one_request() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for reply in [
+            "not HTTP\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{}",
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "GET /rr_model?key=state HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                socket.get_mut().shutdown().await.unwrap();
+            });
+            let client = Client::new(crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                ..Default::default()
+            })
+            .unwrap();
+            assert!(matches!(
+                client
+                    .http
+                    .raw(
+                        Method::GET,
+                        "/rr_model?key=state",
+                        Bytes::new(),
+                        None,
+                        false
+                    )
+                    .await,
+                Err(Error::Unavailable)
+            ));
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn bounded_text_and_offline_readiness_do_not_trust_backend_values() {
         for value in [
