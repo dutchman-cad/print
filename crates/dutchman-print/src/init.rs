@@ -1512,12 +1512,15 @@ mod tests {
     fn failed_config_write_removes_partial_file() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("config.toml");
+        // The child's 1 KiB file size limit would truncate a coverage profile; keep it apart.
+        let profiles = tempfile::tempdir().unwrap();
         // Isolate process-wide limits and signals from the parallel test runner.
         let output = std::process::Command::new("python3")
             .args(["-c", "import os, resource, signal, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024)); signal.signal(signal.SIGXFSZ, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])"])
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", "init::tests::failed_config_write_child", "--nocapture"])
             .env("PRINT_INIT_WRITE_FAILURE", &path)
+            .env("LLVM_PROFILE_FILE", profiles.path().join("child-%p.profraw"))
             .output().unwrap();
         assert!(
             output.status.success(),
