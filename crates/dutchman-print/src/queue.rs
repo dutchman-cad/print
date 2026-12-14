@@ -530,6 +530,119 @@ mod coverage_tests {
             attempted: false,
         }
     }
+    #[test]
+    fn reason_preserves_complete_utf8_up_to_byte_limit() {
+        let text = format!("{}é", "x".repeat(1022));
+        assert_eq!(reason(&refused(&format!("{text}tail"))), text);
+        assert_eq!(
+            reason(&refused(&format!("{}é", "x".repeat(1023)))),
+            "x".repeat(1023)
+        );
+    }
+    #[test]
+    fn parser_accepts_byte_limit_and_rejects_larger_valid_json() {
+        let mut bytes = b"[]".to_vec();
+        bytes.resize(16 << 20, b' ');
+        assert!(parse_queue(&bytes).unwrap().is_empty());
+        bytes.push(b' ');
+        assert_eq!(parse_queue(&bytes).err().unwrap(), queue_error());
+    }
+    #[tokio::test]
+    async fn save_accepts_exact_byte_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let mut e = entry(&"b".repeat(32));
+        e.reason = Some(String::new());
+        let overhead = serde_json::to_vec(&[e.clone()]).unwrap().len();
+        e.reason = Some("x".repeat((16 << 20) - overhead));
+        save(&app, &[e]).await.unwrap();
+        let bytes = tokio::fs::read(dir.path().join("queue.json"))
+            .await
+            .unwrap();
+        assert_eq!(bytes.len(), 16 << 20);
+        assert_eq!(parse_queue(&bytes).unwrap().len(), 1);
+    }
+    #[tokio::test]
+    async fn add_accepts_exact_field_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let id = "b".repeat(32);
+        app.saved.lock().await.insert(
+            id.clone(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        let profile = "x".repeat(256);
+        assert!(add(
+            State(app.clone()),
+            Json(Add {
+                job: id,
+                target: "any".into(),
+                profile: Some(profile.clone()),
+                kind: None,
+            })
+        )
+        .await
+        .is_ok());
+        let entries = load(&app).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].profile.as_ref(), Some(&profile));
+    }
+    #[tokio::test]
+    async fn matching_requires_start_control_and_unattempted_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        app.saved.lock().await.insert(
+            "profiled".into(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        let mut e = entry("profiled");
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.id = "profiled".into();
+        assert!(matches(&app, &e, &printer).await);
+        printer.controls = vec!["clear".into()];
+        assert!(!matches(&app, &e, &printer).await);
+        printer.controls.push("start".into());
+        e.attempted = true;
+        assert!(!matches(&app, &e, &printer).await);
+    }
+    #[tokio::test]
+    async fn dispatch_refuses_entry_without_matching_printer_before_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = super::super::coverage_tests::app(dir.path());
+        let mut e = entry("ready");
+        e.prepared = Some("ready".into());
+        let id = e.id.clone();
+        app.queue.lock().await.push(e);
+        let mut headers = HeaderMap::new();
+        headers.insert("Plugin-Confirmation", "a".repeat(64).parse().unwrap());
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            dispatch(
+                State(app.clone()),
+                Path(id),
+                headers,
+                Request::new(axum::body::Body::empty()),
+            ),
+        )
+        .await
+        .expect("dispatch must not hang")
+        .unwrap_err();
+        assert_eq!(
+            error,
+            refused("The proposal changed. Read fresh status and confirm again.")
+        );
+        let entries = load(&app).await.unwrap();
+        assert!(!entries[0].attempted);
+        assert_eq!(entries[0].reason.as_deref(), Some(error.1.as_str()));
+    }
     #[tokio::test]
     async fn direct_start_refuses_original_and_prepared_queue_jobs() {
         let dir = tempfile::tempdir().unwrap();
