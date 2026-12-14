@@ -641,6 +641,76 @@ fn mapped_state(entry: &Value) -> (PrinterState, String, Option<String>) {
 
 #[cfg(test)]
 mod tests {
+    fn transport_client(addr: std::net::SocketAddr) -> Client {
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='repetier'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("http://{addr}"));
+        printer.api_key = Some(format!("synthetic-{}", std::process::id()));
+        printer.slug = Some("bench".into());
+        Client::new(printer).unwrap()
+    }
+
+    #[tokio::test]
+    async fn malformed_header_sends_no_http_request() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut byte = [0u8; 1];
+            assert_eq!(socket.read(&mut byte).await.unwrap(), 0);
+        });
+        assert!(matches!(
+            client
+                .request(
+                    Method::GET,
+                    "/status",
+                    Bytes::new(),
+                    Some("bad\nheader"),
+                    false
+                )
+                .await,
+            Err(Error::Unavailable)
+        ));
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn truncated_response_body_is_unavailable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+                assert!(request.len() < 8192);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{")
+                .await
+                .unwrap();
+        });
+        assert!(matches!(client.snapshot().await, Err(Error::Unavailable)));
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn silent_status_reply_expires() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            std::future::pending::<()>().await;
+        });
+        assert!(matches!(client.snapshot().await, Err(Error::Unavailable)));
+        peer.abort();
+    }
+
     use super::*;
 
     #[tokio::test]

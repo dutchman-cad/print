@@ -334,6 +334,60 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn connected_websocket_with_unready_server_discards_cache() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
+        let mut printer = config.printers.into_iter().next().unwrap();
+        printer.url = Some(format!("http://{addr}"));
+        let client = Client::new(printer).unwrap();
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let (mut http, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(http.read_u8().await.unwrap());
+                assert!(request.len() < 8192);
+            }
+            assert!(String::from_utf8(request)
+                .unwrap()
+                .starts_with("GET /server/info "));
+            let body = r#"{"result":{"klippy_connected":false,"klippy_state":"startup"}}"#;
+            http.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            // Setup must fail before any subscription or command is sent.
+            assert!(matches!(
+                ws.next().await,
+                None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+            ));
+        });
+        let (state, mut updates) = watch::channel(State::default());
+        let (stop, stopping) = watch::channel(false);
+        let worker = tokio::spawn(run(client, state, stopping));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while updates.borrow().generation < 2 {
+                updates.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(updates.borrow().data.is_none());
+        assert!(updates.borrow().received.is_none());
+        stop.send(true).unwrap();
+        worker.await.unwrap();
+        peer.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn tls_peer_disconnect_is_unavailable() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
