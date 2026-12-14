@@ -10,11 +10,6 @@ use axum::{
 };
 use serde_json::json;
 
-fn lane_tempdir() -> tempfile::TempDir {
-    std::fs::create_dir_all(".lane").unwrap();
-    tempfile::tempdir_in(".lane").unwrap()
-}
-
 fn target() -> Prepared {
     serde_json::from_value(json!({
         "job":{"id":"one","printer":"test","name":"Synthetic","state":"ready","estimate":{},"progress":null,"seconds_left":42},
@@ -1315,7 +1310,7 @@ async fn duet_dispatch_mock() -> (Printers, Arc<DuetDispatchMock>, tokio::task::
 #[tokio::test]
 async fn duet_dispatch_checks_bytes_and_machine_after_upload_without_starting() {
     let (backend, m, task) = duet_dispatch_mock().await;
-    let dir = lane_tempdir();
+    let dir = tempfile::tempdir().unwrap();
     let mut p = target();
     p.path = dir.path().join("job.gcode");
     let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
@@ -1484,7 +1479,7 @@ async fn octoprint_dispatch_refused_command_is_not_repeated_and_replacement_is_r
 
 #[tokio::test]
 async fn dispatch_reconciliation_reports_checkpoint_failure() {
-    let dir = lane_tempdir();
+    let dir = tempfile::tempdir().unwrap();
     let backend = empty().with_store(dir.path().join("missing/state"));
     assert_eq!(
         backend.reconcile_all().await.unwrap_err(),
@@ -1668,7 +1663,7 @@ async fn stop_recovers_unbound_preparation_in_both_active_states() {
 #[tokio::test]
 async fn prepare_reports_missing_slicer_executable_after_read_only_review() {
     let (mut backend, m, task) = octo_mock().await;
-    let dir = lane_tempdir();
+    let dir = tempfile::tempdir().unwrap();
     backend.slicers.insert(
         "test".into(),
         crate::slicer::Config {
@@ -1739,7 +1734,7 @@ async fn octoprint_stop_binds_a_filename_only_preparation_before_cancelling() {
 #[tokio::test]
 async fn repetier_upload_configuration_change_preserves_staging_without_starting() {
     let (backend, m, task) = mock().await;
-    let dir = lane_tempdir();
+    let dir = tempfile::tempdir().unwrap();
     let mut p = target();
     let bytes = b"; nozzle_diameter = 0.4\n";
     p.path = dir.path().join("job.gcode");
