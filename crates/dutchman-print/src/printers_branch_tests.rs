@@ -1642,19 +1642,23 @@ async fn stop_recovers_unbound_preparation_in_both_active_states() {
             .await
             .unwrap();
         assert_eq!(live.state, PrinterState::Idle);
+        assert_eq!(live.detail.as_deref(), Some("STOPPED"));
         let jobs = backend.jobs.lock().await;
         let saved = jobs.get("one").unwrap();
         assert_eq!(saved.remote.as_deref(), Some("7"));
         assert_eq!(saved.job.state, JobState::Cancelled);
-        assert!(saved.cancelling);
+        // PrusaLink confirms cancellation from STOPPED for this execution;
+        // it does not use the cancellation-intent flag of other backends.
+        assert!(!saved.cancelling);
         assert_eq!(
             m.requests
                 .lock()
                 .await
                 .iter()
-                .filter(|(method, _)| *method == Method::DELETE)
-                .count(),
-            1
+                .filter(|(method, _)| *method != Method::GET)
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![(Method::DELETE, "/api/v1/job/7".into())]
         );
         task.abort();
     }
