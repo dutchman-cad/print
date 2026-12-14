@@ -1660,7 +1660,7 @@ impl Backend for QueueBackend {
                     gate.entered.notify_one();
                     tokio::time::timeout(Duration::from_secs(30), gate.release.notified())
                         .await
-                        .expect("mock queue Start was not released");
+                        .unwrap();
                 }
             }
             if self.fail {
