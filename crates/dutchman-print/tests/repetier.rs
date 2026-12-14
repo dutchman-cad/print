@@ -872,16 +872,18 @@ async fn failed_upload_with_failed_cleanup_requires_remote_inspection() {
 }
 
 #[tokio::test]
-async fn lost_cancel_reply_requires_reconciliation_without_repeating_stop() {
+async fn lost_cancel_reply_is_reconciled_without_repeating_stop() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let app = api(&f, dir.path()).await;
     ok(&app, "clear", None).await;
     ok(&app, "start", Some("one")).await;
+    // A status read records the job as printing, so Cancel sends stopJob.
+    assert_eq!(printer(&app).await["state"], "printing");
     f.shared.machine.lock().await.stop_lost = true;
-    let (code, body) = act(&app, "cancel", Some("one")).await;
-    assert_eq!(code, StatusCode::CONFLICT, "{body}");
-    assert_eq!(error(&body), "Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated.");
+    // The printer stops but the reply is lost; reconciliation sees the job gone.
+    let cancelled = ok(&app, "cancel", Some("one")).await;
+    assert_eq!(cancelled["state"], "cancelled");
     assert_eq!(
         f.actions()
             .await
