@@ -377,7 +377,11 @@ mod coverage_tests {
                 id: "review".into(),
                 intent: intent(),
                 summary: "Clear bed".into(),
-                observed: crate::backend::coverage_tests::printer().into(),
+                observed: {
+                    let mut printer = crate::backend::coverage_tests::printer();
+                    printer.needs_clearing = Some(true);
+                    printer.into()
+                },
                 expires_at: 100,
             },
             digest: None,
@@ -518,10 +522,28 @@ mod coverage_tests {
     }
 
     // A telemetry-only fixture: every machine action delegates to Bare's refusal.
-    struct Telemetry(Printer);
+    struct Telemetry(Printer, Option<(std::sync::Arc<Confirmations>, u64)>);
     impl Backend for Telemetry {
+        fn bed_ready(&self, _: &str, _: Option<&str>) -> bool {
+            self.0.needs_clearing == Some(false)
+        }
         fn printers(&self) -> crate::backend::Reply<'_, Vec<Printer>> {
-            Box::pin(async { Ok(vec![self.0.clone()]) })
+            Box::pin(async {
+                if let Some((c, mode)) = &self.1 {
+                    let mut guard = c.ledger.lock().await;
+                    let ledger = guard.as_mut().unwrap();
+                    if *mode == u64::MAX - 1 {
+                        drop(guard);
+                        tokio::time::sleep(Duration::from_millis(1100)).await;
+                        return Ok(vec![self.0.clone()]);
+                    } else if *mode == u64::MAX {
+                        ledger.challenges.get_mut("review").unwrap().used = true;
+                    } else {
+                        ledger.headers.insert(crate::safety::hash(b"header"), *mode);
+                    }
+                }
+                Ok(vec![self.0.clone()])
+            })
         }
         fn prepare<'a>(
             &'a self,
@@ -573,7 +595,7 @@ mod coverage_tests {
             printer.state = state;
             printer.job_id = identity.map(str::to_owned);
             printer.job_name = name.map(str::to_owned);
-            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer)));
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
             let c = Confirmations::new(None);
             let input = Intent {
                 action: action.into(),
@@ -714,5 +736,329 @@ mod coverage_tests {
             Err(Error::Unavailable)
         ));
         assert!(!c.ledger.lock().await.as_ref().unwrap().challenges["review"].used);
+    }
+    async fn seeded(c: &Confirmations, e: Entry) {
+        let mut ledger = Ledger::default();
+        ledger.challenges.insert("review".into(), e);
+        *c.ledger.lock().await = Some(ledger);
+    }
+
+    async fn snapshot(c: &Confirmations) -> Vec<u8> {
+        serde_json::to_vec(c.ledger.lock().await.as_ref().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn consume_rejects_each_binding_independently_without_writes() {
+        for field in 0..5 {
+            let c = Confirmations::new(None);
+            let mut e = entry();
+            match field {
+                0 => e.used = true,
+                1 => e.challenge.expires_at = 10,
+                2 => e.challenge.intent.action = "pause".into(),
+                3 => e.challenge.intent.printer = "other".into(),
+                _ => e.challenge.intent.job = Some("other".into()),
+            }
+            seeded(&c, e).await;
+            let before = snapshot(&c).await;
+            assert_eq!(
+                c.consume(
+                    &safety(),
+                    "review",
+                    &intent(),
+                    Some("header"),
+                    Duration::from_secs(10)
+                )
+                .await
+                .unwrap_err()
+                .to_string(),
+                refused().to_string()
+            );
+            assert_eq!(snapshot(&c).await, before, "binding {field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn consume_rejects_each_changed_observation_without_writes() {
+        for field in 0..3 {
+            let c = Confirmations::new(None);
+            let mut e = entry();
+            match field {
+                0 => e.challenge.observed.detail = Some("changed".into()),
+                1 => e.digest = Some("changed".into()),
+                _ => e.job_state = Some(JobState::Ready),
+            }
+            seeded(&c, e).await;
+            let before = snapshot(&c).await;
+            assert_eq!(
+                c.consume(
+                    &safety(),
+                    "review",
+                    &intent(),
+                    Some("header"),
+                    Duration::from_secs(10)
+                )
+                .await
+                .unwrap_err()
+                .to_string(),
+                "The printer changed since you confirmed; confirm again."
+            );
+            assert_eq!(snapshot(&c).await, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_prunes_only_expired_challenges_and_headers() {
+        for expiry in [9, 10, 11] {
+            let c = Confirmations::new(None);
+            let mut e = entry();
+            e.challenge.expires_at = expiry;
+            seeded(&c, e).await;
+            c.ledger
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .headers
+                .insert("old".into(), expiry);
+            c.issue(
+                &safety(),
+                intent(),
+                Duration::from_secs(10),
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+            let guard = c.ledger.lock().await;
+            let ledger = guard.as_ref().unwrap();
+            assert_eq!(ledger.challenges.contains_key("review"), expiry > 10);
+            assert_eq!(ledger.headers.contains_key("old"), expiry > 10);
+        }
+    }
+
+    #[tokio::test]
+    async fn consume_header_expiry_boundary_before_and_after_telemetry() {
+        for race in [false, true] {
+            for expiry in [9, 10, 11] {
+                let c = std::sync::Arc::new(Confirmations::new(None));
+                seeded(&c, entry()).await;
+                let safety = if race {
+                    Safety::new(std::sync::Arc::new(Telemetry(
+                        race_printer(),
+                        Some((c.clone(), expiry)),
+                    )))
+                } else {
+                    c.ledger
+                        .lock()
+                        .await
+                        .as_mut()
+                        .unwrap()
+                        .headers
+                        .insert(crate::safety::hash(b"header"), expiry);
+                    safety()
+                };
+                let result = c
+                    .consume(
+                        &safety,
+                        "review",
+                        &intent(),
+                        Some("header"),
+                        Duration::from_secs(10),
+                    )
+                    .await;
+                if expiry > 10 {
+                    assert_eq!(result.unwrap_err().to_string(), refused().to_string());
+                    let guard = c.ledger.lock().await;
+                    let ledger = guard.as_ref().unwrap();
+                    assert!(!ledger.challenges["review"].used);
+                    assert_eq!(ledger.headers[&crate::safety::hash(b"header")], expiry);
+                } else {
+                    result.unwrap();
+                    assert!(c.ledger.lock().await.as_ref().unwrap().challenges["review"].used);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn consume_rechecks_single_use_after_telemetry() {
+        let c = std::sync::Arc::new(Confirmations::new(None));
+        seeded(&c, entry()).await;
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(
+            race_printer(),
+            Some((c.clone(), u64::MAX)),
+        )));
+        assert_eq!(
+            c.consume(
+                &safety,
+                "review",
+                &intent(),
+                Some("header"),
+                Duration::from_secs(10)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            refused().to_string()
+        );
+        assert!(c.ledger.lock().await.as_ref().unwrap().headers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn issue_start_summary_and_missing_review_are_action_specific() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("part");
+        std::fs::write(&file, b"synthetic").unwrap();
+        let state = dir.path().join("state");
+        std::fs::write(
+            &state,
+            serde_json::to_vec(&serde_json::json!({
+                "reviews": {"job": {"printer": "p", "path": file,
+                    "hash": crate::safety::hash(b"synthetic")}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(
+            crate::backend::coverage_tests::printer(),
+            None,
+        )));
+        safety.restore(&state).await.unwrap();
+        let c = Confirmations::new(None);
+        let challenge = c
+            .issue(
+                &safety,
+                Intent {
+                    action: "start".into(),
+                    job: Some("job".into()),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        assert!(challenge
+            .summary
+            .starts_with("Start printing 'Part' on Printer"));
+        let c = Confirmations::new(None);
+        assert_eq!(
+            c.issue(
+                &safety,
+                Intent {
+                    action: "start".into(),
+                    job: Some("unreviewed".into()),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "Prepare and review this job again."
+        );
+        assert!(c.ledger.lock().await.is_none());
+        // A non-start action can have no digest, even on a printer reporting an HMS alert.
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.detail = Some("HMS synthetic alert".into());
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+        c.issue(&safety, intent(), Duration::ZERO, Duration::from_secs(60))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn issue_resume_requires_paused_state_even_without_a_job() {
+        let c = Confirmations::new(None);
+        assert_eq!(
+            c.issue(
+                &safety(),
+                Intent {
+                    action: "resume".into(),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "This action is not possible now. Read fresh status and check bed clearance."
+        );
+        assert!(c.ledger.lock().await.is_none());
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.detail = Some("HMS synthetic alert".into());
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+        assert_eq!(
+            c.issue(
+                &safety,
+                Intent {
+                    action: "start".into(),
+                    job: Some("done".into()),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "Resolve Bambu alerts before starting: HMS synthetic alert."
+        );
+        assert!(c.ledger.lock().await.is_none());
+    }
+    #[tokio::test]
+    async fn issue_summary_distinguishes_clear_and_uncleared_beds() {
+        for clear in [Some(false), Some(true), None] {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.needs_clearing = clear;
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+            let c = Confirmations::new(None);
+            let challenge = c
+                .issue(&safety, intent(), Duration::ZERO, Duration::from_secs(60))
+                .await
+                .unwrap();
+            let bed = if clear == Some(false) {
+                "bed clear"
+            } else {
+                "bed clearance required"
+            };
+            assert_eq!(
+                challenge.summary,
+                format!("Acknowledge the checked, clear bed on Printer (idle, {bed}, 12%)?")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn consume_refuses_expiry_during_telemetry_without_consuming() {
+        let c = std::sync::Arc::new(Confirmations::new(None));
+        seeded(&c, entry()).await;
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(
+            race_printer(),
+            Some((c.clone(), u64::MAX - 1)),
+        )));
+        assert_eq!(
+            c.consume(
+                &safety,
+                "review",
+                &intent(),
+                Some("header"),
+                Duration::from_secs(99)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            refused().to_string()
+        );
+        let guard = c.ledger.lock().await;
+        assert!(!guard.as_ref().unwrap().challenges["review"].used);
+        assert!(guard.as_ref().unwrap().headers.is_empty());
+    }
+    fn race_printer() -> Printer {
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.needs_clearing = Some(true);
+        printer
     }
 }
