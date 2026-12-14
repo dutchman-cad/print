@@ -151,3 +151,20 @@ impl Client {
         Error::Refused(self.message().into())
     }
 }
+
+#[cfg(test)]
+mod listed_coverage {
+    #[test]
+    fn unknown_kind_is_refused_before_creating_a_transport() {
+        for kind in [None, Some("snapmaker-u1"), Some("unknown")] {
+            let config = crate::config::Printer {
+                kind: kind.map(String::from),
+                ..Default::default()
+            };
+            assert_eq!(
+                super::Client::new(config).err().unwrap(),
+                "Set kind to snapmaker-2 or snapmaker-j1."
+            );
+        }
+    }
+}
