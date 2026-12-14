@@ -229,6 +229,52 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    #[tokio::test]
+    async fn unavailable_proxy_has_specific_redacted_refusal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let config = Printer {
+            proxy: Some(format!("http://{address}")),
+            ..Default::default()
+        };
+        let error = connect(&config, &"https://localhost:443".parse().unwrap())
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("Cannot connect to proxy. Check proxy availability and configuration."),
+            "{error}"
+        );
+        assert!(!error.contains(&address.to_string()));
+    }
+
+    #[tokio::test]
+    async fn system_trust_rejects_untrusted_proxy_before_connect_request() {
+        let (server, _) = tls_pair("localhost");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            if let Ok(mut socket) = tokio_rustls::TlsAcceptor::from(server).accept(socket).await {
+                let mut byte = [0; 1];
+                assert!(!matches!(socket.read(&mut byte).await, Ok(n) if n > 0));
+            }
+        });
+        let config = Printer {
+            proxy: Some(format!("https://localhost:{}", address.port())),
+            ..Default::default()
+        };
+        let error = connect(&config, &"http://localhost:80".parse().unwrap())
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname."), "{error}");
+        task.await.unwrap();
+    }
+
     #[test]
     fn malformed_authorities_and_credentials_are_refused() {
         for value in [

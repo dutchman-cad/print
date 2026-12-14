@@ -1243,3 +1243,36 @@ proxy = "http://127.0.0.1:12345"
         assert_eq!(Config::from_text(&text, None).err().unwrap(), "Proxy configuration is not supported yet for this printer kind. Use PrusaLink, OctoPrint, Moonraker, Duet, or Repetier-Server.");
     }
 }
+
+#[test]
+fn isolated_default_config_folder() {
+    const FLAG: &str = "DUTCHMAN_TEST_CONFIG_FOLDER";
+    if let Some(mode) = std::env::var_os(FLAG) {
+        if mode == "missing" {
+            assert_eq!(
+                super::default_path().unwrap_err(),
+                "Cannot find your config folder. Set --config FILE."
+            );
+        } else {
+            assert_eq!(
+                super::default_path().unwrap(),
+                std::path::PathBuf::from("synthetic-home")
+                    .join(".config/dutchman-print/config.toml")
+            );
+        }
+        return;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    for mode in ["missing", "fallback"] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "config::tests::isolated_default_config_folder"]);
+        child
+            .env(FLAG, mode)
+            .env_remove("HOME")
+            .env("XDG_CONFIG_HOME", "relative");
+        if mode == "fallback" {
+            child.env("HOME", "synthetic-home");
+        }
+        assert!(child.status().unwrap().success());
+    }
+}
