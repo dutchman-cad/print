@@ -25,7 +25,7 @@ pub async fn check_in_child() -> bool {
     }
     let output = tokio::time::timeout(std::time::Duration::from_secs(90), command.output())
         .await
-        .expect("proxy environment child timed out")
+        .unwrap()
         .unwrap();
     assert!(
         output.status.success(),
