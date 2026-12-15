@@ -1893,3 +1893,20 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
         .iter()
         .all(|(method, _, _)| method == "GET"));
 }
+
+#[tokio::test]
+async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
+    for partial in [false, true] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        f.shared.machine.lock().await.stall_start = Some(partial);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert!(b.start("one").await.is_err());
+        assert_eq!(f.commands().await.len(), 1);
+    }
+}

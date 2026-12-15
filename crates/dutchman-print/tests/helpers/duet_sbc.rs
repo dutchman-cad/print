@@ -1,4 +1,6 @@
 //! Synthetic DSF REST responses on a test-owned loopback socket.
+#[path = "stalled_reply.rs"]
+mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -33,6 +35,7 @@ pub struct Machine {
     pub upload_lost: bool,
     pub bad_size: bool,
     pub lost: bool,
+    pub stall_start: Option<bool>,
     pub block: Option<String>,
     pub hold_controls: bool,
     pub expire_on_gcode: bool,
@@ -261,6 +264,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                     m.position = m.files[name].len() as u64 / 4;
                     apply(&mut m, "processing", Some(file.into()), last);
                 }
+                if let Some(partial) = m.stall_start {
+                    return stalled_reply::response(partial);
+                }
                 if m.lost {
                     return Response::new(Body::new(Broken));
                 }
@@ -311,6 +317,7 @@ impl Fake {
                 commands: vec![],
                 upload_err: false,
                 upload_lost: false,
+                stall_start: None,
                 bad_size: false,
                 lost: false,
                 block: None,

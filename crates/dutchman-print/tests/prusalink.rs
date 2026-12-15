@@ -8,6 +8,8 @@ mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
+#[path = "helpers/stalled_reply.rs"]
+mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
@@ -50,6 +52,7 @@ struct Machine {
     upload_code: u16,
     start_code: u16,
     lost: bool,
+    stall_start: Option<bool>,
     bad_size: bool,
     bad_type: bool,
     wrong_id: bool,
@@ -209,7 +212,8 @@ async fn handle(
             if m.block_start { drop(m); shared.entered.notify_one(); shared.release.notified().await; m = shared.machine.lock().await; }
             if m.start_code != 204 { return StatusCode::from_u16(m.start_code).unwrap().into_response(); }
             m.state = if m.hold_start { "PAUSED" } else { "PRINTING" }.into(); m.id += 1;
-            if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwrap(); }
+            if let Some(partial) = m.stall_start { return stalled_reply::response(partial); }
+if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwrap(); }
             StatusCode::NO_CONTENT.into_response()
         }
         ("PUT" | "DELETE", _) if path.starts_with("/api/v1/job/") => {
@@ -248,6 +252,7 @@ impl Fake {
                 upload_code: 201,
                 start_code: 204,
                 lost: false,
+                stall_start: None,
                 bad_size: false,
                 bad_type: false,
                 wrong_id: false,
@@ -2047,4 +2052,21 @@ async fn ipv6_literal_status_read() {
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
+}
+
+#[tokio::test]
+async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
+    for partial in [false, true] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        f.shared.machine.lock().await.stall_start = Some(partial);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert!(b.start("one").await.is_err());
+        assert_eq!(f.count(Method::POST).await, 1);
+    }
 }

@@ -724,3 +724,7 @@ Bambu one-shot cleanup uses the same read budget. No schema fields change.
 PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
 HTTPS verifies system certificate trust and the hostname; redirects are refused.
 Authentication, confirmation requirements, and request deadlines are unchanged.
+
+Transport timeouts do not authorize replaying a machine command. Read fresh status
+to reconcile its outcome before requesting another action. Status reads have a
+four-second budget, including incomplete replies.

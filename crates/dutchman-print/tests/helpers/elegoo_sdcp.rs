@@ -17,6 +17,7 @@ pub struct Machine {
     pub ack: i64,
     /// Close the connection on the next control command without replying.
     pub swallow: bool,
+    pub stall_reply: Option<bool>,
     /// Status reported after an acknowledged Stop; defaults to STOPPED for the same task.
     pub stop_status: Option<Value>,
     pub reported_mainboard: String,
@@ -91,6 +92,7 @@ impl Fake {
             silent: false,
             ack: 0,
             swallow: false,
+            stall_reply: None,
             stop_status: None,
             reported_mainboard: MAINBOARD.into(),
             requests: Vec::new(),
@@ -212,6 +214,16 @@ async fn serve(
                                 if !m.silent {
                                     replies.push(status_message(&m));
                                 }
+                            }
+                            129..=131 if m.stall_reply.is_some() => {
+                                let partial = m.stall_reply.unwrap();
+                                drop(m);
+                                if partial {
+                                    use tokio::io::AsyncWriteExt as _;
+                                    socket.get_mut().write_all(&[0x81, 100, b'{']).await.unwrap();
+                                }
+                                std::future::pending::<()>().await;
+                                return;
                             }
                             129..=131 if m.swallow => {
                                 m.swallow = false;
