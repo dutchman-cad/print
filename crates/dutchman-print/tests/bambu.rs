@@ -516,7 +516,7 @@ impl Control {
             }
         })
         .await
-        .expect("the client did not process the report");
+        .unwrap();
     }
     async fn clear(&self) -> Result<(), String> {
         self.machine("clear", None).await.map(|_| ())
