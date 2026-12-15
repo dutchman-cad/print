@@ -1,4 +1,5 @@
 //! Compare the actual route declarations, including chained methods, with the spec.
+#![allow(clippy::unwrap_used)]
 use std::collections::BTreeSet;
 
 fn declared_routes(source: &str) -> BTreeSet<String> {
