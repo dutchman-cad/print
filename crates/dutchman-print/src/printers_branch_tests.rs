@@ -39,6 +39,14 @@ fn refused<T>(result: Result<T, Error>, message: &str) {
 
 #[tokio::test]
 async fn saved_state_errors_preserve_existing_jobs() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        saved_state_errors_preserve_existing_jobs_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn saved_state_errors_preserve_existing_jobs_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state");
     let backend = empty();
@@ -106,6 +114,14 @@ fn nozzle_metadata_refusals_are_specific() {
 
 #[tokio::test]
 async fn prusalink_observation_preserves_identity_and_maps_terminal_states() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prusalink_observation_preserves_identity_and_maps_terminal_states_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prusalink_observation_preserves_identity_and_maps_terminal_states_bounded() {
     let backend = empty();
     let mut live: Printer = serde_json::from_value(
         json!({"id":"test","name":"Test","model":"Test","state":"printing","controls":[]}),
@@ -243,6 +259,14 @@ async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
 
 #[tokio::test]
 async fn repetier_reconciliation_and_pending_commands_do_not_claim_a_replacement() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_reconciliation_and_pending_commands_do_not_claim_a_replacement_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_reconciliation_and_pending_commands_do_not_claim_a_replacement_bounded() {
     let (backend, mock, task) = mock().await;
     let mut p = target();
     p.attempted = true;
@@ -302,6 +326,14 @@ async fn repetier_reconciliation_and_pending_commands_do_not_claim_a_replacement
 
 #[tokio::test]
 async fn staged_cleanup_requires_idle_and_owned_name() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        staged_cleanup_requires_idle_and_owned_name_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn staged_cleanup_requires_idle_and_owned_name_bounded() {
     let (backend, mock, task) = mock().await;
     for (state, filename, staged, live, expected_requests) in [
         (JobState::Ready, "owned", "owned", "none", false),
@@ -350,6 +382,14 @@ async fn staged_cleanup_requires_idle_and_owned_name() {
 
 #[tokio::test]
 async fn repetier_review_and_start_refuse_stale_or_untracked_work() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_review_and_start_refuse_stale_or_untracked_work_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
     let (backend, mock, task) = mock().await;
     let client = backend.repetier.get("test").unwrap();
     refused(
@@ -406,6 +446,14 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work() {
 
 #[tokio::test]
 async fn tracked_control_rejects_replaced_and_terminal_records() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        tracked_control_rejects_replaced_and_terminal_records_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn tracked_control_rejects_replaced_and_terminal_records_bounded() {
     let backend = empty();
     let mut p = target();
     assert!(matches!(
@@ -442,6 +490,14 @@ async fn tracked_control_rejects_replaced_and_terminal_records() {
 
 #[tokio::test]
 async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_without_io() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_without_io_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_without_io_bounded() {
     let (backend, mock, task) = mock().await;
     let mut p = target();
     p.job.state = JobState::Cancelled;
@@ -472,6 +528,7 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
 
 // A small public-API fixture for status, review, and Stop. Every mutation is recorded.
 struct PrusaMock {
+    dispatch: Mutex<bool>,
     detail: Mutex<String>,
     identity: Mutex<Option<u64>>,
     name: String,
@@ -487,6 +544,22 @@ async fn prusa_reply(
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
     m.requests.lock().await.push((method.clone(), path.clone()));
+    let body = axum::body::to_bytes(request.into_body(), 65536)
+        .await
+        .unwrap();
+    if *m.dispatch.lock().await && path.starts_with("/api/v1/files/") {
+        if method == Method::PUT {
+            assert_eq!(body.len(), 30);
+            return StatusCode::CREATED.into_response();
+        }
+        if method == Method::POST {
+            *m.detail.lock().await = "PRINTING".into();
+            *m.identity.lock().await = Some(7);
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        return Json(json!({"type":"PRINT_FILE","size":30,"display_name":target().filename}))
+            .into_response();
+    }
     if method == Method::DELETE {
         let code = *m.delete_code.lock().await;
         if code == StatusCode::NO_CONTENT {
@@ -504,6 +577,7 @@ async fn prusa_reply(
     Json(match path.as_str() {
         "/api/v1/status" => json!({"printer":{"state":m.detail.lock().await.clone()},"job":m.identity.lock().await.map(|id|json!({"id":id}))}),
         "/api/v1/job" => json!({"id":*m.identity.lock().await,"file":{"display_name":m.name}}),
+        "/api/v1/storage" => json!({"storage_list":[{"path":"/usb/","available":true,"read_only":false,"free_space":1000000}]}),
         "/api/v1/info" => json!({"serial":"synthetic-machine","nozzle_diameter":0.4}),
         "/api/version" => json!({"firmware":"synthetic-version"}),
         _ => json!({}),
@@ -512,6 +586,7 @@ async fn prusa_reply(
 async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Arc::new(PrusaMock {
+        dispatch: Mutex::new(false),
         detail: Mutex::new("IDLE".into()),
         identity: Mutex::new(None),
         name: target().filename,
@@ -550,6 +625,14 @@ async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>)
 
 #[tokio::test]
 async fn history_and_queue_profiles_return_exact_saved_identity() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        history_and_queue_profiles_return_exact_saved_identity_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn history_and_queue_profiles_return_exact_saved_identity_bounded() {
     let (mut backend, _, task) = prusa_mock().await;
     assert!(backend.queue_profile("missing").is_none());
     let (kind, options) = backend.queue_profile("test").unwrap();
@@ -583,6 +666,14 @@ async fn history_and_queue_profiles_return_exact_saved_identity() {
 
 #[tokio::test]
 async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_commands() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prusalink_review_refuses_missing_attempted_and_modified_jobs_without_commands_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_commands_bounded() {
     let (backend, m, task) = prusa_mock().await;
     refused(
         backend.review_action("start", "test", None).await,
@@ -628,6 +719,14 @@ async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_co
 
 #[tokio::test]
 async fn external_stop_checks_identity_and_refusal_then_confirms_stopped() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        external_stop_checks_identity_and_refusal_then_confirms_stopped_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn external_stop_checks_identity_and_refusal_then_confirms_stopped_bounded() {
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
@@ -665,6 +764,14 @@ async fn external_stop_checks_identity_and_refusal_then_confirms_stopped() {
 
 #[tokio::test]
 async fn readiness_transfer_and_unsupported_actions_have_specific_refusals() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        readiness_transfer_and_unsupported_actions_have_specific_refusals_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn readiness_transfer_and_unsupported_actions_have_specific_refusals_bounded() {
     let (backend, m, task) = prusa_mock().await;
     let mut snapshot = backend.client("test").unwrap().snapshot().await.unwrap();
     for transfer in [json!({"id":1}), json!(false), json!(0)] {
@@ -699,6 +806,14 @@ async fn readiness_transfer_and_unsupported_actions_have_specific_refusals() {
 
 #[tokio::test]
 async fn recovered_stop_binds_the_preparation_before_cancel() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        recovered_stop_binds_the_preparation_before_cancel_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn recovered_stop_binds_the_preparation_before_cancel_bounded() {
     for state in ["PRINTING", "PAUSED"] {
         let (backend, m, task) = prusa_mock().await;
         *m.detail.lock().await = state.into();
@@ -728,6 +843,14 @@ async fn recovered_stop_binds_the_preparation_before_cancel() {
 
 #[tokio::test]
 async fn pending_stop_refuses_replacement_or_timeout_without_resending() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        pending_stop_refuses_replacement_or_timeout_without_resending_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn pending_stop_refuses_replacement_or_timeout_without_resending_bounded() {
     for replacement in [true, false] {
         let (backend, m, task) = prusa_mock().await;
         *m.detail.lock().await = "PRINTING".into();
@@ -763,6 +886,14 @@ async fn pending_stop_refuses_replacement_or_timeout_without_resending() {
 
 #[tokio::test]
 async fn cleanup_rejects_invalid_storage_and_failed_delete() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        cleanup_rejects_invalid_storage_and_failed_delete_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn cleanup_rejects_invalid_storage_and_failed_delete_bounded() {
     let (backend, m, task) = prusa_mock().await;
     for storage in ["", "bad.storage", "usb"] {
         let mut p = target();
@@ -789,6 +920,14 @@ async fn cleanup_rejects_invalid_storage_and_failed_delete() {
 
 #[tokio::test]
 async fn repetier_fallback_identity_and_queue_removal_race_are_explicit() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_fallback_identity_and_queue_removal_race_are_explicit_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_fallback_identity_and_queue_removal_race_are_explicit_bounded() {
     let (backend, m, task) = mock().await;
     let mut p = target();
     p.attempted = true;
@@ -842,6 +981,14 @@ async fn repetier_fallback_identity_and_queue_removal_race_are_explicit() {
 
 #[tokio::test]
 async fn repetier_start_detects_changed_review_and_bytes_before_upload() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_start_detects_changed_review_and_bytes_before_upload_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_start_detects_changed_review_and_bytes_before_upload_bounded() {
     let (backend, m, task) = mock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut p = target();
@@ -870,6 +1017,14 @@ async fn repetier_start_detects_changed_review_and_bytes_before_upload() {
 
 #[tokio::test]
 async fn duet_start_rejects_consumed_attempt_and_changed_profiles_without_io() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        duet_start_rejects_consumed_attempt_and_changed_profiles_without_io_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn duet_start_rejects_consumed_attempt_and_changed_profiles_without_io_bounded() {
     let (backend, m, task) = mock().await;
     let mut p = target();
     p.attempted = true;
@@ -886,6 +1041,14 @@ async fn duet_start_rejects_consumed_attempt_and_changed_profiles_without_io() {
 
 #[tokio::test]
 async fn repetier_cancel_refusal_is_returned_without_retry() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_cancel_refusal_is_returned_without_retry_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_cancel_refusal_is_returned_without_retry_bounded() {
     let (backend, m, task) = mock().await;
     let mut p = target();
     p.attempted = true;
@@ -912,6 +1075,14 @@ async fn repetier_cancel_refusal_is_returned_without_retry() {
 
 #[tokio::test]
 async fn repetier_unconfirmed_start_waits_and_never_sends_a_command() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_unconfirmed_start_waits_and_never_sends_a_command_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_unconfirmed_start_waits_and_never_sends_a_command_bounded() {
     let (backend, m, task) = mock().await;
     let mut p = target();
     backend.jobs.lock().await.insert("one".into(), p.clone());
@@ -928,6 +1099,8 @@ async fn repetier_unconfirmed_start_waits_and_never_sends_a_command() {
 }
 
 struct OctoMock {
+    dispatch: Mutex<bool>,
+    uploaded: Mutex<bool>,
     cancel_completes: Mutex<bool>,
     history_date: Mutex<u64>,
     file: Mutex<Option<Value>>,
@@ -945,6 +1118,26 @@ async fn octo_reply(
     let _body = axum::body::to_bytes(request.into_body(), 4096)
         .await
         .unwrap();
+    if *m.dispatch.lock().await {
+        if method == Method::POST {
+            if path == "/api/files/local" {
+                *m.uploaded.lock().await = true;
+                return (StatusCode::CREATED, Json(json!({"done":true}))).into_response();
+            }
+            if path == "/api/job" {
+                *m.state.lock().await = "Printing".into();
+            }
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        if path.starts_with("/api/files/local/") {
+            if !*m.uploaded.lock().await {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            return Json(json!({"name":target().filename,"path":target().filename,
+                "origin":"local","type":"machinecode","size":30}))
+            .into_response();
+        }
+    }
     if method != Method::GET && *m.command_refused.lock().await {
         return StatusCode::CONFLICT.into_response();
     }
@@ -979,6 +1172,8 @@ async fn octo_reply(
 async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let m = Arc::new(OctoMock {
+        dispatch: Mutex::new(false),
+        uploaded: Mutex::new(false),
         cancel_completes: Mutex::new(false),
         history_date: Mutex::new(1),
         file: Mutex::new(None),
@@ -1018,6 +1213,14 @@ async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
 
 #[tokio::test]
 async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_review_and_start_validate_saved_identity_before_any_mutation_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation_bounded() {
     let (backend, m, task) = octo_mock().await;
     refused(
         backend.review_action("start", "test", Some("absent")).await,
@@ -1078,6 +1281,14 @@ async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation(
 
 #[tokio::test]
 async fn consumed_starts_and_profile_changes_are_rejected_before_network_access() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        consumed_starts_and_profile_changes_are_rejected_before_network_access_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn consumed_starts_and_profile_changes_are_rejected_before_network_access_bounded() {
     let (backend, m, task) = prusa_mock().await;
     for kind in ["prusa", "octo", "moon"] {
         let mut p = target();
@@ -1109,6 +1320,14 @@ async fn consumed_starts_and_profile_changes_are_rejected_before_network_access(
 
 #[tokio::test]
 async fn prusalink_control_requires_live_job_transition_and_acceptance() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prusalink_control_requires_live_job_transition_and_acceptance_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prusalink_control_requires_live_job_transition_and_acceptance_bounded() {
     let (backend, m, task) = prusa_mock().await;
     let mut p = target();
     refused(
@@ -1146,6 +1365,14 @@ async fn prusalink_control_requires_live_job_transition_and_acceptance() {
 
 #[tokio::test]
 async fn octoprint_idle_reconciliation_refuses_unverified_stored_identity() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_idle_reconciliation_refuses_unverified_stored_identity_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_idle_reconciliation_refuses_unverified_stored_identity_bounded() {
     let (backend, m, task) = octo_mock().await;
     let mut p = target();
     p.attempted = true;
@@ -1167,6 +1394,14 @@ async fn octoprint_idle_reconciliation_refuses_unverified_stored_identity() {
 
 #[tokio::test]
 async fn prusalink_review_checks_machine_and_profiles_even_with_identical_bytes() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prusalink_review_checks_machine_and_profiles_even_with_identical_bytes_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prusalink_review_checks_machine_and_profiles_even_with_identical_bytes_bounded() {
     let (mut backend, m, task) = prusa_mock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut p = target();
@@ -1208,6 +1443,14 @@ async fn prusalink_review_checks_machine_and_profiles_even_with_identical_bytes(
 
 #[tokio::test]
 async fn cancelling_an_already_cancelled_job_returns_the_saved_outcome_without_io() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        cancelling_an_already_cancelled_job_returns_the_saved_outcome_without_io_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn cancelling_an_already_cancelled_job_returns_the_saved_outcome_without_io_bounded() {
     let (backend, m, task) = prusa_mock().await;
     let mut p = target();
     p.job.state = JobState::Cancelled;
@@ -1314,6 +1557,14 @@ async fn duet_dispatch_mock() -> (Printers, Arc<DuetDispatchMock>, tokio::task::
 
 #[tokio::test]
 async fn duet_dispatch_checks_bytes_and_machine_after_upload_without_starting() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        duet_dispatch_checks_bytes_and_machine_after_upload_without_starting_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn duet_dispatch_checks_bytes_and_machine_after_upload_without_starting_bounded() {
     let (backend, m, task) = duet_dispatch_mock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut p = target();
@@ -1351,6 +1602,14 @@ async fn duet_dispatch_checks_bytes_and_machine_after_upload_without_starting() 
 
 #[tokio::test]
 async fn duet_dispatch_review_pause_resume_and_replaced_stop() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        duet_dispatch_review_pause_resume_and_replaced_stop_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn duet_dispatch_review_pause_resume_and_replaced_stop_bounded() {
     let (backend, m, task) = duet_dispatch_mock().await;
     let mut p = target();
     p.attempted = true;
@@ -1405,6 +1664,14 @@ async fn duet_dispatch_review_pause_resume_and_replaced_stop() {
 
 #[tokio::test]
 async fn octoprint_dispatch_cleanup_rejects_a_different_staged_name() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_dispatch_cleanup_rejects_a_different_staged_name_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_dispatch_cleanup_rejects_a_different_staged_name_bounded() {
     let (backend, m, task) = octo_mock().await;
     let mut p = target();
     p.job.state = JobState::Cancelled;
@@ -1423,6 +1690,14 @@ async fn octoprint_dispatch_cleanup_rejects_a_different_staged_name() {
 
 #[tokio::test]
 async fn dispatch_checks_default_control_and_missing_status_tasks() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        dispatch_checks_default_control_and_missing_status_tasks_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn dispatch_checks_default_control_and_missing_status_tasks_bounded() {
     let (backend, m, task) = mock().await;
     refused(
         backend.check_action("test", "unknown"),
@@ -1442,6 +1717,14 @@ async fn dispatch_checks_default_control_and_missing_status_tasks() {
 
 #[tokio::test]
 async fn octoprint_dispatch_refused_command_is_not_repeated_and_replacement_is_refused() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_dispatch_refused_command_is_not_repeated_and_replacement_is_refused_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_dispatch_refused_command_is_not_repeated_and_replacement_is_refused_bounded() {
     let (backend, m, task) = octo_mock().await;
     *m.state.lock().await = "Printing".into();
     *m.command_refused.lock().await = true;
@@ -1484,6 +1767,14 @@ async fn octoprint_dispatch_refused_command_is_not_repeated_and_replacement_is_r
 
 #[tokio::test]
 async fn dispatch_reconciliation_reports_checkpoint_failure() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        dispatch_reconciliation_reports_checkpoint_failure_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn dispatch_reconciliation_reports_checkpoint_failure_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let backend = empty().with_store(dir.path().join("missing/state"));
     assert_eq!(
@@ -1494,6 +1785,14 @@ async fn dispatch_reconciliation_reports_checkpoint_failure() {
 
 #[tokio::test]
 async fn monitoring_dispatch_preserves_each_backends_specific_refusal() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        monitoring_dispatch_preserves_each_backends_specific_refusal_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn monitoring_dispatch_preserves_each_backends_specific_refusal_bounded() {
     for kind in ["snapmaker-2", "snapmaker-j1", "elegoo-sdcp"] {
         let mut backend = empty();
         let config = crate::config::Printer {
@@ -1541,6 +1840,14 @@ async fn monitoring_dispatch_preserves_each_backends_specific_refusal() {
 
 #[tokio::test]
 async fn duet_cleanup_keeps_mismatched_path_and_offline_status_is_reported() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        duet_cleanup_keeps_mismatched_path_and_offline_status_is_reported_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn duet_cleanup_keeps_mismatched_path_and_offline_status_is_reported_bounded() {
     let (backend, m, task) = duet_dispatch_mock().await;
     let mut p = target();
     p.job.state = JobState::Cancelled;
@@ -1568,6 +1875,14 @@ async fn duet_cleanup_keeps_mismatched_path_and_offline_status_is_reported() {
 
 #[tokio::test]
 async fn duet_cancel_accepts_terminal_observation_during_pause_and_never_sends_stop() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        duet_cancel_accepts_terminal_observation_during_pause_and_never_sends_stop_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn duet_cancel_accepts_terminal_observation_during_pause_and_never_sends_stop_bounded() {
     let (backend, m, task) = duet_dispatch_mock().await;
     let mut p = target();
     p.attempted = true;
@@ -1604,6 +1919,14 @@ async fn duet_cancel_accepts_terminal_observation_during_pause_and_never_sends_s
 
 #[tokio::test]
 async fn duet_lost_command_reply_reconciles_without_retry() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        duet_lost_command_reply_reconciles_without_retry_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn duet_lost_command_reply_reconciles_without_retry_bounded() {
     let (backend, m, task) = duet_dispatch_mock().await;
     let mut p = target();
     p.attempted = true;
@@ -1634,6 +1957,14 @@ async fn duet_lost_command_reply_reconciles_without_retry() {
 
 #[tokio::test]
 async fn stop_recovers_unbound_preparation_in_both_active_states() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        stop_recovers_unbound_preparation_in_both_active_states_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn stop_recovers_unbound_preparation_in_both_active_states_bounded() {
     for detail in ["PRINTING", "PAUSED"] {
         let (backend, m, task) = prusa_mock().await;
         let mut p = target();
@@ -1671,6 +2002,14 @@ async fn stop_recovers_unbound_preparation_in_both_active_states() {
 
 #[tokio::test]
 async fn prepare_reports_missing_slicer_executable_after_read_only_review() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prepare_reports_missing_slicer_executable_after_read_only_review_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prepare_reports_missing_slicer_executable_after_read_only_review_bounded() {
     let (mut backend, m, task) = octo_mock().await;
     let dir = tempfile::tempdir().unwrap();
     backend.slicers.insert(
@@ -1706,6 +2045,14 @@ async fn prepare_reports_missing_slicer_executable_after_read_only_review() {
 
 #[tokio::test]
 async fn octoprint_stop_binds_a_filename_only_preparation_before_cancelling() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_stop_binds_a_filename_only_preparation_before_cancelling_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_stop_binds_a_filename_only_preparation_before_cancelling_bounded() {
     for state in ["Printing", "Paused"] {
         let (backend, m, task) = octo_mock().await;
         let mut p = target();
@@ -1742,6 +2089,14 @@ async fn octoprint_stop_binds_a_filename_only_preparation_before_cancelling() {
 
 #[tokio::test]
 async fn repetier_upload_configuration_change_preserves_staging_without_starting() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        repetier_upload_configuration_change_preserves_staging_without_starting_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn repetier_upload_configuration_change_preserves_staging_without_starting_bounded() {
     let (backend, m, task) = mock().await;
     let dir = tempfile::tempdir().unwrap();
     let mut p = target();
@@ -1875,6 +2230,14 @@ async fn stop_octo_mock() -> (Printers, Arc<StopOctoMock>, tokio::task::JoinHand
 // Each case changes only one component of the reviewed execution.
 #[tokio::test]
 async fn stop_rejects_each_stale_component_without_sending() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        stop_rejects_each_stale_component_without_sending_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn stop_rejects_each_stale_component_without_sending_bounded() {
     for (identity, name, path) in [("7", "wrong", None), ("7", "", Some("wrong"))] {
         let (backend, m, task) = prusa_mock().await;
         *m.detail.lock().await = "PRINTING".into();
@@ -1896,6 +2259,14 @@ async fn stop_rejects_each_stale_component_without_sending() {
 
 #[tokio::test]
 async fn stop_does_not_bind_a_different_prepared_filename() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        stop_does_not_bind_a_different_prepared_filename_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn stop_does_not_bind_a_different_prepared_filename_bounded() {
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
@@ -1916,6 +2287,14 @@ fn octo_job(name: &str, path: &str, origin: &str) -> Value {
 
 #[tokio::test]
 async fn octoprint_stop_rechecks_each_component_before_cancel() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_stop_rechecks_each_component_before_cancel_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_stop_rechecks_each_component_before_cancel_bounded() {
     for component in ["name", "path", "origin"] {
         let (backend, m, task) = stop_octo_mock().await;
         *m.state.lock().await = "Printing".into();
@@ -1961,6 +2340,14 @@ async fn octoprint_stop_rechecks_each_component_before_cancel() {
 
 #[tokio::test]
 async fn octoprint_stop_requires_new_failed_history_and_idle() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        octoprint_stop_requires_new_failed_history_and_idle_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
     for (state, date, success, confirmed) in [
         ("Operational", 11, false, true),
         ("Operational", 10, false, false),
@@ -2065,6 +2452,14 @@ async fn stop_moon_reply(
 
 #[tokio::test]
 async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
     for scenario in [
         "identity",
         "name",
@@ -2124,6 +2519,14 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence() {
 
 #[tokio::test]
 async fn prusalink_stop_idle_without_stopped_evidence_times_out() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prusalink_stop_idle_without_stopped_evidence_times_out_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prusalink_stop_idle_without_stopped_evidence_times_out_bounded() {
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
@@ -2152,6 +2555,14 @@ async fn prusalink_stop_idle_without_stopped_evidence_times_out() {
 
 #[tokio::test]
 async fn stop_does_not_rebind_a_preparation_with_another_remote() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        stop_does_not_rebind_a_preparation_with_another_remote_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn stop_does_not_rebind_a_preparation_with_another_remote_bounded() {
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
@@ -2173,6 +2584,14 @@ async fn stop_does_not_rebind_a_preparation_with_another_remote() {
 
 #[tokio::test]
 async fn recovered_model_stop_binds_trimmed_name_and_preserves_live_state_on_refusal() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        recovered_model_stop_binds_trimmed_name_and_preserves_live_state_on_refusal_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn recovered_model_stop_binds_trimmed_name_and_preserves_live_state_on_refusal_bounded() {
     for (detail, expected) in [
         ("PAUSED", JobState::Paused),
         ("PRINTING", JobState::Printing),
@@ -2203,6 +2622,14 @@ async fn recovered_model_stop_binds_trimmed_name_and_preserves_live_state_on_ref
 
 #[tokio::test]
 async fn prusalink_stop_rejects_stopped_replacement_identity() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        prusalink_stop_rejects_stopped_replacement_identity_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn prusalink_stop_rejects_stopped_replacement_identity_bounded() {
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
@@ -2221,4 +2648,140 @@ async fn prusalink_stop_rejects_stopped_replacement_identity() {
         1
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn dispatch_starts_reviewed_octoprint_and_prusalink_uploads() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        dispatch_starts_reviewed_octoprint_and_prusalink_uploads_bounded(),
+    )
+    .await
+    .unwrap();
+}
+async fn dispatch_starts_reviewed_octoprint_and_prusalink_uploads_bounded() {
+    for octo in [true, false] {
+        let (backend, task) = if octo {
+            let (backend, m, task) = octo_mock().await;
+            *m.dispatch.lock().await = true;
+            *m.file.lock().await = Some(json!({"name":target().filename,"path":target().filename,
+                "origin":"local","size":30}));
+            (backend, task)
+        } else {
+            let (backend, m, task) = prusa_mock().await;
+            *m.dispatch.lock().await = true;
+            (backend, task)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = target();
+        let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+        assert_eq!(bytes.len(), 30);
+        p.path = dir.path().join("job.gcode");
+        std::fs::write(&p.path, bytes).unwrap();
+        p.digest = hash(bytes);
+        p.profiles = backend.profiles("test").unwrap();
+        p.info = if octo {
+            let client = backend.octoprint.get("test").unwrap();
+            client
+                .review(&client.snapshot().await.unwrap())
+                .await
+                .unwrap()
+        } else {
+            backend
+                .review_info(backend.client("test").unwrap())
+                .await
+                .unwrap()
+        };
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        let result = backend.start_job(&mut p, &mut None).await.unwrap();
+        assert_eq!(result.state, JobState::Printing);
+        assert!(p.attempted);
+        assert!(p.staged.is_some());
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn duet_halt_without_owned_execution_keeps_preparation_ready() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let (backend, m, task) = duet_dispatch_mock().await;
+        m.model.lock().await["state"]["status"] = json!("halted");
+        let mut p = target();
+        p.attempted = true;
+        backend.jobs.lock().await.insert("one".into(), p);
+        backend.reconcile_all().await.unwrap();
+        assert_eq!(
+            backend.jobs.lock().await.get("one").unwrap().job.state,
+            JobState::Ready
+        );
+        task.abort();
+    })
+    .await
+    .unwrap();
+}
+
+async fn moon_start_collision_reply(request: axum::extract::Request) -> axum::response::Response {
+    let path = request.uri().path().to_owned();
+    let method = request.method().clone();
+    let _ = axum::body::to_bytes(request.into_body(), 65536)
+        .await
+        .unwrap();
+    if method != Method::GET {
+        return StatusCode::CONFLICT.into_response();
+    }
+    let result = match path.as_str() {
+        "/server/info" => {
+            json!({"klippy_connected":true,"klippy_state":"ready","moonraker_version":"synthetic"})
+        }
+        "/printer/info" => {
+            json!({"state":"ready","hostname":"synthetic","software_version":"synthetic"})
+        }
+        "/printer/objects/list" => {
+            json!({"objects":["webhooks","print_stats","virtual_sdcard","toolhead","configfile","mcu"]})
+        }
+        "/printer/objects/query" => json!({"eventtime":1,"status":{
+            "webhooks":{"state":"ready"},"print_stats":{"state":"standby","filename":""},
+            "virtual_sdcard":{"is_active":false},
+            "toolhead":{"extruder":"extruder","axis_minimum":[0,0,0],"axis_maximum":[200,200,200]},
+            "configfile":{"settings":{"extruder":{"nozzle_diameter":0.4},"mcu":{}},"config":{}},
+            "mcu":{"mcu_version":"synthetic"}
+        }}),
+        "/server/history/list" => json!({"jobs":[]}),
+        "/server/files/metadata" => json!({"filename":target().filename,"size":30}),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    Json(json!({"result":result})).into_response()
+}
+
+#[tokio::test]
+async fn moonraker_dispatch_refuses_existing_staging_after_review() {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut backend = empty();
+        let config = crate::config::Printer {
+            id:"test".into(), name:"Test".into(), model:"Test".into(),
+            kind:Some("moonraker".into()),
+            url:Some(format!("http://{}",listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        backend.moonraker.insert("test".into(), Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()));
+        backend.configs.push(config);
+        backend.machines.insert("test".into(), Arc::new(Mutex::new(())));
+        let task = tokio::spawn(async move {
+            axum::serve(listener, Router::new().fallback(any(moon_start_collision_reply))).await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = target();
+        let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+        p.path = dir.path().join("job.gcode");
+        std::fs::write(&p.path, bytes).unwrap();
+        p.digest = hash(bytes);
+        p.profiles = backend.profiles("test").unwrap();
+        let client = backend.moonraker.get("test").unwrap();
+        p.info = client.review(&client.snapshot().await.unwrap()).await.unwrap();
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        refused(backend.start_job(&mut p, &mut None).await,
+            "Staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage.");
+        task.abort();
+    }).await.unwrap();
 }
