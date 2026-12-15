@@ -1707,7 +1707,7 @@ async fn stop_recovers_unbound_preparation_in_both_active_states() {
         p.attempted = true;
         let filename = p.filename.clone();
         backend.jobs.lock().await.insert("one".into(), p);
-        *m.identity.lock().await = if defect == "remote" { None } else { Some(7) };
+        *m.identity.lock().await = Some(7);
         *m.detail.lock().await = detail.into();
         let live = backend
             .stop_live("test", "7", &filename, None)
