@@ -902,7 +902,9 @@ async fn in_flight_limit_and_optional_preview() {
     let app = router(backend, config);
     let first = app.clone();
     let waiting = tokio::spawn(async move { ready(&first).await });
-    entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(30), entered.notified())
+        .await
+        .expect("preparation did not reach the mock backend");
     assert_eq!(
         send(
             &app,
@@ -1656,7 +1658,9 @@ impl Backend for QueueBackend {
             if let Some(gate) = &self.start_gate {
                 if previous == 0 {
                     gate.entered.notify_one();
-                    gate.release.notified().await;
+                    tokio::time::timeout(Duration::from_secs(30), gate.release.notified())
+                        .await
+                        .unwrap();
                 }
             }
             if self.fail {

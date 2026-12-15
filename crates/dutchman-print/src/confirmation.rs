@@ -969,6 +969,52 @@ mod coverage_tests {
     }
 
     #[tokio::test]
+    async fn resume_rejects_unrecognized_paused_detail() {
+        let c = Confirmations::new(None);
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.state = PrinterState::Paused;
+        printer.detail = Some("ATTENTION; synthetic fault".into());
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+        assert_eq!(
+            c.issue(
+                &safety,
+                Intent {
+                    action: "resume".into(),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60)
+            )
+            .await
+            .unwrap_err()
+            .to_string(),
+            "This action is not possible now. Read fresh status and check bed clearance."
+        );
+        assert!(c.ledger.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn used_confirmation_refuses_before_reading_telemetry() {
+        let c = std::sync::Arc::new(Confirmations::new(None));
+        let mut e = entry();
+        e.used = true;
+        seeded(&c, e).await;
+        let before = snapshot(&c).await;
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(
+            crate::backend::coverage_tests::printer(),
+            Some((c.clone(), 99)),
+        )));
+        assert_eq!(
+            c.consume(&safety, "review", &intent(), None, Duration::from_secs(10))
+                .await
+                .unwrap_err()
+                .to_string(),
+            refused().to_string()
+        );
+        assert_eq!(snapshot(&c).await, before);
+    }
+
+    #[tokio::test]
     async fn issue_resume_requires_paused_state_even_without_a_job() {
         let c = Confirmations::new(None);
         assert_eq!(
