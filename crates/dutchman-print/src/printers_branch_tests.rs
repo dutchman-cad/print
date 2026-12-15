@@ -501,6 +501,9 @@ async fn prusa_reply(
         }
         return code.into_response();
     }
+    if path.starts_with("/other/") {
+        return Json(json!({"printer":{"state":"FINISHED"}})).into_response();
+    }
     Json(match path.as_str() {
         "/api/v1/status" => json!({"printer":{"state":m.detail.lock().await.clone()},"job":m.identity.lock().await.map(|id|json!({"id":id}))}),
         "/api/v1/job" => json!({"id":*m.identity.lock().await,"file":{"display_name":m.name}}),
@@ -954,12 +957,18 @@ async fn octo_reply(
         return StatusCode::NO_CONTENT.into_response();
     }
     let state = m.state.lock().await.clone();
+    let inconsistent = state == "Inconsistent";
+    let state = if inconsistent {
+        "Printing".to_owned()
+    } else {
+        state
+    };
     Json(match path.as_str() {
         "/api/connection" => {
             json!({"current":{"state":state,"port":"SYNTHETIC","baudrate":115200,"printerProfile":"test"}})
         }
         "/api/printer" => {
-            json!({"state":{"text":state,"flags":{"operational":true,"printing":state=="Printing","paused":state=="Paused","pausing":false,"cancelling":false,"error":false,"ready":state=="Operational","closedOrError":false}}})
+            json!({"state":{"text":if inconsistent { "Operational" } else { state.as_str() },"flags":{"operational":true,"printing":state=="Printing","paused":state=="Paused","pausing":false,"cancelling":false,"error":false,"ready":state=="Operational","closedOrError":false}}})
         }
         "/api/job" => {
             json!({"state":state,"job":{"file":m.file.lock().await.clone().unwrap_or_else(|| json!({"name":target().filename,"path":target().filename,"origin":"local"}))}})
@@ -2221,4 +2230,636 @@ async fn prusalink_stop_rejects_stopped_replacement_identity() {
         1
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_review_identity_matrix_never_sends_commands() {
+    let (backend, m, task) = octo_mock().await;
+    *m.state.lock().await = "Printing".into();
+    let live = backend.octoprint["test"].snapshot().await.unwrap();
+    let mut base = target();
+    base.remote = live.printer.job_id;
+    for variant in 0..6 {
+        let mut p = base.clone();
+        p.attempted = variant != 0;
+        match variant {
+            2 => p.remote = None,
+            3 => p.remote = Some("replacement".into()),
+            4 => *m.state.lock().await = "Inconsistent".into(),
+            5 => {
+                *m.file.lock().await =
+                    Some(json!({"name":p.filename,"path":"other.gcode","origin":"local"}))
+            }
+            _ => {}
+        }
+        if variant == 5 {
+            p.remote = backend.octoprint["test"]
+                .snapshot()
+                .await
+                .unwrap()
+                .printer
+                .job_id;
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("cancel", "test", Some("one")).await;
+        if variant < 2 {
+            result.unwrap();
+        } else {
+            refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+        }
+        *m.state.lock().await = "Printing".into();
+        *m.file.lock().await = None;
+    }
+    for variant in 0..3 {
+        let mut p = base.clone();
+        match variant {
+            0 => p.job.printer = "another".into(),
+            1 => p.remote = None,
+            _ => p.remote = Some("replacement".into()),
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        refused(
+            backend.review_action("cancel", "test", None).await,
+            "No matching tracked job. Read status to reconcile the printer.",
+        );
+    }
+    backend.jobs.lock().await.insert("one".into(), base);
+    backend.review_action("cancel", "test", None).await.unwrap();
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_review_identity_and_prepared_content_matrix() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    let dir = dispatch_scratch();
+    let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+    let mut base = target();
+    base.path = dir.path().join("job.gcode");
+    std::fs::write(&base.path, bytes).unwrap();
+    base.digest = hash(bytes);
+    base.info = backend.duet["test"].review().await.unwrap();
+    base.profiles = backend.profiles("test").unwrap();
+    for variant in 0..6 {
+        let mut p = base.clone();
+        match variant {
+            1 => p.attempted = true,
+            2 => p.job.state = JobState::Cancelled,
+            3 => p.digest = "changed".into(),
+            4 => p.info = Value::Null,
+            5 => p.profiles = Value::Null,
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("start", "test", Some("one")).await;
+        match variant {
+            0 => result.unwrap(),
+            1 | 2 => refused(
+                result,
+                "Start was already attempted. Read status; do not repeat Start.",
+            ),
+            _ => refused(
+                result,
+                "Prepared file or printer changed. Prepare and review again.",
+            ),
+        }
+    }
+    let identity = crate::duet::staged_path(&base.filename);
+    {
+        let mut model = m.model.lock().await;
+        model["state"]["status"] = json!("processing");
+        model["job"] = json!({"file":{"fileName":identity}});
+    }
+    base.remote = Some(identity);
+    for variant in 0..5 {
+        let mut p = base.clone();
+        p.attempted = variant != 0;
+        match variant {
+            2 => p.remote = None,
+            3 => p.remote = Some("replacement".into()),
+            4 => m.model.lock().await["state"]["status"] = json!("idle"),
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("cancel", "test", Some("one")).await;
+        if variant < 2 {
+            result.unwrap();
+        } else {
+            refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+        }
+    }
+    m.model.lock().await["state"]["status"] = json!("processing");
+    for variant in 0..4 {
+        let mut p = base.clone();
+        match variant {
+            1 => p.job.printer = "other".into(),
+            2 => p.remote = None,
+            3 => p.remote = Some("replacement".into()),
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("cancel", "test", None).await;
+        if variant == 0 {
+            result.unwrap();
+        } else {
+            refused(
+                result,
+                "No matching tracked job. Read status to reconcile the printer.",
+            );
+        }
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+#[test]
+fn nozzle_scan_includes_both_regions_and_accepts_exact_tolerance() {
+    let info = json!({"info":{"nozzle_diameter":0.4}});
+    for tail in [false, true] {
+        let mut bytes = vec![b'\n'; 600_000];
+        let comment = b"; nozzle_diameter = 0.4\n";
+        let offset = if tail { bytes.len() - comment.len() } else { 0 };
+        bytes[offset..offset + comment.len()].copy_from_slice(comment);
+        check_nozzle(&bytes, &info).unwrap();
+    }
+    check_nozzle(
+        b"; nozzle_diameter = 0.0001\n",
+        &json!({"info":{"nozzle_diameter":0.0002}}),
+    )
+    .unwrap();
+    check_nozzle(
+        b"; nozzle_diameter = 0.0001\n; nozzle_diameter = 0.0002\n",
+        &json!({"info":{"nozzle_diameter":0.0001}}),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn terminal_report_latching_is_backend_specific() {
+    let (octo, _, ot) = octo_mock().await;
+    let (duet, _, dt) = duet_dispatch_mock().await;
+    let (repetier, _, rt) = mock().await;
+    let (prusa, _, pt) = prusa_mock().await;
+    assert!(octo.latches_terminal_reports("test"));
+    assert!(duet.latches_terminal_reports("test"));
+    assert!(repetier.latches_terminal_reports("test"));
+    assert!(!prusa.latches_terminal_reports("test"));
+    assert!(!octo.latches_terminal_reports("absent"));
+    for task in [ot, dt, rt, pt] {
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn prepared_status_and_forget_do_not_reconcile_or_delete_ready_staging() {
+    for attempted in [false, true] {
+        let (backend, m, task) = prusa_mock().await;
+        let mut p = target();
+        p.attempted = attempted;
+        p.staged = Some(format!("/usb/{}", p.filename));
+        backend.jobs.lock().await.insert("one".into(), p);
+        if !attempted {
+            assert_eq!(backend.job("one").await.unwrap().state, JobState::Ready);
+            assert!(m.requests.lock().await.is_empty());
+        }
+        if attempted {
+            backend.forget("one").await.unwrap();
+            assert!(m.requests.lock().await.is_empty());
+            assert!(matches!(backend.job("one").await, Err(Error::NotFound)));
+        }
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn prusalink_list_reconciles_only_the_matching_printer() {
+    let (mut backend, m, task) = prusa_mock().await;
+    let mut other = backend.configs[0].clone();
+    other.id = "other".into();
+    other.url = other.url.map(|url| format!("{url}/other"));
+    backend
+        .clients
+        .push(Some(Arc::new(Client::new(other.clone()).unwrap())));
+    backend.configs.push(other);
+    *m.detail.lock().await = "PRINTING".into();
+    *m.identity.lock().await = Some(7);
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some("7".into());
+    p.job.state = JobState::Printing;
+    backend.jobs.lock().await.insert("one".into(), p);
+    assert_eq!(backend.printers().await.unwrap().len(), 2);
+    let saved = backend.tracked("one").await.unwrap();
+    assert_eq!(saved.job.state, JobState::Printing);
+    assert_eq!(saved.remote.as_deref(), Some("7"));
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+async fn review_moon_reply(
+    State(m): State<Arc<OctoMock>>,
+    request: axum::extract::Request,
+) -> Json<Value> {
+    let path = request.uri().path().to_owned();
+    m.requests.lock().await.push(request.method().clone());
+    let _ = axum::body::to_bytes(request.into_body(), 65536)
+        .await
+        .unwrap();
+    let state = m.state.lock().await.clone();
+    let name = target().filename;
+    let result = match path.as_str() {
+        "/server/info" => {
+            json!({"klippy_connected":true,"klippy_state":"ready","moonraker_version":"synthetic"})
+        }
+        "/printer/info" => json!({"state":"ready","hostname":"synthetic","software_version":"1"}),
+        "/printer/objects/list" => {
+            json!({"objects":["webhooks","print_stats","virtual_sdcard","toolhead","configfile","mcu"]})
+        }
+        "/printer/objects/query" => json!({"status":{
+            "webhooks":{"state":"ready"},"print_stats":{"state":state,"filename":name},
+            "virtual_sdcard":{"is_active":state=="printing"},
+            "toolhead":{"extruder":"extruder","axis_minimum":[0,0,0],"axis_maximum":[200,200,200]},
+            "configfile":{"settings":{"extruder":{"nozzle_diameter":0.4},"mcu":{}},"config":{}},
+            "mcu":{"mcu_version":"1"}
+        }}),
+        "/server/history/list" => json!({"jobs":[]}),
+        "/server/files/metadata" => json!({"filename":name,"job_id":"A"}),
+        "/server/history/job" => {
+            json!({"job":{"filename":name,"job_id":"A","status":"in_progress"}})
+        }
+        _ => json!({}),
+    };
+    Json(json!({"result":result}))
+}
+
+#[tokio::test]
+async fn moonraker_review_checks_each_identity_and_content_component() {
+    let (mut backend, m, old_task) = octo_mock().await;
+    old_task.abort();
+    backend.octoprint.clear();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = &mut backend.configs[0];
+    config.kind = Some("moonraker".into());
+    config.url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    config.resume_commissioned = true;
+    backend.moonraker.insert(
+        "test".into(),
+        Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
+    );
+    let app = Router::new()
+        .fallback(any(review_moon_reply))
+        .with_state(m.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    *m.state.lock().await = "standby".into();
+    assert!(backend.latches_terminal_reports("test"));
+    let client = &backend.moonraker["test"];
+    let live = client.snapshot().await.unwrap();
+    let mut base = target();
+    let dir = dispatch_scratch();
+    base.path = dir.path().join("job.gcode");
+    let bytes = b"; nozzle_diameter = 0.4\n";
+    std::fs::write(&base.path, bytes).unwrap();
+    base.digest = hash(bytes);
+    base.info = client.review(&live).await.unwrap();
+    base.profiles = backend.profiles("test").unwrap();
+    for variant in 0..6 {
+        let mut p = base.clone();
+        match variant {
+            1 => p.attempted = true,
+            2 => p.job.state = JobState::Cancelled,
+            3 => p.digest = "changed".into(),
+            4 => p.info = Value::Null,
+            5 => p.profiles = Value::Null,
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("start", "test", Some("one")).await;
+        match variant {
+            0 => result.unwrap(),
+            1 | 2 => refused(
+                result,
+                "Start was already attempted. Read status; do not repeat Start.",
+            ),
+            _ => refused(
+                result,
+                "Prepared file or printer changed. Prepare and review again.",
+            ),
+        }
+    }
+    *m.state.lock().await = "printing".into();
+    base.remote = Some("A".into());
+    base.attempted = true;
+    for variant in 0..5 {
+        let mut p = base.clone();
+        match variant {
+            1 => p.job.printer = "other".into(),
+            2 => p.remote = None,
+            3 => p.remote = Some("B".into()),
+            4 => *m.state.lock().await = "standby".into(),
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("cancel", "test", None).await;
+        match variant {
+            0 => result.unwrap(),
+            4 => refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
+            _ => refused(result, "No matching tracked job. Read status to reconcile the printer."),
+        }
+    }
+    *m.state.lock().await = "printing".into();
+    for variant in 0..4 {
+        let mut p = base.clone();
+        match variant {
+            0 => p.remote = Some("B".into()),
+            1 => p.filename = "other.gcode".into(),
+            2 => p.info = Value::Null,
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let action = if variant >= 2 { "resume" } else { "cancel" };
+        let result = backend.review_action(action, "test", Some("one")).await;
+        match variant {
+            0 | 1 => refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
+            2 => refused(result, "Review the printer configuration and commission resume before resuming."),
+            _ => result.unwrap(),
+        }
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn preparation_refuses_each_binary_format_and_duplicate_id() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut backend, m, task) = octo_mock().await;
+    let dir = dispatch_scratch();
+    let input = dir.path().join("input.3mf");
+    std::fs::write(&input, b"synthetic").unwrap();
+    let script = dir.path().join("slicer");
+    std::fs::write(&script, "#!/bin/sh\ncp payload sliced.gcode\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    backend.slicers.insert(
+        "test".into(),
+        crate::slicer::Config {
+            kind: "prusaslicer".into(),
+            path: Some(std::fs::canonicalize(script).unwrap()),
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 30,
+        },
+    );
+    let comment = b"\n; nozzle_diameter = 0.4\nG1 X0\n";
+    for prefix in [b"\0".as_slice(), b"\xff"] {
+        let bytes = [prefix, comment].concat();
+        std::fs::write(dir.path().join("payload"), bytes).unwrap();
+        refused(
+            backend
+                .prepare("one", &input, "test", Options::default())
+                .await,
+            "Use text G-code. Binary G-code support is not established for this printer.",
+        );
+        assert!(backend.jobs.lock().await.is_empty());
+    }
+    std::fs::write(dir.path().join("payload"), comment).unwrap();
+    backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap();
+    refused(
+        backend
+            .prepare("one", &input, "test", Options::default())
+            .await,
+        "Job storage is full or this id is already in use.",
+    );
+    assert_eq!(backend.jobs.lock().await.len(), 1);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn prusalink_status_propagates_persistence_errors() {
+    for list in [false, true] {
+        let (backend, m, task) = prusa_mock().await;
+        let dir = dispatch_scratch();
+        let backend = backend.with_store(dir.path().join("missing/state"));
+        let mut p = target();
+        p.attempted = true;
+        *m.detail.lock().await = "PRINTING".into();
+        *m.identity.lock().await = Some(7);
+        backend.jobs.lock().await.insert("one".into(), p);
+        let error = if list {
+            backend.printers().await.unwrap_err()
+        } else {
+            backend.printer("test").await.unwrap_err()
+        };
+        assert_eq!(error.to_string(), Error::Unavailable.to_string());
+        task.abort();
+    }
+}
+
+#[path = "../tests/helpers/bambu.rs"]
+mod dispatch_bambu_fake;
+
+#[tokio::test]
+async fn bambu_review_refuses_each_consumed_or_changed_preparation() {
+    use std::sync::atomic::Ordering;
+    let fake = dispatch_bambu_fake::Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let config = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Synthetic".into(),
+        kind: Some("bambu".into()),
+        host: Some("127.0.0.1".into()),
+        port: Some(fake.port),
+        serial: Some("TESTSERIAL".into()),
+        access_code: Some("test-access".into()),
+        cert_sha256: Some(hash(fake.cert.as_ref())),
+        lan_control: true,
+        ..Default::default()
+    };
+    let client = Arc::new(crate::bambu::Client::new(config.clone(), false).unwrap());
+    let mut backend = empty();
+    backend.bambu.insert("test".into(), client.clone());
+    backend.configs.push(config);
+    assert!(backend.latches_terminal_reports("test"));
+    assert_eq!(client.snapshot().await.state, PrinterState::Idle);
+    let dir = dispatch_scratch();
+    let mut base = target();
+    base.path = dir.path().join("job.3mf");
+    let bytes = b"synthetic archive";
+    std::fs::write(&base.path, bytes).unwrap();
+    base.digest = hash(bytes);
+    base.profiles = backend.profiles("test").unwrap();
+    for variant in 0..4 {
+        let mut p = base.clone();
+        match variant {
+            0 => p.attempted = true,
+            1 => p.job.state = JobState::Cancelled,
+            2 => p.digest = "changed".into(),
+            _ => p.profiles = Value::Null,
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        refused(
+            backend.review_action("start", "test", Some("one")).await,
+            if variant < 2 {
+                "Start was already attempted. Read status; do not repeat Start."
+            } else {
+                "Prepared file or printer changed. Prepare and review again."
+            },
+        );
+    }
+    assert!(fake.commands.lock().await.is_empty());
+    client.shutdown().await;
+}
+
+#[test]
+fn sdcp_terminal_reports_are_latched_without_connecting() {
+    let mut backend = empty();
+    let config = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Synthetic".into(),
+        kind: Some("elegoo-sdcp".into()),
+        host: Some("127.0.0.1".into()),
+        profile: Some("centauri".into()),
+        ..Default::default()
+    };
+    backend.sdcp.insert(
+        "test".into(),
+        Arc::new(crate::elegoo_sdcp::Client::new(config).unwrap()),
+    );
+    assert!(backend.latches_terminal_reports("test"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bambu_prepare_refuses_duplicate_id_even_with_free_capacity() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let fake = dispatch_bambu_fake::Fake::new().await;
+    let config = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Synthetic".into(),
+        kind: Some("bambu".into()),
+        host: Some("127.0.0.1".into()),
+        port: Some(fake.port),
+        serial: Some("TESTSERIAL".into()),
+        access_code: Some("test-access".into()),
+        cert_sha256: Some(hash(fake.cert.as_ref())),
+        ..Default::default()
+    };
+    let client = Arc::new(crate::bambu::Client::new(config.clone(), false).unwrap());
+    let mut backend = empty();
+    backend.bambu.insert("test".into(), client.clone());
+    backend.configs.push(config);
+    let dir = dispatch_scratch();
+    let input = dir.path().join("input.3mf");
+    std::fs::write(&input, b"synthetic").unwrap();
+    let payload = std::fs::File::create(dir.path().join("payload")).unwrap();
+    let mut zip = zip::ZipWriter::new(payload);
+    zip.start_file(
+        "Metadata/plate_1.gcode",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"; nozzle_diameter = 0.4\nG1 X0\n").unwrap();
+    zip.finish().unwrap();
+    let script = dir.path().join("slicer");
+    std::fs::write(&script, "#!/bin/sh\ncp payload sliced.3mf\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    backend.slicers.insert(
+        "test".into(),
+        crate::slicer::Config {
+            kind: "orcaslicer".into(),
+            path: Some(std::fs::canonicalize(script).unwrap()),
+            datadir: Some(std::fs::canonicalize(dir.path()).unwrap()),
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 30,
+        },
+    );
+    backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap();
+    refused(
+        backend
+            .prepare("one", &input, "test", Options::default())
+            .await,
+        "Job storage is full or this id is already in use.",
+    );
+    assert_eq!(backend.jobs.lock().await.len(), 1);
+    assert!(fake.commands.lock().await.is_empty());
+    client.shutdown().await;
+}
+
+#[tokio::test]
+async fn prusalink_review_fallback_requires_printer_and_remote_identity() {
+    let (backend, m, task) = prusa_mock().await;
+    *m.detail.lock().await = "PRINTING".into();
+    *m.identity.lock().await = Some(7);
+    for variant in 0..4 {
+        let mut p = target();
+        p.remote = Some("7".into());
+        match variant {
+            1 => p.job.printer = "other".into(),
+            2 => p.remote = None,
+            3 => p.remote = Some("8".into()),
+            _ => {}
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        let result = backend.review_action("cancel", "test", None).await;
+        if variant == 0 {
+            result.unwrap();
+        } else {
+            refused(
+                result,
+                "No matching tracked job. Read status to reconcile the printer.",
+            );
+        }
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+fn dispatch_scratch() -> tempfile::TempDir {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
+    std::fs::create_dir_all(&root).unwrap();
+    tempfile::tempdir_in(root).unwrap()
 }
