@@ -53,6 +53,7 @@ struct Machine {
     block_upload: bool,
     hold_start: bool,
     hold_controls: bool,
+    hold_reply: bool,
     start_conflict: bool,
     missing: bool,
     progress: Value,
@@ -207,6 +208,12 @@ if m.lost {return Response::new(Body::new(Broken));}},
                 "cancel" => {m.state="Operational".into(); m.history=json!({"date":1793059200.875,"success":false});},
                 _ => unreachable!(),
             }
+            if m.hold_reply {
+                m.hold_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -241,6 +248,7 @@ impl Fake {
                 block_upload: false,
                 hold_start: false,
                 hold_controls: false,
+                hold_reply: false,
                 start_conflict: false,
                 missing: false,
                 progress: json!({"completion":25.0,"printTimeLeft":60}),
@@ -1732,5 +1740,94 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn stop_precedes_held_octoprint_start_pause_and_resume_replies() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = true;
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|v| v["command"] == "cancel")
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let commands = f.commands().await;
+        assert_eq!(
+            commands.iter().filter(|v| v["command"] == "start").count(),
+            1
+        );
+        assert_eq!(
+            commands.iter().filter(|v| v["command"] == "cancel").count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["command"] == "pause" && v["action"] == "pause")
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["command"] == "pause" && v["action"] == "resume")
+                .count(),
+            usize::from(operation == "resume")
+        );
     }
 }

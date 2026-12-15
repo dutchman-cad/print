@@ -1415,3 +1415,96 @@ async fn rejected_bambu_credentials_stay_out_of_public_diagnostics() {
     clean(&String::from_utf8_lossy(&output.stderr));
     assert!(fake.credentials.load(Ordering::SeqCst) > 0);
 }
+
+#[tokio::test]
+async fn safety_stop_precedes_held_bambu_start_pause_and_resume_replies() {
+    use dutchman_print::backend::JobState;
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let c = Arc::new(Control::new().await);
+        c.safety.clear("bambu").await.unwrap();
+        if operation != "start" {
+            c.safety.start("control").await.unwrap();
+        }
+        if operation == "resume" {
+            c.safety.pause("bambu").await.unwrap();
+        }
+        c.fake.hold_reply.store(true, Ordering::SeqCst);
+        let held = tokio::spawn({
+            let c = c.clone();
+            async move {
+                match operation {
+                    "start" => c.safety.start("control").await,
+                    "pause" => c.safety.pause("bambu").await,
+                    _ => c.safety.resume("bambu").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), c.fake.entered.notified())
+            .await
+            .unwrap();
+        let live = c.safety.printer("bambu").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            c.safety.stop(
+                "bambu",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            c.fake
+                .commands
+                .lock()
+                .await
+                .iter()
+                .filter(|v| v["print"]["command"] == "stop")
+                .count(),
+            1
+        );
+        c.fake.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        let commands = c.fake.commands.lock().await;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "project_file")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "stop")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "pause")
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "resume")
+                .count(),
+            usize::from(operation == "resume")
+        );
+    }
+}

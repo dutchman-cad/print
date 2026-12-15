@@ -524,7 +524,8 @@ and `--yes` create and consume the same observation-bound challenges internally.
 Only one Start per printer runs at a time, rechecking fresh status after waiting; Stop never waits for it.
 Printer commands are serialized separately for each printer. Uploads and command outcome
 waits on one printer do not block another printer's status, confirmation review, or Stop.
-Stop can also overtake its own printer's pending Start, pause, or resume outcome wait;
+Stop uses a separate command lock and can overtake its own printer's pending Start,
+pause, or resume reply as well as its outcome wait;
 the earlier request reconciles to the confirmed cancellation without resending a command.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.

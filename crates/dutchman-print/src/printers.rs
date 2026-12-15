@@ -56,8 +56,9 @@ pub struct Printers {
     jobs: Mutex<BTreeMap<String, Prepared>>,
     store: Option<PathBuf>,
     machines: BTreeMap<String, Arc<Mutex<()>>>,
+    stop_commands: BTreeMap<String, Arc<Mutex<()>>>,
     // Non-cancel operations remain ordered through their outcome waits. Stop bypasses
-    // this gate and takes only the command mutex, which polls release.
+    // this gate. Printer Stop has its own command mutex so held replies cannot block it.
     transitions: BTreeMap<String, Mutex<()>>,
 }
 /// The same configuration support used by reports and action guards.
@@ -178,6 +179,11 @@ impl Printers {
             .iter()
             .map(|p| (p.id.clone(), Arc::new(Mutex::new(()))))
             .collect();
+        let stop_commands = config
+            .printers
+            .iter()
+            .map(|p| (p.id.clone(), Arc::new(Mutex::new(()))))
+            .collect();
         let transitions = config
             .printers
             .iter()
@@ -185,6 +191,7 @@ impl Printers {
             .collect();
         Ok(Self {
             machines,
+            stop_commands,
             transitions,
             configs: config.printers,
             clients,
@@ -238,6 +245,16 @@ impl Printers {
     async fn machine(&self, printer: &str) -> Result<MachineGuard, Error> {
         Ok(Some(
             self.machines
+                .get(printer)
+                .ok_or(Error::NotFound)?
+                .clone()
+                .lock_owned()
+                .await,
+        ))
+    }
+    async fn stop_machine(&self, printer: &str) -> Result<MachineGuard, Error> {
+        Ok(Some(
+            self.stop_commands
                 .get(printer)
                 .ok_or(Error::NotFound)?
                 .clone()
@@ -2302,8 +2319,13 @@ impl Backend for Printers {
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
-            let printer = self.tracked(id).await?.job.printer;
-            let mut guard = self.machine(&printer).await?;
+            let before = self.tracked(id).await?;
+            let printer = before.job.printer;
+            let mut guard = if before.attempted {
+                self.stop_machine(&printer).await?
+            } else {
+                self.machine(&printer).await?
+            };
             let mut target = self.tracked(id).await?;
             self.check_action(&printer, "cancel")?;
             if target.job.state == JobState::Cancelled {
