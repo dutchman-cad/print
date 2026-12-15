@@ -53,13 +53,18 @@ of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapma
 list. Every printer that can start a job also asks for the bed check.
 Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
-nonempty plain text, at most 256 bytes; model descriptions are free text up to 256 bytes.
+nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
+Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
+to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
+`resume_commissioned`, `offline`, and `bed_sensor` default to false;
+`ams_mapping` defaults to an empty map. Named slicers are limited to 64.
 
 Without `--config`, the config path is:
 
 | Platform | Path |
 |---|---|
-| Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml`, or `~/.config/dutchman-print/config.toml` |
+| Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml` when XDG_CONFIG_HOME is absolute, otherwise `~/.config/dutchman-print/config.toml` |
 | macOS | `~/Library/Application Support/dutchman-print/config.toml` |
 | Windows | `%APPDATA%\dutchman-print\config.toml` |
 
@@ -99,7 +104,7 @@ CLI flags, and both API upload forms; refusal says "Profile names can't start wi
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
 Unknown slicer kinds produce an error naming the kind.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
-optional `datadir`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
+optional `datadir`, optional Cura `definition` and `settings`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
 one. Without a name, Dutchman selects the only slicer of the required kind: PrusaLink needs
 `prusaslicer`, Bambu needs `orcaslicer`. Missing or ambiguous choices are refused.
 OctoPrint, Moonraker, Snapmaker U1, Duet, and Repetier-Server accept all three kinds; select a named slicer when more than one is configured.
@@ -196,6 +201,10 @@ Use `--help` on the executable or any subcommand to see its commands and options
 The `help` command also shows help, for example `dutchman-print help queue add`.
 Use `--version` on the executable to print its version.
 
+Exit codes are `0` for success (including declining confirmation), `1` for runtime
+errors, and `2` for invalid command syntax or flag values. Help and version exit
+with `0`. Runtime errors go to stderr with the prefix `dutchman-print: `.
+
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
@@ -273,6 +282,8 @@ Without a terminal it refuses to start unless `--yes` is present. `--json` never
 without `--yes` it prepares only and returns the ready job and estimate; with `--yes` it
 starts and returns the printing job. Estimates go to stderr in plain mode; job JSON goes
 to stdout. `status`, `pause`, `resume`, and confirmed `cancel` return job JSON.
+`status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids.
+`pause PRINTER_ID` and `resume PRINTER_ID` take configured printer ids.
 `cancel`, `pause`, and `resume` ask for confirmation on a terminal unless given `--yes`.
 Scripts must pass `print ... --bed-clear --yes` after checking the bed.
 `clear <printer> [--yes]` only prints what would be acknowledged and explains that clearance
@@ -386,7 +397,7 @@ TOTAL    3     2     1       0          0        0      0           66.7%    0h0
 `ended_at`, `duration_seconds`, `estimate`. Fields containing commas, quotes or line breaks
 are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps are as
 stored, and `estimate` holds its JSON text. `--csv` cannot be combined with `--json` or
-`--summary`. JSON stays the default output.
+`--summary`. Without an output flag, history uses readable text.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
 size in bytes (the input file for simulation), source input label when known, estimates,
