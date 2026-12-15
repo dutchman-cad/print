@@ -331,6 +331,7 @@ waits on one printer do not block another printer's status, confirmation review,
 Stop uses a separate command lock and can overtake its own printer's pending Start,
 pause, or resume reply as well as its outcome wait;
 the earlier request reconciles to the confirmed cancellation without resending a command.
+A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 

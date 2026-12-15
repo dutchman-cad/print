@@ -2005,3 +2005,38 @@ async fn stop_precedes_held_moonraker_start_pause_and_resume_replies() {
         );
     }
 }
+
+#[tokio::test]
+async fn cancel_precedes_a_held_moonraker_start_reply() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(&f, dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.hold_reply = Some("/printer/print/start".into());
+    let start = tokio::spawn({
+        let b = b.clone();
+        async move { b.start("one").await }
+    });
+    timeout(Duration::from_secs(30), f.shared.entered.notified())
+        .await
+        .unwrap();
+    let cancelled = timeout(Duration::from_secs(30), b.cancel("one"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.state, JobState::Cancelled);
+    assert!(!start.is_finished());
+    f.shared.release.notify_one();
+    let started = timeout(Duration::from_secs(30), start)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.state, JobState::Cancelled);
+    assert_eq!(
+        f.commands().await,
+        vec!["/printer/print/start", "/printer/print/cancel"]
+    );
+}
