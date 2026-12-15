@@ -211,7 +211,7 @@ impl Client {
         if code != StatusCode::OK {
             return Err(Error::Unavailable);
         }
-        result(&bytes)
+        self.config.private_reply(result(&bytes)?)
     }
     pub async fn command(&self, path: &str) -> Result<(), Error> {
         let (code, body) = self

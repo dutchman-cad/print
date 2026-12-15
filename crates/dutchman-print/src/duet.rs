@@ -441,7 +441,10 @@ impl Client {
         let bytes = self
             .call(Method::GET, target, Bytes::new(), false, true)
             .await?;
-        serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)
+        let reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let session = self.session.lock().await;
+        self.config
+            .private_reply_with(reply, session.key.as_deref())
     }
     /// Reads a shared object model subtree through the selected transport.
     pub async fn model(&self, key: &str) -> Result<Value, Error> {
