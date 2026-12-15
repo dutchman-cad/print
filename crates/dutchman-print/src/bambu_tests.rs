@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 #[path = "../tests/helpers/bambu.rs"]
-mod fake;
+pub(crate) mod fake;
 use fake::Fake;
 fn config(fake: &Fake) -> crate::config::Printer {
     crate::config::Printer {
