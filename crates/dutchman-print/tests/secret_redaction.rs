@@ -98,7 +98,7 @@ impl Fake {
                         return;
                     }
                     // Echo every configured credential in both malformed and error bodies.
-                    let request = String::from_utf8_lossy(&bytes[..n]);
+                    let request = String::from_utf8_lossy(&bytes);
                     if request.starts_with("GET /rr_connect?")
                         || request.starts_with("GET /machine/connect?")
                     {
