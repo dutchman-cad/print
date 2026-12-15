@@ -9,6 +9,8 @@ mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
+#[path = "helpers/stalled_reply.rs"]
+mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -44,6 +46,7 @@ struct Machine {
     bad_size: bool,
     selected_wrong: bool,
     lost: bool,
+    stall_start: Option<bool>,
     conflict: bool,
     incomplete: bool,
     history: Value,
@@ -208,7 +211,8 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 return StatusCode::NO_CONTENT.into_response();
             }
             match value["command"].as_str().unwrap() {
-                "start" => {m.state = if m.hold_start { "Starting" } else { "Printing" }.into(); if m.lost {return Response::new(Body::new(Broken));}},
+                "start" => {m.state = if m.hold_start { "Starting" } else { "Printing" }.into(); if let Some(partial) = m.stall_start { return stalled_reply::response(partial); }
+if m.lost {return Response::new(Body::new(Broken));}},
                 "pause" => match value["action"].as_str().unwrap() {"pause" => m.state="Paused".into(), "resume" => m.state="Printing".into(), _ => unreachable!()},
                 "cancel" => {m.state="Operational".into(); m.history=json!({"date":1793059200.875,"success":false});},
                 _ => unreachable!(),
@@ -238,6 +242,7 @@ impl Fake {
                 bad_size: false,
                 selected_wrong: false,
                 lost: false,
+                stall_start: None,
                 conflict: false,
                 incomplete: false,
                 history: Value::Null,
@@ -1752,4 +1757,21 @@ async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
     )
     .await;
     assert_eq!(f.commands().await.len(), 1);
+}
+
+#[tokio::test]
+async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
+    for partial in [false, true] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        f.shared.machine.lock().await.stall_start = Some(partial);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert!(b.start("one").await.is_err());
+        assert_eq!(f.commands().await.len(), 1);
+    }
 }
