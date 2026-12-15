@@ -1,5 +1,7 @@
 //! Moonraker control policy exercised only against test-owned loopback servers.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unreachable)]
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
 #[path = "helpers/moonraker.rs"]
@@ -229,11 +231,18 @@ async fn lost_reply_and_replacement_execution_are_never_retried_or_controlled() 
     );
 }
 #[tokio::test]
-async fn stop_during_upload_or_start_cancels_only_the_live_job() {
+async fn raw_backend_stop_during_upload_or_start_cancels_only_the_live_job() {
     for path in ["/server/files/upload", "/printer/print/start"] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let b = backend(&f, dir.path()).await;
+        let b = {
+            let path = input(dir.path());
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &path, "test", Options::default())
+                .await
+                .unwrap();
+            raw
+        };
         b.clear("test").await.unwrap();
         f.shared.machine.lock().await.block = Some(path.into());
         let start = tokio::spawn({
@@ -941,7 +950,7 @@ async fn each_job_change_is_checkpointed_and_restored() {
 }
 
 #[tokio::test]
-async fn independent_printers_and_stop_during_start_poll() {
+async fn raw_backend_independent_printers_and_stop_during_start_poll() {
     use std::time::Duration;
     use tokio::time::timeout;
     for pending in [false, true] {
@@ -953,7 +962,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         let mut other = b.config().printers.remove(0);
         other.id = "other".into();
         config.printers.push(other);
-        let backend = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+        let backend = Arc::new(Printers::new(config).unwrap());
         backend
             .prepare("one", &path, "test", Options::default())
             .await
@@ -1050,13 +1059,20 @@ async fn independent_printers_and_stop_during_start_poll() {
 }
 
 #[tokio::test]
-async fn stop_overtakes_pause_and_resume_polls() {
+async fn raw_backend_stop_overtakes_pause_and_resume_polls() {
     use std::time::Duration;
     use tokio::time::timeout;
     for resume in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let backend = backend(&f, dir.path()).await;
+        let backend = {
+            let path = input(dir.path());
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &path, "test", Options::default())
+                .await
+                .unwrap();
+            raw
+        };
         backend.clear("test").await.unwrap();
         backend.start("one").await.unwrap();
         if resume {
@@ -1892,4 +1908,40 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
         .records
         .iter()
         .all(|(method, _, _)| method == "GET"));
+}
+
+#[tokio::test]
+async fn simultaneous_controls_send_exactly_one_command() {
+    for &(first, second) in concurrent::PAIRS {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        if first != "start" {
+            b.start("one").await.unwrap();
+            if first == "resume" {
+                b.pause("test").await.unwrap();
+            }
+        }
+        let before = f.commands().await.len();
+        f.shared.machine.lock().await.concurrent = true;
+        concurrent::pair(b.as_ref(), first, second).await;
+        assert_eq!(f.commands().await.len(), before + 1, "{first}/{second}");
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    f.shared.machine.lock().await.concurrent = true;
+    concurrent::queue_pair(
+        Arc::new(concurrent::QueuePreparation(Arc::new(
+            Printers::new(f.config()).unwrap(),
+        ))),
+        &std::fs::read(path).unwrap(),
+    )
+    .await;
+    assert_eq!(f.commands().await.len(), 1);
 }

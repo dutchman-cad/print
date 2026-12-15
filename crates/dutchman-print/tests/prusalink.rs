@@ -1,6 +1,8 @@
 //! Handwritten protocol fixtures served only on a test-owned loopback socket.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
 #[path = "helpers/ipv6.rs"]
@@ -59,6 +61,7 @@ struct Machine {
     missing: bool,
     slow: bool,
     block_upload: bool,
+    concurrent: bool,
     block_start: bool,
     hold_start: bool,
     hold_controls: bool,
@@ -144,6 +147,13 @@ async fn handle(
         headers: parts.headers.clone(),
         body: bytes.clone(),
     });
+
+    if m.concurrent && parts.method != axum::http::Method::GET {
+        drop(m);
+        // Hold the first reply while the other future is polled, with a bounded wait.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        m = shared.machine.lock().await;
+    }
     let authenticated = if m.digest {
         digest_ok(
             parts
@@ -254,6 +264,7 @@ impl Fake {
                 missing: false,
                 slow: false,
                 block_upload: false,
+                concurrent: false,
                 block_start: false,
                 hold_start: false,
                 hold_controls: false,
@@ -633,11 +644,18 @@ async fn changed_bytes_identity_firmware_and_tooling_require_review() {
 }
 
 #[tokio::test]
-async fn stop_during_upload_or_start_cancels_the_same_live_job() {
+async fn raw_backend_stop_during_upload_or_start_cancels_the_same_live_job() {
     for upload in [false, true] {
         let fake = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let b = fake.backend(dir.path()).await;
+        let b = {
+            let path = slicer_input(dir.path());
+            let raw = Arc::new(Printers::new(fake.config()).unwrap());
+            raw.prepare("one", &path, "test", Options::default())
+                .await
+                .unwrap();
+            raw
+        };
         b.clear("test").await.unwrap();
         {
             let mut m = fake.shared.machine.lock().await;
@@ -1458,7 +1476,7 @@ async fn status_remains_bounded_while_an_upload_holds_the_job_lock() {
 }
 
 #[tokio::test]
-async fn independent_printers_and_stop_during_start_poll() {
+async fn raw_backend_independent_printers_and_stop_during_start_poll() {
     use std::time::Duration;
     use tokio::time::timeout;
     for pending in [false, true] {
@@ -1470,7 +1488,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         let mut other = b.config().printers.remove(0);
         other.id = "other".into();
         config.printers.push(other);
-        let backend = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+        let backend = Arc::new(Printers::new(config).unwrap());
         backend
             .prepare("one", &path, "test", Options::default())
             .await
@@ -1567,13 +1585,20 @@ async fn independent_printers_and_stop_during_start_poll() {
 }
 
 #[tokio::test]
-async fn stop_overtakes_pause_and_resume_polls() {
+async fn raw_backend_stop_overtakes_pause_and_resume_polls() {
     use std::time::Duration;
     use tokio::time::timeout;
     for resume in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let backend = f.backend(dir.path()).await;
+        let backend = {
+            let path = slicer_input(dir.path());
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &path, "test", Options::default())
+                .await
+                .unwrap();
+            raw
+        };
         backend.clear("test").await.unwrap();
         backend.start("one").await.unwrap();
         if resume {
@@ -2047,4 +2072,78 @@ async fn ipv6_literal_status_read() {
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
+}
+
+#[tokio::test]
+async fn simultaneous_controls_send_exactly_one_command() {
+    for &(first, second) in concurrent::PAIRS {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        if first != "start" {
+            b.start("one").await.unwrap();
+            if first == "resume" {
+                b.pause("test").await.unwrap();
+            }
+        }
+        let before = f
+            .shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(|r| {
+                (r.method != Method::GET && r.path.starts_with("/api/v1/job/"))
+                    || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+            })
+            .count();
+        f.shared.machine.lock().await.concurrent = true;
+        concurrent::pair(b.as_ref(), first, second).await;
+        assert_eq!(
+            f.shared
+                .machine
+                .lock()
+                .await
+                .records
+                .iter()
+                .filter(
+                    |r| (r.method != Method::GET && r.path.starts_with("/api/v1/job/"))
+                        || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+                )
+                .count(),
+            before + 1,
+            "{first}/{second}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = slicer_input(dir.path());
+    f.shared.machine.lock().await.concurrent = true;
+    concurrent::queue_pair(
+        Arc::new(concurrent::QueuePreparation(Arc::new(
+            Printers::new(f.config()).unwrap(),
+        ))),
+        &std::fs::read(path).unwrap(),
+    )
+    .await;
+    assert_eq!(
+        f.shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(
+                |r| (r.method != Method::GET && r.path.starts_with("/api/v1/job/"))
+                    || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+            )
+            .count(),
+        1
+    );
 }

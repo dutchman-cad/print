@@ -1,6 +1,9 @@
 //! Synthetic 3MF files and simulated printers; no printer connections.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
+
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -2961,4 +2964,58 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
             assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
         }
     }
+}
+
+#[tokio::test]
+async fn simultaneous_simulated_controls_send_exactly_one_command() {
+    for &(first, second) in concurrent::PAIRS {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviewed.3mf");
+        std::fs::write(&path, model()).unwrap();
+        let config = CONFIG.replace("demo", "test");
+        let raw = Arc::new(concurrent::HeldSimulation {
+            inner: Simulated::new(
+                toml::from_str(&config).unwrap(),
+                Arc::new(TestClock::default()),
+            )
+            .unwrap(),
+            hold: AtomicBool::new(false),
+            commands: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let b = dutchman_print::safety::Safety::new(raw.clone());
+        b.prepare("one", &path, "test", Options::default())
+            .await
+            .unwrap();
+        b.clear("test").await.unwrap();
+        if first != "start" {
+            b.start("one").await.unwrap();
+            if first == "resume" {
+                b.pause("test").await.unwrap();
+            }
+        }
+        let before = raw.commands.load(Ordering::SeqCst);
+        raw.hold.store(true, Ordering::SeqCst);
+        concurrent::pair(&b, first, second).await;
+        assert_eq!(
+            raw.commands.load(Ordering::SeqCst),
+            before + 1,
+            "{first}/{second}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_simulated_queue_dispatch_sends_exactly_one_command() {
+    let config = CONFIG.replace("demo", "test");
+    let raw = Arc::new(concurrent::HeldSimulation {
+        inner: Simulated::new(
+            toml::from_str(&config).unwrap(),
+            Arc::new(TestClock::default()),
+        )
+        .unwrap(),
+        hold: AtomicBool::new(true),
+        commands: std::sync::atomic::AtomicUsize::new(0),
+    });
+    concurrent::queue_pair(raw.clone(), &model()).await;
+    assert_eq!(raw.commands.load(Ordering::SeqCst), 1);
 }

@@ -10,7 +10,7 @@ Not released yet. Tested against simulated printers.
 
 - Prepare and estimate jobs with separately installed slicers.
 - Review and confirm each machine action, with a bed check before every start.
-  Only one Start per printer runs at a time; Stop never waits for it.
+  Only one control per printer runs at a time; overlapping controls are refused immediately.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
@@ -43,12 +43,12 @@ Choose `simulated` in step 2 to try Print without a printer.
 
 | Printer or software | `kind` | Status | Control |
 | --- | --- | --- | --- |
-| Simulated printers | `simulated` | Built in, for trying the API; can simulate an offline or faulty printer, an outside job, failing jobs, and a bed sensor | Start, pause, resume, cancel, Stop |
-| Prusa printers with PrusaLink | `prusalink` | Simulated only | Start, pause, resume, cancel, Stop |
-| OctoPrint | `octoprint` | Simulated only | Start, pause, resume, cancel, Stop |
-| Klipper with Moonraker | `moonraker` | Simulated only | Start, pause, resume, cancel, Stop |
-| Duet (RepRapFirmware, standalone) | `duet` | Simulated only | Start, pause, resume, cancel, Stop |
-| Duet with SBC (Duet Software Framework) | `duet-sbc` | Simulated only | Start, pause, resume, cancel, Stop |
+| Simulated printers | `simulated` | Built in, for trying the API; can simulate an offline or faulty printer, an outside job, failing jobs, and a bed sensor | Start, pause, resume, cancel, Stop (one control at a time) |
+| Prusa printers with PrusaLink | `prusalink` | Simulated only | Start, pause, resume, cancel, Stop (one control at a time) |
+| OctoPrint | `octoprint` | Simulated only | Start, pause, resume, cancel, Stop (one control at a time) |
+| Klipper with Moonraker | `moonraker` | Simulated only | Start, pause, resume, cancel, Stop (one control at a time) |
+| Duet (RepRapFirmware, standalone) | `duet` | Simulated only | Start, pause, resume, cancel, Stop (one control at a time) |
+| Duet with SBC (Duet Software Framework) | `duet-sbc` | Simulated only | Start, pause, resume, cancel, Stop (one control at a time) |
 | Snapmaker U1 | `snapmaker-u1` | Simulated only | Start, pause, resume, cancel, Stop (single-tool jobs) |
 | Elegoo resin printers (SDCP) | `elegoo-sdcp`, `profile = "resin"` | Simulated only | Monitoring and Stop; Print can't start resin jobs, which come from a resin slicer |
 | Elegoo Centauri Carbon | `elegoo-sdcp`, `profile = "centauri"` | Simulated only | Monitoring only |
