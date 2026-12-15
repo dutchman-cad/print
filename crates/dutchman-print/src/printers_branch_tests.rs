@@ -187,6 +187,9 @@ async fn reply(
             json!({})
         }
         "removeJob" => {
+            if *mock.removal.lock().await == "remove" {
+                *mock.queued.lock().await = json!([]);
+            }
             if *mock.removal.lock().await == "start" {
                 *mock.live.lock().await = json!(target().filename);
             }
@@ -472,6 +475,8 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
 
 // A small public-API fixture for status, review, and Stop. Every mutation is recorded.
 struct PrusaMock {
+    upload_mode: Mutex<String>,
+    uploaded: Mutex<Option<usize>>,
     detail: Mutex<String>,
     identity: Mutex<Option<u64>>,
     name: String,
@@ -487,6 +492,25 @@ async fn prusa_reply(
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
     m.requests.lock().await.push((method.clone(), path.clone()));
+    let bytes = axum::body::to_bytes(request.into_body(), 4096)
+        .await
+        .unwrap();
+    let mode = m.upload_mode.lock().await.clone();
+    if path.starts_with("/api/v1/files/") && !mode.is_empty() {
+        if method == Method::PUT {
+            if mode == "cleanup" {
+                return StatusCode::CONFLICT.into_response();
+            }
+            *m.uploaded.lock().await = Some(bytes.len());
+            return StatusCode::CREATED.into_response();
+        }
+        if method == Method::POST {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if method == Method::GET {
+            return Json(json!({"type":"PRINT_FILE", "size":*m.uploaded.lock().await, "display_name":m.name})).into_response();
+        }
+    }
     if method == Method::DELETE {
         let code = *m.delete_code.lock().await;
         if code == StatusCode::NO_CONTENT {
@@ -504,7 +528,8 @@ async fn prusa_reply(
     Json(match path.as_str() {
         "/api/v1/status" => json!({"printer":{"state":m.detail.lock().await.clone()},"job":m.identity.lock().await.map(|id|json!({"id":id}))}),
         "/api/v1/job" => json!({"id":*m.identity.lock().await,"file":{"display_name":m.name}}),
-        "/api/v1/info" => json!({"serial":"synthetic-machine","nozzle_diameter":0.4}),
+        "/api/v1/info" => json!({"serial":if mode == "identity" && m.uploaded.lock().await.is_some() { "changed-machine" } else { "synthetic-machine" },"nozzle_diameter":0.4}),
+        "/api/v1/storage" => json!({"storage_list":[{"path":"/usb","available":true,"read_only":false,"free_space":1000000}]}),
         "/api/version" => json!({"firmware":"synthetic-version"}),
         _ => json!({}),
     }).into_response()
@@ -512,6 +537,8 @@ async fn prusa_reply(
 async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Arc::new(PrusaMock {
+        upload_mode: Mutex::new(String::new()),
+        uploaded: Mutex::new(None),
         detail: Mutex::new("IDLE".into()),
         identity: Mutex::new(None),
         name: target().filename,
@@ -923,6 +950,7 @@ async fn repetier_unconfirmed_start_waits_and_never_sends_a_command() {
 }
 
 struct OctoMock {
+    history_missing_outcome: Mutex<bool>,
     cancel_completes: Mutex<bool>,
     history_date: Mutex<u64>,
     file: Mutex<Option<Value>>,
@@ -966,7 +994,7 @@ async fn octo_reply(
         "/api/files" => json!({"files":[]}),
         p if p.starts_with("/api/files/local/") && *m.cancel_completes.lock().await => json!({
             "name":target().filename,"path":target().filename,"origin":"local",
-            "prints":{"last":{"date":*m.history_date.lock().await,"success":false}}
+            "prints":{"last":{"date":*m.history_date.lock().await,"success": if *m.history_missing_outcome.lock().await { Value::Null } else { json!(false) }}}
         }),
         _ => json!({}),
     }).into_response()
@@ -974,6 +1002,7 @@ async fn octo_reply(
 async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let m = Arc::new(OctoMock {
+        history_missing_outcome: Mutex::new(false),
         cancel_completes: Mutex::new(false),
         history_date: Mutex::new(1),
         file: Mutex::new(None),
@@ -1769,4 +1798,199 @@ async fn repetier_upload_configuration_change_preserves_staging_without_starting
         .iter()
         .any(|a| matches!(a.as_str(), "copyModel" | "startJob" | "stopJob")));
     task.abort();
+}
+
+#[tokio::test]
+async fn queued_repetier_cancel_confirms_removal_without_stopping_machine() {
+    let (backend, m, task) = mock().await;
+    let mut p = target();
+    p.attempted = true;
+    p.history = json!({"job":9});
+    *m.queued.lock().await = json!([{"id":9,"name":p.filename}]);
+    *m.removal.lock().await = "remove".into();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    let job = backend.repetier_control(&mut p, "cancel").await.unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    assert_eq!(p.job.state, JobState::Cancelled);
+    assert!(backend.tracked("one").await.unwrap().cancelling);
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|a| !matches!(a.as_str(), "listPrinter" | "stateList" | "listJobs"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["removeJob"]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_review_and_active_cleanup_keep_staged_file() {
+    let (backend, m, task) = octo_mock().await;
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some(format!("local/{}", p.filename));
+    p.job.state = JobState::Paused;
+    *m.state.lock().await = "Paused".into();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    backend
+        .review_action("resume", "test", Some("one"))
+        .await
+        .unwrap();
+    p.job.state = JobState::Cancelled;
+    p.staged = Some(p.filename.clone());
+    backend.cleanup_staged(&mut p).await;
+    assert_eq!(p.staged.as_deref(), Some(p.filename.as_str()));
+    assert_eq!(p.job.detail.as_deref(), Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_start_rejects_changed_machine_before_upload() {
+    let (backend, m, task) = octo_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = target();
+    p.path = dir.path().join("job.gcode");
+    let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+    std::fs::write(&p.path, bytes).unwrap();
+    p.digest = hash(bytes);
+    p.profiles = backend.profiles("test").unwrap();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    let mut guard = backend.machine("test").await.unwrap();
+    refused(
+        backend.start_octoprint(&mut p, &mut guard).await,
+        "OctoPrint connection, version, build volume, or tooling changed. Prepare and review again.",
+    );
+    assert!(!p.attempted);
+    assert!(p.staged.is_none());
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_stop_requires_full_live_path_without_sending_cancel() {
+    let (backend, m, task) = octo_mock().await;
+    *m.state.lock().await = "Printing".into();
+    *m.file.lock().await = Some(json!({"origin":"local","name":"external.gcode"}));
+    refused(
+        backend
+            .stop_live("test", "local/external.gcode", "external.gcode", None)
+            .await,
+        "Live file path is missing. Read fresh status before Stop.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_cleanup_preserves_owned_staging_with_invalid_saved_filename() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Cancelled;
+    p.staged = Some(p.filename.clone());
+    p.filename = "foreign.gcode".into();
+    backend.cleanup_staged(&mut p).await;
+    assert!(p.staged.is_some());
+    assert_eq!(p.job.detail.as_deref(), Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_history_without_outcome_preserves_tracked_state() {
+    let (backend, m, task) = octo_mock().await;
+    *m.cancel_completes.lock().await = true;
+    *m.history_missing_outcome.lock().await = true;
+    *m.history_date.lock().await = 2;
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some(format!("local/{}", p.filename));
+    p.job.state = JobState::Printing;
+    p.history = json!({"date":1,"success":true});
+    backend.reconcile_octoprint(&mut p).await.unwrap();
+    assert_eq!(p.job.state, JobState::Printing);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn prusalink_upload_failures_do_not_retry_start_or_hide_cleanup_uncertainty() {
+    for mode in ["cleanup", "identity", "authentication"] {
+        let (backend, m, task) = prusa_mock().await;
+        *m.upload_mode.lock().await = mode.into();
+        if mode == "cleanup" {
+            *m.delete_code.lock().await = StatusCode::CONFLICT;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = target();
+        let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+        p.path = dir.path().join("job.gcode");
+        std::fs::write(&p.path, bytes).unwrap();
+        p.digest = hash(bytes);
+        p.profiles = backend.profiles("test").unwrap();
+        p.info = backend
+            .review_info(backend.client("test").unwrap())
+            .await
+            .unwrap();
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        let mut guard = backend.machine("test").await.unwrap();
+        let result = backend.start_job(&mut p, &mut guard).await;
+        match mode {
+            "cleanup" => refused(result, "Upload failed and cleanup is not confirmed. Inspect printer storage and remove the staged file before preparing again. No print was started."),
+            "identity" => refused(result, "Machine identity, firmware, or tooling changed during upload. Prepare and review again."),
+            _ => assert!(matches!(result, Err(Error::Authentication))),
+        }
+        let requests = m.requests.lock().await;
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(method, _)| *method == Method::PUT)
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(method, _)| *method == Method::POST)
+                .count(),
+            usize::from(mode == "authentication")
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(method, _)| *method == Method::DELETE)
+                .count(),
+            usize::from(mode == "cleanup")
+        );
+        assert_eq!(p.attempted, mode == "authentication");
+        task.abort();
+    }
 }

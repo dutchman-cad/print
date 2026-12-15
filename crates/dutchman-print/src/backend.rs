@@ -424,6 +424,18 @@ pub(crate) mod coverage_tests {
         backend.forget("job").await.unwrap();
     }
     #[tokio::test]
+    async fn matching_fixture_refuses_machine_controls() {
+        let backend = Matching { stall: false };
+        for result in [
+            backend.start("job").await,
+            backend.cancel("job").await,
+            backend.pause("p").await,
+            backend.resume("p").await,
+        ] {
+            assert!(matches!(result, Err(Error::Unavailable)));
+        }
+    }
+    #[tokio::test]
     async fn conservative_defaults_and_state_names() {
         let backend = Bare;
         assert!(backend.queue_profile("p").is_none());
