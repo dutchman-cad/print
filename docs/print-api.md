@@ -724,3 +724,7 @@ Bambu one-shot cleanup uses the same read budget. No schema fields change.
 PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
 HTTPS verifies system certificate trust and the hostname; redirects are refused.
 Authentication, confirmation requirements, and request deadlines are unchanged.
+
+Credential privacy applies to printer status and refused commands as well as
+connection and reply errors. API responses must never repeat configured printer
+credentials or authentication values obtained from a printer.
