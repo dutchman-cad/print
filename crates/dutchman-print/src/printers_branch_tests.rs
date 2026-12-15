@@ -156,6 +156,7 @@ async fn prusalink_observation_preserves_identity_and_maps_terminal_states() {
 }
 
 struct Mock {
+    live_sequence: Mutex<std::collections::VecDeque<Value>>,
     uploaded_size: Mutex<Option<usize>>,
     live: Mutex<Value>,
     requests: Mutex<Vec<String>>,
@@ -171,7 +172,7 @@ async fn reply(
     mock.requests.lock().await.push(action.clone());
     Json(match action.as_str() {
         "listPrinter" => {
-            json!([{"slug":"bench","name":"Bench","online":1,"active":true,"job":mock.live.lock().await.clone()}])
+            json!([{"slug":"bench","name":"Bench","online":1,"active":true,"job":mock.live_sequence.lock().await.pop_front().unwrap_or(mock.live.lock().await.clone())}])
         }
         "stateList" => {
             json!({"bench":{"activeExtruder":0,"extruder":[{"tempRead":20,"tempSet":0}],"heatedBed":{"tempRead":20,"tempSet":0}}})
@@ -204,6 +205,7 @@ async fn reply(
 }
 async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
     let state = Arc::new(Mock {
+        live_sequence: Mutex::new(Default::default()),
         uploaded_size: Mutex::new(None),
         live: Mutex::new(json!("none")),
         requests: Mutex::new(vec![]),
@@ -1221,6 +1223,7 @@ async fn cancelling_an_already_cancelled_job_returns_the_saved_outcome_without_i
 }
 
 struct DuetDispatchMock {
+    snapshots: Mutex<std::collections::VecDeque<Value>>,
     command_mode: Mutex<String>,
     model: Mutex<Value>,
     uploaded: Mutex<Option<usize>>,
@@ -1238,7 +1241,12 @@ async fn duet_dispatch_reply(
         .unwrap();
     Json(match path.as_str() {
         "/machine/connect" => json!({"sessionKey":format!("synthetic-{}", std::process::id())}),
-        "/machine/model" => m.model.lock().await.clone(),
+        "/machine/model" => m
+            .snapshots
+            .lock()
+            .await
+            .pop_front()
+            .unwrap_or(m.model.lock().await.clone()),
         "/machine/directory/0:/gcodes" => match *m.uploaded.lock().await {
             Some(size) => json!([{"name":target().filename,"type":"f","size":size}]),
             None => json!([]),
@@ -1271,6 +1279,7 @@ async fn duet_dispatch_reply(
 async fn duet_dispatch_mock() -> (Printers, Arc<DuetDispatchMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let m = Arc::new(DuetDispatchMock {
+        snapshots: Mutex::new(Default::default()),
         command_mode: Mutex::new(String::new()),
         model: Mutex::new(json!({
             "state":{"status":"idle"},"job":{},"heat":{},
@@ -2219,6 +2228,362 @@ async fn prusalink_stop_rejects_stopped_replacement_identity() {
             .filter(|(method, _)| *method == Method::DELETE)
             .count(),
         1
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_reconcile_requires_attempt_active_state_and_file_evidence() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    for (attempted, state, status, own, last, expected) in [
+        (
+            false,
+            JobState::Ready,
+            "processing",
+            true,
+            false,
+            JobState::Ready,
+        ),
+        (
+            true,
+            JobState::Done,
+            "processing",
+            true,
+            false,
+            JobState::Done,
+        ),
+        (
+            true,
+            JobState::Ready,
+            "processing",
+            false,
+            false,
+            JobState::Ready,
+        ),
+        (
+            true,
+            JobState::Ready,
+            "halted",
+            false,
+            false,
+            JobState::Ready,
+        ),
+        (true, JobState::Ready, "idle", true, true, JobState::Ready),
+        (true, JobState::Ready, "idle", false, true, JobState::Ended),
+    ] {
+        let mut p = target();
+        p.attempted = attempted;
+        p.job.state = state;
+        let ours = crate::duet::staged_path(&p.filename);
+        let mut model = m.model.lock().await;
+        model["state"]["status"] = json!(status);
+        model["job"] = json!({"file":{"fileName":if own {ours.as_str()} else {"0:/gcodes/foreign.gcode"}}, "lastFileName":if last {ours.as_str()} else {""}});
+        drop(model);
+        backend.reconcile_duet(&mut p).await.unwrap();
+        assert_eq!(
+            p.job.state, expected,
+            "{attempted} {state:?} {status} {own} {last}"
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_pending_requires_matching_file_and_state() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    for action in ["pause", "resume", "start"] {
+        for state in [JobState::Printing, JobState::Paused, JobState::Ready] {
+            let mut p = target();
+            p.attempted = true;
+            p.job.state = state;
+            backend.jobs.lock().await.insert("one".into(), p.clone());
+            let mut model = m.model.lock().await;
+            model["state"]["status"] = json!(if action == "pause" {
+                "paused"
+            } else {
+                "processing"
+            });
+            model["job"] = json!({"file":{"fileName":"0:/gcodes/foreign.gcode"}});
+            drop(model);
+            refused(
+                backend.wait_duet(&mut p, action).await,
+                "Live job changed while the command was pending. Read fresh status.",
+            );
+        }
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(_, path)| path != "/machine/code"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_stop_waits_through_both_pending_boundaries() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    let identity = "0:/gcodes/external.gcode";
+    let base = m.model.lock().await.clone();
+    for status in ["processing", "processing", "paused", "paused", "idle"] {
+        let mut model = base.clone();
+        model["state"]["status"] = json!(status);
+        model["job"] = json!({"file":{"fileName":identity},"lastFileName":identity});
+        m.snapshots.lock().await.push_back(model);
+    }
+    backend
+        .stop_duet(
+            backend.duet.get("test").unwrap(),
+            identity,
+            "external.gcode",
+        )
+        .await
+        .unwrap();
+    assert!(m.snapshots.lock().await.is_empty());
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, path)| path == "/machine/code")
+            .count(),
+        2
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_reconcile_preserves_unattempted_and_terminal_jobs() {
+    let (backend, m, task) = mock().await;
+    for (attempted, state) in [(false, JobState::Ready), (true, JobState::Done)] {
+        let mut p = target();
+        p.attempted = attempted;
+        p.job.state = state;
+        *m.live.lock().await = json!(p.filename);
+        backend.reconcile_repetier(&mut p).await.unwrap();
+        assert_eq!(p.job.state, state);
+        assert_eq!(p.remote, None);
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_cancel_requires_a_tracked_running_or_exact_queued_job() {
+    let (backend, m, task) = mock().await;
+    for (attempted, state, remote, live, id, name) in [
+        (false, JobState::Ready, None, "ours", 9, "ours"),
+        (false, JobState::Printing, Some("9"), "ours", 9, "ours"),
+        (true, JobState::Done, Some("9"), "ours", 9, "ours"),
+        (false, JobState::Ready, None, "none", 9, "ours"),
+        (true, JobState::Done, None, "none", 9, "ours"),
+        (true, JobState::Ready, None, "none", 10, "ours"),
+        (true, JobState::Ready, None, "none", 9, "foreign"),
+    ] {
+        let mut p = target();
+        p.attempted = attempted;
+        p.job.state = state;
+        p.remote = remote.map(str::to_owned);
+        p.history = json!({"job":9});
+        *m.live.lock().await = json!(if live == "ours" {
+            p.filename.as_str()
+        } else {
+            live
+        });
+        *m.queued.lock().await =
+            json!([{"id":id,"name":if name == "ours" {p.filename.as_str()} else {name}}]);
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        refused(backend.repetier_control(&mut p, "cancel").await,
+            "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|a| matches!(a.as_str(), "listPrinter" | "stateList" | "listJobs")));
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_control_refuses_independent_tracking_mismatches() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    for (attempted, state, remote) in [
+        (false, JobState::Printing, true),
+        (true, JobState::Done, true),
+        (false, JobState::Printing, false),
+    ] {
+        let mut p = target();
+        p.attempted = attempted;
+        p.job.state = state;
+        let ours = crate::duet::staged_path(&p.filename);
+        p.remote = remote.then(|| ours.clone());
+        m.model.lock().await["state"]["status"] = json!("processing");
+        m.model.lock().await["job"] = json!({"file":{"fileName":ours}});
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        refused(backend.duet_control(&mut p, "pause", &mut None).await,
+            "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(_, p)| p != "/machine/code"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn duet_stop_refuses_each_independent_live_identity_mismatch() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    let identity = "0:/gcodes/external.gcode";
+    for (file, name, status) in [
+        ("0:/other/external.gcode", "external.gcode", "processing"),
+        (identity, "foreign.gcode", "processing"),
+        (identity, "external.gcode", "idle"),
+    ] {
+        m.model.lock().await["state"]["status"] = json!(status);
+        m.model.lock().await["job"] = json!({"file":{"fileName":file}});
+        refused(
+            backend
+                .stop_duet(backend.duet.get("test").unwrap(), identity, name)
+                .await,
+            "The live job changed. Confirm Stop again.",
+        );
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(_, p)| p != "/machine/code"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_review_requires_all_running_evidence() {
+    let (backend, m, task) = mock().await;
+    let client = backend.repetier.get("test").unwrap();
+    for (remote, live) in [(None, "ours"), (Some("9"), "none"), (Some("9"), "foreign")] {
+        let mut p = target();
+        p.attempted = true;
+        p.remote = remote.map(str::to_owned);
+        *m.live.lock().await = json!(if live == "ours" {
+            p.filename.as_str()
+        } else {
+            live
+        });
+        backend.jobs.lock().await.insert("one".into(), p);
+        refused(backend.review_repetier(client, "cancel", "test", Some("one")).await,
+            "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_review_fallback_requires_printer_and_nonempty_matching_remote() {
+    let (backend, m, task) = mock().await;
+    let client = backend.repetier.get("test").unwrap();
+    for (printer, remote, live) in [
+        ("other", Some("9"), "ours"),
+        ("test", None, "none"),
+        ("test", Some("8"), "ours"),
+    ] {
+        let mut p = target();
+        p.job.printer = printer.into();
+        p.remote = remote.map(str::to_owned);
+        *m.queued.lock().await = json!([{ "id":9, "name":p.filename }]);
+        *m.live.lock().await = json!(if live == "ours" {
+            p.filename.as_str()
+        } else {
+            live
+        });
+        backend.jobs.lock().await.insert("one".into(), p);
+        refused(
+            backend
+                .review_repetier(client, "cancel", "test", None)
+                .await,
+            "No matching tracked job. Read status to reconcile the printer.",
+        );
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn repetier_review_rejects_each_independent_preparation_change() {
+    let (mut backend, m, task) = mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = b"; nozzle_diameter = 0.4\n";
+    let mut p = target();
+    p.path = dir.path().join("job.gcode");
+    std::fs::write(&p.path, bytes).unwrap();
+    p.digest = hash(bytes);
+    p.profiles = backend.profiles("test").unwrap();
+    let client = backend.repetier.get("test").unwrap().clone();
+    p.info = client.review().await.unwrap();
+    for change in ["bytes", "info", "profiles"] {
+        let mut changed = p.clone();
+        match change {
+            "bytes" => changed.digest = "different".into(),
+            "info" => changed.info = Value::Null,
+            _ => backend.configs[0].print_profile = Some("Different".into()),
+        }
+        backend.jobs.lock().await.insert("one".into(), changed);
+        refused(
+            backend
+                .review_repetier(&client, "start", "test", Some("one"))
+                .await,
+            "Prepared file or printer changed. Prepare and review again.",
+        );
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|a| !matches!(a.as_str(), "startJob" | "stopJob" | "removeJob")));
+    task.abort();
+}
+
+#[tokio::test]
+async fn pending_commands_do_not_mistake_the_unchanged_file_for_a_replacement() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Printing;
+    let base = m.model.lock().await.clone();
+    for file in [
+        crate::duet::staged_path(&p.filename),
+        "0:/gcodes/foreign.gcode".into(),
+    ] {
+        let mut model = base.clone();
+        model["state"]["status"] = json!("processing");
+        model["job"] = json!({"file":{"fileName":file}});
+        m.snapshots.lock().await.push_back(model);
+    }
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.wait_duet(&mut p, "cancel").await,
+        "Live job changed while the command was pending. Read fresh status.",
+    );
+    assert!(m.snapshots.lock().await.is_empty());
+    task.abort();
+
+    let (backend, m, task) = mock().await;
+    let mut p = target();
+    p.job.state = JobState::Printing;
+    m.live_sequence
+        .lock()
+        .await
+        .extend([json!(p.filename), json!("foreign")]);
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.wait_repetier(&mut p, "cancel").await,
+        "Live job changed while the command was pending. Read fresh status.",
+    );
+    assert!(m.live_sequence.lock().await.is_empty());
+    *m.live.lock().await = json!("foreign");
+    refused(
+        backend.wait_repetier(&mut p, "start").await,
+        "Live job changed while the command was pending. Read fresh status.",
     );
     task.abort();
 }
