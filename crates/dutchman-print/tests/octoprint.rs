@@ -1763,11 +1763,6 @@ async fn restart_saved_point_live_state_matrix() {
                     "Printing"
                 }
                 .into();
-                assert_eq!(
-                    f.commands().await.len(),
-                    before,
-                    "Recovery sent a command at {point}/{live}"
-                );
                 if live == "offline" {
                     m.state = "Offline".into();
                 }
@@ -1781,6 +1776,11 @@ async fn restart_saved_point_live_state_matrix() {
             let before = f.commands().await.len();
             let restored = Printers::new(f.config()).unwrap().with_store(path.clone());
             restored.restore_jobs(&path).await.unwrap();
+            assert_eq!(
+                f.commands().await.len(),
+                before,
+                "Recovery sent a command at {point}/{live}"
+            );
             if live == "offline" {
                 if point != "prepared" && point != "upload_done" {
                     assert!(restored.cancel("one").await.is_err());
