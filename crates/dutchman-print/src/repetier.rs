@@ -335,7 +335,7 @@ impl Client {
                 false,
             )
             .await?;
-        Self::checked(code, &bytes)
+        self.config.private_reply(Self::checked(code, &bytes)?)
     }
     pub async fn models(&self) -> Result<Vec<Entry>, Error> {
         entries(&self.command("listModels", json!({}), false).await?)
