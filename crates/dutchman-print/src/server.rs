@@ -927,6 +927,21 @@ pub fn fuzz_queue(bytes: &[u8]) {
     queue::fuzz_queue(bytes);
 }
 
+#[doc(hidden)]
+pub fn fuzz_headers(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    let mut headers = HeaderMap::new();
+    for line in data.split(|b| *b == b'\n').take(32) {
+        if let Ok(value) = axum::http::HeaderValue::from_bytes(line) {
+            headers.append("Plugin-Confirmation", value);
+        }
+    }
+    let _ = confirmation_header(&headers);
+    let _ = serde_json::from_slice::<Confirmation>(data);
+}
+
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
