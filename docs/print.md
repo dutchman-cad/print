@@ -201,10 +201,6 @@ Use `--help` on the executable or any subcommand to see its commands and options
 The `help` command also shows help, for example `dutchman-print help queue add`.
 Use `--version` on the executable to print its version.
 
-Exit codes are `0` for success (including declining confirmation), `1` for runtime
-errors, and `2` for invalid command syntax or flag values. Help and version exit
-with `0`. Runtime errors go to stderr with the prefix `dutchman-print: `.
-
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
