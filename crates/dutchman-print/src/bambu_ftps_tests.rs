@@ -348,3 +348,62 @@ async fn truncated_tls_greeting_and_cleanup_authentication_fail_closed() {
     assert_eq!(fake.deleted.load(Ordering::SeqCst), 0);
     assert_eq!(fake.received.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for partial in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let observed = connections.clone();
+        let server = tokio::spawn(async move {
+            let mut peers = tokio::task::JoinSet::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                observed.fetch_add(1, Ordering::SeqCst);
+                peers.spawn(async move {
+                    let mut buf = [0; 4096];
+                    assert!(socket.read(&mut buf).await.unwrap() > 0);
+                    if partial {
+                        socket
+                            .write_all(&[0x16, 0x03, 0x03, 0, 32, 2])
+                            .await
+                            .unwrap();
+                    }
+                    while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
+                });
+            }
+        });
+        let config = PrinterConfig {
+            host: Some("127.0.0.1".into()),
+            ftps_port: Some(port),
+            serial: Some("TESTSERIAL".into()),
+            access_code: Some("synthetic".into()),
+            cert_sha256: Some("0".repeat(64)),
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(if cfg!(windows) { 12 } else { 8 }),
+            upload_with_idle(
+                &config,
+                "test.gcode.3mf",
+                b"synthetic",
+                Duration::from_secs(4),
+                Duration::from_secs(4),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "FTPS upload stopped making progress. No print was started."
+        );
+        assert!(started.elapsed() >= Duration::from_secs(4));
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        server.abort();
+        let _ = server.await;
+    }
+}

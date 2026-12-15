@@ -1,4 +1,6 @@
 //! Synthetic Moonraker HTTP responses on a test-owned loopback socket.
+#[path = "stalled_reply.rs"]
+mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -28,6 +30,7 @@ pub struct Machine {
     pub incomplete: bool,
     pub queued: bool,
     pub lost: bool,
+    pub stall_start: Option<bool>,
     pub conflict: bool,
     pub missing: bool,
     pub partial: bool,
@@ -217,6 +220,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 m.id = Some(format!("{next:06}"));
                 m.history_state = "in_progress".into();
             }
+            if let Some(partial) = m.stall_start {
+                return stalled_reply::response(partial);
+            }
             if m.lost {
                 return Response::new(Body::new(Broken));
             }
@@ -404,6 +410,7 @@ impl Fake {
                 incomplete: false,
                 queued: false,
                 lost: false,
+                stall_start: None,
                 conflict: false,
                 missing: false,
                 partial: false,
