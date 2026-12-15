@@ -8,8 +8,21 @@ use std::path::Path;
 /// `scratch` must be a new folder in the private job directory.
 pub fn check_3mf(path: &Path, scratch: &Path, limits: ZipLimits) -> Result<(), String> {
     let file = File::open(path).map_err(|_| "Cannot read the 3MF file.")?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| "Choose a 3MF zip file.")?;
-    if zip.len() > limits.entries {
+    inspect_3mf(file, limits.entries)?;
+    fs::create_dir(scratch).map_err(|_| "Cannot create the 3MF check folder.")?;
+    let result = (|| {
+        let archive = scratch.join("check.zip");
+        fs::copy(path, &archive).map_err(|_| "Cannot read the 3MF file.")?;
+        unzip(&archive, scratch, &mut { limits })?;
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(scratch);
+    result
+}
+
+fn inspect_3mf(reader: impl std::io::Read + std::io::Seek, entries: usize) -> Result<(), String> {
+    let mut zip = zip::ZipArchive::new(reader).map_err(|_| "Choose a 3MF zip file.")?;
+    if zip.len() > entries {
         return Err("The 3MF holds too many zip entries.".into());
     }
     let mut model = false;
@@ -27,14 +40,13 @@ pub fn check_3mf(path: &Path, scratch: &Path, limits: ZipLimits) -> Result<(), S
     if !model {
         return Err("Choose a 3MF zip with a 3D/*.model part.".into());
     }
-    drop(zip);
-    fs::create_dir(scratch).map_err(|_| "Cannot create the 3MF check folder.")?;
-    let result = (|| {
-        let archive = scratch.join("check.zip");
-        fs::copy(path, &archive).map_err(|_| "Cannot read the 3MF file.")?;
-        unzip(&archive, scratch, &mut { limits })?;
-        Ok(())
-    })();
-    let _ = fs::remove_dir_all(scratch);
-    result
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    let _ = inspect_3mf(std::io::Cursor::new(data), 128);
 }
