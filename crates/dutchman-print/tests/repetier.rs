@@ -902,3 +902,27 @@ async fn lost_cancel_reply_is_reconciled_without_repeating_stop() {
         1
     );
 }
+
+#[tokio::test]
+async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
+    for partial in [false, true] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = api(&f, dir.path()).await;
+        ok(&app, "clear", None).await;
+        f.shared.machine.lock().await.stall_start = Some(partial);
+        let (code, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            act(&app, "start", Some("one")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(error(&body), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert_eq!(
+            act(&app, "start", Some("one")).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
+    }
+}
