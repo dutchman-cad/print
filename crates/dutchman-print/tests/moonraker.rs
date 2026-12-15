@@ -365,7 +365,7 @@ async fn trusted_clients_may_omit_api_key_and_bad_telemetry_is_bounded() {
     f.shared.machine.lock().await.slow = true;
     let begin = std::time::Instant::now();
     assert!(c.snapshot().await.is_err());
-    assert!(begin.elapsed().as_secs() < 30);
+    assert!(begin.elapsed().as_secs() < 10);
 }
 #[test]
 fn config_validates_urls_and_credentials_without_echoing_secrets() {

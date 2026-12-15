@@ -921,7 +921,7 @@ async fn shutdown_interrupts_a_stalled_handshake() {
         .unwrap();
     let begin = std::time::Instant::now();
     c.shutdown().await;
-    assert!(begin.elapsed() < Duration::from_secs(30));
+    assert!(begin.elapsed() < Duration::from_secs(10));
     assert!(c.worker.lock().await.is_none());
     assert_eq!(snapshot.await.unwrap().state, PrinterState::Offline);
     server.abort();

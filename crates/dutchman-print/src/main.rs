@@ -1166,7 +1166,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(fake.count("/api/v1/disconnect").await, 1);
     }
 

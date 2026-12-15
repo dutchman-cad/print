@@ -120,7 +120,7 @@ async fn read(kind: &str, partial: bool) {
     })
     .await
     .unwrap();
-    assert!(started.elapsed() <= Duration::from_secs(30));
+    assert!(started.elapsed() <= Duration::from_secs(10));
     assert!(
         started.elapsed() >= Duration::from_secs(2),
         "peer did not stall the read: {kind}"

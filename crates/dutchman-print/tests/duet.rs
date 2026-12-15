@@ -842,7 +842,7 @@ async fn shutdown_deadline_covers_a_printer_that_never_replies() {
     f.shared.machine.lock().await.block = Some("/rr_disconnect".into());
     let started = std::time::Instant::now();
     let _ = backend.shutdown().await;
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert!(f.commands().await.is_empty());
 }
 
@@ -854,7 +854,7 @@ async fn shutdown_of_unreachable_printer_finishes_within_deadline() {
     drop(f);
     let started = std::time::Instant::now();
     let _ = backend.shutdown().await;
-    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test]

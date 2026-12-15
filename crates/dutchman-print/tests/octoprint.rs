@@ -900,7 +900,7 @@ async fn stale_and_oversized_telemetry_blocks_readiness() {
     let client = Client::new(f.config().printers.remove(0)).unwrap();
     let began = std::time::Instant::now();
     assert!(client.snapshot().await.is_err());
-    assert!(began.elapsed() < std::time::Duration::from_secs(30));
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[tokio::test]
