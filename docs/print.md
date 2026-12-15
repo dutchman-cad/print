@@ -2052,3 +2052,8 @@ A simulated printer with `fail_after_seconds` outside 1–31536000 is refused wi
 The offline `docs_links` integration test checks relative links and heading anchors in
 README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
+
+The synthetic secret-redaction regression matrix checks status and refused pause
+commands through the backend, HTTP API and command line. It also inspects history
+when a record is written. Printer credentials must stay private on malformed or
+refused replies and connection failures.
