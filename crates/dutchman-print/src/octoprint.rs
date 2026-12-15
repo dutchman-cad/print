@@ -201,7 +201,8 @@ impl Client {
         if code != StatusCode::OK {
             return Err(Error::Unavailable);
         }
-        serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)
+        self.config
+            .private_reply(serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?)
     }
     pub async fn command(&self, path: &str, value: Value) -> Result<(), Error> {
         let body = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;

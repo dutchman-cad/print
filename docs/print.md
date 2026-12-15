@@ -2056,3 +2056,8 @@ README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 The [HTTP API specification](print-api.md#request-rejection-details) lists request schema
 rejections and body limits. Its route tables are checked against the
 server declarations by `tests/api_docs.rs`.
+
+The synthetic secret-redaction regression matrix checks status and refused pause
+commands through the backend, HTTP API and command line. It also inspects history
+when a record is written. Printer credentials must stay private on malformed or
+refused replies and connection failures.
