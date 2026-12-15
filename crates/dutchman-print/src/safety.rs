@@ -1396,7 +1396,11 @@ mod tests {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.entered.add_permits(1);
-                self.release.acquire().await.unwrap().forget();
+                timeout(Duration::from_secs(30), self.release.acquire())
+                    .await
+                    .expect("mock Start was not released")
+                    .unwrap()
+                    .forget();
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 if job.state == JobState::Ready {
