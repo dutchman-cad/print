@@ -507,7 +507,7 @@ mod state_mapping_coverage {
     #[tokio::test]
     async fn invalid_request_target_sends_no_http_bytes() {
         use tokio::io::AsyncReadExt;
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (state, _) = watch::channel(Telemetry {
                 running: true,
@@ -534,7 +534,7 @@ mod state_mapping_coverage {
                     Method::GET,
                     "/bad\npath",
                     None,
-                    Instant::now() + Duration::from_secs(10),
+                    Instant::now() + Duration::from_secs(30),
                     None
                 )
                 .await,

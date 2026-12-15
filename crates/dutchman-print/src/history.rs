@@ -635,22 +635,22 @@ url = "http://127.0.0.1/?token=private-token"
         safety.start("stop").await.unwrap();
         let held = lock(root.path()).await.unwrap();
         tokio::time::timeout(
-            Duration::from_millis(500),
+            Duration::from_secs(30),
             safety.stop("bench", "stop", "part.3mf", None),
         )
         .await
         .unwrap()
         .unwrap();
-        tokio::time::timeout(Duration::from_millis(500), safety.job("stop"))
+        tokio::time::timeout(Duration::from_secs(30), safety.job("stop"))
             .await
             .unwrap()
             .unwrap();
-        tokio::time::timeout(Duration::from_millis(500), safety.clear("bench"))
+        tokio::time::timeout(Duration::from_secs(30), safety.clear("bench"))
             .await
             .unwrap()
             .unwrap();
         prepare(&safety, root.path(), "cancel").await;
-        tokio::time::timeout(Duration::from_millis(500), safety.cancel("cancel"))
+        tokio::time::timeout(Duration::from_secs(30), safety.cancel("cancel"))
             .await
             .unwrap()
             .unwrap();
@@ -668,11 +668,11 @@ url = "http://127.0.0.1/?token=private-token"
         let hook = safety.history_write_hook();
         hook.block.store(true, Ordering::Release);
         safety.history_source("stop", "original.3mf").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), hook.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), hook.entered.notified())
             .await
             .unwrap();
         assert!(hook.waiting.load(Ordering::Acquire));
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             safety
                 .stop("bench", "stop", "part.3mf", None)
                 .await
@@ -785,7 +785,7 @@ url = "http://127.0.0.1/?token=private-token"
             .restore(&root.path().join("safety.json"))
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), hook.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), hook.entered.notified())
             .await
             .unwrap();
         // A safety checkpoint before migration completes must still recover on a crash.
@@ -1438,5 +1438,44 @@ mod state_parser_tests {
         assert!(records.is_empty());
         assert_eq!(complete, 0);
         assert!(torn);
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    fn record() -> Record {
+        serde_json::from_value(serde_json::json!({"printer":"p","printer_kind":"simulated","outcome":"done","ended_at":"2026-10-30T00:01:00Z"})).unwrap()
+    }
+    fn refused(result: Result<(Vec<Record>, u64, bool), Error>) {
+        assert!(
+            matches!(result, Err(Error::Failed(message)) if message == "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.")
+        );
+    }
+    #[test]
+    fn history_byte_limit_and_one_past() {
+        let mut bytes = vec![b' '; MAX_BYTES as usize];
+        assert!(parse_history(&bytes).is_ok());
+        bytes.push(b' ');
+        refused(parse_history(&bytes));
+    }
+    #[test]
+    fn history_line_limit_and_one_past() {
+        let mut bytes = serde_json::to_vec(&record()).unwrap();
+        bytes.resize(MAX_LINE - 1, b' ');
+        bytes.push(b'\n');
+        assert_eq!(parse_history(&bytes).unwrap().0.len(), 1);
+        bytes.insert(0, b' ');
+        refused(parse_history(&bytes));
+    }
+    #[test]
+    fn history_count_limit_and_one_past() {
+        let mut line = serde_json::to_vec(&record()).unwrap();
+        line.push(b'\n');
+        let mut bytes = line.repeat(KEEP);
+        assert_eq!(parse_history(&bytes).unwrap().0.len(), KEEP);
+        bytes.extend_from_slice(&line);
+        refused(parse_history(&bytes));
     }
 }

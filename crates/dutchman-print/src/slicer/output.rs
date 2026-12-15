@@ -531,3 +531,80 @@ mod tests {
             .starts_with("Cannot read or save slicer output:"));
     }
 }
+
+#[cfg(test)]
+mod exact_limit_tests {
+    use super::*;
+    #[test]
+    fn copied_output_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output");
+        for limit in [0, 8, MAX_PNG] {
+            assert!(copy_bounded(std::io::repeat(0).take(limit), &path, limit).is_ok());
+            assert_eq!(
+                copy_bounded(std::io::repeat(0).take(limit + 1), &path, limit).unwrap_err(),
+                format!("Slicer output exceeds {limit} bytes.")
+            );
+        }
+    }
+    #[test]
+    fn gcode_size_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.gcode");
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_GCODE).unwrap();
+        assert!(comment_regions(&path).is_ok());
+        file.set_len(MAX_GCODE + 1).unwrap();
+        assert_eq!(
+            comment_regions(&path).unwrap_err(),
+            "Slicer G-code exceeds 512 MiB."
+        );
+    }
+    #[test]
+    fn archive_byte_limit_and_one_past() {
+        use std::io::Seek as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.3mf");
+        // Padding before an empty archive keeps the archive valid without allocating 512 MiB.
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        zip::ZipWriter::new(&mut cursor).finish().unwrap();
+        let empty = cursor.into_inner();
+        for size in [MAX_GCODE, MAX_GCODE + 1] {
+            let mut file = File::create(&path).unwrap();
+            file.seek(SeekFrom::Start(size - empty.len() as u64))
+                .unwrap();
+            file.write_all(&empty).unwrap();
+            if size == MAX_GCODE {
+                assert!(open_zip(&path).is_ok());
+            } else {
+                assert_eq!(
+                    open_zip(&path).err().unwrap(),
+                    "Slicer 3MF exceeds 512 MiB."
+                );
+            }
+        }
+    }
+    #[test]
+    fn archive_entry_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.3mf");
+        for count in [5000, 5001] {
+            let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+            for i in 0..count {
+                writer
+                    .start_file(
+                        format!("entry{i}"),
+                        zip::write::SimpleFileOptions::default(),
+                    )
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            let result = open_zip(&path);
+            if count == 5000 {
+                assert_eq!(result.unwrap().len(), count);
+            } else {
+                assert_eq!(result.err().unwrap(), "Slicer 3MF exceeds 5,000 entries.");
+            }
+        }
+    }
+}

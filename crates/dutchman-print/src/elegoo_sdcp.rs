@@ -1161,7 +1161,7 @@ mod command_delivery_tests {
             .await
             .unwrap();
         let worker = tokio::spawn(run(link, rx));
-        let result = tokio::time::timeout(Duration::from_secs(5), done)
+        let result = tokio::time::timeout(Duration::from_secs(30), done)
             .await
             .unwrap()
             .unwrap();

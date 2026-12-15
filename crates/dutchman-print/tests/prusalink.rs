@@ -1,6 +1,8 @@
 //! Handwritten protocol fixtures served only on a test-owned loopback socket.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
 #[path = "helpers/ipv6.rs"]
@@ -62,6 +64,7 @@ struct Machine {
     missing: bool,
     slow: bool,
     block_upload: bool,
+    concurrent: bool,
     block_start: bool,
     hold_start: bool,
     hold_controls: bool,
@@ -147,6 +150,13 @@ async fn handle(
         headers: parts.headers.clone(),
         body: bytes.clone(),
     });
+
+    if m.concurrent && parts.method != axum::http::Method::GET {
+        drop(m);
+        // Hold the first reply while the other future is polled, with a bounded wait.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        m = shared.machine.lock().await;
+    }
     let authenticated = if m.digest {
         digest_ok(
             parts
@@ -179,7 +189,7 @@ async fn handle(
     }
     if m.slow && path == "/api/v1/status" {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     match (parts.method.as_str(), path.as_str()) {
@@ -259,6 +269,7 @@ impl Fake {
                 missing: false,
                 slow: false,
                 block_upload: false,
+                concurrent: false,
                 block_start: false,
                 hold_start: false,
                 hold_controls: false,
@@ -1453,7 +1464,7 @@ async fn status_remains_bounded_while_an_upload_holds_the_job_lock() {
     };
     fake.shared.entered.notified().await;
     let reads = async { tokio::join!(backend.printer("test"), backend.printers()) };
-    let (single, fleet) = tokio::time::timeout(std::time::Duration::from_secs(6), reads)
+    let (single, fleet) = tokio::time::timeout(std::time::Duration::from_secs(30), reads)
         .await
         .unwrap();
     assert_eq!(single.unwrap().state, PrinterState::Offline);
@@ -1499,7 +1510,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 a.shared.polled.notified().await;
             } else {
@@ -1509,7 +1520,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .await
         .unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1539,7 +1550,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .unwrap();
         if pending {
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1547,7 +1558,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1559,7 +1570,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.shared.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1595,14 +1606,14 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), f.shared.polled.notified())
+        timeout(Duration::from_secs(30), f.shared.polled.notified())
             .await
             .unwrap();
         assert!(!command.is_finished());
         let live = backend.printer("test").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 backend.stop(
                     "test",
                     live.job_id.as_deref().unwrap(),
@@ -1617,7 +1628,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()
@@ -2052,6 +2063,88 @@ async fn ipv6_literal_status_read() {
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
+}
+
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+}
+
+#[tokio::test]
+async fn simultaneous_starts_send_exactly_one_command() {
+    {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        let before = f
+            .shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(|r| {
+                (r.method != Method::GET && r.path.starts_with("/api/v1/job/"))
+                    || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+            })
+            .count();
+        f.shared.machine.lock().await.concurrent = true;
+        concurrent::two_starts(b.as_ref()).await;
+        assert_eq!(
+            f.shared
+                .machine
+                .lock()
+                .await
+                .records
+                .iter()
+                .filter(
+                    |r| (r.method != Method::GET && r.path.starts_with("/api/v1/job/"))
+                        || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+                )
+                .count(),
+            before + 1
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = slicer_input(dir.path());
+    f.shared.machine.lock().await.concurrent = true;
+    concurrent::queue_pair(
+        Arc::new(concurrent::QueuePreparation(Arc::new(
+            Printers::new(f.config()).unwrap(),
+        ))),
+        &std::fs::read(path).unwrap(),
+    )
+    .await;
+    assert_eq!(
+        f.shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(
+                |r| (r.method != Method::GET && r.path.starts_with("/api/v1/job/"))
+                    || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+            )
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

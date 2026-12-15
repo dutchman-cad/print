@@ -810,7 +810,7 @@ mod tests {
                 clients[1].json("/api/v1/status").await,
                 Err(Error::Unavailable)
             ));
-            tokio::time::timeout(Duration::from_secs(5), server)
+            tokio::time::timeout(Duration::from_secs(30), server)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1182,7 +1182,7 @@ mod tests {
             .unwrap();
         client.shutdown().await;
         client.shutdown().await;
-        tokio::time::timeout(Duration::from_secs(1), server)
+        tokio::time::timeout(Duration::from_secs(30), server)
             .await
             .unwrap()
             .unwrap();

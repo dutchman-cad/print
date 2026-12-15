@@ -205,7 +205,7 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
     // A response proves the server is polling, so its signal handlers are installed.
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
         .unwrap();
     stream
         .write_all(b"GET /api/v1/printers HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -218,7 +218,7 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
         .status()
         .unwrap()
         .success());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;

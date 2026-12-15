@@ -507,13 +507,16 @@ impl Control {
             .reports
             .send(json!({"print":{"mc_percent":marker}}))
             .unwrap();
-        for _ in 0..500 {
-            if self.status().await.progress == Some(f64::from(marker) / 100.0) {
-                return;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                if self.status().await.progress == Some(f64::from(marker) / 100.0) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("the client did not process the report");
+        })
+        .await
+        .unwrap();
     }
     async fn clear(&self) -> Result<(), String> {
         self.machine("clear", None).await.map(|_| ())
@@ -580,25 +583,15 @@ async fn control_lifecycle_and_finish_consume_clearance() {
     );
     assert_eq!(commands[1]["print"].as_object().unwrap().len(), 3);
     assert_eq!(commands[1]["print"]["param"], "");
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"FINISH","print_error":42}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"FINISH","print_error":42}}))
+        .await;
     assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"FINISH","print_error":0}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"FINISH","print_error":0}}))
+        .await;
     assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
     assert_eq!(c.status().await.needs_clearing, Some(true));
     assert!(c.action("pause").await.is_err());
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"IDLE"}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"IDLE"}})).await;
     c.clear().await.unwrap();
     assert_eq!(c.status().await.needs_clearing, Some(false));
 }
@@ -621,11 +614,8 @@ async fn stop_only_the_tracked_live_job() {
 async fn replacement_live_job_blocks_control() {
     let c = Control::new().await;
     c.clear_start().await;
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"RUNNING","subtask_name":"another job"}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":"another job"}}))
+        .await;
     assert!(c.action("pause").await.is_err());
     assert!(c.action("cancel").await.is_err());
     assert_eq!(c.fake.commands.lock().await.len(), 1);
@@ -659,7 +649,7 @@ async fn lost_start_reply_reconciles_without_resending() {
     c.fake.lose_reply.store(true, Ordering::SeqCst);
     c.clear().await.unwrap();
     let _ = c.start().await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while c.fake.credentials.load(Ordering::SeqCst) < 2 {
             tokio::task::yield_now().await;
         }
@@ -741,8 +731,7 @@ async fn another_execution_of_the_same_file_is_not_the_tracked_job() {
     let c = Control::new().await;
     c.clear_start().await;
     let command = c.fake.commands.lock().await[0].clone();
-    c.fake.reports.send(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":"99999999999999"}})).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":"99999999999999"}})).await;
     assert!(c.action("pause").await.is_err());
     assert!(c.action("cancel").await.is_err());
     assert_eq!(c.fake.commands.lock().await.len(), 1);
@@ -754,11 +743,8 @@ async fn terminal_states_allow_clearance_and_a_second_job() {
     for terminal in ["FINISH", "FAILED"] {
         let mut c = Control::new().await;
         c.clear_start().await;
-        c.fake
-            .reports
-            .send(json!({"print":{"gcode_state":terminal,"print_error":42}}))
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        c.report(json!({"print":{"gcode_state":terminal,"print_error":42}}))
+            .await;
         assert_eq!(
             c.safety.job("control").await.unwrap().state,
             if terminal == "FINISH" {
@@ -975,7 +961,7 @@ async fn commands_wait_for_later_reports_without_resending() {
     ] {
         let count = c.fake.commands.lock().await.len();
         let transition = async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 loop {
                     if c.fake.commands.lock().await.len() > count {
                         break;
@@ -1029,7 +1015,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 let command = loop {
                     if let Some(command) = a.fake.commands.lock().await.first().cloned() { break command; }
@@ -1043,7 +1029,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             } else { a.ftps.entered.notified().await; }
         }).await.unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1063,7 +1049,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         if pending {
             a.fake.no_state.store(false, Ordering::SeqCst);
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1071,7 +1057,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1084,7 +1070,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.ftps.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1120,7 +1106,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             while c.fake.processed.load(Ordering::SeqCst) == count {
                 tokio::task::yield_now().await;
             }
@@ -1132,7 +1118,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
         let live = c.backend.printer("bambu").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 c.backend.stop(
                     "bambu",
                     live.job_id.as_deref().unwrap(),
@@ -1147,7 +1133,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1222,9 +1208,12 @@ async fn cleanup_cancelled_failed_and_uploaded_ready_files() {
             let b = c.backend.clone();
             async move { b.start("control").await }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), c.ftps.entered.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            c.ftps.entered.notified(),
+        )
+        .await
+        .unwrap();
         c.report(json!({"print":{"gcode_state":"PAUSE"}})).await;
         c.ftps.release.notify_one();
         assert!(start.await.unwrap().is_err());

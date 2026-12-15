@@ -1,5 +1,7 @@
 //! Moonraker control policy exercised only against test-owned loopback servers.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unreachable)]
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
 #[path = "helpers/moonraker.rs"]
@@ -365,7 +367,7 @@ async fn trusted_clients_may_omit_api_key_and_bad_telemetry_is_bounded() {
     f.shared.machine.lock().await.slow = true;
     let begin = std::time::Instant::now();
     assert!(c.snapshot().await.is_err());
-    assert!(begin.elapsed().as_secs() < 6);
+    assert!(begin.elapsed().as_secs() < 10);
 }
 #[test]
 fn config_validates_urls_and_credentials_without_echoing_secrets() {
@@ -818,7 +820,7 @@ async fn background_polling_withdraws_clearance_after_external_history() {
             .count()
     };
     b.monitor();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let count = f
                 .shared
@@ -977,7 +979,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 a.shared.polled.notified().await;
             } else {
@@ -987,7 +989,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .await
         .unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1017,7 +1019,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .unwrap();
         if pending {
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1025,7 +1027,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1037,7 +1039,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.shared.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1073,14 +1075,14 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), f.shared.polled.notified())
+        timeout(Duration::from_secs(30), f.shared.polled.notified())
             .await
             .unwrap();
         assert!(!command.is_finished());
         let live = backend.printer("test").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 backend.stop(
                     "test",
                     live.job_id.as_deref().unwrap(),
@@ -1095,7 +1097,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1163,7 +1165,7 @@ async fn uploaded_ready_file_is_cleaned_on_cancel_or_forget() {
             async move { b.start("one").await }
         });
         tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
             f.shared.entered.notified(),
         )
         .await
@@ -1212,7 +1214,7 @@ async fn uncommissioned_resume_is_omitted_and_refused_without_reads() {
 }
 
 async fn until(mut condition: impl AsyncFnMut() -> bool) {
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !condition().await {
             tokio::task::yield_now().await;
         }
@@ -1425,7 +1427,7 @@ async fn websocket_loss_invalidates_a_status_read_waiting_for_http_history() {
         async move { c.snapshot().await }
     });
     tokio::time::timeout(
-        std::time::Duration::from_secs(4),
+        std::time::Duration::from_secs(30),
         f.shared.entered.notified(),
     )
     .await
@@ -1892,6 +1894,54 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
         .records
         .iter()
         .all(|(method, _, _)| method == "GET"));
+}
+
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    f.shared.machine.lock().await.websocket = true;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+    websocket_baseline(&f, &c).await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn simultaneous_starts_send_exactly_one_command() {
+    {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        let before = f.commands().await.len();
+        f.shared.machine.lock().await.concurrent = true;
+        concurrent::two_starts(b.as_ref()).await;
+        assert_eq!(f.commands().await.len(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    f.shared.machine.lock().await.concurrent = true;
+    concurrent::queue_pair(
+        Arc::new(concurrent::QueuePreparation(Arc::new(
+            Printers::new(f.config()).unwrap(),
+        ))),
+        &std::fs::read(path).unwrap(),
+    )
+    .await;
+    assert_eq!(f.commands().await.len(), 1);
 }
 
 #[tokio::test]

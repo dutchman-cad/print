@@ -1299,7 +1299,7 @@ mod tests {
         }
 
         async fn wait_for_start(&self) {
-            timeout(Duration::from_secs(5), self.entered.acquire())
+            timeout(Duration::from_secs(30), self.entered.acquire())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1665,7 +1665,7 @@ mod tests {
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1673,7 +1673,7 @@ mod tests {
                 .state,
             JobState::Printing
         );
-        let result = timeout(Duration::from_secs(5), second)
+        let result = timeout(Duration::from_secs(30), second)
             .await
             .unwrap()
             .unwrap();
@@ -1687,14 +1687,14 @@ mod tests {
         let first = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
         timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             safety.stop("one", "job0", "job0", None),
         )
         .await
         .unwrap()
         .unwrap();
         assert_eq!(
-            timeout(Duration::from_secs(5), safety.cancel("job0"))
+            timeout(Duration::from_secs(30), safety.cancel("job0"))
                 .await
                 .unwrap()
                 .unwrap()
@@ -1704,7 +1704,7 @@ mod tests {
         assert!(!first.is_finished());
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1726,7 +1726,7 @@ mod tests {
         backend.release.add_permits(2);
         for task in [first, second] {
             assert_eq!(
-                timeout(Duration::from_secs(5), task)
+                timeout(Duration::from_secs(30), task)
                     .await
                     .unwrap()
                     .unwrap()

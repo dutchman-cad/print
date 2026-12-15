@@ -44,6 +44,7 @@ pub struct Machine {
     pub mcu_version: String,
     pub identity: String,
     pub block: Option<String>,
+    pub concurrent: bool,
     pub hold_start: bool,
     pub hold_controls: bool,
     pub stale_history: bool,
@@ -100,6 +101,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     m.records
         .push((parts.method.to_string(), path.clone(), body.clone()));
+    if m.concurrent && parts.method != axum::http::Method::GET {
+        drop(m);
+        // Hold the first reply while the other future is polled, with a bounded wait.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        m = shared.machine.lock().await;
+    }
+
     if let Some(reply) = m.path_replies.get(&path) {
         return axum::Json(json!({"result":reply})).into_response();
     }
@@ -111,7 +119,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     }
     if m.slow && path == "/server/info" {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     if m.oversized && path == "/server/info" {
@@ -424,6 +432,7 @@ impl Fake {
                 mcu_version: "synthetic".into(),
                 identity: "synthetic".into(),
                 block: None,
+                concurrent: false,
                 hold_start: false,
                 hold_controls: false,
                 stale_history: false,

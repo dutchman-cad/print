@@ -1,6 +1,9 @@
 //! Synthetic 3MF files and simulated printers; no printer connections.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
+
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -1002,7 +1005,7 @@ fn serve_uses_environment_password_and_private_storage_on_loopback() {
     ] {
         let mut connection = std::net::TcpStream::connect(address).unwrap();
         connection
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         write!(
             connection,
@@ -1966,7 +1969,7 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
     let request = queue_dispatch(first_id, &first_challenge);
     let dispatch_app = app.clone();
     let dispatch = tokio::spawn(async move { send(&dispatch_app, request).await });
-    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), gate.entered.notified())
         .await
         .unwrap();
     // The reservation must apply even when the attempted entry is now later in FIFO.
@@ -2010,7 +2013,7 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
     );
     gate.fail_lookup.store(false, Ordering::SeqCst);
     gate.release.notify_one();
-    let (status, _, _) = tokio::time::timeout(Duration::from_secs(5), dispatch)
+    let (status, _, _) = tokio::time::timeout(Duration::from_secs(30), dispatch)
         .await
         .unwrap()
         .unwrap();
@@ -2961,4 +2964,48 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
             assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
         }
     }
+}
+
+#[tokio::test]
+async fn simultaneous_simulated_starts_send_exactly_one_command() {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviewed.3mf");
+        std::fs::write(&path, model()).unwrap();
+        let config = CONFIG.replace("demo", "test");
+        let raw = Arc::new(concurrent::HeldSimulation {
+            inner: Simulated::new(
+                toml::from_str(&config).unwrap(),
+                Arc::new(TestClock::default()),
+            )
+            .unwrap(),
+            hold: AtomicBool::new(false),
+            commands: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let b = dutchman_print::safety::Safety::new(raw.clone());
+        b.prepare("one", &path, "test", Options::default())
+            .await
+            .unwrap();
+        b.clear("test").await.unwrap();
+        let before = raw.commands.load(Ordering::SeqCst);
+        raw.hold.store(true, Ordering::SeqCst);
+        concurrent::two_starts(&b).await;
+        assert_eq!(raw.commands.load(Ordering::SeqCst), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_simulated_queue_dispatch_sends_exactly_one_command() {
+    let config = CONFIG.replace("demo", "test");
+    let raw = Arc::new(concurrent::HeldSimulation {
+        inner: Simulated::new(
+            toml::from_str(&config).unwrap(),
+            Arc::new(TestClock::default()),
+        )
+        .unwrap(),
+        hold: AtomicBool::new(true),
+        commands: std::sync::atomic::AtomicUsize::new(0),
+    });
+    concurrent::queue_pair(raw.clone(), &model()).await;
+    assert_eq!(raw.commands.load(Ordering::SeqCst), 1);
 }

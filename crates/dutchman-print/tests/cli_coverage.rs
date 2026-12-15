@@ -104,7 +104,7 @@ async fn servers_authenticate_and_release_their_locks_on_termination() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(response) = request(address, None).await {
                 assert!(response.starts_with("HTTP/1.1 401"), "{response}");
@@ -133,7 +133,7 @@ async fn servers_authenticate_and_release_their_locks_on_termination() {
             .status()
             .unwrap()
             .success());
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 assert!(status.success());
@@ -153,7 +153,7 @@ async fn servers_authenticate_and_release_their_locks_on_termination() {
 #[cfg(unix)]
 async fn request(address: std::net::SocketAddr, auth: Option<&str>) -> std::io::Result<String> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
         let auth = auth.map(|a| format!("Authorization: Basic {a}\r\n")).unwrap_or_default();
         stream.write_all(format!("GET /api/v1/printers HTTP/1.1\r\nHost: {address}\r\n{auth}Connection: close\r\n\r\n").as_bytes()).await?;

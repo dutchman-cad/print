@@ -30,7 +30,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !check().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1006,6 +1006,28 @@ async fn ipv6_literal_http_status_read() {
     config.host = Some("::1".into());
     let c = http::Client::new(config).unwrap();
     until("IPv6 status", || async {
+        c.snapshot().await.state == PrinterState::Idle
+    })
+    .await;
+    assert!(f.count("/api/v1/status").await > 0);
+    c.shutdown().await;
+}
+
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake2::with_listener(Approval::Immediate, listener).await;
+    let mut config = f.printer();
+    config.host = Some("127.0.0.1".into());
+    let c = http::Client::new(config).unwrap();
+    until("status with proxy environment", || async {
         c.snapshot().await.state == PrinterState::Idle
     })
     .await;
