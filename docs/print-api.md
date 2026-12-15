@@ -35,11 +35,15 @@ Health responses contain required `service` (string identifying the implementati
 `api` (integer, 1). Health is public and does not require authentication.
 
 Servers may require HTTP Basic authentication on all other routes. A 401 response includes
-`WWW-Authenticate: Basic`. Use HTTPS when authentication crosses an untrusted network.
+`WWW-Authenticate: Basic realm="Dutchman Print", charset="UTF-8"`. Use HTTPS when authentication crosses an untrusted network.
 Responses use `Cache-Control: no-store`. Browser cross-origin reads are not enabled.
-For POST requests, cross-site `Sec-Fetch-Site` is refused; an `Origin` must match the
+For POST and DELETE requests, cross-site `Sec-Fetch-Site` is refused; an `Origin` must match the
 request Host, including port, or an explicitly configured public origin. Requests without
 these browser headers are allowed.
+
+GET routes also accept HEAD (without a response body). HEAD `/healthz` passes through
+authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
+return 405 with `Allow`; unknown paths return 404 after the same guards.
 
 ## Prepare a job
 
@@ -485,6 +489,11 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
+Challenge issuance requires JSON Content-Type and has a 4 KiB body limit. Unknown
+intent fields are rejected. Action bodies are parsed as JSON regardless of Content-Type,
+are limited to 4 KiB, and accept only the optional string `confirmation` field. Unknown
+query fields are rejected too.
+
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
 The challenge expires after 60 seconds (`--confirmation-seconds`, 1–600).
@@ -503,7 +512,11 @@ For cancel, Stop, pause, and resume, progress and detail may advance; state, liv
 live name, and optional live file path must still match.
 A changed observation returns 409 with
 "The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
-challenges and reused header values also return 409. Obtain a new challenge and confirmation;
+challenges and reused header values also return 409 with
+`Confirmation is invalid, used, or expired. Confirm again.` Issuance can refuse with
+`This action is not possible now. Read fresh status and check bed clearance.`,
+`Prepare and review this job again.`, or `Resolve Bambu alerts before starting: {detail}.`
+(the last message includes the safe alert detail). Obtain a new challenge and confirmation;
 never automatically repeat Start after an uncertain result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
@@ -512,6 +525,69 @@ are consumed before attempting a backend action, including failed attempts. Head
 are never logged. Confirmation is separate from authentication. Standalone CLI prompts
 and `--yes` create and consume the same observation-bound challenges internally.
 
+## Request rejection details
+
+JSON extractor routes (confirmation issuance, queue addition, move, and queue challenge)
+return 400 for malformed JSON, 422 for missing required fields, unknown fields, or wrong
+types, 413 for oversized bodies, and 415 without a JSON Content-Type. Their schema errors
+use the extractor's diagnostic text. History query schemas reject unknown fields and
+malformed values with 400. Other read routes ignore query fields. Queue JSON schemas
+reject unknown fields; `job` and `target`, `position`, or `printer` are required for
+addition, move, or queue challenge respectively. Optional `profile`, `kind`, and intent
+`job` may be omitted or null.
+
+The following are literal handler messages, inside the `error` envelope. Backend
+refusals and validation failures can supply additional specific messages.
+
+- `Cannot keep the job files. Check the private data folder.`
+- `Sign in to use Dutchman Print.`
+- `Too many saved jobs. Wait for jobs to expire.`
+- `The server is receiving too many uploads. Try again later.`
+- `The server has too little storage for a new job. Try again after saved jobs expire.`
+- `The upload is too big. Choose a smaller 3MF file.`
+- `Use each documented job field once.`
+- `Job fields are limited to 256 bytes of plain text.`
+- `Use nonempty plain text job fields.`
+- `Cannot read the job query fields.`
+- `Cannot read the file upload.`
+- `Send a 3MF body with Content-Type: model/3mf, or use multipart/form-data.`
+- `Cannot read the multipart upload.`
+- `Choose exactly one .3mf file.`
+- `Choose one .3mf file.`
+- `Cannot read a job field.`
+- `Use plain UTF-8 job fields.`
+- `Choose a printer.`
+- `This job has no preview.`
+- `This action needs confirmation in SolidCraft (or --yes on the command line).`
+- `Use a confirmation id.`
+- `Use a small confirmation body.`
+- `Use a confirmation id in JSON.`
+- `Send confirmation once.`
+- `Use queue dispatch for this job.`
+- `Read a live job before stopping.`
+- `Choose a history format: json or csv.`
+- `Use a history limit from 1 to 10000.`
+- `Choose a history outcome: done, cancelled, failed, stopped, ended, unresolved_after_restart, or bed_clear.`
+- `Use an RFC 3339 timestamp for history since.`
+- `Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.`
+- `Queue entry not found. List the queue again.`
+- `Use nonempty queue fields of at most 256 plain text bytes.`
+- `The queue is full. Remove entries first.`
+- `This job is already queued.`
+- `Queue a prepared, ready service job.`
+- `Choose a configured printer or any.`
+- `Use a zero-based position inside the queue.`
+- `Queue matching timed out. Read printer status and try proposals again.`
+- `Choose this entry's current proposed printer and confirm again.`
+- `This entry is already reviewed for another printer. Remove it and queue the original job again.`
+- `Too many saved jobs. Remove entries and wait for jobs to expire.`
+- `The server has too little storage. Free space before preparing for another printer.`
+- `Prepare and review the original job again.`
+- `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.`
+- `Request a queue confirmation before dispatch.`
+- `The proposal changed. Read fresh status and confirm again.`
+- `Cannot read queue.json. Check the private data folder and restore a valid backup.`
+
 ## Errors
 
 All unsuccessful responses have a JSON object with a required `error` string, for example:
@@ -519,6 +595,14 @@ All unsuccessful responses have a JSON object with a required `error` string, fo
 ```json
 {"error":"Choose a printer."}
 ```
+
+Origin rejection is 403 with `Use this server's origin or a configured public origin.`
+Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found
+errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with
+`The printer is busy. Wait for its current job to finish.` Unavailable and authentication
+backend errors are 503 with `The backend is unavailable or offline. Try again later.` or
+`Printer authentication failed. Check its configured credentials.` Backend refusal text
+is returned with 409; backend failure text with 500.
 
 Messages are suitable for people and contain no credentials, confirmation values, or private
 backend addresses. Clients branch on status codes rather than matching message text.
@@ -531,8 +615,9 @@ backend addresses. Clients branch on status codes rather than matching message t
 | 404 | Printer, job, preview, or route not found |
 | 405 | Method not allowed; `Allow` names permitted methods |
 | 409 | Printer busy, incompatible job state, or backend refusal |
-| 413 | Upload size limit exceeded |
-| 415 | Unsupported upload content type |
+| 413 | Upload or JSON body size limit exceeded |
+| 415 | Unsupported upload content type or missing JSON content type on a JSON extractor route |
+| 422 | JSON is valid syntax but does not match the request schema |
 | 500 | Storage, preparation, or backend failure |
 | 503 | Backend unavailable/offline, insufficient storage, or upload/job/confirmation capacity exhausted |
 
@@ -649,7 +734,8 @@ Queue mutations share the service's state-write lock and use durable private sta
 replacement. Entries and their job files survive restart and normal job expiry while
 queued. Remote bed acknowledgements are still withdrawn at restart.
 
-Each proposal has `id`, nullable `printer`, and nullable `reason`. Matching reads fresh
+Each proposal has `id`, nullable `printer`, and nullable `reason`. Without a match,
+`reason` is the stored refusal or `No compatible idle printer with a cleared bed is available.` Matching reads fresh
 printer status, requires `idle`, `needs_clearing: false`, and `start` in `controls`,
 and compares backend kind and resolved printer, print, and filament preset names
 against the original preparation. Absent presets must match absent presets. Optional
