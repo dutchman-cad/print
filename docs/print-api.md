@@ -536,58 +536,6 @@ reject unknown fields; `job` and `target`, `position`, or `printer` are required
 addition, move, or queue challenge respectively. Optional `profile`, `kind`, and intent
 `job` may be omitted or null.
 
-The following are literal handler messages, inside the `error` envelope. Backend
-refusals and validation failures can supply additional specific messages.
-
-- `Cannot keep the job files. Check the private data folder.`
-- `Sign in to use Dutchman Print.`
-- `Too many saved jobs. Wait for jobs to expire.`
-- `The server is receiving too many uploads. Try again later.`
-- `The server has too little storage for a new job. Try again after saved jobs expire.`
-- `The upload is too big. Choose a smaller 3MF file.`
-- `Use each documented job field once.`
-- `Job fields are limited to 256 bytes of plain text.`
-- `Use nonempty plain text job fields.`
-- `Cannot read the job query fields.`
-- `Cannot read the file upload.`
-- `Send a 3MF body with Content-Type: model/3mf, or use multipart/form-data.`
-- `Cannot read the multipart upload.`
-- `Choose exactly one .3mf file.`
-- `Choose one .3mf file.`
-- `Cannot read a job field.`
-- `Use plain UTF-8 job fields.`
-- `Choose a printer.`
-- `This job has no preview.`
-- `This action needs confirmation in SolidCraft (or --yes on the command line).`
-- `Use a confirmation id.`
-- `Use a small confirmation body.`
-- `Use a confirmation id in JSON.`
-- `Send confirmation once.`
-- `Use queue dispatch for this job.`
-- `Read a live job before stopping.`
-- `Choose a history format: json or csv.`
-- `Use a history limit from 1 to 10000.`
-- `Choose a history outcome: done, cancelled, failed, stopped, ended, unresolved_after_restart, or bed_clear.`
-- `Use an RFC 3339 timestamp for history since.`
-- `Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.`
-- `Queue entry not found. List the queue again.`
-- `Use nonempty queue fields of at most 256 plain text bytes.`
-- `The queue is full. Remove entries first.`
-- `This job is already queued.`
-- `Queue a prepared, ready service job.`
-- `Choose a configured printer or any.`
-- `Use a zero-based position inside the queue.`
-- `Queue matching timed out. Read printer status and try proposals again.`
-- `Choose this entry's current proposed printer and confirm again.`
-- `This entry is already reviewed for another printer. Remove it and queue the original job again.`
-- `Too many saved jobs. Remove entries and wait for jobs to expire.`
-- `The server has too little storage. Free space before preparing for another printer.`
-- `Prepare and review the original job again.`
-- `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.`
-- `Request a queue confirmation before dispatch.`
-- `The proposal changed. Read fresh status and confirm again.`
-- `Cannot read queue.json. Check the private data folder and restore a valid backup.`
-
 ## Errors
 
 All unsuccessful responses have a JSON object with a required `error` string, for example:

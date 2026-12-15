@@ -2054,5 +2054,5 @@ README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
 
 The [HTTP API specification](print-api.md#request-rejection-details) lists request schema
-rejections, body limits, and handler messages. Its route tables are checked against the
+rejections and body limits. Its route tables are checked against the
 server declarations by `tests/api_docs.rs`.
