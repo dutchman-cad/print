@@ -38,3 +38,32 @@ pub fn check_3mf(path: &Path, scratch: &Path, limits: ZipLimits) -> Result<(), S
     let _ = fs::remove_dir_all(scratch);
     result
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use std::io::{Cursor, Write as _};
+
+    #[test]
+    fn corrupt_local_header_refuses_entries_before_creating_scratch() {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .start_file(
+                "3D/synthetic.model",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        writer.write_all(b"synthetic model").unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        bytes[..4].fill(0);
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.3mf");
+        let scratch = dir.path().join("scratch");
+        fs::write(&input, bytes).unwrap();
+        assert_eq!(
+            check_3mf(&input, &scratch, crate::StorageConfig::default().zip).unwrap_err(),
+            "Cannot read the 3MF zip entries."
+        );
+        assert!(!scratch.exists());
+    }
+}

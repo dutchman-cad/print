@@ -536,6 +536,10 @@ mod coverage_tests {
                         drop(guard);
                         tokio::time::sleep(Duration::from_millis(1100)).await;
                         return Ok(vec![self.0.clone()]);
+                    } else if *mode == u64::MAX - 2 {
+                        for n in 0..10000 {
+                            ledger.headers.insert(format!("concurrent-{n}"), 1000);
+                        }
                     } else if *mode == u64::MAX {
                         ledger.challenges.get_mut("review").unwrap().used = true;
                     } else {
@@ -878,6 +882,32 @@ mod coverage_tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn header_capacity_reached_during_telemetry_does_not_consume_challenge() {
+        let c = std::sync::Arc::new(Confirmations::new(None));
+        seeded(&c, entry()).await;
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(
+            race_printer(),
+            Some((c.clone(), u64::MAX - 2)),
+        )));
+        let error = c
+            .consume(
+                &safety,
+                "review",
+                &intent(),
+                Some("header"),
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable));
+        let guard = c.ledger.lock().await;
+        let ledger = guard.as_ref().unwrap();
+        assert!(!ledger.challenges["review"].used);
+        assert_eq!(ledger.headers.len(), 10000);
+        assert!(!ledger.headers.contains_key(&crate::safety::hash(b"header")));
     }
 
     #[tokio::test]
