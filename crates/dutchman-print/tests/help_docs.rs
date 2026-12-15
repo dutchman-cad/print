@@ -94,6 +94,9 @@ fn guide_covers_config_keys() {
     ] {
         for line in source.lines() {
             if let Some(field) = line.trim().strip_prefix("pub ") {
+                if field.starts_with("const ") {
+                    continue;
+                }
                 if let Some((key, _)) = field.split_once(':') {
                     assert!(
                         guide.contains(&format!("`{key}`"))
