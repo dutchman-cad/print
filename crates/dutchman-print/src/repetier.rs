@@ -651,6 +651,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn silent_upload_reply_expires_and_closes_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            client
+                .request(
+                    Method::POST,
+                    "/synthetic-upload",
+                    Bytes::from_static(b"synthetic"),
+                    Some("application/octet-stream"),
+                    true,
+                )
+                .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let mut body = [0; 9];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"synthetic");
+        // Start virtual time only after real socket IO completes.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(matches!(request.await.unwrap(), Err(Error::Unavailable)));
+        tokio::time::resume();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn malformed_header_sends_no_http_request() {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
