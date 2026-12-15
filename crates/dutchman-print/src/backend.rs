@@ -449,3 +449,16 @@ pub(crate) mod coverage_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod profile_boundary_tests {
+    use super::*;
+    #[test]
+    fn profile_limit_and_one_past() {
+        assert!(validate_profile_name(&"a".repeat(256)).is_ok());
+        assert_eq!(
+            validate_profile_name(&"a".repeat(257)).unwrap_err(),
+            "Use plain profile names of 1–256 bytes."
+        );
+    }
+}

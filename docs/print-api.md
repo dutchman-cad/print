@@ -724,3 +724,5 @@ Bambu one-shot cleanup uses the same read budget. No schema fields change.
 PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
 HTTPS verifies system certificate trust and the hostname; redirects are refused.
 Authentication, confirmation requirements, and request deadlines are unchanged.
+
+Regression tests check inclusive size and count limits without changing API fields.

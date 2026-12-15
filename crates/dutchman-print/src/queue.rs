@@ -540,6 +540,23 @@ mod coverage_tests {
         );
     }
     #[test]
+    fn queue_count_limit_and_one_past() {
+        let mut entries = vec![entry(&"b".repeat(32)); 5000];
+        assert_eq!(
+            parse_queue(&serde_json::to_vec(&entries).unwrap())
+                .unwrap()
+                .len(),
+            5000
+        );
+        entries.push(entry(&"b".repeat(32)));
+        assert_eq!(
+            parse_queue(&serde_json::to_vec(&entries).unwrap())
+                .err()
+                .unwrap(),
+            queue_error()
+        );
+    }
+    #[test]
     fn parser_accepts_byte_limit_and_rejects_larger_valid_json() {
         let mut bytes = b"[]".to_vec();
         bytes.resize(16 << 20, b' ');

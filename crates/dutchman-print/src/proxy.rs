@@ -335,6 +335,24 @@ mod tests {
                 b"HTTP/1.1 200 \xff\r\n\r\n".to_vec(),
                 Some("Invalid proxy reply. Check proxy configuration."),
             ),
+            (
+                {
+                    let mut reply = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                    reply.resize(8192 - 4, b'x');
+                    reply.extend_from_slice(b"\r\n\r\ntunnel");
+                    reply
+                },
+                None,
+            ),
+            (
+                {
+                    let mut reply = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                    reply.resize(8193 - 4, b'x');
+                    reply.extend_from_slice(b"\r\n\r\n");
+                    reply
+                },
+                Some("Proxy reply is too large. Check proxy configuration."),
+            ),
             (b"HTTP/1.0 200 OK\r\n\r\ntunnel".to_vec(), None),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

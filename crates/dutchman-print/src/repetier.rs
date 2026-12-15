@@ -858,3 +858,21 @@ mod state_mapping_coverage {
         }
     }
 }
+
+#[cfg(test)]
+mod exact_limit_tests {
+    use super::*;
+    #[test]
+    fn entry_count_limit_and_one_past() {
+        let mut values = vec![serde_json::json!({"id":1,"name":"file"}); MAX_ENTRIES];
+        assert_eq!(
+            entries(&serde_json::json!({"data":values})).unwrap().len(),
+            MAX_ENTRIES
+        );
+        values.push(serde_json::json!({"id":1,"name":"file"}));
+        assert!(matches!(
+            entries(&serde_json::json!({"data":values})),
+            Err(Error::Unavailable)
+        ));
+    }
+}

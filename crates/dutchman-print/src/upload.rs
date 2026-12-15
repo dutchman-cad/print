@@ -38,3 +38,39 @@ pub fn check_3mf(path: &Path, scratch: &Path, limits: ZipLimits) -> Result<(), S
     let _ = fs::remove_dir_all(scratch);
     result
 }
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    use std::io::Write as _;
+    #[test]
+    fn zip_entry_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.3mf");
+        for count in [2, 3] {
+            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+            for i in 0..count {
+                zip.start_file(
+                    format!("3D/{i}.model"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+                zip.write_all(b"model").unwrap();
+            }
+            zip.finish().unwrap();
+            let result = check_3mf(
+                &path,
+                &dir.path().join("check"),
+                ZipLimits {
+                    entries: 2,
+                    bytes: 1024,
+                },
+            );
+            if count == 2 {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err(), "The 3MF holds too many zip entries.");
+            }
+        }
+    }
+}

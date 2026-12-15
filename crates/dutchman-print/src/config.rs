@@ -433,3 +433,29 @@ fn unknown_kind() -> String {
 #[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn config_file_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut bytes = b"[backend]\nkind = \"simulated\"\n".to_vec();
+        bytes.resize(MAX_CONFIG_BYTES as usize, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(Config::load(&path).is_ok());
+        bytes.push(b' ');
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            Config::load(&path).err().unwrap(),
+            "Config exceeds 1 MiB. Use at most 64 printers."
+        );
+    }
+}

@@ -2052,3 +2052,5 @@ A simulated printer with `fail_after_seconds` outside 1–31536000 is refused wi
 The offline `docs_links` integration test checks relative links and heading anchors in
 README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
+
+Boundary regression tests cover exact byte and count limits using synthetic inputs.

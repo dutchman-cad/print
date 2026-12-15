@@ -1003,3 +1003,13 @@ mod state_mapping_coverage {
         }
     }
 }
+
+#[cfg(test)]
+mod filename_boundary_tests {
+    use super::*;
+    #[test]
+    fn filename_limit_and_one_past() {
+        assert!(safe_filename(&"a".repeat(128)));
+        assert!(!safe_filename(&"a".repeat(128 + 1)));
+    }
+}

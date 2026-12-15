@@ -1169,3 +1169,68 @@ mod listed_login_tests {
         assert_eq!(parse_state(Some("idle")).0, PrinterState::Idle);
     }
 }
+
+#[cfg(test)]
+mod filename_boundary_tests {
+    use super::*;
+    #[test]
+    fn filename_limit_and_one_past() {
+        assert!(safe_filename(&"a".repeat(100)));
+        assert!(!safe_filename(&"a".repeat(100 + 1)));
+    }
+}
+
+#[cfg(test)]
+mod reply_boundary_tests {
+    use super::*;
+    #[tokio::test]
+    async fn json_reply_limit_and_one_past() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        for size in [1 << 20, (1 << 20) + 1] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let mut reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                )
+                .into_bytes();
+                let mut body = b"{}".to_vec();
+                body.resize(size, b' ');
+                reply.extend(body);
+                // The oversized body may be rejected before the peer consumes it.
+                let _ = socket.write_all(&reply).await;
+                let mut rest = Vec::new();
+                let _ = socket.read_to_end(&mut rest).await;
+            });
+            let client = Client::new(crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                ..Default::default()
+            })
+            .unwrap();
+            let result = client
+                .http
+                .raw(
+                    Method::GET,
+                    "/rr_model?key=state",
+                    Bytes::new(),
+                    None,
+                    false,
+                )
+                .await;
+            if size == 1 << 20 {
+                assert_eq!(result.unwrap().1.len(), size);
+            } else {
+                assert_eq!(
+                    result.err().unwrap().to_string(),
+                    "The backend is unavailable or offline. Try again later."
+                );
+            }
+            server.await.unwrap();
+        }
+    }
+}
