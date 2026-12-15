@@ -2364,6 +2364,7 @@ async fn review_info_checks_nozzle_range_including_upper_boundary() {
     task.abort();
 }
 
+#[allow(dead_code, clippy::panic)]
 #[path = "../tests/helpers/bambu.rs"]
 mod dispatch_bambu_fake;
 
