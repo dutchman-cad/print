@@ -472,6 +472,7 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
 
 // A small public-API fixture for status, review, and Stop. Every mutation is recorded.
 struct PrusaMock {
+    stage_upload: Mutex<bool>,
     detail: Mutex<String>,
     identity: Mutex<Option<u64>>,
     name: String,
@@ -487,6 +488,21 @@ async fn prusa_reply(
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
     m.requests.lock().await.push((method.clone(), path.clone()));
+    if *m.stage_upload.lock().await {
+        let _ = axum::body::to_bytes(request.into_body(), 65536)
+            .await
+            .unwrap();
+        if method == Method::PUT {
+            return StatusCode::CREATED.into_response();
+        }
+        if path == "/api/v1/storage" {
+            return Json(json!({"storage_list":[{"path":"/usb/","name":"usb","available":true,"read_only":false,"free_space":1000000}]})).into_response();
+        }
+        if path.starts_with("/api/v1/files/") && method == Method::GET {
+            return Json(json!({"type":"MODEL","size":30,"display_name":target().filename}))
+                .into_response();
+        }
+    }
     if method == Method::DELETE {
         let code = *m.delete_code.lock().await;
         if code == StatusCode::NO_CONTENT {
@@ -512,6 +528,7 @@ async fn prusa_reply(
 async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Arc::new(PrusaMock {
+        stage_upload: Mutex::new(false),
         detail: Mutex::new("IDLE".into()),
         identity: Mutex::new(None),
         name: target().filename,
@@ -928,6 +945,9 @@ async fn repetier_unconfirmed_start_waits_and_never_sends_a_command() {
 }
 
 struct OctoMock {
+    upload_defect: Mutex<Option<String>>,
+    uploaded: Mutex<bool>,
+    stored: Mutex<Option<Value>>,
     cancel_completes: Mutex<bool>,
     history_date: Mutex<u64>,
     file: Mutex<Option<Value>>,
@@ -945,6 +965,45 @@ async fn octo_reply(
     let _body = axum::body::to_bytes(request.into_body(), 4096)
         .await
         .unwrap();
+    if let Some(defect) = m.upload_defect.lock().await.clone() {
+        if method == Method::DELETE {
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        if path == "/api/files/local" && method == Method::POST {
+            *m.uploaded.lock().await = true;
+            return (StatusCode::CREATED, Json(json!({"done":true}))).into_response();
+        }
+        if path.starts_with("/api/files/local/") {
+            if method == Method::POST {
+                let mut file = json!({"name":target().filename,"path":target().filename,"origin":"local","size":30});
+                if defect == "selected_identity" {
+                    file["name"] = json!("other.gcode");
+                }
+                if defect == "selected_path" {
+                    file["path"] = json!("other.gcode");
+                }
+                if defect == "selected_size" {
+                    file["size"] = json!(999);
+                }
+                *m.file.lock().await = Some(file);
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            if !*m.uploaded.lock().await {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let mut file = json!({"name":target().filename,"path":target().filename,"origin":"local","type":"machinecode","size":30});
+            if defect == "origin" {
+                file["origin"] = json!("sdcard");
+            }
+            if defect == "type" {
+                file["type"] = json!("model");
+            }
+            if defect == "size" {
+                file["size"] = json!(999);
+            }
+            return Json(file).into_response();
+        }
+    }
     if method != Method::GET && *m.command_refused.lock().await {
         return StatusCode::CONFLICT.into_response();
     }
@@ -954,6 +1013,11 @@ async fn octo_reply(
         return StatusCode::NO_CONTENT.into_response();
     }
     let state = m.state.lock().await.clone();
+    if path.starts_with("/api/files/local/") {
+        if let Some(file) = m.stored.lock().await.clone() {
+            return Json(file).into_response();
+        }
+    }
     Json(match path.as_str() {
         "/api/connection" => {
             json!({"current":{"state":state,"port":"SYNTHETIC","baudrate":115200,"printerProfile":"test"}})
@@ -979,6 +1043,9 @@ async fn octo_reply(
 async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let m = Arc::new(OctoMock {
+        upload_defect: Mutex::new(None),
+        uploaded: Mutex::new(false),
+        stored: Mutex::new(None),
         cancel_completes: Mutex::new(false),
         history_date: Mutex::new(1),
         file: Mutex::new(None),
@@ -1640,7 +1707,7 @@ async fn stop_recovers_unbound_preparation_in_both_active_states() {
         p.attempted = true;
         let filename = p.filename.clone();
         backend.jobs.lock().await.insert("one".into(), p);
-        *m.identity.lock().await = Some(7);
+        *m.identity.lock().await = if defect == "remote" { None } else { Some(7) };
         *m.detail.lock().await = detail.into();
         let live = backend
             .stop_live("test", "7", &filename, None)
@@ -2221,4 +2288,503 @@ async fn prusalink_stop_rejects_stopped_replacement_identity() {
         1
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn control_selection_requires_every_tracked_component() {
+    for defect in ["printer", "attempt", "state", "remote"] {
+        let (mut backend, m, task) = prusa_mock().await;
+        backend.transitions.insert("test".into(), Mutex::new(()));
+        *m.identity.lock().await = Some(7);
+        *m.detail.lock().await = "PRINTING".into();
+        let mut p = target();
+        p.attempted = defect != "attempt";
+        p.job.state = if defect == "state" {
+            JobState::Paused
+        } else {
+            JobState::Printing
+        };
+        p.remote = if defect == "remote" {
+            None
+        } else {
+            Some("7".into())
+        };
+        if defect == "printer" {
+            p.job.printer = "other".into();
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        refused(
+            backend.control("test", "pause", JobState::Printing).await,
+            "No matching tracked job. Read status to reconcile the printer.",
+        );
+        assert!(m
+            .requests
+            .lock()
+            .await
+            .iter()
+            .all(|(method, _)| *method == Method::GET));
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn prusalink_resume_requires_paused_and_filename_must_match() {
+    let (backend, m, task) = prusa_mock().await;
+    *m.identity.lock().await = Some(7);
+    *m.detail.lock().await = "PRINTING".into();
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some("7".into());
+    p.job.state = JobState::Printing;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.dispatch_control(&mut p, "resume", &mut None).await,
+        "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
+    );
+    p.filename = "different.gcode".into();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.dispatch_control(&mut p, "pause", &mut None).await,
+        "The live job differs from the reviewed job. No command was sent.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_unbound_idle_does_not_read_terminal_history() {
+    let (backend, m, task) = octo_mock().await;
+    let mut p = target();
+    p.attempted = true;
+    backend.reconcile_octoprint(&mut p).await.unwrap();
+    assert_eq!(p.job.state, JobState::Ready);
+    assert_eq!(p.remote, None);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_control_refuses_unattempted_and_wrong_transition() {
+    for defect in ["attempt", "transition"] {
+        let (backend, m, task) = octo_mock().await;
+        *m.state.lock().await = "Printing".into();
+        let mut p = target();
+        p.attempted = defect != "attempt";
+        p.remote = Some(format!("local/{}", p.filename));
+        p.job.state = JobState::Printing;
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        let action = if defect == "transition" {
+            "resume"
+        } else {
+            "pause"
+        };
+        refused(backend.dispatch_control(&mut p, action, &mut None).await,
+            "No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer.");
+        assert!(m
+            .requests
+            .lock()
+            .await
+            .iter()
+            .all(|method| *method == Method::GET));
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn printer_kind_selects_requested_configuration_and_defaults() {
+    let (mut backend, _, task) = octo_mock().await;
+    let mut other = backend.configs[0].clone();
+    other.id = "other".into();
+    other.kind = Some("moonraker".into());
+    backend.configs.push(other);
+    assert_eq!(backend.printer_kind("test"), "octoprint");
+    assert_eq!(backend.printer_kind("other"), "moonraker");
+    assert_eq!(backend.printer_kind("absent"), "prusalink");
+    backend.configs[0].kind = None;
+    assert_eq!(backend.printer_kind("test"), "prusalink");
+    task.abort();
+}
+
+#[tokio::test]
+async fn unsupported_actions_keep_backend_specific_messages() {
+    let (mut backend, _, task) = mock().await;
+    refused(
+        backend.check_action("test", "resume"),
+        crate::repetier::RESUME,
+    );
+    refused(
+        backend.check_action("test", "unknown"),
+        "This printer does not support this action. Choose a supported control.",
+    );
+    let mut p = backend.configs[0].clone();
+    p.kind = Some("moonraker".into());
+    p.slug = None;
+    backend.repetier.clear();
+    backend.moonraker.insert(
+        "test".into(),
+        Arc::new(crate::moonraker::Client::new(p.clone()).unwrap()),
+    );
+    backend.configs[0] = p;
+    refused(
+        backend.check_action("test", "resume"),
+        crate::moonraker::RESUME,
+    );
+    refused(
+        backend.check_action("test", "unknown"),
+        "This printer does not support this action. Choose a supported control.",
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn octoprint_terminal_identity_requires_both_name_and_origin() {
+    for defect in ["name", "origin"] {
+        let (backend, m, task) = octo_mock().await;
+        let mut p = target();
+        p.attempted = true;
+        p.remote = Some(format!("local/{}", p.filename));
+        p.job.state = JobState::Printing;
+        *m.stored.lock().await = Some(json!({
+            "name":if defect == "name" {"other.gcode"} else {p.filename.as_str()},
+            "origin":if defect == "origin" {"sdcard"} else {"local"},
+            "prints":{"last":{"date":2,"success":true}}
+        }));
+        refused(
+            backend.reconcile_octoprint(&mut p).await,
+            "Stored file identity differs from the tracked job. Read fresh status.",
+        );
+        assert_eq!(p.job.state, JobState::Printing);
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn octoprint_wait_requires_matching_path_and_live_paused_state() {
+    for defect in ["path", "state"] {
+        let (backend, m, task) = octo_mock().await;
+        let mut p = target();
+        p.job.state = JobState::Paused;
+        p.remote = Some(format!("local/{}", p.filename));
+        *m.state.lock().await = if defect == "path" {
+            "Paused"
+        } else {
+            "Printing"
+        }
+        .into();
+        if defect == "path" {
+            *m.file.lock().await =
+                Some(json!({"name":p.filename,"path":"other.gcode","origin":"local"}));
+        }
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        refused(backend.wait_octoprint(&mut p, "pause").await,
+            "OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+        assert!(m
+            .requests
+            .lock()
+            .await
+            .iter()
+            .all(|method| *method == Method::GET));
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn octoprint_start_validates_each_uploaded_and_selected_component() {
+    for defect in [
+        "origin",
+        "type",
+        "size",
+        "selected_identity",
+        "selected_path",
+        "selected_size",
+    ] {
+        let (backend, m, task) = octo_mock().await;
+        *m.upload_defect.lock().await = Some(defect.into());
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = target();
+        let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+        assert_eq!(bytes.len(), 30);
+        p.path = dir.path().join("job.gcode");
+        std::fs::write(&p.path, bytes).unwrap();
+        p.digest = hash(bytes);
+        p.profiles = backend.profiles("test").unwrap();
+        let client = backend.octoprint.get("test").unwrap();
+        p.info = client
+            .review(&client.snapshot().await.unwrap())
+            .await
+            .unwrap();
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        refused(
+            backend.start_job(&mut p, &mut None).await,
+            if defect.starts_with("selected") {
+                "Selected file differs from the reviewed upload. Read status and review selection before starting."
+            } else {
+                "Uploaded file validation failed. Inspect the stored name, origin, type, and size before starting."
+            },
+        );
+        assert!(!p.attempted);
+        assert_eq!(p.job.state, JobState::Ready);
+        assert_eq!(
+            m.requests
+                .lock()
+                .await
+                .iter()
+                .filter(|method| **method == Method::POST)
+                .count(),
+            if defect.starts_with("selected") { 2 } else { 1 }
+        );
+        task.abort();
+    }
+}
+
+struct ControlMoon {
+    defect: &'static str,
+    commands: Mutex<usize>,
+}
+async fn control_moon_reply(
+    State(m): State<Arc<ControlMoon>>,
+    request: axum::extract::Request,
+) -> Json<Value> {
+    let path = request.uri().path().to_owned();
+    let command = request.method() == Method::POST;
+    let _ = axum::body::to_bytes(request.into_body(), 65536)
+        .await
+        .unwrap();
+    if command {
+        *m.commands.lock().await += 1;
+    }
+    let name = if matches!(m.defect, "name" | "wait_name") {
+        "other.gcode".to_owned()
+    } else {
+        target().filename
+    };
+    let result = match path.as_str() {
+        "/server/info" => json!({"klippy_connected":true,"klippy_state":"ready"}),
+        "/printer/objects/list" => {
+            json!({"objects":["webhooks","print_stats","virtual_sdcard","pause_resume"]})
+        }
+        "/printer/objects/query" => json!({"eventtime":1,"status":{
+            "webhooks":{"state":"ready"},"print_stats":{"state":"printing","filename":name},
+            "virtual_sdcard":{"is_active":true},"pause_resume":{"is_paused":false}}}),
+        "/server/history/list" => json!({"jobs":[]}),
+        "/server/files/metadata" => json!({"filename":name,"job_id":"A"}),
+        "/server/history/job" => json!({"job":{"filename":name,"job_id":"A",
+            "exists":m.defect != "exists","metadata":{"size":if m.defect == "size" {999} else {30}},
+            "status":if m.defect == "status" {"completed"} else {"in_progress"}}}),
+        _ => json!({}),
+    };
+    Json(json!({"result":result}))
+}
+#[tokio::test]
+async fn moonraker_control_requires_each_execution_and_readiness_component() {
+    for defect in [
+        "attempt",
+        "state",
+        "name",
+        "exists",
+        "size",
+        "status",
+        "wait_name",
+        "wait_identity",
+        "wait_pending",
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m = Arc::new(ControlMoon {
+            defect,
+            commands: Mutex::new(0),
+        });
+        let mut backend = empty();
+        let p = crate::config::Printer {
+            id: "test".into(),
+            name: "Test".into(),
+            model: "Test".into(),
+            kind: Some("moonraker".into()),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        backend.moonraker.insert(
+            "test".into(),
+            Arc::new(crate::moonraker::Client::new(p.clone()).unwrap()),
+        );
+        backend.configs.push(p);
+        let server_state = m.clone();
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .fallback(any(control_moon_reply))
+                    .with_state(server_state),
+            )
+            .await
+            .unwrap();
+        });
+        let mut p = target();
+        p.attempted = defect != "attempt";
+        p.job.state = if defect == "state" {
+            JobState::Done
+        } else {
+            JobState::Printing
+        };
+        p.remote = Some("A".into());
+        p.history = json!({"size":30});
+        backend.jobs.lock().await.insert("one".into(), p.clone());
+        if defect.starts_with("wait_") {
+            p.job.state = JobState::Paused;
+            p.remote = if defect == "wait_name" {
+                None
+            } else if defect == "wait_pending" {
+                Some("A".into())
+            } else {
+                Some("B".into())
+            };
+            backend.jobs.lock().await.insert("one".into(), p.clone());
+            refused(
+                backend.wait_moonraker(&mut p, "pause").await,
+                if defect == "wait_pending" {
+                    "Moonraker command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command."
+                } else {
+                    "Live job changed while the command was pending. Read fresh status."
+                },
+            );
+        } else {
+            refused(backend.dispatch_control(&mut p,"pause",&mut None).await,
+                "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
+        }
+        assert_eq!(*m.commands.lock().await, 0);
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn prusalink_successful_cleanup_preserves_upload_validation_refusal() {
+    let (backend, m, task) = prusa_mock().await;
+    *m.stage_upload.lock().await = true;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = target();
+    let bytes = b"; nozzle_diameter = 0.4\nG1 X0\n";
+    p.path = dir.path().join("job.gcode");
+    std::fs::write(&p.path, bytes).unwrap();
+    p.digest = hash(bytes);
+    p.profiles = backend.profiles("test").unwrap();
+    p.info = backend
+        .review_info(backend.client("test").unwrap())
+        .await
+        .unwrap();
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    refused(
+        backend.start_job(&mut p, &mut None).await,
+        "Uploaded file validation failed. Prepare and review again.",
+    );
+    assert!(!p.attempted);
+    let requests = m.requests.lock().await;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(method, _)| *method == Method::PUT)
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(method, _)| *method == Method::DELETE)
+            .count(),
+        1
+    );
+    assert!(requests.iter().all(|(method, _)| *method != Method::POST));
+    task.abort();
+}
+
+#[tokio::test]
+async fn bambu_closed_backend_refuses_consumed_start_and_unbound_review() {
+    let mut backend = empty();
+    let p = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Test".into(),
+        kind: Some("bambu".into()),
+        host: Some("127.0.0.1".into()),
+        serial: Some("SYNTHETIC".into()),
+        access_code: Some("synthetic".into()),
+        cert_sha256: Some("0".repeat(64)),
+        lan_control: true,
+        ..Default::default()
+    };
+    let client = Arc::new(crate::bambu::Client::new(p.clone(), true).unwrap());
+    // Close before the first snapshot: no MQTT worker or connection can be started.
+    client.shutdown().await;
+    backend.bambu.insert("test".into(), client);
+    backend.configs.push(p);
+    for attempted in [true, false] {
+        let mut p = target();
+        p.attempted = attempted;
+        if !attempted {
+            p.job.state = JobState::Printing;
+        }
+        refused(
+            backend.start_job(&mut p, &mut None).await,
+            "Start was already attempted. Read status to reconcile it; Start will not be repeated.",
+        );
+    }
+    for defect in ["printer", "remote"] {
+        let mut p = target();
+        if defect == "printer" {
+            p.job.printer = "other".into();
+        }
+        backend.jobs.lock().await.insert("one".into(), p);
+        refused(
+            backend.review_action("pause", "test", None).await,
+            "No matching tracked job. Read status to reconcile the printer.",
+        );
+    }
+}
+
+#[test]
+fn pending_commands_emit_the_specific_do_not_repeat_notice() {
+    for (test, backend, action) in [
+        (
+            "prusalink_control_requires_live_job_transition_and_acceptance",
+            "PrusaLink",
+            "pause",
+        ),
+        (
+            "octoprint_review_and_start_validate_saved_identity_before_any_mutation",
+            "OctoPrint",
+            "pause",
+        ),
+        (
+            "moonraker_control_requires_each_execution_and_readiness_component",
+            "Moonraker",
+            "pause",
+        ),
+    ] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("printers::branch_tests::{test}"),
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let notice = format!(
+            "{backend} {action} is pending. Waiting for fresh status; do not repeat the command."
+        );
+        assert_eq!(stderr.matches(&notice).count(), 1, "{stderr}");
+    }
 }
