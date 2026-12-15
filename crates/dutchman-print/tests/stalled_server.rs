@@ -333,6 +333,7 @@ command_cases! {
     duet_sbc_command_stalled, duet_sbc_command_partial, "duet-sbc";
 }
 
+#[allow(dead_code, clippy::panic)]
 #[path = "helpers/bambu.rs"]
 mod mqtt;
 #[path = "helpers/elegoo_sdcp.rs"]
