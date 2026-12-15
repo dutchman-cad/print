@@ -2967,8 +2967,8 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
 }
 
 #[tokio::test]
-async fn simultaneous_simulated_controls_send_exactly_one_command() {
-    for &(first, second) in concurrent::PAIRS {
+async fn simultaneous_simulated_starts_send_exactly_one_command() {
+    {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("reviewed.3mf");
         std::fs::write(&path, model()).unwrap();
@@ -2987,20 +2987,10 @@ async fn simultaneous_simulated_controls_send_exactly_one_command() {
             .await
             .unwrap();
         b.clear("test").await.unwrap();
-        if first != "start" {
-            b.start("one").await.unwrap();
-            if first == "resume" {
-                b.pause("test").await.unwrap();
-            }
-        }
         let before = raw.commands.load(Ordering::SeqCst);
         raw.hold.store(true, Ordering::SeqCst);
-        concurrent::pair(&b, first, second).await;
-        assert_eq!(
-            raw.commands.load(Ordering::SeqCst),
-            before + 1,
-            "{first}/{second}"
-        );
+        concurrent::two_starts(&b).await;
+        assert_eq!(raw.commands.load(Ordering::SeqCst), before + 1);
     }
 }
 

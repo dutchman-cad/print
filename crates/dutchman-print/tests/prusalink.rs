@@ -644,18 +644,11 @@ async fn changed_bytes_identity_firmware_and_tooling_require_review() {
 }
 
 #[tokio::test]
-async fn raw_backend_stop_during_upload_or_start_cancels_the_same_live_job() {
+async fn stop_during_upload_or_start_cancels_the_same_live_job() {
     for upload in [false, true] {
         let fake = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let b = {
-            let path = slicer_input(dir.path());
-            let raw = Arc::new(Printers::new(fake.config()).unwrap());
-            raw.prepare("one", &path, "test", Options::default())
-                .await
-                .unwrap();
-            raw
-        };
+        let b = fake.backend(dir.path()).await;
         b.clear("test").await.unwrap();
         {
             let mut m = fake.shared.machine.lock().await;
@@ -1476,7 +1469,7 @@ async fn status_remains_bounded_while_an_upload_holds_the_job_lock() {
 }
 
 #[tokio::test]
-async fn raw_backend_independent_printers_and_stop_during_start_poll() {
+async fn independent_printers_and_stop_during_start_poll() {
     use std::time::Duration;
     use tokio::time::timeout;
     for pending in [false, true] {
@@ -1488,7 +1481,7 @@ async fn raw_backend_independent_printers_and_stop_during_start_poll() {
         let mut other = b.config().printers.remove(0);
         other.id = "other".into();
         config.printers.push(other);
-        let backend = Arc::new(Printers::new(config).unwrap());
+        let backend = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
         backend
             .prepare("one", &path, "test", Options::default())
             .await
@@ -1585,20 +1578,13 @@ async fn raw_backend_independent_printers_and_stop_during_start_poll() {
 }
 
 #[tokio::test]
-async fn raw_backend_stop_overtakes_pause_and_resume_polls() {
+async fn stop_overtakes_pause_and_resume_polls() {
     use std::time::Duration;
     use tokio::time::timeout;
     for resume in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let backend = {
-            let path = slicer_input(dir.path());
-            let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &path, "test", Options::default())
-                .await
-                .unwrap();
-            raw
-        };
+        let backend = f.backend(dir.path()).await;
         backend.clear("test").await.unwrap();
         backend.start("one").await.unwrap();
         if resume {
@@ -2075,18 +2061,12 @@ async fn ipv6_literal_status_read() {
 }
 
 #[tokio::test]
-async fn simultaneous_controls_send_exactly_one_command() {
-    for &(first, second) in concurrent::PAIRS {
+async fn simultaneous_starts_send_exactly_one_command() {
+    {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = f.backend(dir.path()).await;
         b.clear("test").await.unwrap();
-        if first != "start" {
-            b.start("one").await.unwrap();
-            if first == "resume" {
-                b.pause("test").await.unwrap();
-            }
-        }
         let before = f
             .shared
             .machine
@@ -2100,7 +2080,7 @@ async fn simultaneous_controls_send_exactly_one_command() {
             })
             .count();
         f.shared.machine.lock().await.concurrent = true;
-        concurrent::pair(b.as_ref(), first, second).await;
+        concurrent::two_starts(b.as_ref()).await;
         assert_eq!(
             f.shared
                 .machine
@@ -2113,8 +2093,7 @@ async fn simultaneous_controls_send_exactly_one_command() {
                         || (r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
                 )
                 .count(),
-            before + 1,
-            "{first}/{second}"
+            before + 1
         );
     }
 }

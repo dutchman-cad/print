@@ -1,56 +1,11 @@
-//! Concurrent controls use fresh fixtures for every pair.
+//! Simultaneous Start requests and queue dispatches.
 #![allow(dead_code)]
 use dutchman_print::backend::{Backend, Error};
 
-pub const PAIRS: &[(&str, &str)] = &[
-    ("pause", "pause"),
-    ("resume", "resume"),
-    ("cancel", "cancel"),
-    ("stop", "stop"),
-    ("pause", "cancel"),
-    ("cancel", "pause"),
-    ("start", "stop"),
-    ("stop", "start"),
-    ("start", "start"),
-];
-
-pub async fn command(
-    b: &dyn Backend,
-    action: &str,
-    p: &dutchman_print::backend::Printer,
-) -> Result<(), Error> {
-    match action {
-        "start" => b.start("one").await.map(|_| ()),
-        "pause" => b.pause("test").await.map(|_| ()),
-        "resume" => b.resume("test").await.map(|_| ()),
-        "cancel" => b.cancel("one").await.map(|_| ()),
-        "stop" => b
-            .stop(
-                "test",
-                p.job_id.as_deref().unwrap_or_default(),
-                p.job_name.as_deref().unwrap_or_default(),
-                p.job_path.as_deref(),
-            )
-            .await
-            .map(|_| ()),
-        _ => Err(Error::Unavailable),
-    }
-}
-
-pub async fn pair(b: &dyn Backend, first: &str, second: &str) {
-    let p = b.printer("test").await.unwrap();
-    let (a, c) = tokio::join!(command(b, first, &p), command(b, second, &p));
-    assert!(a.is_ok() ^ c.is_ok(), "{first}/{second}: {a:?}, {c:?}");
-    let error = if a.is_err() {
-        a.unwrap_err()
-    } else {
-        c.unwrap_err()
-    };
-    assert!(
-        matches!(error, Error::Refused(ref message) if message ==
-        "Another control is in progress for this printer. Read fresh status before trying again."),
-        "{first}/{second}: {error:?}"
-    );
+/// Two Starts of one prepared job: one goes out, the other is refused.
+pub async fn two_starts(b: &dyn Backend) {
+    let (first, second) = tokio::join!(b.start("one"), b.start("one"));
+    assert!(first.is_ok() ^ second.is_ok(), "{first:?}, {second:?}");
 }
 
 /// A simulated command transport whose reply stays pending for a bounded interval.

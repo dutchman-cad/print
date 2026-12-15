@@ -45,8 +45,9 @@ pub struct Safety {
     inner: Arc<dyn Backend>,
     state: Arc<Mutex<State>>,
     stops: Arc<Mutex<HashMap<String, bool>>>,
-    // Machine controls refuse overlap without delaying status or history reads.
-    controls: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    // Only Start takes these locks. Stop, cancel, pause, resume, clear, status,
+    // and history must never wait on a pending Start.
+    starts: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     history_pending: Arc<crate::history_pending::Pending>,
     history_poll: Arc<Mutex<()>>,
     history_tasks: Arc<tokio::sync::Semaphore>,
@@ -112,25 +113,12 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     Ok(())
 }
 impl Safety {
-    async fn control(&self, printer: &str) -> Result<tokio::sync::OwnedMutexGuard<()>, Error> {
-        let lock = {
-            let mut controls = self.controls.lock().await;
-            if controls.len() >= 64 && !controls.contains_key(printer) {
-                return Err(Error::Unavailable);
-            }
-            controls.entry(printer.into()).or_default().clone()
-        };
-        lock.try_lock_owned().map_err(|_| Error::Refused(
-            "Another control is in progress for this printer. Read fresh status before trying again.".into(),
-        ))
-    }
-
     pub fn new(inner: Arc<dyn Backend>) -> Self {
         Self {
             inner,
             state: Arc::new(Mutex::new(State::default())),
             stops: Arc::new(Mutex::new(HashMap::new())),
-            controls: Arc::new(Mutex::new(HashMap::new())),
+            starts: Arc::new(Mutex::new(HashMap::new())),
             history_pending: Arc::new(crate::history_pending::Pending::default()),
             history_poll: Arc::new(Mutex::new(())),
             history_tasks: Arc::new(tokio::sync::Semaphore::new(64)),
@@ -705,7 +693,16 @@ impl Backend for Safety {
     fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let printer = self.inner.job_printer(id).await?;
-            let _control = self.control(&printer).await?;
+            let start = {
+                let mut starts = self.starts.lock().await;
+                if starts.len() >= 64 && !starts.contains_key(&printer) {
+                    return Err(Error::Unavailable);
+                }
+                starts.entry(printer.clone()).or_default().clone()
+            };
+            // Keep the per-printer guard through backend Start and reconciliation.
+            // A waiting Start must repeat every check against fresh status.
+            let _start = start.lock().await;
             self.inner.check_action(&printer, "start")?;
             let job = self.inner.job(id).await?;
             if job.state != JobState::Ready {
@@ -799,7 +796,6 @@ impl Backend for Safety {
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let printer = self.inner.job_printer(id).await?;
-            let _control = self.control(&printer).await?;
             self.inner.check_action(&printer, "cancel")?;
             {
                 let mut stops = self.stops.lock().await;
@@ -833,7 +829,6 @@ impl Backend for Safety {
         path: Option<&'a str>,
     ) -> Reply<'a, Printer> {
         Box::pin(async move {
-            let _control = self.control(printer).await?;
             self.inner.check_action(printer, "stop")?;
             let result = self.inner.stop(printer, identity, name, path).await;
             self.state
@@ -876,7 +871,6 @@ impl Backend for Safety {
     }
     fn pause<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
-            let _control = self.control(printer).await?;
             self.inner.check_action(printer, "pause")?;
             let p = self.fresh(printer).await?;
             if p.state != PrinterState::Printing {
@@ -889,7 +883,6 @@ impl Backend for Safety {
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
-            let _control = self.control(printer).await?;
             self.inner.check_action(printer, "resume")?;
             let p = self.fresh(printer).await?;
             if p.state != PrinterState::Paused
@@ -1661,23 +1654,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn simultaneous_start_and_controls_are_refused() {
+    async fn start_lock_serializes_sensor_ready_printer() {
         let (_dir, safety, backend) = prepared(&["one", "one"]).await;
         let first = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
-        for result in [
-            safety.start("job1").await.map(|_| ()),
-            safety.stop("one", "job0", "job0", None).await.map(|_| ()),
-            safety.cancel("job0").await.map(|_| ()),
-            safety.pause("one").await.map(|_| ()),
-            safety.resume("one").await.map(|_| ()),
-        ] {
-            assert!(matches!(result, Err(Error::Refused(message)) if message ==
-                "Another control is in progress for this printer. Read fresh status before trying again."));
-        }
-        backend.release.add_permits(1);
-        assert_eq!(first.await.unwrap().unwrap().state, JobState::Printing);
+        let mut second = spawn_start(&safety, "job1");
+        assert!(timeout(Duration::from_millis(100), &mut second)
+            .await
+            .is_err());
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+        backend.release.add_permits(1);
+        assert_eq!(
+            timeout(Duration::from_secs(5), first)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Printing
+        );
+        let result = timeout(Duration::from_secs(5), second)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(Error::Refused(message)) if message.contains("busy")));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn start_lock_does_not_delay_stop_or_cancel() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        let first = spawn_start(&safety, "job0");
+        backend.wait_for_start().await;
+        timeout(
+            Duration::from_secs(5),
+            safety.stop("one", "job0", "job0", None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(5), safety.cancel("job0"))
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert!(!first.is_finished());
+        backend.release.add_permits(1);
+        assert_eq!(
+            timeout(Duration::from_secs(5), first)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
     }
 
     #[tokio::test]
@@ -1747,7 +1781,7 @@ mod tests {
         let (_dir, safety, backend) = prepared(&["one"]).await;
         for index in 0..64 {
             safety
-                .controls
+                .starts
                 .lock()
                 .await
                 .insert(format!("other{index}"), Arc::new(Mutex::new(())));
@@ -1756,7 +1790,7 @@ mod tests {
             safety.start("job0").await,
             Err(Error::Unavailable)
         ));
-        safety.controls.lock().await.clear();
+        safety.starts.lock().await.clear();
         for index in 0..5000 {
             safety
                 .stops

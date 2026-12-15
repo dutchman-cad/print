@@ -521,12 +521,11 @@ are consumed before attempting a backend action, including failed attempts. Head
 are never logged. Confirmation is separate from authentication. Standalone CLI prompts
 and `--yes` create and consume the same observation-bound challenges internally.
 
-Start (including queue dispatch), pause, resume, cancel, and Stop share one control guard
-per printer, held through outcome reconciliation. An overlapping control is refused
-immediately: "Another control is in progress for this printer. Read fresh status before
-trying again." No second command is sent. Read fresh status and obtain a new confirmation
-before trying again; never automatically retry an uncertain Start.
-Uploads and outcome waits on one printer do not block another printer's controls or status.
+Only one Start per printer runs at a time, rechecking fresh status after waiting; Stop never waits for it.
+Printer commands are serialized separately for each printer. Uploads and command outcome
+waits on one printer do not block another printer's status, confirmation review, or Stop.
+Stop can also overtake its own printer's pending Start, pause, or resume outcome wait;
+the earlier request reconciles to the confirmed cancellation without resending a command.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
@@ -1817,7 +1816,7 @@ while printing, paused or awaiting attention, including work started outside Dut
 A changed live identity or name requires another confirmation; progress may advance.
 Stop sends one command and waits up to 25 seconds. An unconfirmed result requires a fresh
 status read. It never resends the command automatically. Check and acknowledge the bed
-again afterwards. Stop is refused while another control on the same printer is pending;
+again afterwards. Printer Stop can overtake that printer's pending command outcome wait;
 other printers' uploads and waits do not block it.
 
 The running service already saves tracked jobs in its private data folder and reloads

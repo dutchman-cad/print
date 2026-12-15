@@ -493,17 +493,10 @@ async fn lost_start_is_reconciled_once_and_other_live_jobs_are_never_controlled(
     assert_eq!(f.commands().await.len(), 1);
 }
 #[tokio::test]
-async fn raw_backend_stop_during_pending_start_cancels_only_the_confirmed_job() {
+async fn stop_during_pending_start_cancels_only_the_confirmed_job() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let b = {
-        let path = input(dir.path());
-        let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &path, "test", Options::default())
-            .await
-            .unwrap();
-        raw
-    };
+    let b = f.backend(dir.path()).await;
     b.clear("test").await.unwrap();
     f.shared.machine.lock().await.block = true;
     let start = tokio::spawn({
@@ -771,17 +764,10 @@ async fn job_conflict_consumes_the_attempt_and_is_not_retried() {
 }
 
 #[tokio::test]
-async fn raw_backend_stop_during_upload_is_applied_after_the_matching_start() {
+async fn stop_during_upload_is_applied_after_the_matching_start() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let b = {
-        let path = input(dir.path());
-        let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &path, "test", Options::default())
-            .await
-            .unwrap();
-        raw
-    };
+    let b = f.backend(dir.path()).await;
     b.clear("test").await.unwrap();
     f.shared.machine.lock().await.block_upload = true;
     let start = tokio::spawn({
@@ -1215,7 +1201,7 @@ async fn background_polling_remembers_activity_after_return_to_idle() {
 }
 
 #[tokio::test]
-async fn raw_backend_independent_printers_and_stop_during_start_poll() {
+async fn independent_printers_and_stop_during_start_poll() {
     use std::time::Duration;
     use tokio::time::timeout;
     for pending in [false, true] {
@@ -1227,7 +1213,7 @@ async fn raw_backend_independent_printers_and_stop_during_start_poll() {
         let mut other = b.config().printers.remove(0);
         other.id = "other".into();
         config.printers.push(other);
-        let backend = Arc::new(Printers::new(config).unwrap());
+        let backend = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
         backend
             .prepare("one", &path, "test", Options::default())
             .await
@@ -1324,20 +1310,13 @@ async fn raw_backend_independent_printers_and_stop_during_start_poll() {
 }
 
 #[tokio::test]
-async fn raw_backend_stop_overtakes_pause_and_resume_polls() {
+async fn stop_overtakes_pause_and_resume_polls() {
     use std::time::Duration;
     use tokio::time::timeout;
     for resume in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
-        let backend = {
-            let path = input(dir.path());
-            let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &path, "test", Options::default())
-                .await
-                .unwrap();
-            raw
-        };
+        let backend = f.backend(dir.path()).await;
         backend.clear("test").await.unwrap();
         backend.start("one").await.unwrap();
         if resume {
@@ -1746,22 +1725,16 @@ async fn external_stop_encodes_file_components() {
 }
 
 #[tokio::test]
-async fn simultaneous_controls_send_exactly_one_command() {
-    for &(first, second) in concurrent::PAIRS {
+async fn simultaneous_starts_send_exactly_one_command() {
+    {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = f.backend(dir.path()).await;
         b.clear("test").await.unwrap();
-        if first != "start" {
-            b.start("one").await.unwrap();
-            if first == "resume" {
-                b.pause("test").await.unwrap();
-            }
-        }
         let before = f.commands().await.len();
         f.shared.machine.lock().await.concurrent = true;
-        concurrent::pair(b.as_ref(), first, second).await;
-        assert_eq!(f.commands().await.len(), before + 1, "{first}/{second}");
+        concurrent::two_starts(b.as_ref()).await;
+        assert_eq!(f.commands().await.len(), before + 1);
     }
 }
 
