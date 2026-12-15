@@ -100,7 +100,57 @@ pub struct Printer {
     pub bed_sensor: bool,
 }
 
+/// Shortest configured credential that a printer reply is checked for.
+const MIN_PRIVATE_LEN: usize = 8;
+
 impl Printer {
+    /// Refuse credential-bearing telemetry before it can become a public report or history.
+    pub(crate) fn private_reply(
+        &self,
+        reply: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::backend::Error> {
+        self.private_reply_with(reply, None)
+    }
+    pub(crate) fn private_reply_with(
+        &self,
+        reply: serde_json::Value,
+        extra: Option<&str>,
+    ) -> Result<serde_json::Value, crate::backend::Error> {
+        // The username is not secret (PrusaLink's default is a common word), and a short value
+        // would match unrelated text and make a working printer look unavailable.
+        let secrets = [&self.api_key, &self.password, &self.access_code];
+        let mut pending = vec![&reply];
+        while let Some(value) = pending.pop() {
+            match value {
+                serde_json::Value::String(text) => {
+                    if secrets
+                        .iter()
+                        .filter_map(|s| s.as_deref())
+                        .chain(extra)
+                        .any(|s| s.len() >= MIN_PRIVATE_LEN && text.contains(s))
+                    {
+                        return Err(crate::backend::Error::Unavailable);
+                    }
+                }
+                serde_json::Value::Array(values) => pending.extend(values),
+                serde_json::Value::Object(values) => {
+                    if values.keys().any(|text| {
+                        secrets
+                            .iter()
+                            .filter_map(|s| s.as_deref())
+                            .chain(extra)
+                            .any(|s| s.len() >= MIN_PRIVATE_LEN && text.contains(s))
+                    }) {
+                        return Err(crate::backend::Error::Unavailable);
+                    }
+                    pending.extend(values.values());
+                }
+                _ => {}
+            }
+        }
+        Ok(reply)
+    }
+
     fn has_scenario(&self) -> bool {
         self.offline
             || self.fault.is_some()
@@ -433,3 +483,50 @@ fn unknown_kind() -> String {
 #[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod reply_privacy_tests {
+    use super::Printer;
+    #[test]
+    fn nested_credentials_and_session_keys_are_refused() {
+        let mut printer = Printer::default();
+        for field in [
+            "api_key",
+            "username",
+            "password",
+            "access_code",
+            "session_key",
+        ] {
+            let secret = format!("Synthetic_{field}_{}_private", std::process::id());
+            match field {
+                "api_key" => printer.api_key = Some(secret.clone()),
+                "username" => printer.username = Some(secret.clone()),
+                "password" => printer.password = Some(secret.clone()),
+                "access_code" => printer.access_code = Some(secret.clone()),
+                _ => {}
+            }
+            for reply in [
+                serde_json::json!({"file":[{"name":format!("prefix{secret}.gcode")}]}),
+                serde_json::json!({secret.clone(): "value"}),
+            ] {
+                if field == "username" {
+                    assert!(printer.private_reply(reply).is_ok());
+                    continue;
+                }
+                let error = printer
+                    .private_reply_with(reply, (field == "session_key").then_some(secret.as_str()))
+                    .unwrap_err();
+                assert!(!error.to_string().contains(&secret));
+                assert!(!format!("{error:?}").contains(&secret));
+            }
+        }
+        assert!(printer
+            .private_reply(serde_json::json!({"filename":"cube.gcode"}))
+            .is_ok());
+        // A short credential is not matched inside unrelated text.
+        printer.password = Some("cube".into());
+        assert!(printer
+            .private_reply(serde_json::json!({"filename":"cube.gcode"}))
+            .is_ok());
+    }
+}

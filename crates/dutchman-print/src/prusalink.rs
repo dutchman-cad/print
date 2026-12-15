@@ -438,7 +438,8 @@ impl Client {
         if code != StatusCode::OK {
             return Err(Error::Unavailable);
         }
-        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+        self.config
+            .private_reply(serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?)
     }
     pub(crate) fn terminal(&self, id: &str, name: &str) -> Option<JobState> {
         self.terminal
