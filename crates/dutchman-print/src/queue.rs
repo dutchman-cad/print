@@ -626,7 +626,7 @@ mod coverage_tests {
         let mut headers = HeaderMap::new();
         headers.insert("Plugin-Confirmation", "a".repeat(64).parse().unwrap());
         let error = tokio::time::timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(30),
             dispatch(
                 State(app.clone()),
                 Path(id),

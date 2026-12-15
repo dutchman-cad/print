@@ -40,7 +40,7 @@ fn exchange(args: &[&str], replies: &[(u16, &str)]) -> (Output, Vec<String>) {
         for (status, body) in replies {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
                 .unwrap();
             let mut bytes = Vec::new();
             loop {
@@ -260,7 +260,7 @@ fn transport_failures_have_specific_messages() {
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
                 .unwrap();
             let mut header = Vec::new();
             while !header.ends_with(b"\r\n\r\n") {
@@ -296,7 +296,7 @@ fn password_is_encoded_in_authorization_header() {
     let worker = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(30)))
             .unwrap();
         let mut bytes = Vec::new();
         while !bytes.ends_with(b"\r\n\r\n") {

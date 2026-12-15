@@ -108,7 +108,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     }
     if m.slow && path == "/server/info" {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     if m.oversized && path == "/server/info" {

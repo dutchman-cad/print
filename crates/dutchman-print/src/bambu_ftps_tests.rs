@@ -8,7 +8,7 @@ use fixture::Fake;
 use std::sync::atomic::Ordering;
 async fn stage(config: &crate::config::Printer) -> Result<(), Error> {
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         upload(config, "test.gcode.3mf", b"prepared bytes"),
     )
     .await

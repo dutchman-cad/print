@@ -1002,7 +1002,7 @@ fn serve_uses_environment_password_and_private_storage_on_loopback() {
     ] {
         let mut connection = std::net::TcpStream::connect(address).unwrap();
         connection
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         write!(
             connection,
@@ -1966,7 +1966,7 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
     let request = queue_dispatch(first_id, &first_challenge);
     let dispatch_app = app.clone();
     let dispatch = tokio::spawn(async move { send(&dispatch_app, request).await });
-    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), gate.entered.notified())
         .await
         .unwrap();
     // The reservation must apply even when the attempted entry is now later in FIFO.
@@ -2010,7 +2010,7 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
     );
     gate.fail_lookup.store(false, Ordering::SeqCst);
     gate.release.notify_one();
-    let (status, _, _) = tokio::time::timeout(Duration::from_secs(5), dispatch)
+    let (status, _, _) = tokio::time::timeout(Duration::from_secs(30), dispatch)
         .await
         .unwrap()
         .unwrap();

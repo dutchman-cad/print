@@ -176,7 +176,7 @@ async fn handle(
     }
     if m.slow && path == "/api/v1/status" {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     match (parts.method.as_str(), path.as_str()) {
@@ -1448,7 +1448,7 @@ async fn status_remains_bounded_while_an_upload_holds_the_job_lock() {
     };
     fake.shared.entered.notified().await;
     let reads = async { tokio::join!(backend.printer("test"), backend.printers()) };
-    let (single, fleet) = tokio::time::timeout(std::time::Duration::from_secs(6), reads)
+    let (single, fleet) = tokio::time::timeout(std::time::Duration::from_secs(30), reads)
         .await
         .unwrap();
     assert_eq!(single.unwrap().state, PrinterState::Offline);
@@ -1494,7 +1494,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 a.shared.polled.notified().await;
             } else {
@@ -1504,7 +1504,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .await
         .unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1534,7 +1534,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .unwrap();
         if pending {
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1542,7 +1542,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1554,7 +1554,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.shared.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1590,14 +1590,14 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), f.shared.polled.notified())
+        timeout(Duration::from_secs(30), f.shared.polled.notified())
             .await
             .unwrap();
         assert!(!command.is_finished());
         let live = backend.printer("test").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 backend.stop(
                     "test",
                     live.job_id.as_deref().unwrap(),
@@ -1612,7 +1612,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()

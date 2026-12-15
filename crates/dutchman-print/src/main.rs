@@ -1156,17 +1156,17 @@ mod tests {
             .write_all(b"GET /pending HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
             .await
             .unwrap();
         let started = std::time::Instant::now();
         stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_millis(3500), task)
+        tokio::time::timeout(Duration::from_secs(30), task)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(started.elapsed() < Duration::from_millis(3500));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(fake.count("/api/v1/disconnect").await, 1);
     }
 

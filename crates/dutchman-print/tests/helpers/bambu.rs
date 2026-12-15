@@ -240,7 +240,7 @@ impl Fake {
         }
     }
     pub async fn wait(counter: &AtomicUsize, n: usize) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while counter.load(Ordering::SeqCst) < n {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }

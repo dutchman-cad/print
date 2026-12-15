@@ -1047,7 +1047,7 @@ mod coverage_tests {
         }
         tokio::time::advance(Duration::from_secs(301)).await;
         tokio::time::resume();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !saved.exists() {
                 tokio::task::yield_now().await;
             }

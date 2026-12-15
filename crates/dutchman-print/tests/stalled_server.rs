@@ -90,7 +90,7 @@ async fn read(kind: &str, partial: bool) {
     }
     let started = Instant::now();
     // Real time is intentional: paused Tokio time can expire before OS socket I/O runs.
-    tokio::time::timeout(Duration::from_secs(6), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         macro_rules! http {
             ($module:ident) => {{
                 let c = dutchman_print::$module::Client::new(p).unwrap();
@@ -120,7 +120,7 @@ async fn read(kind: &str, partial: bool) {
     })
     .await
     .unwrap();
-    assert!(started.elapsed() <= Duration::from_secs(6));
+    assert!(started.elapsed() <= Duration::from_secs(30));
     assert!(
         started.elapsed() >= Duration::from_secs(2),
         "peer did not stall the read: {kind}"

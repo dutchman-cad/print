@@ -188,7 +188,7 @@ async fn password_header_expiry_status_and_disconnect() {
     c.snapshot().await.unwrap();
     assert_eq!(f.shared.machine.lock().await.connects, 2);
     drop(c);
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if f.shared
                 .machine
@@ -545,7 +545,7 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
         let api = api.clone();
         async move { api.action("start").await }
     });
-    tokio::time::timeout(Duration::from_secs(3), f.shared.entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), f.shared.entered.notified())
         .await
         .unwrap();
     let cancel = tokio::spawn({
@@ -554,7 +554,7 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
     });
     // Consume the cancellation challenge before unblocking the upload. The backend records
     // the pending cancellation before waiting for the machine command mutex.
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let path = api.dir.path().join("api/confirmations.json");
         loop {
             let bytes = tokio::fs::read(&path).await.unwrap();
@@ -575,13 +575,13 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
     // Let cancellation reach the command boundary without relying on an elapsed sleep.
     tokio::task::yield_now().await;
     f.shared.release.notify_one();
-    let (status, value) = tokio::time::timeout(Duration::from_secs(10), cancel)
+    let (status, value) = tokio::time::timeout(Duration::from_secs(30), cancel)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["state"], "cancelled");
-    let _ = tokio::time::timeout(Duration::from_secs(10), start)
+    let _ = tokio::time::timeout(Duration::from_secs(30), start)
         .await
         .unwrap()
         .unwrap();

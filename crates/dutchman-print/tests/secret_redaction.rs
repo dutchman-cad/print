@@ -44,11 +44,30 @@ impl Fake {
                 let mode = mode.clone();
                 let count = count.clone();
                 tokio::spawn(async move {
-                    let mut bytes = vec![0; 16384];
-                    let n = socket.read(&mut bytes).await.unwrap();
-                    assert!(n > 0);
+                    // Read the complete request before replying and closing. A reset with
+                    // unread body bytes can hide the diagnostic under test on Windows.
+                    let mut bytes = Vec::new();
+                    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                        while !bytes.ends_with(b"\r\n\r\n") {
+                            bytes.push(socket.read_u8().await.unwrap());
+                            assert!(bytes.len() <= 16384);
+                        }
+                        let length = String::from_utf8_lossy(&bytes)
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        assert!(length <= 1 << 20);
+                        let mut body = vec![0; length];
+                        socket.read_exact(&mut body).await.unwrap();
+                    })
+                    .await
+                    .unwrap();
                     count.fetch_add(1, Ordering::SeqCst);
-                    if String::from_utf8_lossy(&bytes[..n]).starts_with("POST /api/v1/connect ") {
+                    if String::from_utf8_lossy(&bytes).starts_with("POST /api/v1/connect ") {
                         let body =
                             format!(r#"{{"token":"{KEY}","series":"Synthetic","headType":3}}"#);
                         let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());

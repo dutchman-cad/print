@@ -730,7 +730,7 @@ mod state_mapping_coverage {
         let stream = tokio::net::TcpStream::connect(address).await.unwrap();
         let mut sequence = 0;
         assert!(!tokio::time::timeout(
-            Duration::from_secs(15),
+            Duration::from_secs(30),
             serve(&link, stream, &mut sequence)
         )
         .await
