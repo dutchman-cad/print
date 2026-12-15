@@ -2057,3 +2057,30 @@ The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+## Exit codes
+
+Every subcommand (including each `queue` operation) follows this table:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success, including `--help` and `--version`. |
+| 1 | Refused: safety checks, unsupported actions, missing jobs or printers, or required confirmation. |
+| 1 | Printer unavailable: a requested operation could not reach or use the printer. |
+| 2 | Usage error: unknown command or option, missing required argument, invalid argument value, or conflicting flags detected by the argument parser. |
+| 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
+| 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
+
+Runtime error classes intentionally share code 1. Read stderr for the reason and
+next step; scripts should not infer a class by matching error text. Validation
+performed after argument parsing also returns 1. Commands that do not load a
+config (`init` and `queue`) cannot fail because the global config file is missing.
+Not every class applies to every command: for example, `init` contacts no printer.
+
+Success means the requested command completed, rather than that a physical print
+finished. Listing can succeed with offline printers in its report. Declining an
+interactive confirmation is a successful no-op; `print --json` without `--yes`
+successfully prepares without starting. A noninteractive action requiring
+confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
+cannot start or stops with an error. These codes describe the CLI, not HTTP status
+codes or job outcomes in the API.
