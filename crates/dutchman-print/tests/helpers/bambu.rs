@@ -17,6 +17,7 @@ pub struct Fake {
     pub server: rustls::ServerConfig,
     pub authorization: Arc<AtomicBool>,
     pub lose_reply: Arc<AtomicBool>,
+    pub stall_reply: Arc<Mutex<Option<bool>>>,
     pub ready: Arc<AtomicBool>,
     pub wrong_sequence: Arc<AtomicBool>,
     pub no_state: Arc<AtomicBool>,
@@ -74,6 +75,7 @@ impl Fake {
         let credentials = Arc::new(AtomicUsize::new(0));
         let authorization = Arc::new(AtomicBool::new(false));
         let lose_reply = Arc::new(AtomicBool::new(false));
+        let stall_reply = Arc::new(Mutex::new(None));
         let no_state = Arc::new(AtomicBool::new(false));
         let wrong_sequence = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
@@ -84,6 +86,7 @@ impl Fake {
         let tasks = Arc::new(Mutex::new(Vec::new()));
         let repeat_report = Arc::new(AtomicBool::new(false));
         let task = {
+            let stall_reply = stall_reply.clone();
             let repeat_report = repeat_report.clone();
             let wrong_sequence = wrong_sequence.clone();
             let (authorization, lose_reply, ready, commands, live, no_state) = (
@@ -126,6 +129,7 @@ impl Fake {
                     );
                     let wrong_sequence = wrong_sequence.clone();
                     let repeat_report = repeat_report.clone();
+                    let stall_reply = stall_reply.clone();
                     let task = tokio::spawn(async move {
                         let Ok(mut socket) = acceptor.accept(socket).await else {
                             return;
@@ -173,6 +177,12 @@ impl Fake {
                                                 Packet::Publish(Publish::new("device/TESTSERIAL/report", QoS::AtMostOnce, state.to_string()))
                                             } else {
                                                 commands.lock().await.push(value.clone());
+                                                if let Some(partial) = *stall_reply.lock().await {
+                                                    if partial {
+                                                        socket.write_all(&[0x30, 100, 0]).await.unwrap();
+                                                    }
+                                                    std::future::pending::<()>().await;
+                                                }
                                                 if p.qos == QoS::AtLeastOnce && send(&mut socket, Packet::PubAck(rumqttc::mqttbytes::v4::PubAck::new(p.pkid))).await.is_err() { return; }
                                                 let command = value["print"]["command"].as_str().unwrap();
                                                 let mut reply = serde_json::json!({"print":{"command":command,"sequence_id":value["print"]["sequence_id"],"result":"SUCCESS"}});
@@ -221,6 +231,7 @@ impl Fake {
             server,
             authorization,
             lose_reply,
+            stall_reply,
             ready,
             no_state,
             repeat_report,

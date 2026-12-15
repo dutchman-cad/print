@@ -1,5 +1,7 @@
 //! Synthetic Repetier-Server REST responses on a test-owned loopback socket.
 #![allow(dead_code)]
+#[path = "stalled_reply.rs"]
+mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -57,6 +59,7 @@ pub struct Machine {
     pub copy_lost: bool,
     pub autostart: bool,
     pub start_lost: bool,
+    pub stall_start: Option<bool>,
     pub start_refused: bool,
     pub stop_lost: bool,
     pub delay_reads: usize,
@@ -298,6 +301,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                     apply(&mut m, json!(job.name), Some(job.id));
                 }
             }
+            if let Some(partial) = m.stall_start {
+                return stalled_reply::response(partial);
+            }
             if m.start_lost {
                 return lost();
             }
@@ -361,6 +367,7 @@ impl Fake {
                 copy_lost: false,
                 autostart: false,
                 start_lost: false,
+                stall_start: None,
                 start_refused: false,
                 stop_lost: false,
                 delay_reads: 0,
