@@ -2070,3 +2070,84 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.count(Method::POST).await, 1);
     }
 }
+
+#[path = "helpers/restart.rs"]
+mod restart;
+
+#[tokio::test]
+async fn restart_saved_point_live_state_matrix() {
+    for point in restart::POINTS {
+        for live in ["ours", "other", "idle", "offline"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.json");
+            let raw = Printers::new(f.config()).unwrap().with_store(path.clone());
+            raw.prepare("one", &slicer_input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let prepared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            raw.start("one").await.unwrap();
+            let confirmed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let saved = restart::checkpoint(&prepared, &confirmed, point);
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            drop(raw);
+            {
+                let mut m = f.shared.machine.lock().await;
+                m.state = if live == "idle" { "IDLE" } else { "PRINTING" }.into();
+                assert_eq!(
+                    f.count(Method::POST).await,
+                    before,
+                    "Recovery sent a command at {point}/{live}"
+                );
+                if live == "offline" {
+                    m.missing = true;
+                }
+                if live == "other" {
+                    m.name = "external.gcode".into();
+                    m.id += 1;
+                }
+            }
+            let before = f.count(Method::POST).await;
+            let restored = Printers::new(f.config()).unwrap().with_store(path.clone());
+            restored.restore_jobs(&path).await.unwrap();
+            if live == "offline" {
+                if point != "prepared" && point != "upload_done" {
+                    assert!(restored.cancel("one").await.is_err());
+                }
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["one"]
+                        ["attempted"],
+                    saved["one"]["attempted"]
+                );
+                continue;
+            }
+            let job = restored.job("one").await.unwrap();
+            if live == "ours" && point != "prepared" && point != "upload_done" {
+                assert_eq!(job.state, JobState::Printing, "{point}/{live}");
+                restored.cancel("one").await.unwrap();
+                assert_eq!(
+                    restored.job("one").await.unwrap().state,
+                    JobState::Cancelled
+                );
+            } else if live == "other" || live == "ours" {
+                if live == "other" && point != "prepared" && point != "upload_done" {
+                    assert!(restored.cancel("one").await.is_err(), "{point}/{live}");
+                }
+                let printer = restored.printer("test").await.unwrap();
+                restored
+                    .stop(
+                        "test",
+                        printer.job_id.as_deref().unwrap(),
+                        printer.job_name.as_deref().unwrap(),
+                        printer.job_path.as_deref(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            // Recovery itself must issue no Start, including on repeated recovery.
+            restored.restore_jobs(&path).await.unwrap();
+            let after = f.count(Method::POST).await;
+            assert_eq!(after, before, "{point}/{live}");
+        }
+    }
+}
