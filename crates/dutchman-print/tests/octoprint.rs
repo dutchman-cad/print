@@ -2386,3 +2386,68 @@ async fn written_controls_with_lost_or_stalled_replies_are_uncertain_and_not_res
         }
     }
 }
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_controls_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        f.shared.machine.lock().await.hold_reply = true;
+        case.drain(&f.shared.entered, &f.shared.release, "test", action)
+            .await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|c| c["command"] == "cancel")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
+    for boundary in [
+        shutdown_matrix::Boundary::CommandLock,
+        shutdown_matrix::Boundary::LiveStatus,
+    ] {
+        for action in ["stop", "cancel"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let (case, pending) =
+                shutdown_matrix::Case::pending(raw, dir.path(), "test", "one", action, boundary)
+                    .await;
+            assert_eq!(
+                f.commands()
+                    .await
+                    .iter()
+                    .filter(|c| c["command"] == "cancel")
+                    .count(),
+                0
+            );
+            case.drain(&pending.entered, &pending.release, "test", action)
+                .await;
+            assert_eq!(
+                f.commands()
+                    .await
+                    .iter()
+                    .filter(|c| c["command"] == "cancel")
+                    .count(),
+                1
+            );
+        }
+    }
+}

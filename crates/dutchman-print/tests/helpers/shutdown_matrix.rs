@@ -117,7 +117,7 @@ impl Case {
         let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
         let requested = tokio::time::Instant::now();
         socket.write_all(format!("POST {} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nPlugin-Confirmation: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", self.path, "a".repeat(64), self.body.len(), self.body).as_bytes()).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+        tokio::time::timeout_at(requested + Duration::from_secs(4), entered.notified())
             .await
             .unwrap();
         let began = std::time::Instant::now();
