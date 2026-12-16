@@ -482,6 +482,13 @@ pub(super) async fn dispatch(
             Ok(Json(job))
         }
         Err(error) => {
+            if matches!(&error, crate::backend::Error::NotSent(_)) {
+                if let Some(current) = entries.iter_mut().find(|e| e.id == id) {
+                    *current = entry;
+                }
+                let _ = save(&app, &entries).await;
+                return Err(backend_error(error));
+            }
             let error = backend_error(error);
             if let Some(current) = entries.iter_mut().find(|e| e.id == id) {
                 current.reason = Some(reason(&error));

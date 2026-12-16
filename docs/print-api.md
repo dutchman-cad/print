@@ -907,7 +907,9 @@ disabled explicitly with `start_profile.bed_leveling = false`.
 
 These additive v1 routes operate on the running service's private, durable FIFO queue.
 They use the same authentication and origin checks as job routes. Nothing starts
-without an explicit confirmed dispatch.
+without an explicit confirmed dispatch. If the backend returns `sent: false`,
+dispatch restores the queue entry to its reviewed values, including `attempted`
+and `reason`. A new confirmation is required for another dispatch.
 
 | Method and path | Request | Success |
 |---|---|---|

@@ -2163,7 +2163,9 @@ python3 scripts/check-release-workflow.py
 
 The `queue` command manages prepared work on a running server.
 `list` shows the queue, `proposals` shows possible entry/printer matches, and
-`dispatch` reviews and starts a queued entry after confirmation. When an otherwise
+`dispatch` reviews and starts a queued entry after confirmation. A backend refusal with `sent: false` restores
+the reviewed queue entry; read fresh status and request a new confirmation before
+dispatching again. When an otherwise
 eligible printer needs a bed check after Stop, cancellation of a started job, or
 service restart, `proposals` shows its bed-check reason. A stored refusal takes
 priority; without a specific bed-check reason, the usual availability message remains.
