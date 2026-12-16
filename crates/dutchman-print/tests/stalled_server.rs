@@ -211,7 +211,7 @@ cases! {
 
 // Test command transports separately from job reconciliation: the latter translates
 // Unavailable into a backend-specific lost-reply refusal and may read status again.
-async fn command(kind: &str, partial: bool) {
+async fn command(kind: &str, partial: bool, disconnect: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let commands = Arc::new(AtomicUsize::new(0));
@@ -273,6 +273,9 @@ async fn command(kind: &str, partial: bool) {
                         .unwrap();
                 }
                 signal.notify_one();
+                if disconnect {
+                    return;
+                }
                 // Retain and drain the connection until the client closes it. A
                 // second request on the same connection is also a repeated command.
                 while socket.read(&mut byte).await.unwrap_or(0) != 0 {
@@ -301,62 +304,66 @@ async fn command(kind: &str, partial: bool) {
     let seconds = if kind == "prusalink" { 15 } else { 4 };
     let budget = Duration::from_secs(seconds * if cfg!(windows) { 3 } else { 2 });
     let started = Instant::now();
-    let result = expire_after_request(
-        tokio::time::timeout(budget, async {
-            match kind {
-                "octoprint" => {
-                    dutchman_print::octoprint::Client::new(p)
-                        .unwrap()
-                        .command("/api/job", serde_json::json!({"command":"pause"}))
-                        .await
-                }
-                "moonraker" | "snapmaker-u1" => {
-                    dutchman_print::moonraker::Client::new(p)
-                        .unwrap()
-                        .command("/printer/print/pause")
-                        .await
-                }
-                "prusalink" => dutchman_print::prusalink::Client::new(p)
+    let request = tokio::time::timeout(budget, async {
+        match kind {
+            "octoprint" => {
+                dutchman_print::octoprint::Client::new(p)
                     .unwrap()
-                    .request(
-                        axum::http::Method::PUT,
-                        "/api/v1/job/1/pause",
-                        Default::default(),
-                        false,
-                    )
+                    .command("/api/job", serde_json::json!({"command":"pause"}))
                     .await
-                    .map(|_| ()),
-                "repetier" => dutchman_print::repetier::Client::new(p)
-                    .unwrap()
-                    .command("pauseJob", serde_json::json!({}), true)
-                    .await
-                    .map(|_| ()),
-                "duet" | "duet-sbc" => {
-                    dutchman_print::duet::Client::new(p)
-                        .unwrap()
-                        .gcode("M25")
-                        .await
-                }
-                _ => panic!("unknown command test kind"),
             }
-        }),
-        &stalled,
-        Duration::from_secs(seconds),
-    )
-    .await
-    .unwrap();
+            "moonraker" | "snapmaker-u1" => {
+                dutchman_print::moonraker::Client::new(p)
+                    .unwrap()
+                    .command("/printer/print/pause")
+                    .await
+            }
+            "prusalink" => dutchman_print::prusalink::Client::new(p)
+                .unwrap()
+                .request(
+                    axum::http::Method::PUT,
+                    "/api/v1/job/1/pause",
+                    Default::default(),
+                    false,
+                )
+                .await
+                .map(|_| ()),
+            "repetier" => dutchman_print::repetier::Client::new(p)
+                .unwrap()
+                .command("pauseJob", serde_json::json!({}), true)
+                .await
+                .map(|_| ()),
+            "duet" | "duet-sbc" => {
+                dutchman_print::duet::Client::new(p)
+                    .unwrap()
+                    .gcode("M25")
+                    .await
+            }
+            _ => panic!("unknown command test kind"),
+        }
+    });
+    let result = if disconnect {
+        request.await.unwrap()
+    } else {
+        expire_after_request(request, &stalled, Duration::from_secs(seconds))
+            .await
+            .unwrap()
+    };
     assert!(
         matches!(result, Err(Error::Unavailable)),
         "{kind}: {result:?}"
     );
-    assert!(started.elapsed() >= Duration::from_secs(seconds));
+    assert_uncertain(result.unwrap_err());
+    if !disconnect {
+        assert!(started.elapsed() >= Duration::from_secs(seconds));
+    }
     assert_eq!(commands.load(Ordering::SeqCst), 1, "{kind}: command count");
 }
 
 macro_rules! command_cases {
     ($($silent:ident, $partial:ident, $kind:literal;)*) => {$(
-        #[tokio::test] async fn $silent() { command($kind, false).await; }
-        #[tokio::test] async fn $partial() { command($kind, true).await; }
+        #[tokio::test] async fn $silent() { command($kind, false, false).await; }
+        #[tokio::test] async fn $partial() { command($kind, true, false).await; }
     )*};
 }
 command_cases! {
@@ -367,6 +374,28 @@ command_cases! {
     repetier_command_stalled, repetier_command_partial, "repetier";
     duet_command_stalled, duet_command_partial, "duet";
     duet_sbc_command_stalled, duet_sbc_command_partial, "duet-sbc";
+}
+
+// A delivery failure must stay uncertain through CLI/API error serialization.
+fn assert_uncertain(error: Error) {
+    assert!(!matches!(error, Error::NotSent(_)), "{error:?}");
+    let document = dutchman_print::error_reply::CliError::from(error).document();
+    assert_ne!(document.get("sent"), Some(&serde_json::json!(false)));
+}
+
+macro_rules! disconnected_cases {
+    ($($name:ident, $kind:literal;)*) => {$(
+        #[tokio::test]
+        async fn $name() { command($kind, false, true).await; }
+    )*};
+}
+disconnected_cases! {
+    prusalink_command_disconnected, "prusalink";
+    octoprint_command_disconnected, "octoprint";
+    moonraker_command_disconnected, "moonraker";
+    duet_command_disconnected, "duet";
+    dsf_command_disconnected, "duet-sbc";
+    repetier_command_disconnected, "repetier";
 }
 
 #[allow(dead_code, clippy::panic)]
@@ -404,7 +433,9 @@ async fn mqtt_command(partial: bool) {
     )
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), "Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.");
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.");
+    assert_uncertain(error);
     assert!(started.elapsed() >= Duration::from_secs(10));
     assert_eq!(fake.commands.lock().await.len(), 1);
     c.shutdown().await;
@@ -419,7 +450,9 @@ async fn sdcp_command(partial: bool) {
     let result = tokio::time::timeout(Duration::from_secs(45), c.stop("task", "part.ctb"))
         .await
         .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
+    assert_uncertain(error);
     assert_eq!(fake.commands(130).await.len(), 1);
     c.shutdown().await;
 }

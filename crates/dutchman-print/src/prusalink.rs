@@ -1250,6 +1250,46 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn stale_nonce_retry_connect_failure_preserves_uncertain_delivery() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            username: Some("synthetic".into()),
+            password: Some("synthetic".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        *client.authentication.lock().await = Some((
+            "Digest realm=\"test\", nonce=\"old\", qop=\"auth\"".into(),
+            0,
+        ));
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            // Refuse all subsequent connections before delivering the stale nonce.
+            drop(listener);
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "PUT /api/v1/job/1/pause HTTP/1.1\r\n");
+            assert!(head(&mut socket).await);
+            socket.get_mut().write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"test\", nonce=\"fresh\", qop=\"auth\", stale=true\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        let error = tokio::time::timeout(
+            Duration::from_secs(45),
+            client.request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(error, Error::Refused(_)), "{error:?}");
+        let document = crate::error_reply::CliError::from(error).document();
+        assert_ne!(document.get("sent"), Some(&serde_json::json!(false)));
+        server.await.unwrap();
+        client.shutdown().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn staged_file_cleanup_survives_completed_dispatch_and_expired_budget() {
         // Keep virtual time under explicit control while loopback I/O is pending.
