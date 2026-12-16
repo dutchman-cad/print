@@ -1824,6 +1824,28 @@ mod tests {
             .unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].outcome, "stopped");
+        crate::history::tests::assert_outcome_exports(dir.path(), "stopped", 1).await;
+    }
+
+    #[tokio::test]
+    async fn sent_stop_cancelled_job_exports_as_stopped_once() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", true));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        safety.stop("one", "", "", None).await.unwrap();
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Cancelled;
+        safety.flush_history().await;
+        for _ in 0..2 {
+            safety.poll_history(false).await.unwrap();
+            safety.flush_history().await;
+        }
+        crate::history::tests::assert_outcome_exports(dir.path(), "stopped", 1).await;
     }
 
     #[tokio::test]
@@ -2258,6 +2280,7 @@ mod tests {
                 1
             );
         }
+        crate::history::tests::assert_outcome_exports(dir.path(), "done", 70).await;
         assert!(safety.history_pending.records.lock().await.is_empty());
     }
 

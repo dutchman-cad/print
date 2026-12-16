@@ -344,3 +344,114 @@ async fn history_edges_match_cli_http_summary_and_csv() {
         }
     }
 }
+
+#[tokio::test]
+async fn terminal_outcome_exports_match_cli_and_api() {
+    use axum::{body::Body, http::Request};
+    use serde_json::{json, Value};
+    use tower::ServiceExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), "simulated");
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    // Mirror the durable outcomes of expiry after Stop, a Stop returning
+    // Cancelled, and a burst of retried terminal writes. Lifecycle production
+    // and deduplication are exercised in safety's synthetic backend tests.
+    let mut journal = String::new();
+    for (outcome, count) in [("done", 70), ("stopped", 2), ("cancelled", 1)] {
+        for i in 0..count {
+            journal.push_str(&format!(
+                "{}\n",
+                json!({
+                    "printer":"one", "printer_kind":"simulated",
+                    "job_id":format!("{outcome}-{i}"), "job_name":"part",
+                    "file_name":"part.3mf", "file_size":1, "source":null,
+                    "outcome":outcome, "started_at":"2026-10-01T00:00:00Z",
+                    "ended_at":"2026-10-01T00:01:00Z", "duration_seconds":60,
+                    "estimate":null
+                })
+            ));
+        }
+    }
+    std::fs::write(data.join("history.jsonl"), journal).unwrap();
+    let backend = dutchman_print::simulated::Simulated::new(
+        toml::from_str("[backend]\nkind = \"simulated\"\n").unwrap(),
+        std::sync::Arc::new(dutchman_print::simulated::SystemClock::default()),
+    )
+    .unwrap();
+    let mut server = dutchman_print::ServerConfig::default();
+    server.storage.data_dir = data;
+    let app = dutchman_print::router(std::sync::Arc::new(backend), server);
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec()
+        }
+    };
+    for (outcome, count) in [("done", 70), ("stopped", 2), ("cancelled", 1)] {
+        let csv = success(
+            cli(root.path(), &cfg)
+                .args([
+                    "history",
+                    "--csv",
+                    "--printer",
+                    "one",
+                    "--outcome",
+                    outcome,
+                    "--since",
+                    "2026-10-01T00:01:00Z",
+                    "--limit",
+                    "10000",
+                ])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(csv.as_bytes(), get(format!("/api/v1/history?format=csv&printer=one&outcome={outcome}&since=2026-10-01T00:01:00Z&limit=10000")).await);
+        assert_eq!(csv.lines().count(), count + 1);
+        let mut ids = std::collections::HashSet::new();
+        for row in csv.lines().skip(1) {
+            assert_eq!(row.split(',').nth(7), Some(outcome));
+            assert!(ids.insert(row.split(',').nth(2).unwrap()));
+        }
+    }
+    let summary: Value = serde_json::from_str(&success(
+        cli(root.path(), &cfg)
+            .args([
+                "history",
+                "--summary",
+                "--json",
+                "--printer",
+                "one",
+                "--since",
+                "2026-10-01T00:01:00Z",
+            ])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        summary,
+        serde_json::from_slice::<Value>(
+            &get("/api/v1/history/summary?printer=one&since=2026-10-01T00:01:00Z".into()).await
+        )
+        .unwrap()
+    );
+    for totals in [&summary["total"], &summary["printers"][0]] {
+        assert_eq!(totals["jobs"], 73);
+        assert_eq!(totals["done"], 70);
+        assert_eq!(totals["stopped"], 2);
+        assert_eq!(totals["cancelled"], 1);
+        assert_eq!(totals["ran"], 73);
+        assert_eq!(totals["timed_jobs"], 73);
+        assert_eq!(totals["total_seconds"], 4380);
+        assert_eq!(totals["average_seconds"], 60.0);
+    }
+}

@@ -486,7 +486,7 @@ pub fn fuzz_history(bytes: &[u8]) {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backend::{Backend, JobState, Options};
     use crate::safety::Safety;
@@ -496,6 +496,61 @@ mod tests {
         Arc,
     };
     use std::time::Duration;
+
+    // Exercise real lifecycle records through the same readers used by the CLI,
+    // and independently through the HTTP handlers.
+    pub(crate) async fn assert_outcome_exports(root: &Path, outcome: &str, count: usize) {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt as _;
+        let filter = Filter {
+            printer: Some("one".into()),
+            outcome: Some(outcome.into()),
+            since: Some("2000-01-01T00:00:00Z".into()),
+            limit: Some(10000),
+        };
+        let records = query(root, &filter).await.unwrap();
+        assert_eq!(records.len(), count);
+        let unique: std::collections::HashSet<_> = records.iter().map(|r| &r.job_id).collect();
+        assert_eq!(unique.len(), count);
+        let export = csv(&records);
+        assert_eq!(export.lines().count(), count + 1);
+        for line in export.lines().skip(1) {
+            assert_eq!(line.split(',').nth(7), Some(outcome));
+        }
+        let expected = summary(
+            root,
+            &SummaryFilter {
+                printer: Some("one".into()),
+                since: filter.since.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(expected.total.jobs, count as u64);
+        let totals = serde_json::to_value(&expected.total).unwrap();
+        assert_eq!(totals[outcome], count as u64);
+        assert_eq!(expected.printers.len(), 1);
+        assert_eq!(expected.printers[0].totals, expected.total);
+        let mut config = crate::ServerConfig::default();
+        config.storage.data_dir = root.into();
+        let app = crate::router(backend(Arc::new(TestClock::default())), config);
+        for (uri, expected_body) in [
+            (format!("/api/v1/history?format=csv&printer=one&outcome={outcome}&since=2000-01-01T00:00:00Z&limit=10000"), export),
+            ("/api/v1/history/summary?printer=one&since=2000-01-01T00:00:00Z".into(), serde_json::to_string(&expected).unwrap()),
+        ] {
+            let response = app.clone().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            assert_eq!(body.as_ref(), expected_body.as_bytes());
+        }
+        for other in ["done", "cancelled", "stopped", "failed"] {
+            if other != outcome {
+                let mut filter = filter.clone();
+                filter.outcome = Some(other.into());
+                assert!(query(root, &filter).await.unwrap().is_empty());
+            }
+        }
+    }
 
     #[derive(Default)]
     struct TestClock(AtomicU64);
