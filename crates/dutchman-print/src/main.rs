@@ -253,6 +253,9 @@ async fn main() -> ExitCode {
                 let _ = output(&document);
             }
             eprintln!("dutchman-print: {}", terminal_text(&err));
+            if err.not_sent {
+                eprintln!("Nothing was sent to the printer.");
+            }
             ExitCode::FAILURE
         }
     }

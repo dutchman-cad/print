@@ -10,3 +10,5 @@
   credentials or private addresses, even with short passwords. Show setting and profile names
   without doubled backslashes. Profile names starting with a hyphen are refused; simulated
   failure delays must be between 1 and 31,536,000 seconds.
+- When a command is known not to have reached the printer, the command line adds
+  "Nothing was sent to the printer." to its error, with or without `--json`.

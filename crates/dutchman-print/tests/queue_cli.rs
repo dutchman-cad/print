@@ -414,5 +414,11 @@ fn dispatch_preserves_not_sent_in_json_errors() {
             }
         );
         assert_eq!(requests.len(), 2);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .any(|line| line == "Nothing was sent to the printer."),
+            sent == Some(false)
+        );
     }
 }

@@ -799,6 +799,9 @@ outcomes. A failed PrusaLink status connection after dispatch cannot establish
 `sent: false`. A Duet preliminary pause that may have been written also prevents
 `sent: false` on subsequent deadline expiry. Absence does not establish that a
 command was sent or completed.
+The command line also prints `Nothing was sent to the printer.` on stderr for
+these typed refusals, including without `--json`. Other failures omit this line;
+its absence does not establish delivery. Both kinds of failure exit unsuccessfully.
 Clients may use `sent: false` to recognize that nothing was sent without parsing
 the message; any retry still requires fresh status and confirmation. A Cancel with
 `sent: false` leaves no cancellation mark of its own: subsequent job reads do not
