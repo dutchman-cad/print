@@ -106,7 +106,7 @@ storage and removed on failure.
 | `bed_temperature` | number | Optional; degrees Celsius |
 | `detail` | string | Optional; original printer state or a safe availability reason |
 | `needs_clearing` | boolean | Optional; true when an operator must check and acknowledge the bed |
-| `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. |
+| `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. The CLI printer listing displays this reason as plain text when a bed check is needed. |
 
 Unavailable optional fields are omitted. An empty fleet is `[]`.
 

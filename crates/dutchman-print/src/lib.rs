@@ -122,6 +122,15 @@ pub fn text_report(reports: &[Printer]) -> String {
         if let Some(seconds) = report.seconds_left {
             text.push_str(&format!(", {seconds}s left"));
         }
+        if report.needs_clearing == Some(true) {
+            text.push_str(", Bed check needed: ");
+            text.push_str(&terminal_line(
+                report
+                    .needs_clearing_reason
+                    .as_deref()
+                    .unwrap_or("Check the bed, then confirm it is clear."),
+            ));
+        }
         text.push('\n');
     }
     text
@@ -235,6 +244,20 @@ mod tls_tests {
 #[cfg(test)]
 mod expiry_coverage_tests {
     use super::*;
+    #[test]
+    fn bed_check_text_has_a_fallback_and_sanitizes_reasons() {
+        let mut printer = backend::coverage_tests::printer();
+        printer.needs_clearing = Some(true);
+        assert!(text_report(&[printer.clone()])
+            .contains("Bed check needed: Check the bed, then confirm it is clear."));
+        printer.needs_clearing_reason = Some("Stop\nCheck\u{1b}[2J".into());
+        let text = text_report(&[printer.clone()]);
+        assert!(text.contains("Bed check needed: Stop Check [2J"));
+        assert_eq!(text.lines().count(), 1);
+        printer.needs_clearing = Some(false);
+        assert!(!text_report(&[printer]).contains("Bed check needed"));
+    }
+
     #[test]
     fn report_includes_progress_and_time() {
         assert_eq!(

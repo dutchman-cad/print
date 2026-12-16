@@ -1153,3 +1153,20 @@ async fn terminal_check_handles_hostile_synthetic_printer_detail() {
     }
     server.abort();
 }
+
+#[test]
+fn printer_text_explains_bed_check_after_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    prepared(root.path(), &cfg);
+    let out = run(root.path(), &cfg, &["printers"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(
+        "Bed check needed: The service restarted. Check the bed, then confirm it is clear."
+    ));
+    let reports = json(run(root.path(), &cfg, &["printers", "--json"]));
+    assert_eq!(
+        reports[0]["needs_clearing_reason"],
+        "The service restarted. Check the bed, then confirm it is clear."
+    );
+}
