@@ -1170,3 +1170,87 @@ fn printer_text_explains_bed_check_after_restart() {
         "The service restarted. Check the bed, then confirm it is clear."
     );
 }
+
+#[cfg(unix)]
+#[path = "helpers/moonraker.rs"]
+mod stop_printer;
+
+/// A busy CLI state lock must select the live fallback without losing the send budget.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_with_held_cli_lock_keeps_deadline_and_success_receipt() {
+    use std::hash::{Hash as _, Hasher as _};
+    use std::time::{Duration, Instant};
+    for slow in [true, false] {
+        let fake = stop_printer::Fake::new().await;
+        {
+            let mut machine = fake.shared.machine.lock().await;
+            machine.state = "printing".into();
+            machine.name = "external.gcode".into();
+            machine.id = Some("synthetic-job".into());
+            // Issue and consume each read status; the next read belongs to Stop.
+            machine.slow_after_status_reads = slow.then_some(2);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let cfg = config(root.path(), &format!(
+            "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='demo'\nname='Synthetic'\nmodel='Synthetic'\nkind='moonraker'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", fake.url
+        ));
+        let data = root.path().join("data");
+        dutchman_serve::prepare_data_dir(&data).unwrap();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        std::fs::canonicalize(&cfg).unwrap().hash(&mut hash);
+        let lock_path = data.join(format!("simulation-{:016x}.lock", hash.finish()));
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        let mut command = cli(root.path(), &cfg);
+        command.args(["stop", "demo", "--yes"]);
+        let began = Instant::now();
+        let out = tokio::time::timeout(
+            Duration::from_secs(30),
+            tokio::task::spawn_blocking(move || command.output().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(began.elapsed() < Duration::from_secs(20));
+        let receipts: Vec<_> = std::fs::read_dir(&data)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("stop-")
+                    && path.extension().is_some_and(|ext| ext == "json")
+            })
+            .collect();
+        let machine = fake.shared.machine.lock().await;
+        let sends = machine
+            .records
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
+            .count();
+        if slow {
+            assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+            assert!(stderr(&out).contains("Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."), "{}", stderr(&out));
+            assert!(began.elapsed() >= Duration::from_secs(4));
+            assert_eq!(sends, 0);
+            assert!(receipts.is_empty());
+        } else {
+            assert!(out.status.success(), "{}", stderr(&out));
+            assert_eq!(sends, 1);
+            assert_eq!(receipts.len(), 1);
+            let receipt: Value =
+                serde_json::from_slice(&std::fs::read(&receipts[0]).unwrap()).unwrap();
+            assert_eq!(receipt["name"], "external.gcode");
+        }
+        assert!(lock_path.exists());
+        drop(held);
+    }
+}

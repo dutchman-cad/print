@@ -37,6 +37,7 @@ pub struct Machine {
     pub missing: bool,
     pub partial: bool,
     pub slow: bool,
+    pub slow_after_status_reads: Option<usize>,
     pub oversized: bool,
     pub active: Option<bool>,
     pub progress: Value,
@@ -122,7 +123,16 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     if m.auth || (m.require_key && parts.headers.get("x-api-key").is_none_or(|v| v != "secret")) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if m.slow && path == "/server/info" {
+    if path == "/server/info"
+        && (m.slow
+            || m.slow_after_status_reads.is_some_and(|allowed| {
+                m.records
+                    .iter()
+                    .filter(|(_, path, _)| path == "/server/info")
+                    .count()
+                    > allowed
+            }))
+    {
         drop(m);
         std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
@@ -440,6 +450,7 @@ impl Fake {
                 missing: false,
                 partial: false,
                 slow: false,
+                slow_after_status_reads: None,
                 oversized: false,
                 active: None,
                 progress: json!(0.25),
