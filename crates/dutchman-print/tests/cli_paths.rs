@@ -1470,3 +1470,60 @@ fn not_sent_cli_controls_leave_no_history_receipt_or_queue() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_service_errors_and_summaries_are_bounded() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hostile = format!("fault\u{1b}\t\r\u{85}\né{}", "é".repeat(40_000));
+    let expected = dutchman_print::terminal_text(&hostile);
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let message = hostile.clone();
+        async move {
+            if uri.path().ends_with("/confirmations") {
+                (
+                    axum::http::StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "id": "synthetic", "summary": message
+                    })),
+                )
+            } else {
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"error": message})),
+                )
+            }
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let mut command = cli(root.path(), &cfg);
+    command.args([
+        "queue",
+        "--server",
+        &format!("http://{address}"),
+        "dispatch",
+        "synthetic",
+        "--printer",
+        "demo",
+        "--bed-clear",
+        "--yes",
+    ]);
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        tokio::task::spawn_blocking(move || command.output().unwrap()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        format!("{expected}\ndutchman-print: {expected}\n")
+    );
+    assert!(expected.len() <= dutchman_print::error_reply::MAX_BYTES - 64);
+    assert!(expected.len() > 60_000);
+    assert!(expected.chars().all(|ch| !ch.is_control() || ch == '\n'));
+    server.abort();
+}

@@ -14,3 +14,5 @@
   `last_save_failed_at`.
 - Error replies are capped at 64 KiB; a very long message is shortened and keeps
   `"sent": false`.
+- Cap plain-text errors and status messages with the shared 64 KiB budget, and remove
+  control characters from queue confirmation summaries. See docs/print.md.

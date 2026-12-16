@@ -271,7 +271,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     .and_then(Value::as_str)
                     .ok_or("Cannot read confirmation summary.")?;
                 if yes {
-                    eprintln!("{summary}");
+                    eprintln!("{}", dutchman_print::terminal_text(summary));
                 }
                 if !confirm(summary, yes)? {
                     return output(&Value::Null).map_err(Into::into);
@@ -292,7 +292,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                 .and_then(Value::as_str)
                 .ok_or("Cannot read confirmation summary.")?;
             if yes {
-                eprintln!("{summary}");
+                eprintln!("{}", dutchman_print::terminal_text(summary));
             }
             if !confirm(summary, yes)? {
                 return output(&Value::Null).map_err(Into::into);

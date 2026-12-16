@@ -2414,7 +2414,11 @@ Every subcommand (including each `queue` operation) follows this table:
 | 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
 
 Runtime error classes intentionally share code 1. Read stderr for the reason and
-next step; scripts should not infer a class by matching error text. Validation
+next step; scripts should not infer a class by matching error text. Plain-text errors
+and displayed status messages use the same 64 KiB budget as JSON errors, reserving
+64 bytes for prefixes and formatting. Oversized text keeps a UTF-8 prefix; control
+characters become spaces, except newlines in multiline messages. Short plain messages
+are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init` and `queue`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no printer.
