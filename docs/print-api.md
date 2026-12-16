@@ -851,7 +851,8 @@ command to the same printer and any further identity checks. If it cannot go out
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
 Cancel uses the same deadline refusal as Stop. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
-bed-check requirement remains. A command already being sent is never cut off. Once dispatch
+bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
+the Stop itself must still start within the four seconds. Once dispatch
 returns, including a refusal before sending, saving the job state and cleaning up finish
 outside the send deadline.
 
