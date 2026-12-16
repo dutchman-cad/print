@@ -943,3 +943,25 @@ mod cross_printer_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod forward_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn saved_queue_ignores_unknown_fields_and_preserves_order() {
+        let entries = serde_json::json!([
+            {"id":"a".repeat(32),"job":"b".repeat(32),"target":"any",
+             "profile":null,"kind":null,"reason":null,"prepared":null,
+             "attempted":false,"future":{"version":2}},
+            {"id":"c".repeat(32),"job":"d".repeat(32),"target":"removed",
+             "profile":null,"kind":null,"reason":"Review again.","prepared":null,
+             "attempted":true,"future":true}
+        ]);
+        let parsed = parse_queue(&serde_json::to_vec(&entries).unwrap()).unwrap();
+        assert_eq!(parsed[0].id, "a".repeat(32));
+        assert_eq!(parsed[1].id, "c".repeat(32));
+        assert!(parsed[1].attempted);
+        assert_eq!(parsed[1].reason.as_deref(), Some("Review again."));
+    }
+}
