@@ -1,6 +1,5 @@
 # Dutchman Print
 
-
 See the [JSON report reference](json.md) for printer, job, history, confirmation,
 and queue field tables.
 Running several printers? Start with the [print farm guide](farm.md).
@@ -949,22 +948,15 @@ preparation and review.
 
 A remote bed-clear acknowledgement exists only in the running process. While it is held,
 the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).
-After a Stop is confirmed it has four seconds to go out, including waiting for another
-command to the same printer and any further identity checks. If it cannot go out in time,
-nothing is sent, even later after a reconnect; read fresh status and confirm Stop again.
-A command already being sent is never cut off.
-
-Stop and Cancel confirmations read the printer for at most four seconds each, whatever this
-interval; see the Stop section of the [API](print-api.md).
-
 It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
 attempt consumes it even if the result is uncertain or fails. Bed-clear polling stops when no remote
 acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
 change cannot be detected; clearance is not proof that no physical activity occurred.
-PrusaLink `READY` is the operator's printer-side bed-clear signal and substitutes for the
-remote acknowledgement; `IDLE` still requires one. Restarting never restores remote clearance.
+PrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`
+still requires one. After Stop, Cancel of a started job, or service restart, check and
+acknowledge the bed again even in `READY`. Restarting never restores remote clearance.
 
 Standalone CLI commands save tracked jobs and reviews separately from service jobs. Use
 the service API to control service jobs. The attempted Start is saved before sending it,
@@ -1379,9 +1371,9 @@ The Snapmaker U1 runs Snapmaker's fork of Moonraker. Its published
 upstream Moonraker's, so `kind = "snapmaker-u1"` uses the Moonraker backend above: the same
 address and `api_key` settings, status mapping, staging, start, pause, resume, cancel, Stop,
 history reconciliation, confirmations, bed clearance, and cleanup. Only the toolhead checks
-differ. Status metadata and history reads release the observation lock before network I/O,
-so a pending poll does not serialize Stop behind its reply. Stop uses a separate HTTP
-connection and retains fresh execution checks and the four-second status deadline.
+differ. A pending status poll does not hold up Stop while waiting for metadata or history.
+Stop uses a separate connection, still checks the live execution, and limits status
+reads to four seconds. This also applies to other Moonraker printers.
 
 ```toml
 [[printers]]
@@ -2000,9 +1992,19 @@ A changed live identity or name requires another confirmation; progress may adva
 Stop sends one command and waits up to 25 seconds. An unconfirmed result requires a fresh
 status read. It never resends the command automatically. Check and acknowledge the bed
 again afterwards. Printer Stop can overtake that printer's pending command outcome wait;
-other printers' uploads and waits do not block it. Stop and Cancel confirmation checks
-read live identity without waiting for a Start's state save; reviewed input is still
-checked against the unchanged review held by that save.
+other printers' uploads and waits do not block it. Stop and Cancel can
+still check the live job while Print is saving a Start; the prepared input must still
+match its saved review.
+
+After a Stop is confirmed it has four seconds to go out, including waiting for another
+command to the same printer and any further identity checks. If it cannot go out in time,
+nothing is sent, even later after a reconnect; read fresh status and confirm Stop again.
+A command already being sent is never cut off.
+
+Requesting and using a Stop or Cancel confirmation each allow at most four seconds
+to read the live printer identity, regardless of the bed-clearance polling interval.
+If that read times out, no command is sent. After a send begins, a timeout can leave
+the outcome uncertain; read fresh status and never repeat the command automatically.
 
 The running service already saves tracked jobs in its private data folder and reloads
 them on restart. It reconciles attempted executions with fresh status before control.
