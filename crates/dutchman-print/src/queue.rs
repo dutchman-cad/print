@@ -355,11 +355,11 @@ pub(super) async fn challenge(
             let scratch = dir.join("check");
             let limits = app.config.storage.zip;
             tokio::task::spawn_blocking(move || {
-                crate::upload::check_3mf(&checked, &scratch, limits)
+                crate::upload::check_3mf_for_service(&checked, &scratch, limits)
             })
             .await
             .map_err(internal)?
-            .map_err(bad)?;
+            .map_err(validation_error)?;
             let _run = app.runs.acquire().await.map_err(internal)?;
             app.backend
                 .prepare(&new_id, &path, &input.printer, options.clone())

@@ -607,6 +607,15 @@ fn job_field(
     Ok(())
 }
 
+fn validation_error(error: crate::upload::CheckError) -> Problem {
+    let status = if error.storage {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, error.message)
+}
+
 /// An upload that breaks off is the sender's problem, never a fault in this service.
 fn upload_error(error: &axum::extract::multipart::MultipartError, message: &str) -> Problem {
     let status = match error.status() {
@@ -729,7 +738,7 @@ async fn create_in(
                 while let Some(chunk) = field
                     .chunk()
                     .await
-                    .map_err(|_| bad("Cannot read a job field."))?
+                    .map_err(|err| upload_error(&err, "Cannot read a job field."))?
                 {
                     if bytes.len().saturating_add(chunk.len()) > 256 {
                         return Err(bad("Job fields are limited to 256 bytes of plain text."));
@@ -755,10 +764,12 @@ async fn create_in(
     let checked = path.clone();
     let scratch = dir.join("check");
     let limits = app.config.storage.zip;
-    tokio::task::spawn_blocking(move || crate::upload::check_3mf(&checked, &scratch, limits))
-        .await
-        .map_err(internal)?
-        .map_err(bad)?;
+    tokio::task::spawn_blocking(move || {
+        crate::upload::check_3mf_for_service(&checked, &scratch, limits)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(validation_error)?;
     let options = Options {
         name: Some(name),
         printer_profile: fields.remove("printer_profile"),

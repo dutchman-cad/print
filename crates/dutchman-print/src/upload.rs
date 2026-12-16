@@ -7,7 +7,42 @@ use std::path::Path;
 /// Checks a 3MF using the same path, entry, and expanded byte limits as project uploads.
 /// `scratch` must be a new folder in the private job directory.
 pub fn check_3mf(path: &Path, scratch: &Path, limits: ZipLimits) -> Result<(), String> {
-    let file = File::open(path).map_err(|_| "Cannot read the 3MF file.")?;
+    check_3mf_for_service(path, scratch, limits).map_err(|error| error.message)
+}
+
+pub(crate) struct CheckError {
+    pub(crate) storage: bool,
+    pub(crate) message: String,
+}
+impl From<&str> for CheckError {
+    fn from(message: &str) -> Self {
+        Self {
+            storage: false,
+            message: message.into(),
+        }
+    }
+}
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self {
+            storage: false,
+            message,
+        }
+    }
+}
+fn storage(message: &str) -> CheckError {
+    CheckError {
+        storage: true,
+        message: message.into(),
+    }
+}
+
+pub(crate) fn check_3mf_for_service(
+    path: &Path,
+    scratch: &Path,
+    limits: ZipLimits,
+) -> Result<(), CheckError> {
+    let file = File::open(path).map_err(|_| storage("Cannot read the 3MF file."))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|_| "Choose a 3MF zip file.")?;
     if zip.len() > limits.entries {
         return Err("The 3MF holds too many zip entries.".into());
@@ -28,10 +63,10 @@ pub fn check_3mf(path: &Path, scratch: &Path, limits: ZipLimits) -> Result<(), S
         return Err("Choose a 3MF zip with a 3D/*.model part.".into());
     }
     drop(zip);
-    fs::create_dir(scratch).map_err(|_| "Cannot create the 3MF check folder.")?;
+    fs::create_dir(scratch).map_err(|_| storage("Cannot create the 3MF check folder."))?;
     let result = (|| {
         let archive = scratch.join("check.zip");
-        fs::copy(path, &archive).map_err(|_| "Cannot read the 3MF file.")?;
+        fs::copy(path, &archive).map_err(|_| storage("Cannot read the 3MF file."))?;
         unzip(&archive, scratch, &mut { limits })?;
         Ok(())
     })();
