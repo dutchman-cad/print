@@ -559,6 +559,13 @@ Authentication and no-store policy match the history route.
 CSV and JSON retain the same outcome codes; text history labels `ended` as
 “unresolved” and `unresolved_after_restart` as “unresolved after restart”.
 
+For example, plain-text `history` output for two unresolved records is:
+
+```text
+2026-10-03T01:00:00Z bench unresolved after restart Bracket
+2026-10-02T01:00:00Z bench unresolved Gear
+```
+
 ### History record fields
 
 | Record field | Type | Meaning |

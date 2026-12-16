@@ -649,6 +649,16 @@ Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by pr
 `bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 
+JSON, CSV, and `--outcome` filters retain the codes `ended` and
+`unresolved_after_restart`.
+
+For example, plain-text `history` output for two unresolved records is:
+
+```text
+2026-10-03T01:00:00Z bench unresolved after restart Bracket
+2026-10-02T01:00:00Z bench unresolved Gear
+```
+
 ### Summary and CSV
 
 ```sh
