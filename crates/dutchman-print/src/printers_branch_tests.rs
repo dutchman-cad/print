@@ -4166,7 +4166,10 @@ async fn prusalink_list_reconciles_only_the_matching_printer() {
     let (mut backend, m, task) = prusa_mock().await;
     let mut other = backend.configs[0].clone();
     other.id = "other".into();
-    other.url = other.url.map(|url| format!("{url}/other"));
+    // A second printer that is switched off.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.url = Some(format!("http://{}", closed.local_addr().unwrap()));
+    drop(closed);
     backend
         .clients
         .push(Some(Arc::new(Client::new(other.clone()).unwrap())));
@@ -4210,7 +4213,7 @@ async fn review_moon_reply(
         "/printer/objects/list" => {
             json!({"objects":["webhooks","print_stats","virtual_sdcard","toolhead","configfile","mcu"]})
         }
-        "/printer/objects/query" => json!({"status":{
+        "/printer/objects/query" => json!({"eventtime":1.0,"status":{
             "webhooks":{"state":"ready"},"print_stats":{"state":state,"filename":name},
             "virtual_sdcard":{"is_active":state=="printing"},
             "toolhead":{"extruder":"extruder","axis_minimum":[0,0,0],"axis_maximum":[200,200,200]},

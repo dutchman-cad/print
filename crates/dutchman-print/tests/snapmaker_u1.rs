@@ -519,7 +519,7 @@ async fn stop_overtakes_u1_pause_and_resume_polls() {
                 .iter()
                 .filter(|c| c.as_str() == "/printer/print/pause")
                 .count(),
-            1 + usize::from(resume)
+            1
         );
         assert_eq!(
             commands

@@ -2634,7 +2634,8 @@ async fn service_stop_beside_cli_slicing() {
     let rows = dutchman_print::history::query(&data, &Default::default())
         .await
         .unwrap();
-    assert_eq!(rows.iter().filter(|r| r.outcome == "stopped").count(), 1);
+    // The stopped print was started elsewhere, and history lists only Print's own jobs.
+    assert!(rows.iter().all(|r| r.outcome != "stopped"), "{rows:?}");
     let commands = f.commands().await;
     assert_eq!(
         commands
@@ -2781,6 +2782,12 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
         assert_eq!(printer["state"], "offline", "{printer}");
         assert!(!printer["detail"].as_str().unwrap().is_empty(), "{printer}");
     }
+    assert!(
+        fake.commands().await.is_empty(),
+        "startup must not replay Start"
+    );
+    fake.shared.machine.lock().await.reply = None;
+    // The saved job is still there once its printer answers.
     let (code, job) = request(
         address,
         "GET",
@@ -2792,11 +2799,6 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
     assert_eq!(code, 200, "{job}");
     assert_eq!(job["id"], JOB);
     assert_eq!(job["printer"], "test");
-    assert!(
-        fake.commands().await.is_empty(),
-        "startup must not replay Start"
-    );
-    fake.shared.machine.lock().await.reply = None;
     let (code, challenge) = request(
         address,
         "POST",
@@ -3175,12 +3177,15 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         let data = root.path().join("data");
         dutchman_serve::prepare_data_dir(&data).unwrap();
         let model = input(root.path());
-        let raw = Printers::new(f.config()).unwrap();
-        raw.prepare(JOB, &model, "test", Options::default())
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let reviewed = Safety::new(raw.clone());
+        reviewed
+            .prepare(JOB, &model, "test", Options::default())
             .await
             .unwrap();
         raw.save(&data.join("jobs.json")).await.unwrap();
-        drop(raw);
+        reviewed.save(&data.join("safety.json")).await.unwrap();
+        drop((reviewed, raw));
         let config = root.path().join("config.toml");
         std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", f.url)).unwrap();
         #[cfg(unix)]

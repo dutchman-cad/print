@@ -86,6 +86,7 @@ pub fn optional(mut value: Value, change: &Option<(String, Option<Value>)>) -> V
 
 pub async fn optional_list(config: Config, field: &str) {
     use dutchman_print::backend::{Backend, PrinterState};
+    let kind = config.printers[0].kind.clone();
     let printers = Printers::new(config).unwrap().printers().await.unwrap();
     assert_eq!(printers.len(), 1);
     let printer = &printers[0];
@@ -101,7 +102,8 @@ pub async fn optional_list(config: Config, field: &str) {
     if field == "seconds_left" {
         assert!(!text.contains("s left"));
     }
-    if printer.job_id.is_some() {
+    // Repetier-Server can stop only a job Print started.
+    if printer.job_id.is_some() && kind.as_deref() != Some("repetier") {
         assert!(printer.controls.iter().any(|c| c == "stop"));
     }
 }

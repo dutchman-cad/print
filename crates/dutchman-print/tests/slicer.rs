@@ -609,10 +609,9 @@ async fn non_executable_and_signal_exit_name_the_next_step() {
         .await
         .err()
         .unwrap();
-    assert!(error.starts_with("Cannot run slicer: "), "{error}");
-    assert!(
-        error.ends_with(". Set slicer.path to its executable."),
-        "{error}"
+    assert_eq!(
+        error,
+        "Cannot find prusaslicer. Install it separately and set slicer.path to its executable."
     );
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let error = Slicer::new(cfg)
