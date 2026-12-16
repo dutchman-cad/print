@@ -353,7 +353,8 @@ async fn truncated_tls_greeting_and_cleanup_authentication_fail_closed() {
 async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
     use std::sync::{atomic::AtomicUsize, Arc};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let connections = Arc::new(AtomicUsize::new(0));
@@ -405,5 +406,6 @@ async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         server.abort();
         let _ = server.await;
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
