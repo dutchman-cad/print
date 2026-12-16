@@ -115,9 +115,17 @@ fn control_route_error_schemas_document_not_sent() {
         .split("### How the service knows nothing was sent")
         .next()
         .unwrap();
-    assert!(schema.contains("required `error` string and an optional\n`\"sent\": false`"));
+    assert!(schema.contains("required `error` string"));
     assert!(schema.contains(link));
 
+    let definition = errors
+        .split("### How the service knows nothing was sent\n")
+        .nth(1)
+        .unwrap();
+    assert!(definition.contains("JSON type boolean"));
+    assert!(definition.contains("present only with the value\n`false`"));
+    assert!(definition.contains("absence as “may have been sent”"));
+    assert_eq!(docs.matches("JSON type boolean").count(), 1);
     let mut checked = BTreeSet::new();
     for route in docs
         .lines()
@@ -137,19 +145,11 @@ fn control_route_error_schemas_document_not_sent() {
             )
         })
     {
-        let prefix = format!("`POST /api/v1/{route}` errors may carry ");
+        let prefix = format!("`POST /api/v1/{route}` delivery errors follow ");
         let line = docs
             .lines()
             .find(|line| line.starts_with(&prefix))
             .unwrap_or_else(|| panic!("Document the optional sent field for POST /api/v1/{route}"));
-        assert!(
-            line.contains("`\"sent\": false`"),
-            "Missing field for {route}"
-        );
-        assert!(
-            line.contains("nothing reached the printer"),
-            "Missing meaning for {route}"
-        );
         assert!(line.contains(link), "Missing explanation link for {route}");
         let section = if route.starts_with("printers/") {
             "### Controls"
@@ -168,6 +168,7 @@ fn control_route_error_schemas_document_not_sent() {
             heading, section,
             "Keep {route} errors in their existing section"
         );
+        assert!(definition.contains(&format!("- `POST /api/v1/{route}`")));
         checked.insert(route);
     }
     assert_eq!(

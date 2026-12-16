@@ -421,3 +421,138 @@ fn validation_storage_errors_are_500_and_bad_archives_are_400() {
         )
     );
 }
+
+// Inject a typed refusal without opening a socket or issuing a machine command.
+const DELIVERY_REFUSAL: &str = "Synthetic refusal before dispatch. Read fresh status.";
+struct DeliveryRefusal;
+impl DeliveryRefusal {
+    fn command<T: Send>(&self) -> Reply<'_, T> {
+        Box::pin(async { Err(Error::NotSent(DELIVERY_REFUSAL.into())) })
+    }
+}
+impl Backend for DeliveryRefusal {
+    fn check_action(&self, _: &str, _: &str) -> Result<(), Error> {
+        Err(Error::NotSent(DELIVERY_REFUSAL.into()))
+    }
+    fn printers(&self) -> Reply<'_, Vec<Printer>> {
+        self.command()
+    }
+    fn prepare<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a FilePath,
+        _: &'a str,
+        _: Options,
+    ) -> Reply<'a, Estimate> {
+        self.command()
+    }
+    fn start<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+        self.command()
+    }
+    fn cancel<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+        self.command()
+    }
+    fn pause<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+        self.command()
+    }
+    fn resume<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+        self.command()
+    }
+    fn clear<'a>(&'a self, _: &'a str) -> Reply<'a, ()> {
+        self.command()
+    }
+    fn stop<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> Reply<'a, Printer> {
+        self.command()
+    }
+    fn job<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+        self.command()
+    }
+    fn forget<'a>(&'a self, _: &'a str) -> Reply<'a, ()> {
+        // Discarding metadata after a refused upload is not a machine command.
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn every_documented_delivery_error_route_preserves_false() {
+    let docs = include_str!("../../../docs/print-api.md");
+    let definition = docs
+        .split("### How the service knows nothing was sent\n")
+        .nth(1)
+        .unwrap();
+    let routes: Vec<_> = definition
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `POST "))
+        .filter_map(|line| line.strip_suffix('`'))
+        .collect();
+    assert_eq!(routes.len(), 9);
+    for route in routes {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("queue.json"),
+            serde_json::to_vec(&vec![queue::Entry {
+                id: "a".repeat(32),
+                job: "b".repeat(32),
+                target: "demo".into(),
+                profile: None,
+                kind: None,
+                reason: None,
+                prepared: Some("b".repeat(32)),
+                attempted: false,
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+        let app = router(
+            Arc::new(DeliveryRefusal),
+            ServerConfig {
+                storage: StorageConfig {
+                    data_dir: dir.path().to_owned(),
+                    min_free: 0,
+                    ..StorageConfig::default()
+                },
+                ..ServerConfig::default()
+            },
+        );
+        let id = if route.contains("/queue/") {
+            "a".repeat(32)
+        } else {
+            "b".repeat(32)
+        };
+        let body = if route == "/api/v1/confirmations" {
+            r#"{"action":"stop","printer":"demo"}"#
+        } else if route.ends_with("/confirmations") {
+            r#"{"printer":"demo"}"#
+        } else {
+            ""
+        };
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(route.replace("{id}", &id))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("Plugin-Confirmation", "c".repeat(64))
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{route}");
+        let bytes = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"error": DELIVERY_REFUSAL, "sent": false}),
+            "{route}"
+        );
+    }
+}
