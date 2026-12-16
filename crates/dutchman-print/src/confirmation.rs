@@ -1199,3 +1199,7 @@ mod damaged_ledger_disk_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "confirmation_races.rs"]
+mod race_tests;
