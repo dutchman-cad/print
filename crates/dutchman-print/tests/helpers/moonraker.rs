@@ -508,7 +508,8 @@ impl Fake {
         let mut c:dutchman_print::config::Config=toml::from_str("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\nresume_commissioned=true\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'").unwrap();
         c.printers[0].url = Some(self.url.clone());
         c.printers[0].api_key = Some("secret".into());
-        c.slicer.as_mut().unwrap().path = Some(env!("CARGO_BIN_EXE_dutchman-fake-slicer").into());
+        c.slicer.as_mut().unwrap().path =
+            option_env!("CARGO_BIN_EXE_dutchman-fake-slicer").map(Into::into);
         c
     }
     pub async fn commands(&self) -> Vec<String> {
