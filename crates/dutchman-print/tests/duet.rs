@@ -1478,7 +1478,9 @@ async fn slow_status_and_incomplete_machine_identity_are_refused() {
         c.review().await,
         Err(Error::Refused(message)) if message == "Machine identity, firmware, build volume, or tool information is missing. Review the printer configuration."
     ));
-    // Each reply is within the request limit, but the whole status read is not.
+    // Real-time exception: each reply is within the request limit, but the whole
+    // status read is not. Both client and mock timers compete with loopback I/O;
+    // auto-advancing time could expire a read before its reply is delivered.
     f.shared.machine.lock().await.model_delay = Duration::from_millis(1500);
     assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
 }
@@ -1488,6 +1490,7 @@ async fn stalled_upload_is_unavailable() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
+    let (accepted, stalled) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (mut login, _) = listener.accept().await.unwrap();
         assert!(login.read(&mut [0; 4096]).await.unwrap() > 0);
@@ -1499,6 +1502,7 @@ async fn stalled_upload_is_unavailable() {
         login.write_all(reply.as_bytes()).await.unwrap();
         // The upload connection is accepted but its body is never read.
         let _upload = listener.accept().await.unwrap();
+        accepted.send(()).unwrap();
         std::future::pending::<()>().await;
     });
     let c = Client::new(dutchman_print::config::Printer {
@@ -1506,14 +1510,18 @@ async fn stalled_upload_is_unavailable() {
         ..Default::default()
     })
     .unwrap();
-    let begin = std::time::Instant::now();
+    let begin = tokio::time::Instant::now();
     // Windows loopback buffers more of the body, so the stall can start later there.
-    let result = timeout(
-        Duration::from_secs(180),
-        c.upload("part.gcode", &vec![b'G'; 64 << 20]),
-    )
-    .await
-    .unwrap();
+    let body = vec![b'G'; 64 << 20];
+    let request = timeout(Duration::from_secs(180), c.upload("part.gcode", &body));
+    tokio::pin!(request);
+    tokio::select! {
+        reached = stalled => reached.unwrap(),
+        _ = &mut request => panic!("Upload completed before the peer stalled"),
+    }
+    // Login has finished and the upload peer will never read or reply.
+    tokio::time::pause();
+    let result = request.await.unwrap();
     assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
     assert!(begin.elapsed() >= Duration::from_secs(30));
     server.abort();
