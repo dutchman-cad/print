@@ -16,14 +16,14 @@ each step links to [print.md](print.md) (the companion guide) or [print-api.md](
 
 ## What Print does for a farm
 
-Print keeps one list of your printers, prepares 3MF files with your own slicer, holds a
-first-in, first-out queue of prepared jobs, and suggests which idle printer can take
-each queued job. It records finished jobs and bed checks in a history.
+Print keeps one list of your printers and prepares 3MF files with your own slicer.
+It holds prepared jobs in arrival order and suggests which idle printer can take each job.
+It records finished jobs and bed checks in a history.
 
 Print never starts a print by itself. Every start, pause, resume, cancel, Stop, and bed
 acknowledgement needs a person to confirm it. Each confirmation is tied to what the printer
-reported when the person reviewed it; if the printer changed, the action is refused and you
-confirm again. Proposals reserve nothing and start nothing. Nothing retries a start
+reported when the person reviewed it. If the printer changed, the action is refused.
+Review its fresh status and confirm again. Proposals reserve nothing and start nothing. Nothing retries a start
 automatically, including after a restart.
 
 Print is not released yet and has been tested against simulated printers. Before you rely
@@ -75,8 +75,9 @@ filament_profile = "Loaded material"
 resume_commissioned = false
 ```
 
-Make the file private (`chmod 600 config.toml` on Unix); Print refuses a config that group or
-other users can read. To write a first printer, run `dutchman-print init`, which asks
+Make the file private (`chmod 600 config.toml` on Unix).
+Print refuses group and other permissions on Unix, including write or execute permission.
+To write a first printer, run `dutchman-print init`, which asks
 questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
 again with `--output` and copy the block. The key names for each kind are in its section of
 [print.md](print.md); the slicer rules (named `[slicers.<name>]` tables, which kind each
@@ -112,7 +113,8 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
 - **Restarts.** The queue, its order, bindings, refusal reasons, and attempt markers survive a
   restart. Bed acknowledgements do not. Before control, Print compares tracked jobs with live
   printer status to establish what happened (reconciliation).
-- **Shutdown.** On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes
+- **Shutdown.** Give your service manager at least ten seconds before a forced kill; keep any longer existing timeout.
+  On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes
   printer connections within six seconds. Shutdown itself sends no machine action.
   See [Service shutdown](print.md#service-shutdown) for service-manager settings.
 
@@ -125,8 +127,8 @@ The full description is [Print farm queue](print.md#print-farm-queue); the route
 
 ### 1. Prepare and queue a job
 
-`queue add` uploads the 3MF, slices it with the presets of the printer you name in
-`--printer`, and appends it to the queue:
+`queue add` uploads the 3MF and slices it with the presets of the printer named in
+`--printer`. It then appends the prepared job to the queue:
 
 ```sh
 dutchman-print queue add bracket.3mf --printer mini
@@ -153,7 +155,7 @@ dutchman-print queue proposals
 dutchman-print queue move ENTRY_ID 0
 ```
 
-Proposals walk the entries in order and the printers in config order. Each printer is
+Proposals check the entries in queue order and the printers in config order. Each printer is
 proposed once, to its earliest compatible entry. Busy, offline, uncleared, incompatible,
 and monitoring-only printers are skipped, and an entry with no match does not block later
 ones. An entry without a match shows a reason. `move` takes a zero-based position.
@@ -170,18 +172,19 @@ dutchman-print queue dispatch ENTRY_ID --printer mini --bed-clear
 a separate Clear confirmation first; Print then shows a Start summary, for example
 `Start printing 'bracket' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is
 its own question. `--yes` approves both without asking; use it only in a script that
-follows your own bed check. Once you review an entry for a printer it stays bound to that
-printer; to change it before any attempt, `queue remove` it and add the original job
-again.
+follows your own bed check. Once you review an entry for a printer it stays bound to that printer.
+To change it before any attempt, `queue remove` it and add the original job again.
 
 While Stop is pending, the printer gets no queue proposals and cannot start a queued job
-or accept a bed acknowledgement. After Stop finishes, read fresh status. Unless Stop
-explicitly reports that nothing was sent, check the bed and confirm it is clear before
-dispatching again. Cancelling a started job also blocks other jobs on that printer until
-a fresh bed acknowledgement, unless Cancel explicitly reports that nothing was sent.
+or accept a bed acknowledgement. After Stop finishes, follow [Stopping](#stopping).
+For Cancel and other bed checks, follow [Bed clearance](#bed-clearance).
 The queue never starts the next job automatically.
 
-Read the dispatch result before doing anything with the entry:
+Read the dispatch result before doing anything with the entry.
+An attempt mark records that Start may have been sent.
+A printer reservation prevents other entries from being proposed to that printer.
+
+#### Dispatch outcomes
 
 | Dispatch outcome | Queue entry and printer reservation | What to do next |
 |---|---|---|
@@ -199,23 +202,19 @@ entry before removing it.
 information is in `GET /api/v1/printers`, and a tracked job is in
 `GET /api/v1/jobs/{id}`; for a queue entry, use its `prepared` job id. The CLI commands
 `status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids; `pause PRINTER_ID` and
-`resume PRINTER_ID` take configured printer ids. They act on jobs started by the CLI, which keeps its
-own state separate from the service. For service jobs use the API or SolidCraft, and for
-pause and resume each action needs a fresh confirmation challenge
+`resume PRINTER_ID` take configured printer ids. These commands use the CLI's own state, separate from the service.
+For service jobs use the API or SolidCraft.
+Each pause or resume needs a fresh confirmation challenge
 ([Confirmation](print-api.md#confirmation-for-machine-actions)).
 
 ### 5. When something fails
 
-- **A refusal leaves the entry queued** with a `reason`. Fix the cause and try again.
-- **After a start attempt begins**, the entry is marked `attempted`. Only an explicit
-  “nothing was sent” refusal clears that mark and releases the printer reservation.
-  Otherwise it cannot dispatch again, even after a failure, an uncertain result, or a
-  restart; its printer gets no proposals until you remove the entry.
+- **Read the outcome first.** A refusal leaves the entry queued with a `reason`.
+  Follow [Dispatch outcomes](#dispatch-outcomes) before deciding whether another dispatch is safe.
 - **Reconcile first.** Read the entry's `prepared` job (`GET /api/v1/jobs/{id}`) and look at
   the printer. Then run `dutchman-print queue remove ENTRY_ID`. Removing an entry never
   cancels or retries anything and keeps the job records.
-- **There is no automatic retry.** After reconciling an attempted entry whose sending
-  is uncertain, remove it; to print the part again, add it to the queue again.
+- **To print again after an uncertain attempt**, reconcile and remove the entry, then add the original file to the queue again.
 
 ### When nothing was sent
 
@@ -250,24 +249,21 @@ separate from Start, and it is recorded in [history](#history).
   `clear <printer>` only explains this; use `queue dispatch --bed-clear` or the API route
   `POST /api/v1/printers/{id}/clear`.
 - Only idle printers can be acknowledged.
-- After Stop, Cancel of a started job, or a service restart, check the bed and confirm it is
-  clear again before the next Start, even on a printer with a bed sensor. An idle or
+- After Stop, Cancel of a started job, or a service restart, check and acknowledge the bed before the next Start.
+  This also applies to printers with a bed sensor. An idle or
   sensor-ready report cannot replace this check: Print cannot know whether parts or debris
   were left behind. A Stop or Cancel explicitly refused as not sent adds no bed check.
   Cancelling a ready job before Start does not require this extra check.
   Printer status includes `needs_clearing_reason` to explain the check; Start refusals give
   the same reason. A fresh bed acknowledgement clears the reason.
-- While one is held, the server polls that printer every 5 seconds
-  (`--clearance-interval-seconds`, 2 to 30). It is withdrawn when the printer leaves idle,
-  a read fails, the job identity changes, after 15 minutes (`--clearance-expiry-minutes`,
-  1 to 120), or on restart. A Start attempt consumes it unless the backend explicitly
-  reports that nothing was sent and the acknowledgement is still fresh. A concurrent
-  Stop still requires a new bed check.
+- For polling intervals, expiry, withdrawal conditions, and consumption by Start, see
+  [Controls and bed clearance](print-api.md#controls).
+  An explicit not-sent refusal preserves an otherwise fresh acknowledgement; a concurrent Stop still requires a new bed check.
 - Printers whose own firmware reports the bed state: a PrusaLink printer in `READY` state
   normally counts as the operator's bed-clear signal; `IDLE` still needs a remote
   acknowledgement. When Stop, Cancel of a started job, or restart requires a bed check,
-  `READY` also needs the fresh acknowledgement described above. Print has no bed sensor of its own, and clearance
-  is not proof that nothing moved between polls.
+  `READY` also needs the fresh acknowledgement described above. Print has no bed sensor of its own.
+  Clearance is not proof that nothing moved between polls.
 
 For example, on a morning after the service restarts, yesterday's queue is still there,
 but yesterday's bed acknowledgements are gone. Before dispatching the next prepared job to
@@ -320,21 +316,28 @@ dutchman-print --data-dir /srv/print-data history --printer mini --outcome done 
 dutchman-print --data-dir /srv/print-data history --json
 ```
 
-Filters combine: `--printer` is a printer id, `--outcome` is one of `done`, `cancelled`,
-`failed`, `stopped`, `ended`, `unresolved_after_restart`, or `bed_clear`, `--since` is an
-inclusive RFC 3339 time, and `--limit` is 1 to 10,000 (default 100). Newest records come
-first. `stopped` is a tracked job ended by printer Stop; `ended` means the printer could not
-establish how the job ended; `unresolved_after_restart` means an attempted job could not be
-reconciled at startup, which does not say whether it succeeded. The API route is
+Filters combine:
+
+- `--printer` is a printer id.
+- `--outcome` is one of `done`, `cancelled`, `failed`, `stopped`, `ended`,
+  `unresolved_after_restart`, or `bed_clear`.
+- `--since` is an inclusive RFC 3339 time.
+- `--limit` is 1 to 10,000 (default 100).
+
+Newest records come first.
+`stopped` is a tracked job ended by printer Stop.
+`ended` means the printer could not establish how the job ended.
+`unresolved_after_restart` means an attempted job could not be reconciled at startup; it does not say whether it succeeded.
+The API route is
 `GET /api/v1/history` with the same filters as query fields. Records hold metadata only,
 and the journal keeps the newest 10,000. See [Print history](print.md#print-history) and
 the [API](print-api.md#print-history).
 
 ## Using it from SolidCraft
 
-SolidCraft's print plugin uses the same job API as the commands above. The documentation
-here describes the Plugin API and what it implies, not the plugin's panel layout; the plugin
-is in [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
+SolidCraft's print plugin uses the service's job API, as do the queue commands above.
+The standalone job commands keep separate state, as explained under [Monitor](#4-monitor).
+This section describes the Plugin API; for the plugin itself, see [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
 - The host sends the 3MF as a raw body with `Content-Type: model/3mf`.
 - For each machine action, the plugin's read step fetches a challenge from
@@ -351,7 +354,9 @@ is in [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 ## Troubleshooting
 
 Messages are quoted as Print writes them. Clients should branch on the status code; the
-text is for people ([Errors](print-api.md#errors)); angle brackets stand for names, ids, or numbers.
+text is for people ([Errors](print-api.md#errors)).
+Angle brackets stand for names, ids, or numbers.
+
 | Message | What to do |
 |---|---|
 | `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an uncertain Start. |
@@ -366,7 +371,7 @@ text is for people ([Errors](print-api.md#errors)); angle brackets stand for nam
 | `Cannot keep the job files. Check the private data folder.` | Check free space, permissions, and disk health. Read the job and queue before another action. |
 | `Too many saved jobs. Wait for jobs to expire.` | Wait for inactive jobs to expire before preparing another job. |
 | `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
-| `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under damaged private state; use Stop if needed. |
+| `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under [Damaged private state](print.md#damaged-private-state); use Stop if needed. |
 | `No compatible idle printer with a cleared bed is available.` | The entry shows this reason in `queue proposals`. Wait for a matching printer to be idle, check its bed, and acknowledge it. Check the entry's `--target`, `--kind`, and `--profile` filters and that a printer has the same kind and presets. |
 | `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
 | `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |
