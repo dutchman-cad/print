@@ -921,3 +921,52 @@ fn a_lock_file_left_by_a_killed_process_keeps_nobody_out() {
         stderr(&out)
     );
 }
+
+// /dev/full returns ENOSPC without filling a filesystem or needing privileges.
+#[cfg(target_os = "linux")]
+#[test]
+fn full_disk_after_stop_returns_one_and_preserves_the_action_result() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    start(root.path(), &cfg);
+    let saved = std::fs::read_dir(root.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("simulation-")
+                && name.ends_with(".json")
+                && !name.ends_with(".safety.json")
+        })
+        .unwrap();
+    let before = std::fs::read(&saved).unwrap();
+    std::os::unix::fs::symlink("/dev/full", saved.with_extension("new")).unwrap();
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["state"], "idle");
+    assert!(stderr(&out).contains("Cannot save simulated jobs."));
+    assert_eq!(std::fs::read(saved).unwrap(), before);
+}
+
+#[test]
+fn version_exits_zero_without_loading_config() {
+    let root = tempfile::tempdir().unwrap();
+    let out = run(
+        root.path(),
+        &root.path().join("missing.toml"),
+        &["--version"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("dutchman-print "));
+}
+
+#[test]
+fn clear_healthy_simulated_printer_exits_zero() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let out = run(root.path(), &cfg, &["clear", "demo"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout)
+        .contains("Clearance is only kept by a running server."));
+}
