@@ -3478,3 +3478,58 @@ async fn stopped_job_is_not_revived_when_saved_files_load_late() {
 async fn serve_cancel_overtakes_startup_reads_without_replaying_commands() {
     stop_then_load::check_cancel("moonraker").await;
 }
+
+// The third live read is inside Stop, after its command mutex is acquired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_stop_deadline_preserves_nothing_sent_error_and_refusal_exit() {
+    use std::time::Duration;
+    const MESSAGE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+        m.block_info_read = Some(3);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .args(["stop", "test", "--yes"])
+            .env_remove("DUTCHMAN_PRINT_PASSWORD")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"error": MESSAGE})
+    );
+    assert!(String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .any(|line| line == format!("dutchman-print: {MESSAGE}")));
+    f.shared.release.notify_one();
+    assert!(f.commands().await.is_empty());
+}

@@ -2050,6 +2050,34 @@ printers, check on real hardware:
 
 ## Stop a printer and clean staged files
 
+<<<<<<< ours
+=======
+Run `dutchman-print --config config.toml stop <printer>` to review the current live job's
+name, identity, state and progress, then confirm Stop. `--yes` uses the same fresh challenge
+without an interactive prompt. No bed-clear acknowledgement is needed. Stop is available
+while printing, paused or awaiting attention, including work started outside Dutchman.
+A changed live identity or name requires another confirmation; progress may advance.
+Stop sends one command and waits up to 25 seconds. An unconfirmed result requires a fresh
+status read. It never resends the command automatically. Check and acknowledge the bed
+again afterwards. Printer Stop can overtake that printer's pending command outcome wait;
+other printers' uploads and waits do not block it. Stop and Cancel can
+still check the live job while Print is saving a Start; the prepared input must still
+match its saved review.
+
+After a Stop or Cancel of a running job is confirmed it has four seconds to go out, including waiting for another
+command to the same printer and any further identity checks. If it cannot go out in time,
+nothing is sent, even later after a reconnect; read fresh status and confirm again.
+Cancel uses the same deadline refusal as Stop. Both commands return exit status 1,
+like other refusals, and report "Nothing was sent because the printer could not take it
+within four seconds. Read fresh status and confirm again." on stderr and in the JSON
+`error` field. Stop and Cancel always write JSON, including without `--json`.
+A command already being sent is never cut off.
+
+Requesting and using a Stop or Cancel confirmation each allow at most four seconds
+to read the live printer identity, regardless of the bed-clearance polling interval.
+If that read times out, no command is sent. After a send begins, a timeout can leave
+the outcome uncertain; read fresh status and never repeat the command automatically.
+>>>>>>> theirs
 
 The running service already saves tracked jobs in its private data folder and reloads
 them on restart. It reconciles attempted executions with fresh status before control.
