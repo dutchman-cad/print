@@ -88,6 +88,7 @@ struct App {
     actions: Mutex<()>,
     expiring: Mutex<()>,
     expiry_dirty: std::sync::atomic::AtomicBool,
+    save_health: Arc<crate::save_health::SaveHealth>,
     config: ServerConfig,
     confirmations: Confirmations,
     saved: Mutex<HashMap<String, Saved>>,
@@ -233,6 +234,7 @@ pub fn router_with_shutdown(
         expiry_dirty: std::sync::atomic::AtomicBool::new(false),
         uploads: Semaphore::new(config.storage.uploads.clamp(1, Semaphore::MAX_PERMITS)),
         runs: Semaphore::new(config.storage.runs.clamp(1, Semaphore::MAX_PERMITS)),
+        save_health: crate::save_health::SaveHealth::register(&config.storage.data_dir),
         config,
         confirmations,
         saved: Mutex::new(HashMap::new()),
@@ -240,10 +242,7 @@ pub fn router_with_shutdown(
     });
     spawn_expiry(&app);
     let router = Router::new()
-        .route(
-            "/healthz",
-            get(|| async { Json(serde_json::json!({"service": "dutchman-print", "api": 1})) }),
-        )
+        .route("/healthz", get(health))
         .route(
             "/api/v1/queue",
             get(queue::list)
@@ -473,6 +472,8 @@ async fn checkpoint_expiry(app: &App) {
 
 /// A save that fails or runs out of time is tried again on the next expiry tick.
 async fn checkpoint(app: &App) -> Result<(), Problem> {
+    let mut observation =
+        crate::save_health::WriteObservation::new(&app.config.storage.data_dir.join("jobs.json"));
     app.expiry_dirty
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let result = save_state(app).await;
@@ -480,6 +481,7 @@ async fn checkpoint(app: &App) -> Result<(), Problem> {
         app.expiry_dirty
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
+    observation.succeeded = result.is_ok();
     result
 }
 async fn save_state(app: &App) -> Result<(), Problem> {
@@ -585,12 +587,40 @@ async fn expire(app: &App) -> Result<(), Problem> {
     Ok(())
 }
 
+fn with_save_health(app: &App, mut report: serde_json::Value) -> serde_json::Value {
+    if let Some(at) = app.save_health.failed_at() {
+        if let Some(object) = report.as_object_mut() {
+            object.insert("last_save_failed_at".into(), at.into());
+        }
+    }
+    report
+}
+async fn health(State(app): State<Shared>) -> Json<serde_json::Value> {
+    Json(with_save_health(
+        &app,
+        serde_json::json!({"service": "dutchman-print", "api": 1}),
+    ))
+}
+fn printer_reports(
+    app: &App,
+    printers: Vec<crate::backend::Printer>,
+) -> Result<Json<Vec<serde_json::Value>>, Problem> {
+    printers
+        .into_iter()
+        .map(|printer| {
+            serde_json::to_value(printer)
+                .map(|report| with_save_health(app, report))
+                .map_err(internal)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Json)
+}
 async fn printers(
     State(app): State<Shared>,
     Extension(Unreadable(unreadable)): Extension<Unreadable>,
 ) -> Result<impl IntoResponse, Problem> {
     let Some((_, problem)) = unreadable else {
-        return Ok(Json(app.backend.printers().await.map_err(backend_error)?));
+        return printer_reports(&app, app.backend.printers().await.map_err(backend_error)?);
     };
     let mut printers = app.stateless.printers().await.map_err(backend_error)?;
     for printer in &mut printers {
@@ -605,7 +635,7 @@ async fn printers(
             format!("{problem} Until then only Stop works.")
         });
     }
-    Ok(Json(printers))
+    printer_reports(&app, printers)
 }
 /// Reads the backend directly, like the command line: no safety state, locks, or actions.
 async fn checklist(
@@ -1246,6 +1276,7 @@ mod coverage_tests {
             actions: Mutex::new(()),
             expiring: Mutex::new(()),
             expiry_dirty: std::sync::atomic::AtomicBool::new(false),
+            save_health: crate::save_health::SaveHealth::register(dir),
             config: ServerConfig {
                 storage: StorageConfig {
                     data_dir: dir.to_owned(),
@@ -1331,11 +1362,17 @@ mod coverage_tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         checkpoint_expiry(&app).await;
         assert!(app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(health(State(app.clone())).await.0["last_save_failed_at"].is_u64());
         // Move the synthetic blocker aside without deleting it.
         std::fs::rename(&root, dir.path().join("blocker")).unwrap();
         std::fs::create_dir(&root).unwrap();
         checkpoint_expiry(&app).await;
         assert!(!app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(health(State(app.clone()))
+            .await
+            .0
+            .get("last_save_failed_at")
+            .is_none());
         let before = crate::safety::state_write_count(&root.join("saved.json"));
         assert_eq!(before, 1);
         checkpoint_expiry(&app).await;
@@ -1422,6 +1459,18 @@ mod coverage_tests {
         .await
         .unwrap();
         assert_eq!(reply.unwrap_err(), sent_action_save_error(action_name));
+        let health_report = health(State(app.clone())).await.0;
+        assert!(health_report["last_save_failed_at"].is_u64());
+        let reports = printer_reports(&app, raw.printers().await.unwrap())
+            .unwrap()
+            .0;
+        assert!(!reports.is_empty());
+        for report in reports {
+            assert_eq!(
+                report["last_save_failed_at"],
+                health_report["last_save_failed_at"]
+            );
+        }
         if stall {
             assert!(before.elapsed() >= Duration::from_secs(3));
         }

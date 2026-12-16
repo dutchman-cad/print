@@ -7,3 +7,5 @@
   connection, hostname, timeout, and invalid-reply problems when possible. HTTPS certificate
   and proxy failures give specific recovery advice without exposing credentials.
 - Bambu status reads finish within four seconds, including connection worker cleanup.
+- When the service cannot save its state, health and printer status show when it last failed,
+  until a save succeeds.

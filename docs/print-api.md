@@ -14,7 +14,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print |
+| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -105,6 +105,7 @@ storage and removed on failure.
 | `nozzle_temperature` | number | Optional; degrees Celsius |
 | `bed_temperature` | number | Optional; degrees Celsius |
 | `detail` | string | Optional; original printer state or a safe availability reason |
+| `last_save_failed_at` | nonnegative integer | Optional; service state save failure time in Unix seconds, also reported by `GET /healthz`. Omitted after the next successful state save or restart; no paths or error details are exposed. Does not change printer state, controls, or health HTTP status. |
 | `needs_clearing` | boolean | Optional; true when an operator must check and acknowledge the bed |
 | `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. The CLI printer listing displays this reason as plain text when a bed check is needed. |
 
@@ -722,6 +723,9 @@ errors are unchanged.
 
 The service expiry timer saves state only after expiry changes it, or to retry an
 earlier save that failed or ran out of time. Status polling alone does not save job state.
+
+A failed or timed-out state save adds `last_save_failed_at` to health and printer reports until
+a save succeeds. Reports read it from memory without touching the disk.
 
 State saves are limited to three seconds; a save that takes longer is refused and never
 replaces the file later. Actions that need the save get the 503 "could not save its

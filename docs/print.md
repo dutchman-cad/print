@@ -498,6 +498,11 @@ Stop until the file is repaired: stop the print in Repetier-Server or at the pri
 
 #### Save limits
 
+If the service cannot save its state, `GET /healthz` and each printer's API status show
+`last_save_failed_at`, the time of the failure in Unix seconds. Check the private data folder's
+free space and write access. The field goes away after the next save succeeds or the service
+restarts. It does not change what the printers can do.
+
 Each private state read or save has a three-second limit; a request that saves several
 files can take longer. Stop and Cancel still go out when the disk is full, read-only
 or stops answering, subject to their usual confirmation and live-identity checks.
@@ -668,7 +673,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 
 | Route | Result |
 |---|---|
-| `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness only |
+| `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
 | `POST /api/v1/jobs` | Raw 3MF or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
