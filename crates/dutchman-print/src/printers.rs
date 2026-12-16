@@ -2612,6 +2612,80 @@ mod bed_rule_tests {
         }
     }
 
+    /// Read the rendered table rows, so changing support requires updating the guide.
+    #[test]
+    fn stop_table_matches_every_configured_kind() {
+        let guide = include_str!("../../../docs/print.md");
+        let section = guide.split("## Stop: read this first").nth(1).unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        let table: Vec<_> = section
+            .lines()
+            .filter(|line| line.starts_with("| ["))
+            .map(|line| {
+                let mut cells = line.split('|').skip(1);
+                (cells.next().unwrap().trim(), cells.next().unwrap().trim())
+            })
+            .collect();
+        let mut covered = std::collections::BTreeSet::new();
+        for kind in PRINTER_KINDS {
+            for lan_control in [false, true] {
+                for resume_commissioned in [false, true] {
+                    for profile in [None, Some("resin"), Some("centauri")] {
+                        let label = match *kind {
+                            "prusalink" => "[PrusaLink]",
+                            "octoprint" => "[OctoPrint]",
+                            "moonraker" => "[Moonraker]",
+                            "snapmaker-u1" => "[Snapmaker U1]",
+                            "duet" | "duet-sbc" => "[Duet]",
+                            "bambu" => "[Bambu]",
+                            "repetier" => "[Repetier-Server]",
+                            "snapmaker-2" | "snapmaker-j1" => "[Snapmaker 2.0, J1 and Artisan]",
+                            "elegoo-sdcp" if profile == Some("resin") => "[Elegoo resin]",
+                            "elegoo-sdcp" => "[Elegoo Centauri]",
+                            _ => panic!("Add {kind} to the Stop table and its coverage"),
+                        };
+                        let rows: Vec<_> = table
+                            .iter()
+                            .filter(|(heading, _)| {
+                                heading.contains(label)
+                                    && (*kind != "bambu"
+                                        || heading.contains("control disabled") != lan_control)
+                            })
+                            .collect();
+                        assert_eq!(rows.len(), 1, "Missing or duplicate Stop row for {kind}");
+                        let (heading, description) = rows.first().unwrap();
+                        covered.insert(*heading);
+                        let printer = Printer {
+                            kind: Some((*kind).into()),
+                            lan_control,
+                            resume_commissioned,
+                            profile: profile.map(Into::into),
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            configured_controls(&printer).contains(&"stop"),
+                            !description.starts_with("Refuse printer Stop"),
+                            "{kind}, lan_control={lan_control}, profile={profile:?}: {description}"
+                        );
+                    }
+                }
+            }
+        }
+        // Simulation uses the Backend trait's default controls, independently of printer kinds.
+        use crate::backend::Backend;
+        let simulated = crate::simulated::coverage_tests::backend();
+        let (heading, description) = table
+            .iter()
+            .find(|(heading, _)| heading.contains("[Simulated]"))
+            .unwrap();
+        assert_eq!(
+            simulated.controls("demo").contains(&"stop"),
+            !description.starts_with("Refuse printer Stop")
+        );
+        covered.insert(*heading);
+        assert_eq!(covered.len(), table.len(), "Every Stop row needs coverage");
+    }
+
     #[test]
     fn an_unlisted_kind_is_refused_naming_the_listed_ones() {
         let text = "[backend]\nkind = \"printers\"\n\n[[printers]]\nkind = \"plotter\"\nid = \"p\"\nname = \"P\"\nmodel = \"P\"\n";

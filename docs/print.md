@@ -49,12 +49,13 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
-| [PrusaLink](#prusalink) | Cancels the live job ID. |
-| [OctoPrint](#octoprint) | Cancels the matching origin/file path; another execution of the same file cannot be distinguished. |
-| [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Cancels the matching history execution and filename. |
-| [Bambu](#bambu-lab-lan-control-experimental) | Stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
-| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first, confirms the pause, then sends `M0` for the matching file. |
-| [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. A Stop not yet sent when the connection drops goes out after the reconnect only within its four seconds. |
+| [PrusaLink](#prusalink) | Sends `DELETE /api/v1/job/{id}` for the live job ID. |
+| [OctoPrint](#octoprint) | Sends `POST /api/job` with `{"command":"cancel"}` after matching the origin/file path; another execution of the same file cannot be distinguished. Requires idle status and a newer unsuccessful file-history entry. |
+| [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Sends `POST /printer/print/cancel` after matching the history execution and filename; requires that execution to report `cancelled` and idle. |
+| [Bambu](#bambu-lab-lan-control-experimental) | With `lan_control = true`, sends MQTT `print.command = "stop"` for the matching subtask name and start time; reconnect never replays a sent command. |
+| [Bambu](#bambu-lab-lan-control-experimental), control disabled | Refuse printer Stop when `lan_control = false` (the default). Enable LAN control only after reviewing the Bambu section. |
+| [Duet](#duet-reprapfirmware-standalone), including DSF | Sends `M25` for a running job, confirms the pause, then sends `M0` for the matching file; an already paused job needs only `M0`. Requires idle status with the matching last file. |
+| [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED with idle current status for that task (or matching filename if the task ID is absent). A Stop not yet sent when the connection drops goes out after the reconnect only within its four seconds. |
 | [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuse printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
