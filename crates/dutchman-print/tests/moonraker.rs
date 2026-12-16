@@ -2208,3 +2208,177 @@ async fn lost_start_preserves_exact_message() {
         vec!["/printer/print/start", "/printer/print/pause"]
     );
 }
+
+#[path = "helpers/duet.rs"]
+mod fleet_duet;
+use fake::stalled_reply;
+
+/// All traffic stays on loopback; slicing uses only the synthetic fixture binary.
+#[tokio::test]
+async fn eight_mixed_printers_isolate_status_controls_stop_and_history() {
+    use std::time::Duration;
+    use tokio::time::{timeout, Instant};
+
+    let mut moons = Vec::new();
+    for _ in 0..6 {
+        moons.push(Fake::new().await);
+    }
+    let duet = fleet_duet::Fake::new().await;
+    let slow = fleet_duet::Fake::new().await;
+    let mut config = moons[0].config();
+    config.printers.clear();
+    for (index, fake) in moons.iter().enumerate() {
+        let mut printer = fake.config().printers.remove(0);
+        printer.id = format!("moon-{index}");
+        config.printers.push(printer);
+    }
+    for (id, fake) in [("duet", &duet), ("slow", &slow)] {
+        let mut printer = fake.config().printers.remove(0);
+        printer.id = id.into();
+        config.printers.push(printer);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    let history = dir.path().join("history");
+    std::fs::create_dir_all(&history).unwrap();
+    let backend = Arc::new(
+        Safety::new(Arc::new(Printers::new(config).unwrap())).with_history(history.clone()),
+    );
+    let healthy = ["moon-0", "moon-1", "moon-2", "moon-3", "duet"];
+    for id in healthy {
+        backend
+            .prepare(id, &path, id, Options::default())
+            .await
+            .unwrap();
+        backend.clear(id).await.unwrap();
+        backend.start(id).await.unwrap();
+    }
+    // These two requests are never released. They must expire independently.
+    for fake in &moons[4..] {
+        fake.shared.machine.lock().await.block = Some("/server/info".into());
+    }
+    slow.shared.machine.lock().await.block = Some("/rr_model".into());
+    let began = Instant::now();
+    let listing = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.printers().await }
+    });
+    for fake in &moons[4..] {
+        timeout(Duration::from_secs(15), fake.shared.entered.notified())
+            .await
+            .unwrap();
+    }
+    timeout(Duration::from_secs(15), slow.shared.entered.notified())
+        .await
+        .unwrap();
+    assert!(!listing.is_finished());
+
+    // This printer answers late but within its status deadline.
+    slow.shared.release.notify_one();
+    let listed = timeout(Duration::from_secs(15), listing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(began.elapsed() < Duration::from_secs(15));
+    assert_eq!(listed.len(), 8);
+    for (index, printer) in listed.iter().enumerate() {
+        let expected_id = match index {
+            0..=5 => format!("moon-{index}"),
+            6 => "duet".into(),
+            _ => "slow".into(),
+        };
+        assert_eq!(printer.id, expected_id);
+        let expected = match index {
+            0..=3 | 6 => PrinterState::Printing,
+            4..=5 => PrinterState::Offline,
+            _ => PrinterState::Idle,
+        };
+        assert_eq!(printer.state, expected, "{expected_id}");
+    }
+
+    // Repeat the read with two silent peers while controls and Stop run.
+    for fake in &moons[4..] {
+        fake.shared.machine.lock().await.block = Some("/server/info".into());
+    }
+    let listing = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.printers().await }
+    });
+    for fake in &moons[4..] {
+        timeout(Duration::from_secs(15), fake.shared.entered.notified())
+            .await
+            .unwrap();
+    }
+    // Exercise all healthy machines concurrently so the margin measures isolation,
+    // rather than adding together five independent control deadlines.
+    let mut actions = tokio::task::JoinSet::new();
+    for id in healthy {
+        let backend = backend.clone();
+        actions.spawn(async move {
+            backend.pause(id).await.unwrap();
+            backend.resume(id).await.unwrap();
+            let live = backend.printer(id).await.unwrap();
+            assert_eq!(live.state, PrinterState::Printing);
+            let stopped = backend
+                .stop(
+                    id,
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stopped.state, PrinterState::Idle);
+        });
+    }
+    timeout(Duration::from_secs(15), async {
+        while let Some(result) = actions.join_next().await {
+            result.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // The list must still be waiting on the two unresponsive peers when Stop
+    // reaches every healthy server.
+    assert!(
+        !listing.is_finished(),
+        "Healthy controls waited for unrelated status reads"
+    );
+    for fake in &moons[..4] {
+        assert_eq!(
+            fake.commands().await,
+            vec![
+                "/printer/print/start",
+                "/printer/print/pause",
+                "/printer/print/resume",
+                "/printer/print/cancel",
+            ]
+        );
+    }
+    assert!(duet.commands().await.iter().any(|command| command == "M0"));
+    timeout(Duration::from_secs(15), listing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    backend.flush_history().await;
+    let rows = dutchman_print::history::query(&history, &Default::default())
+        .await
+        .unwrap();
+    for id in healthy {
+        let stopped: Vec<_> = rows
+            .iter()
+            .filter(|row| row.printer == id && row.outcome == "stopped")
+            .collect();
+        assert_eq!(stopped.len(), 1, "{id}");
+        assert_eq!(stopped[0].job_id.as_deref(), Some(id));
+        assert_eq!(
+            stopped[0].printer_kind,
+            if id == "duet" { "duet" } else { "moonraker" }
+        );
+    }
+    assert!(!rows
+        .iter()
+        .any(|row| matches!(row.printer.as_str(), "moon-4" | "moon-5" | "slow")));
+}

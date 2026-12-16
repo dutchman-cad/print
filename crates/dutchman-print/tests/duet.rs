@@ -8,6 +8,8 @@ mod fake;
 mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
+#[path = "helpers/stalled_reply.rs"]
+mod stalled_reply;
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, JobState, Options, PrinterState},

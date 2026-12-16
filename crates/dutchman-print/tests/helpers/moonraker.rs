@@ -1,6 +1,6 @@
 //! Synthetic Moonraker HTTP responses on a test-owned loopback socket.
 #[path = "stalled_reply.rs"]
-mod stalled_reply;
+pub(crate) mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},

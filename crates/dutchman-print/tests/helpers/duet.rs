@@ -1,7 +1,6 @@
 //! Synthetic RepRapFirmware HTTP responses on a test-owned loopback socket.
 #![allow(dead_code)]
-#[path = "stalled_reply.rs"]
-mod stalled_reply;
+use super::stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
