@@ -5,4 +5,4 @@
   and OrcaSlicer can produce G-code or sliced 3MF; Linux Flatpak slicers and inherited Orca
   presets are supported.
 - On Linux and macOS, slicers launched through wrapper scripts are stopped when preparation
-  times out or is cancelled.
+  times out or is canceled.
