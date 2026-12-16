@@ -422,3 +422,52 @@ fn dispatch_preserves_not_sent_in_json_errors() {
         );
     }
 }
+
+fn dispatch_does_not_repeat_not_sent_message(message: &str) {
+    let body = serde_json::json!({"error": message, "sent": false}).to_string();
+    let (out, requests) = exchange(
+        &["dispatch", "entry", "--printer", "p", "--yes"],
+        &[
+            (200, r#"{"summary":"Start job","id":"start"}"#),
+            (409, &body),
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(requests.len(), 2);
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value, serde_json::json!({"error": message, "sent": false}));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        format!("dutchman-print: {message}")
+    );
+}
+
+#[test]
+fn dispatch_does_not_repeat_nothing_was_sent() {
+    for message in [
+        "Nothing was sent; read fresh status and confirm again.",
+        "NOTHING WAS SENT; read fresh status and confirm again.",
+    ] {
+        dispatch_does_not_repeat_not_sent_message(message);
+    }
+}
+
+#[test]
+fn dispatch_does_not_repeat_not_sent() {
+    for message in [
+        "Command not sent; read fresh status and confirm again.",
+        "Command NoT SeNt; read fresh status and confirm again.",
+    ] {
+        dispatch_does_not_repeat_not_sent_message(message);
+    }
+}
+
+#[test]
+fn dispatch_does_not_repeat_was_not_sent() {
+    for message in [
+        "Command was not sent; read fresh status and confirm again.",
+        "Command WAS NOT SENT; read fresh status and confirm again.",
+    ] {
+        dispatch_does_not_repeat_not_sent_message(message);
+    }
+}

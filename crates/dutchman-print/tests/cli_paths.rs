@@ -63,7 +63,11 @@ fn refused(out: Output, message: &str) {
     let not_sent = serde_json::from_slice::<Value>(&out.stdout)
         .ok()
         .is_some_and(|value| value["sent"] == false);
-    let suffix = if not_sent {
+    let suffix = if not_sent
+        && !["nothing was sent", "not sent", "was not sent"]
+            .iter()
+            .any(|phrase| message.to_ascii_lowercase().contains(phrase))
+    {
         "\nNothing was sent to the printer."
     } else {
         ""
@@ -905,6 +909,9 @@ fn interrupting_print_ends_everything_the_slicer_started() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("Stopped. Nothing was sent to the printer."));
+    assert!(!stderr(&out)
+        .lines()
+        .any(|line| line == "Nothing was sent to the printer."));
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!leaked.exists());
 }
@@ -1337,7 +1344,7 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
         assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(value["error"], message);
-        let suffix = if value["sent"] == false {
+        let suffix = if value["sent"] == false && message != DEADLINE {
             "\nNothing was sent to the printer."
         } else {
             ""

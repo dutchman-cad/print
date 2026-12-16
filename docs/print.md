@@ -2307,7 +2307,8 @@ An explicit backend refusal before sending reports
 `sent: false` in API and queue CLI JSON errors and clears the attempt marker,
 releasing the printer reservation. The CLI also prints `Nothing was sent to the printer.`
 on stderr for typed not-sent failures of Start, Stop, Cancel, Pause, Resume and queue
-dispatch, including without `--json`. Other failures omit that line; absence does not
+dispatch, including without `--json`. The extra line is omitted when the message already
+contains “nothing was sent”, “not sent” or “was not sent” (case-insensitive). Other failures omit that line; absence does not
 establish delivery. Both kinds of failure exit unsuccessfully.
 Read fresh status and request a new confirmation
 before dispatching again. If the cleared marker cannot be saved, restart retains the
