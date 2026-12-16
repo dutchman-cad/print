@@ -182,7 +182,7 @@ fn backend_error(error: Error) -> Problem {
 #[test]
 fn unsent_refusal_keeps_conflict_status_and_message() {
     for message in [
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+        "The printer could not accept the command within four seconds. Read fresh status and confirm again.",
         "No command left the backend. Read fresh status and confirm again.",
     ] {
         let (status, body) = backend_error(Error::NotSent(message.into()));

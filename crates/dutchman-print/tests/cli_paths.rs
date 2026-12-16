@@ -1247,7 +1247,7 @@ async fn stop_with_held_cli_lock_keeps_deadline_and_success_receipt() {
             .count();
         if slow {
             assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-            assert!(stderr(&out).contains("Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."), "{}", stderr(&out));
+            assert!(stderr(&out).contains("The printer could not accept the command within four seconds. Read fresh status and confirm again."), "{}", stderr(&out));
             assert!(began.elapsed() >= Duration::from_secs(4));
             assert_eq!(sends, 0);
             assert!(receipts.is_empty());
@@ -1305,7 +1305,7 @@ async fn competing_cli_fixture() -> (
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer() {
     use std::time::{Duration, Instant};
-    const DEADLINE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    const DEADLINE: &str = "The printer could not accept the command within four seconds. Read fresh status and confirm again.";
     let (root, cfg, fake, mut holder) = competing_cli_fixture().await;
     fake.shared.machine.lock().await.slow = true;
     for (action, target, message) in [

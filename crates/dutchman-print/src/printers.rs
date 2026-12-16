@@ -754,7 +754,8 @@ impl Printers {
                 != Some(target.filename.as_str())
         {
             return Err(Error::NotSent(
-                "The live job differs from the reviewed job. No command was sent.".into(),
+                "The live job differs from the reviewed job. Read fresh status and confirm again."
+                    .into(),
             ));
         }
         let expected = match action {
@@ -1764,7 +1765,7 @@ impl Backend for Printers {
                     && (target.remote.is_none() || target.remote != live.job_id)
                 {
                     return Err(Error::NotSent(
-                        "The live job differs from the reviewed job. No command was sent.".into(),
+                        "The live job differs from the reviewed job. Read fresh status and confirm again.".into(),
                     ));
                 }
                 return Ok(());
@@ -1813,7 +1814,7 @@ impl Backend for Printers {
                         return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                     }
                     if action == "resume" && client.review(&live).await? != target.info {
-                        return Err(not_sent("Review the printer configuration and commission resume before resuming."));
+                        return Err(not_sent("The printer configuration changed. Review and commission resume again."));
                     }
                 }
                 return Ok(());
@@ -1963,7 +1964,7 @@ impl Backend for Printers {
                     || filename != Some(target.filename.as_str())
                 {
                     return Err(Error::NotSent(
-                        "The live job differs from the reviewed job. No command was sent.".into(),
+                        "The live job differs from the reviewed job. Read fresh status and confirm again.".into(),
                     ));
                 }
             }

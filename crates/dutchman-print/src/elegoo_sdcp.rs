@@ -806,7 +806,7 @@ fn retain_unsent_stops(
             continue;
         }
         let _ = command.sent.send(Err(not_sent(
-        "The printer connection was lost before the command was sent. It was not sent; read fresh status.",
+            "The printer connection was lost before dispatch. Read fresh status.",
         )));
     }
     pending.retain(|command| !command.sent.is_closed());
@@ -903,7 +903,7 @@ async fn serve_pending(
                         && t.received.is_some_and(|r| r.elapsed() < link.timing.fresh)
                 };
                 if !current {
-                    let _ = command.sent.send(Err(Error::NotSent("The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.".into())));
+                    let _ = command.sent.send(Err(Error::NotSent("The printer connection changed after you confirmed. Read fresh status and confirm again.".into())));
                     continue;
                 }
                 if let Some(budget) = &command.budget {
@@ -1284,7 +1284,7 @@ mod command_delivery_tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(result, Err(Error::NotSent(message)) if message == "The printer connection was lost before the command was sent. It was not sent; read fresh status.")
+            matches!(result, Err(Error::NotSent(message)) if message == "The printer connection was lost before dispatch. Read fresh status.")
         );
         assert!(!c.state.borrow().connected);
         worker.abort();
@@ -1582,7 +1582,7 @@ mod command_delivery_tests {
                 let result = tokio::time::timeout_at(started + RECEIPT, command)
                     .await.unwrap().unwrap();
                 if changed {
-                    assert_eq!(result.unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+                    assert_eq!(result.unwrap_err().to_string(), "The printer connection changed after you confirmed. Read fresh status and confirm again.");
                 } else {
                     result.unwrap();
                 }
@@ -1742,7 +1742,7 @@ mod command_delivery_tests {
         if expired || returned.is_some() {
             assert_eq!(
                 result.unwrap_err().to_string(),
-                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+                "The printer could not accept the command within four seconds. Read fresh status and confirm again."
             );
         } else {
             result.unwrap();
@@ -1873,7 +1873,7 @@ mod command_delivery_tests {
         let result = crate::stop_deadline::run(c.stop("task", "job.ctb")).await;
         assert_eq!(
             result.unwrap_err().to_string(),
-            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+            "The printer could not accept the command within four seconds. Read fresh status and confirm again."
         );
         assert!(
             tokio::time::timeout(Duration::from_millis(1), listener.accept())
@@ -1949,7 +1949,7 @@ mod command_delivery_tests {
             .await
             .unwrap();
         let serving = tokio::spawn(async move { serve(&link, socket, &mut rx).await });
-        assert_eq!(done.await.unwrap().unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+        assert_eq!(done.await.unwrap().unwrap_err().to_string(), "The printer connection changed after you confirmed. Read fresh status and confirm again.");
         // A second queued command also gets refused: the first did not terminate the worker.
         let (sent, done) = oneshot::channel();
         c.commands
@@ -1962,7 +1962,7 @@ mod command_delivery_tests {
             })
             .await
             .unwrap();
-        assert_eq!(done.await.unwrap().unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+        assert_eq!(done.await.unwrap().unwrap_err().to_string(), "The printer connection changed after you confirmed. Read fresh status and confirm again.");
         serving.abort();
         let _ = serving.await;
         server.await.unwrap();

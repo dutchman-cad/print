@@ -1378,7 +1378,7 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
         }
     } else {
         assert_eq!(outcome.unwrap().unwrap_err().to_string(),
-            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+            "The printer could not accept the command within four seconds. Read fresh status and confirm again.");
     }
     c.shutdown().await;
     assert_eq!(
@@ -1407,7 +1407,7 @@ async fn stop_budget_expires_during_bambu_identity_read_without_sending() {
     .await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+        "The printer could not accept the command within four seconds. Read fresh status and confirm again."
     );
     assert!(fake.commands.lock().await.is_empty());
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
@@ -1503,7 +1503,7 @@ async fn pause_budget_expires_during_bambu_identity_read_without_sending() {
     .await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+        "The printer could not accept the command within four seconds. Read fresh status and confirm again."
     );
     assert!(fake.commands.lock().await.is_empty());
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
@@ -1579,7 +1579,7 @@ async fn resume_budget_expires_during_bambu_identity_read_without_sending() {
     .await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+        "The printer could not accept the command within four seconds. Read fresh status and confirm again."
     );
     assert!(fake.commands.lock().await.is_empty());
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);

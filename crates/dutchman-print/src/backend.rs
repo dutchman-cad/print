@@ -257,7 +257,7 @@ pub trait Backend: Send + Sync {
     ) -> Reply<'a, Printer> {
         Box::pin(async {
             Err(Error::NotSent(
-                "Printer Stop is unavailable for this backend.".into(),
+                "Printer Stop is not supported yet for this backend. Use the printer's own Stop control.".into(),
             ))
         })
     }
@@ -459,7 +459,7 @@ pub(crate) mod coverage_tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            "Printer Stop is unavailable for this backend."
+            "Printer Stop is not supported yet for this backend. Use the printer's own Stop control."
         );
         for (state, name) in [
             (PrinterState::Attention, "attention"),

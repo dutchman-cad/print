@@ -247,14 +247,18 @@ impl Simulated {
                 r.job.printer == printer
                     && matches!(r.job.state, JobState::Printing | JobState::Paused)
             })
-            .ok_or_else(|| Error::NotSent("The printer has no active job.".into()))?;
+            .ok_or_else(|| {
+                Error::NotSent("The printer has no active job. Read fresh status.".into())
+            })?;
         let expected = if pause {
             JobState::Printing
         } else {
             JobState::Paused
         };
         if running.job.state != expected {
-            return Err(Error::NotSent("The job is already in that state.".into()));
+            return Err(Error::NotSent(
+                "The job is already in the requested state. Read fresh status.".into(),
+            ));
         }
         if pause {
             if let Some(since) = running.since.take() {
@@ -516,7 +520,9 @@ impl Backend for Simulated {
                 target.job.state,
                 JobState::Ready | JobState::Printing | JobState::Paused
             ) {
-                return Err(Error::NotSent("This job has already ended.".into()));
+                return Err(Error::NotSent(
+                    "This job has already ended. Read fresh status.".into(),
+                ));
             }
             target.job.state = JobState::Cancelled;
             target.since = None;
@@ -741,7 +747,7 @@ pub(crate) mod coverage_tests {
         backend.cancel("job").await.unwrap();
         assert_eq!(
             backend.cancel("job").await.unwrap_err().to_string(),
-            "This job has already ended."
+            "This job has already ended. Read fresh status."
         );
         assert_eq!(
             backend.start("job").await.unwrap_err().to_string(),
@@ -749,7 +755,7 @@ pub(crate) mod coverage_tests {
         );
         assert_eq!(
             backend.pause("demo").await.unwrap_err().to_string(),
-            "The printer has no active job."
+            "The printer has no active job. Read fresh status."
         );
         assert!(matches!(
             backend.pause("missing").await,
@@ -841,7 +847,7 @@ mod listed_controls {
         b.jobs.lock().unwrap().get_mut("job").unwrap().job.state = JobState::Paused;
         assert_eq!(
             b.change("demo", true).unwrap_err().to_string(),
-            "The job is already in that state."
+            "The job is already in the requested state. Read fresh status."
         );
         assert_eq!(b.change("demo", false).unwrap().state, JobState::Printing);
         let dir = tempfile::tempdir().unwrap();
@@ -975,7 +981,14 @@ mod refusal_tests {
         for external in [false, true] {
             let backend = backend(external);
             let before = serde_json::to_value(backend.printers().await.unwrap()).unwrap();
-            assert!(matches!(backend.pause("one").await, Err(Error::NotSent(_))));
+            assert!(
+                matches!(backend.pause("one").await, Err(Error::NotSent(message))
+                if message == if external {
+                    "Print did not start this job, so it cannot pause or resume it. Use Stop."
+                } else {
+                    "The printer has no active job. Read fresh status."
+                })
+            );
             assert!(matches!(
                 backend.resume("one").await,
                 Err(Error::NotSent(_))
@@ -1018,7 +1031,10 @@ mod refusal_tests {
                 since: None,
             },
         );
-        assert!(matches!(backend.pause("one").await, Err(Error::NotSent(_))));
+        assert!(
+            matches!(backend.pause("one").await, Err(Error::NotSent(message))
+            if message == "The job is already in the requested state. Read fresh status.")
+        );
         assert_eq!(
             backend.jobs().unwrap().get("job").unwrap().job.state,
             JobState::Paused
@@ -1026,12 +1042,12 @@ mod refusal_tests {
         backend.resume("one").await.unwrap();
         assert!(matches!(
             backend.resume("one").await,
-            Err(Error::NotSent(_))
+            Err(Error::NotSent(message)) if message == "The job is already in the requested state. Read fresh status."
         ));
         backend.cancel("job").await.unwrap();
         assert!(matches!(
             backend.cancel("job").await,
-            Err(Error::NotSent(_))
+            Err(Error::NotSent(message)) if message == "This job has already ended. Read fresh status."
         ));
         assert_eq!(
             backend.jobs().unwrap().get("job").unwrap().job.state,

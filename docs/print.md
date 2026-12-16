@@ -29,6 +29,12 @@ Background reconnects do not extend the status read deadline.
 
 ## Stop: read this first
 
+
+| Message | What to do |
+|---|---|
+| `The live job differs from the reviewed job. Read fresh status and confirm again.` | Read fresh status and request a new confirmation. |
+| `Printer Stop is not supported yet for this backend. Use the printer's own Stop control.` | Use the printer's own Stop control. |
+
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
 stopping the live job, including work started at the printer or by another program.
 `--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
@@ -57,7 +63,7 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 
 | Message | What to do |
 |---|---|
-| `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status and confirm again. If Stop still cannot go out, use the printer's own control. |
+| `The printer could not accept the command within four seconds. Read fresh status and confirm again.` | Read fresh status and confirm again. If Stop still cannot go out, use the printer's own control. |
 | `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an uncertain Start. |
 
 | Printer kind | What Stop does; detailed checks |
@@ -395,6 +401,13 @@ time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
 ### Simulated scenarios
+
+
+| Message | What to do |
+|---|---|
+| `The printer has no active job. Read fresh status.` | Read fresh status. |
+| `The job is already in the requested state. Read fresh status.` | Read fresh status. |
+| `This job has already ended. Read fresh status.` | Read fresh status. |
 
 A simulated printer can show things going wrong, so you can see how Print, a farm queue, and
 the SolidCraft plugin respond without hardware. Add any of these keys to a `[[printers]]`
@@ -915,6 +928,13 @@ resolved settings and output for inspection. Orca's effective settings are expor
 
 
 ## PrusaLink
+
+
+| Message | What to do |
+|---|---|
+| `The HTTPS hostname is invalid. Check the configured hostname.` | Check the configured HTTPS hostname. |
+| `Cannot build the printer request. Check the request path and configured credentials.` | Check the request path and configured credentials. |
+| `The printer configuration changed. Review and commission resume again.` | Review and commission resume again. |
 
 An optional `proxy = "http://proxy-host:3128"` in the printer table routes HTTP
 and HTTPS connections through a CONNECT proxy. HTTPS still verifies the printer
@@ -1890,6 +1910,12 @@ then refused and the printer shows offline. Print never slices for these printer
 take no `slicer` and no slicer profiles, and every other printer field is refused.
 
 ### Connection and freshness
+
+
+| Message | What to do |
+|---|---|
+| `The printer connection changed after you confirmed. Read fresh status and confirm again.` | Read fresh status and request a new confirmation. |
+| `The printer connection was lost before dispatch. Read fresh status.` | Read fresh status. |
 
 Each printer keeps one WebSocket connection, opened at the first status read. Print requests
 status with command 0 every 10 seconds and sends a text `ping` every 20 seconds; the Centauri

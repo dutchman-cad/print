@@ -755,7 +755,7 @@ All unsuccessful responses have a JSON object with a required `error` string, fo
 ```
 
 Error replies include `"sent": false` only when nothing was sent to the printer, with the same HTTP 409 status and unchanged `error` message.
-For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.
+For example: `{"error":"The printer could not accept the command within four seconds. Read fresh status and confirm again.","sent":false}`.
 An unsupported Stop also returns HTTP 409 before dispatch:
 
 ```json
@@ -879,7 +879,7 @@ OctoPrint, Moonraker (including Snapmaker U1), Bambu and Duet (including DSF);
 unsupported controls remain unavailable. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
 Expiry returns HTTP 409 with `"sent": false` and
-"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+"The printer could not accept the command within four seconds. Read fresh status and confirm again."
 Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also not sent, including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets `"sent": false`; a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but

@@ -3488,7 +3488,7 @@ async fn serve_cancel_overtakes_startup_reads_without_replaying_commands() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cli_stop_deadline_preserves_nothing_sent_error_and_refusal_exit() {
     use std::time::Duration;
-    const MESSAGE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    const MESSAGE: &str = "The printer could not accept the command within four seconds. Read fresh status and confirm again.";
     let f = Fake::new().await;
     {
         let mut m = f.shared.machine.lock().await;
@@ -3554,7 +3554,7 @@ async fn cli_stop_deadline_preserves_nothing_sent_error_and_refusal_exit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cli_cancel_deadline_preserves_running_job_and_refusal_exit() {
     use std::time::Duration;
-    const MESSAGE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    const MESSAGE: &str = "The printer could not accept the command within four seconds. Read fresh status and confirm again.";
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");

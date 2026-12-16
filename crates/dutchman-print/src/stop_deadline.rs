@@ -17,7 +17,7 @@ pub(crate) struct Budget {
     state: Arc<AtomicU8>,
 }
 tokio::task_local! { static CURRENT: Budget; }
-const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+const EXPIRED: &str = "The printer could not accept the command within four seconds. Read fresh status and confirm again.";
 fn expired() -> Error {
     Error::NotSent(EXPIRED.into())
 }
@@ -136,7 +136,7 @@ mod tests {
         })
         .await;
         assert!(
-            matches!(result, Err(Error::NotSent(message)) if message == "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.")
+            matches!(result, Err(Error::NotSent(message)) if message == "The printer could not accept the command within four seconds. Read fresh status and confirm again.")
         );
         assert!(lock.try_lock().is_err());
         drop(held);

@@ -254,8 +254,8 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   timing, supported printers and the bed check afterwards. The `controls` list in
   `GET /api/v1/printers` says what each printer accepts.
 
-If confirmed Stop or Cancel replies “Nothing was sent because the printer could not
-take it within four seconds. Read fresh status and confirm again.”, read fresh status
+If confirmed Stop or Cancel replies “The printer could not accept the command
+within four seconds. Read fresh status and confirm again.”, read fresh status
 and look at the printer before requesting a new confirmation and confirming again.
 If the printer still will not take Stop, use the printer’s own control. Do not assume
 it has stopped. See [Stop: read this first](print.md#stop-read-this-first) for the
@@ -333,7 +333,7 @@ text is for people ([Errors](print-api.md#errors)); angle brackets stand for nam
 | `The queue is full. Remove entries first.` | The queue holds 5,000 entries. |
 | `Queue entry not found. List the queue again.` | Run `queue list` for current ids. |
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
-| `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |
+| `The printer could not accept the command within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
 | `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
 | `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |

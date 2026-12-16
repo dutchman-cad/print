@@ -234,8 +234,12 @@ impl Client {
                         }
                     })?;
                 let stream: Box<dyn Stream> = if https {
-                    let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-                        .map_err(|_| not_sent("Check the HTTPS hostname."))?;
+                    let name =
+                        rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| {
+                            not_sent(
+                                "The HTTPS hostname is invalid. Check the configured hostname.",
+                            )
+                        })?;
                     Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket).await
                         .map_err(|error| { crate::status_detail::certificate(&error); not_sent("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
@@ -281,7 +285,7 @@ impl Client {
             }
             let request = request
                 .body(Full::new(body))
-                .map_err(|_| not_sent("Check printer credentials."))?;
+                .map_err(|_| not_sent("Cannot build the printer request. Check the request path and configured credentials."))?;
             if matches!(*request.method(), Method::DELETE | Method::PUT)
                 && request.uri().path().starts_with("/api/v1/job/")
             {
@@ -574,7 +578,7 @@ impl Client {
             state: PrinterState::Offline,
             detail: Some(
                 match error {
-                    Error::Authentication => "Authentication failed. Check printer credentials.",
+                    Error::Authentication => "Authentication failed. Cannot build the printer request. Check the request path and configured credentials.",
                     Error::Refused(_) => "Telemetry could not be reconciled. Read fresh status.",
                     _ => "Fresh telemetry unavailable.",
                 }
@@ -832,7 +836,7 @@ mod tests {
             });
             assert!(
                 matches!(clients[0].request(Method::GET, "/invalid\npath", Bytes::new(), false).await,
-                Err(Error::NotSent(message)) if message == "Check printer credentials.")
+                Err(Error::NotSent(message)) if message == "Cannot build the printer request. Check the request path and configured credentials.")
             );
             assert!(matches!(
                 clients[1].json("/api/v1/status").await,

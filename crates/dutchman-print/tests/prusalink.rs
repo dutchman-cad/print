@@ -2085,7 +2085,7 @@ async fn storage_edge_cases_are_specific_and_make_no_requests() {
     for (error, message) in [
         (
             Error::Authentication,
-            "Authentication failed. Check printer credentials.",
+            "Authentication failed. Cannot build the printer request. Check the request path and configured credentials.",
         ),
         (
             Error::Refused("synthetic".into()),
