@@ -3467,6 +3467,195 @@ async fn queue_capacity_restore_and_field_boundaries() {
     .await;
 }
 
+// Count commands at the backend boundary, including commands that would fail.
+struct HeaderBackend {
+    inner: Arc<Simulated>,
+    actions: AtomicU64,
+}
+macro_rules! counted_header_job {
+    ($method:ident) => {
+        fn $method<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+            self.actions.fetch_add(1, Ordering::SeqCst);
+            self.inner.$method(id)
+        }
+    };
+}
+impl Backend for HeaderBackend {
+    fn printers(
+        &self,
+    ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
+        self.inner.printers()
+    }
+    fn prepare<'a>(
+        &'a self,
+        id: &'a str,
+        path: &'a Path,
+        printer: &'a str,
+        options: Options,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Estimate> {
+        self.inner.prepare(id, path, printer, options)
+    }
+    counted_header_job!(start);
+    counted_header_job!(cancel);
+    counted_header_job!(pause);
+    counted_header_job!(resume);
+    forward_job!(job);
+    fn clear<'a>(&'a self, printer: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.actions.fetch_add(1, Ordering::SeqCst);
+        self.inner.clear(printer)
+    }
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        self.actions.fetch_add(1, Ordering::SeqCst);
+        self.inner.stop(printer, identity, name, path)
+    }
+    fn forget<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.forget(id)
+    }
+}
+
+#[tokio::test]
+async fn confirmation_headers_refuse_every_action_without_consuming_challenge_and_allow_stop() {
+    for act in ["start", "cancel", "pause", "resume", "stop", "clear"] {
+        for location in ["query", "body", "both"] {
+            for case in [
+                "missing",
+                "empty",
+                "short",
+                "long",
+                "nonhex",
+                "uppercase",
+                "repeated",
+                "nonascii",
+                "duplicate_id",
+            ] {
+                // Duplicate ids are tested with a valid header; malformed headers take precedence.
+                if case == "duplicate_id" && location != "both" {
+                    continue;
+                }
+                let dir = tempfile::tempdir().unwrap();
+                let clock = Arc::new(TestClock::default());
+                let backend = Arc::new(HeaderBackend {
+                    inner: simulation(clock.clone()),
+                    actions: AtomicU64::new(0),
+                });
+                let app = router(backend.clone(), settings(dir.path(), clock));
+                let job = ready(&app).await;
+                let id = job["id"].as_str().unwrap();
+                let start = format!("/api/v1/jobs/{id}/start");
+                let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+                if matches!(act, "cancel" | "pause" | "resume" | "stop") {
+                    accepted(&app, confirmed(&app, &start, &token()).await, 200).await;
+                }
+                if act == "resume" {
+                    accepted(
+                        &app,
+                        confirmed(&app, "/api/v1/printers/demo/pause", &token()).await,
+                        200,
+                    )
+                    .await;
+                }
+                let path = if matches!(act, "start" | "cancel") {
+                    format!("/api/v1/jobs/{id}/{act}")
+                } else {
+                    format!("/api/v1/printers/demo/{act}")
+                };
+                let c = challenge(&app, act, matches!(act, "start" | "cancel").then_some(id)).await;
+                let cid = c["id"].as_str().unwrap();
+                let valid = token();
+                let uri = if location == "body" {
+                    path.clone()
+                } else {
+                    format!("{path}?confirmation={cid}")
+                };
+                let body = if location == "query" {
+                    String::new()
+                } else {
+                    json!({"confirmation":cid}).to_string()
+                };
+                let mut request = Request::post(uri).body(Body::from(body)).unwrap();
+                let value = match case {
+                    "missing" => None,
+                    "empty" => Some(Vec::new()),
+                    "short" => Some(vec![b'a'; 63]),
+                    "long" => Some(vec![b'a'; 65]),
+                    "nonhex" => Some(vec![b'g'; 64]),
+                    "uppercase" => Some(vec![b'A'; 64]),
+                    "nonascii" => Some(vec![0x80; 64]),
+                    _ => Some(valid.as_bytes().to_vec()),
+                };
+                if let Some(value) = value {
+                    request.headers_mut().append(
+                        "Plugin-Confirmation",
+                        axum::http::HeaderValue::from_bytes(&value).unwrap(),
+                    );
+                }
+                if case == "repeated" {
+                    request
+                        .headers_mut()
+                        .append("Plugin-Confirmation", valid.parse().unwrap());
+                }
+                let before = backend.actions.load(Ordering::SeqCst);
+                let printers = accepted(&app, get("/api/v1/printers"), 200).await;
+                let job_before = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+                let (status, message) = if case == "duplicate_id" {
+                    (400, "Send confirmation once.")
+                } else {
+                    (403, "This action needs confirmation in SolidCraft (or --yes on the command line).")
+                };
+                exact_problem(&app, request, status, message).await;
+                assert_eq!(
+                    backend.actions.load(Ordering::SeqCst),
+                    before,
+                    "{act}/{location}/{case}"
+                );
+                assert_eq!(accepted(&app, get("/api/v1/printers"), 200).await, printers);
+                assert_eq!(
+                    accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await,
+                    job_before
+                );
+                // Retry the same challenge and token with a single valid header and id.
+                let retry = if location == "body" {
+                    Request::post(&path)
+                        .header("Plugin-Confirmation", &valid)
+                        .header("content-type", "application/json")
+                        .body(Body::from(json!({"confirmation":cid}).to_string()))
+                        .unwrap()
+                } else {
+                    action(&format!("{path}?confirmation={cid}"), Some(&valid))
+                };
+                assert_eq!(
+                    send(&app, retry).await.0.as_u16(),
+                    if act == "clear" { 204 } else { 200 },
+                    "{act}/{location}/{case}"
+                );
+                assert_eq!(backend.actions.load(Ordering::SeqCst), before + 1);
+                // Always exercise a fresh Stop against a live execution after recovery.
+                if matches!(act, "cancel" | "stop" | "clear") {
+                    let next = ready(&app).await;
+                    let next_start = format!("/api/v1/jobs/{}/start", next["id"].as_str().unwrap());
+                    accepted(&app, confirmed(&app, &next_start, &token()).await, 200).await;
+                }
+                let stopped = accepted(
+                    &app,
+                    confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+                    200,
+                )
+                .await;
+                assert_eq!(stopped["state"], "idle");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn confirmation_parser_refuses_ambiguous_or_oversized_requests_without_action() {
     let dir = tempfile::tempdir().unwrap();
