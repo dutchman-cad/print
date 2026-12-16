@@ -68,3 +68,40 @@ pub async fn unsupported(app: &Router, printer: &str, actions: &[&str]) {
         }
     }
 }
+
+/// Mutate exactly one optional leaf in an otherwise valid synthetic response.
+pub fn optional(mut value: Value, change: &Option<(String, Option<Value>)>) -> Value {
+    if let Some((pointer, replacement)) = change {
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        if let Some(object) = value.pointer_mut(parent).and_then(Value::as_object_mut) {
+            if let Some(replacement) = replacement {
+                object.insert(key.into(), replacement.clone());
+            } else {
+                object.remove(key);
+            }
+        }
+    }
+    value
+}
+
+pub async fn optional_list(config: Config, field: &str) {
+    use dutchman_print::backend::{Backend, PrinterState};
+    let printers = Printers::new(config).unwrap().printers().await.unwrap();
+    assert_eq!(printers.len(), 1);
+    let printer = &printers[0];
+    assert_eq!(printer.state, PrinterState::Printing);
+    let value = serde_json::to_value(printer).unwrap();
+    assert!(value[field].is_null(), "{field}: {value}");
+    assert!(!value.as_object().unwrap().contains_key(field));
+    let text = dutchman_print::text_report(&printers);
+    assert!(!text.contains("null"));
+    if field == "progress" {
+        assert!(!text.contains('%'));
+    }
+    if field == "seconds_left" {
+        assert!(!text.contains("s left"));
+    }
+    if printer.job_id.is_some() {
+        assert!(printer.controls.iter().any(|c| c == "stop"));
+    }
+}

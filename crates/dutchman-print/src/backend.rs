@@ -18,6 +18,9 @@ pub enum Error {
     Refused(String),
     #[error("The backend is unavailable or offline. Try again later.")]
     Unavailable,
+    /// The action was refused before anything went to the printer.
+    #[error("Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.")]
+    NotSaved,
     #[error("Printer authentication failed. Check its configured credentials.")]
     Authentication,
     #[error("{0}")]
@@ -424,6 +427,18 @@ pub(crate) mod coverage_tests {
         backend.forget("job").await.unwrap();
     }
     #[tokio::test]
+    async fn matching_fixture_refuses_machine_controls() {
+        let backend = Matching { stall: false };
+        for result in [
+            backend.start("job").await,
+            backend.cancel("job").await,
+            backend.pause("p").await,
+            backend.resume("p").await,
+        ] {
+            assert!(matches!(result, Err(Error::Unavailable)));
+        }
+    }
+    #[tokio::test]
     async fn conservative_defaults_and_state_names() {
         let backend = Bare;
         assert!(backend.queue_profile("p").is_none());
@@ -447,5 +462,18 @@ pub(crate) mod coverage_tests {
         ] {
             assert_eq!(state.to_string(), name);
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_boundary_tests {
+    use super::*;
+    #[test]
+    fn profile_limit_and_one_past() {
+        assert!(validate_profile_name(&"a".repeat(256)).is_ok());
+        assert_eq!(
+            validate_profile_name(&"a".repeat(257)).unwrap_err(),
+            "Use plain profile names of 1–256 bytes."
+        );
     }
 }

@@ -103,8 +103,8 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
 - **Data folder.** `--data-dir` (or `DUTCHMAN_PRINT_DATA`) holds the queue, tracked jobs,
   challenges, and `history.jsonl`. The default is in the system temporary folder, which
   system cleanup can remove, so choose a persistent private folder and use the same one
-  every time. Only one server may use a folder at once. After a killed process, remove
-  `serve.lock` in it only once the process has stopped.
+  every time. Only one server may use a folder at once. Its lock ends with the process, so
+  after a power cut the server starts again without any cleanup.
 - **Access.** `serve` listens on `127.0.0.1:8730` by default. Set
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
@@ -180,7 +180,8 @@ A successful dispatch removes the entry from the queue and returns the tracked j
 `dutchman-print --config config.toml printers` shows each printer's state. The same
 information is in `GET /api/v1/printers`, and a tracked job is in
 `GET /api/v1/jobs/{id}`; for a queue entry, use its `prepared` job id. The CLI commands
-`status`, `pause`, `resume`, and `cancel` act on jobs started by the CLI, which keeps its
+`status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids; `pause PRINTER_ID` and
+`resume PRINTER_ID` take configured printer ids. They act on jobs started by the CLI, which keeps its
 own state separate from the service. For service jobs use the API or SolidCraft, and for
 pause and resume each action needs a fresh confirmation challenge
 ([Confirmation](print-api.md#confirmation-for-machine-actions)).
@@ -279,7 +280,7 @@ is in [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 ## Troubleshooting
 
 Messages are quoted as Print writes them. Clients should branch on the status code; the
-text is for people ([Errors](print-api.md#errors)).
+text is for people ([Errors](print-api.md#errors)); angle brackets stand for names, ids, or numbers.
 
 | Message | What to do |
 |---|---|
@@ -300,4 +301,20 @@ text is for people ([Errors](print-api.md#errors)).
 | `Queue entry not found. List the queue again.` | Run `queue list` for current ids. |
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
-| `Another server is using this data folder. Stop it first; remove serve.lock only after it has stopped.` | Stop the other server, or use another `--data-dir`. |
+| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing. |
+| `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |
+| `Printer connection was refused. Check its port and enable the printer API.` | Check the configured port and turn on the printer API. |
+| `Printer reply timed out. Check connectivity and the printer API.` | Check power, network access, and the printer API before reading status again. |
+| `Printer returned invalid JSON. Check the API URL; an HTML login page is not a printer API.` | Set the printer API URL rather than a web login page. |
+| `Reply is missing required printer telemetry. Check the configured printer kind and API URL.` | Check that the configured kind and API URL match the printer. |
+| `Printer authentication failed. Check its configured credentials.` | Update the printer credentials in the private config. |
+| `Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.` | Install a current certificate trusted by this computer for the configured hostname. |
+| `Cannot connect to proxy. Check proxy availability and configuration.` | Check the configured proxy address and that the proxy is available. |
+| `Proxy requires authentication. Check proxy credentials.` | Update the proxy credentials in the private config. |
+| `Proxy refused the tunnel. Check proxy access rules.` | Ask the proxy administrator to allow the printer connection. |
+| `Proxy cannot reach the printer. Check printer availability.` | Check that the printer is reachable from the proxy. |
+| `Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname.` | Install a trusted proxy certificate for the configured proxy hostname. |
+| `Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.` | Free disk space and check data folder permissions, then review fresh status before confirming again. |
+| `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
+| `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
+| `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
