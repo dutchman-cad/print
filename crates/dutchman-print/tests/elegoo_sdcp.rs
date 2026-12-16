@@ -752,3 +752,37 @@ fn optional_status_leaves_preserve_resin_and_filament_state() {
         }
     }
 }
+
+#[tokio::test]
+async fn two_failed_monitor_reconnects_leave_stop_available_once_fresh() {
+    let f = Fake::new(printing()).await;
+    let c = Client::new(f.printer("resin"))
+        .unwrap()
+        .with_timing(quick());
+    assert_eq!(c.snapshot().await.state, PrinterState::Printing);
+    {
+        let mut m = f.machine.lock().await;
+        m.refuse_connections = 2;
+        m.silent = true;
+    }
+    f.drop_connections();
+    until("offline", || async {
+        c.snapshot().await.state == PrinterState::Offline
+    })
+    .await;
+    until("two refused handshakes and recovery", || async {
+        let m = f.machine.lock().await;
+        m.refused_connections == 2 && m.connections == 2
+    })
+    .await;
+    assert_eq!(f.controls().await, 0);
+    f.machine.lock().await.silent = false;
+    f.push().await;
+    until("fresh printing", || async {
+        c.snapshot().await.state == PrinterState::Printing
+    })
+    .await;
+    c.stop("task-a", "part.ctb").await.unwrap();
+    assert_eq!(f.commands(130).await.len(), 1);
+    assert_eq!(f.controls().await, 1);
+}

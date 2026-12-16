@@ -193,6 +193,8 @@ pub enum Mode {
 }
 
 pub struct MachineJ1 {
+    pub refuse_connections: usize,
+    pub refused_connections: usize,
     pub mode: Mode,
     /// Module ID and firmware version of each installed module.
     pub modules: Vec<(u16, String)>,
@@ -243,6 +245,8 @@ impl FakeJ1 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let machine = Arc::new(Mutex::new(MachineJ1 {
+            refuse_connections: 0,
+            refused_connections: 0,
             mode: Mode::Answer,
             modules: modules
                 .iter()
@@ -259,6 +263,15 @@ impl FakeJ1 {
             let close = close.clone();
             async move {
                 while let Ok((stream, _)) = listener.accept().await {
+                    {
+                        let mut m = machine.lock().await;
+                        if m.refuse_connections > 0 {
+                            m.refuse_connections -= 1;
+                            m.refused_connections += 1;
+                            drop(stream);
+                            continue;
+                        }
+                    }
                     machine.lock().await.connections += 1;
                     let machine = machine.clone();
                     let receiver = close.subscribe();

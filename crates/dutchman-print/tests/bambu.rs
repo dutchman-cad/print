@@ -1497,3 +1497,32 @@ async fn safety_stop_precedes_held_bambu_start_pause_and_resume_replies() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_failed_monitor_reconnects_do_not_replay_start_or_block_confirmed_stop() {
+    let c = Control::new().await;
+    c.clear_start().await;
+    let connections = c.fake.connections.load(Ordering::SeqCst);
+    c.fake.refuse_connections.store(2, Ordering::SeqCst);
+    c.fake.reports.send(serde_json::Value::Null).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while c.status().await.state != PrinterState::Offline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        while c.fake.connections.load(Ordering::SeqCst) <= connections {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    c.report(json!({"print":{"gcode_state":"RUNNING"}})).await;
+    assert_eq!(c.status().await.state, PrinterState::Printing);
+    assert_eq!(c.fake.refused_connections.load(Ordering::SeqCst), 2);
+    c.action("cancel").await.unwrap();
+    let commands = c.fake.commands.lock().await;
+    let names: Vec<_> = commands
+        .iter()
+        .map(|v| v["print"]["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["project_file", "stop"]);
+}

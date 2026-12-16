@@ -2816,3 +2816,64 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
     let commands = fake.commands().await;
     assert_eq!(commands, vec!["/printer/print/cancel"]);
 }
+
+#[tokio::test]
+async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop() {
+    for kind in ["moonraker", "snapmaker-u1"] {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.websocket = true;
+            m.state = "printing".into();
+            m.name = "part.gcode".into();
+        }
+        let mut printer = f.config().printers.remove(0);
+        printer.kind = Some(kind.into());
+        let c = Client::new(printer).unwrap();
+        assert_eq!(
+            c.snapshot().await.unwrap().printer.state,
+            PrinterState::Printing
+        );
+        websocket_baseline(&f, &c).await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.refuse_websockets = 2;
+            m.hold_baseline = true;
+            // HTTP polling is the monitor's fallback. Lose it too to model an
+            // unreachable printer, rather than a healthy HTTP-only printer.
+            m.reply = Some((StatusCode::SERVICE_UNAVAILABLE, "offline".into()));
+            m.records.clear();
+        }
+        f.shared.ws_messages.send(json!("drop")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                if let Err(error) = c.snapshot().await {
+                    assert_eq!(c.offline(&error).state, PrinterState::Offline);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            loop {
+                let m = f.shared.machine.lock().await;
+                if m.refused_websockets == 2 && m.ws_connections == 2 {
+                    break;
+                }
+                drop(m);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        f.shared.machine.lock().await.reply = None;
+        f.shared.baseline_release.notify_one();
+        until(async || {
+            c.snapshot()
+                .await
+                .is_ok_and(|s| s.printer.state == PrinterState::Printing)
+        })
+        .await;
+        c.command("/printer/print/cancel").await.unwrap();
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"], "{kind}");
+        c.shutdown().await;
+    }
+}
