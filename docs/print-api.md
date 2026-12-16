@@ -151,6 +151,10 @@ Start and resume require fresh telemetry. Missing, stale, contradictory, or unkn
 readiness blocks movement. The shared refusal is `The printer is busy or its readiness is unknown. Check printer status before starting.`
 Prepared file changes return `Prepared file changed. Prepare and review the job again.`
 Backend-specific connection and readiness problems retain their own explanation.
+For PrusaLink, OctoPrint, Moonraker, Duet and Repetier controls, connection refusal,
+DNS failure or TLS handshake failure adds `sent: false` only when opening the control
+request before any command in that action was written. Status and upload connection
+failures retain their existing classification; a failed follow-up read stays uncertain.
 Commands with uncertain results require status reconciliation; clients must never repeat
 Start automatically. A cancellation requested while Start is pending remains pending until
 the same live job is cancelled and fresh telemetry confirms the outcome.

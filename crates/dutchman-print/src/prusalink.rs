@@ -234,11 +234,17 @@ impl Client {
                 let socket = crate::proxy::connect(&self.config, &self.uri)
                     .await
                     .map_err(|error| {
-                        if method != Method::GET {
-                            crate::printers::before_send(error)
-                        } else {
-                            error
-                        }
+                        crate::printers::control_connect(
+                            if method != Method::GET {
+                                crate::printers::before_send(error)
+                            } else {
+                                error
+                            },
+                            !upload
+                                && ((method != Method::GET && path.starts_with("/api/v1/job/"))
+                                    || (method == Method::POST
+                                        && path.starts_with("/api/v1/files/"))),
+                        )
                     })?;
                 let stream: Box<dyn Stream> = if https {
                     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
@@ -739,6 +745,73 @@ mod frozen_time;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            api_key: Some("synthetic-key".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false)
+            .await
+            .is_ok());
+        server.await.unwrap();
+        client.connection.lock().await.take();
+        assert!(matches!(
+            client
+                .request(
+                    Method::POST,
+                    "/api/v1/files/usb/synthetic.gcode",
+                    Bytes::new(),
+                    false
+                )
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(Method::GET, "/status", Bytes::new(), false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false)
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(Method::GET, "/status", Bytes::new(), false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+    }
+
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 

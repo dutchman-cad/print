@@ -77,7 +77,10 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
 Read fresh status after a refusal or uncertain outcome; never assume the printer stopped
-or repeat an uncertain command automatically. A failed status read after sending a control
+or repeat an uncertain command automatically. For PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier controls, a failed TCP connection, DNS lookup or TLS handshake while opening
+the control request reports nothing sent, provided no earlier command in that action
+was written. Offline status reads remain unavailable. A failed status read after sending a control
 command does not mean that command was not sent. A Duet preliminary pause also makes
 a later Stop failure uncertain, even when the final Stop could not be sent.
 While Stop is pending, that printer cannot

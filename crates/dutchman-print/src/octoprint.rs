@@ -128,11 +128,14 @@ impl Client {
             let socket = crate::proxy::connect(&self.config, &self.uri)
                 .await
                 .map_err(|error| {
-                    if method != Method::GET {
-                        crate::printers::before_send(error)
-                    } else {
-                        error
-                    }
+                    crate::printers::control_connect(
+                        if method != Method::GET {
+                            crate::printers::before_send(error)
+                        } else {
+                            error
+                        },
+                        !upload && method == Method::POST && path == "/api/job",
+                    )
                 })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
@@ -143,7 +146,10 @@ impl Client {
                         .await
                         .map_err(|error| {
                             crate::status_detail::certificate(&error);
-                            Error::Unavailable
+                            crate::printers::control_connect(
+                                Error::Unavailable,
+                                !upload && method == Method::POST && path == "/api/job",
+                            )
                         })?,
                 )
             } else {
@@ -705,6 +711,86 @@ pub fn fuzz_parse(data: &[u8]) {
 
 #[cfg(test)]
 mod state_mapping_coverage {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            api_key: Some("synthetic-key".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .request(
+                Method::POST,
+                "/api/job",
+                Bytes::new(),
+                "application/json",
+                false
+            )
+            .await
+            .is_ok());
+        server.await.unwrap();
+
+        assert!(matches!(
+            client
+                .request(
+                    Method::GET,
+                    "/status",
+                    Bytes::new(),
+                    "application/json",
+                    false
+                )
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .request(
+                    Method::POST,
+                    "/api/job",
+                    Bytes::new(),
+                    "application/json",
+                    false
+                )
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(
+                    Method::GET,
+                    "/status",
+                    Bytes::new(),
+                    "application/json",
+                    false
+                )
+                .await,
+            Err(Error::Unavailable)
+        ));
+    }
+
     fn transport_client(addr: std::net::SocketAddr) -> Client {
         let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='octoprint'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
         let mut printer = config.printers.into_iter().next().unwrap();
