@@ -248,7 +248,7 @@ async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
     assert_eq!(live["state"], "offline");
     assert_eq!(
         live["detail"],
-        "Fresh Repetier-Server telemetry unavailable."
+        "Printer connection was refused. Check its port and enable the printer API."
     );
     assert!(!live.to_string().contains(KEY));
 }
@@ -903,6 +903,21 @@ async fn lost_cancel_reply_is_reconciled_without_repeating_stop() {
     );
 }
 
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+}
+
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
     for partial in [false, true] {
@@ -924,5 +939,36 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
             StatusCode::CONFLICT
         );
         assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
+    }
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = api(&f, dir.path()).await;
+    ok(&app, "clear", None).await;
+    f.shared.machine.lock().await.start_lost = true;
+    let (code, body) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(error(&body), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(job(&app).await["state"], "printing");
+    let (code, _) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external().await;
+    for (pointer, field) in [
+        ("/bench_1/extruder/0/tempRead", "nozzle_temperature"),
+        ("/bench_1/heatedBed/tempRead", "bed_temperature"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
     }
 }
