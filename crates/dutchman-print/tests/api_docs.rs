@@ -63,3 +63,45 @@ fn scanner_includes_chained_methods_and_detects_removed_routes() {
         BTreeSet::from(["GET /a".into(), "POST /a".into(), "DELETE /b".into()])
     );
 }
+
+// Unsupported Stop is rejected before telemetry, so this uses no network listener.
+#[test]
+fn documented_not_sent_examples_match_cli_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("print.toml");
+    std::fs::write(
+        &config,
+        "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\nkind='snapmaker-j1'\nhost='127.0.0.1'\n",
+    ).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(root.path().join("data"))
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .stdin(std::process::Stdio::null())
+        .args(["stop", "demo", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let actual: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (source, markdown) in [
+        ("docs/print.md", include_str!("../../../docs/print.md")),
+        (
+            "docs/print-api.md",
+            include_str!("../../../docs/print-api.md"),
+        ),
+    ] {
+        let examples: Vec<serde_json::Value> = markdown
+            .split("```json\n")
+            .skip(1)
+            .filter_map(|block| serde_json::from_str(block.split("```").next().unwrap()).ok())
+            .filter(|value: &serde_json::Value| value.get("error") == actual.get("error"))
+            .collect();
+        assert_eq!(
+            examples,
+            vec![actual.clone()],
+            "{source}: update the unsupported Stop example"
+        );
+    }
+}
