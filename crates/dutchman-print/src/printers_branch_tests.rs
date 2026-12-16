@@ -5188,3 +5188,542 @@ async fn stop_lock_deadline_for_each_backend() {
         drop(held);
     }
 }
+
+// Keep virtual time under the test's control while loopback I/O is scheduled.
+fn stop_clock_driver() -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    })
+}
+async fn stop_pump_until(mut ready: impl FnMut() -> bool) {
+    for _ in 0..100_000 {
+        if ready() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        ready(),
+        "Synthetic peer did not reach the requested boundary"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn prusalink_stop_identity_deadline_sends_no_delete() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = prusa_mock().await;
+    let held = m.detail.lock().await;
+    let stop =
+        tokio::spawn(async move { backend.stop_live("test", "7", "external.gcode", None).await });
+    // A request logged by the peer proves that this is an identity read, not lock waiting.
+    for _ in 0..100_000 {
+        if !m.requests.lock().await.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!m.requests.lock().await.is_empty());
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    stop_pump_until(|| stop.is_finished()).await;
+    refused(
+        stop.await.unwrap(),
+        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    drop(held);
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn octoprint_stop_identity_deadline_sends_no_cancel() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = stop_octo_mock().await;
+    m.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+    let stop = tokio::spawn(async move {
+        backend
+            .stop_live(
+                "test",
+                "local/external.gcode",
+                "external.gcode",
+                Some("external.gcode"),
+            )
+            .await
+    });
+    for _ in 0..100_000 {
+        if !m.requests.lock().await.is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!m.requests.lock().await.is_empty());
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    stop_pump_until(|| stop.is_finished()).await;
+    refused(
+        stop.await.unwrap(),
+        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn prusalink_stop_sent_before_deadline_keeps_reply_and_reconciliation() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = prusa_mock().await;
+    *m.detail.lock().await = "PRINTING".into();
+    *m.identity.lock().await = Some(7);
+    let lock = backend.stop_commands["test"].clone();
+    let held = lock.lock().await;
+    let reply = m.delete_code.lock().await;
+    let name = m.name.clone();
+    let stop = tokio::spawn(async move { backend.stop_live("test", "7", &name, None).await });
+    // Poll the Stop future before advancing its budget.
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+    drop(held);
+    for _ in 0..100_000 {
+        if m.requests
+            .lock()
+            .await
+            .iter()
+            .any(|(method, _)| *method == Method::DELETE)
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(method, _)| *method == Method::DELETE)
+            .count(),
+        1
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    drop(reply);
+    stop_pump_until(|| stop.is_finished()).await;
+    assert_eq!(stop.await.unwrap().unwrap().state, PrinterState::Idle);
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(method, _)| *method == Method::DELETE)
+            .count(),
+        1
+    );
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn duet_pause_reply_is_not_cut_off_by_stop_deadline() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = duet_dispatch_mock().await;
+    let identity = "0:/gcodes/external.gcode";
+    m.model.lock().await["state"]["status"] = json!("processing");
+    m.model.lock().await["job"] = json!({"file":{"fileName":identity}});
+    let held = m.command_mode.lock().await;
+    let stop = tokio::spawn(async move {
+        crate::stop_deadline::run(backend.stop_duet(
+            backend.duet.get("test").unwrap(),
+            identity,
+            "external.gcode",
+        ))
+        .await
+    });
+    for _ in 0..100_000 {
+        if m.requests
+            .lock()
+            .await
+            .iter()
+            .any(|(_, path)| path == "/machine/code")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, path)| path == "/machine/code")
+            .count(),
+        1
+    );
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    assert!(
+        !stop.is_finished(),
+        "An already sent pause must retain its reply"
+    );
+    drop(held);
+    stop_pump_until(|| stop.is_finished()).await;
+    refused(
+        stop.await.unwrap(),
+        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+    );
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, path)| path == "/machine/code")
+            .count(),
+        1
+    );
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn duet_stop_identity_deadline_sends_no_gcode() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = duet_dispatch_mock().await;
+    let held = m.model.lock().await;
+    let stop = tokio::spawn(async move {
+        backend
+            .stop_live("test", "0:/gcodes/external.gcode", "external.gcode", None)
+            .await
+    });
+    for _ in 0..100_000 {
+        if m.requests
+            .lock()
+            .await
+            .iter()
+            .any(|(_, path)| path == "/machine/model")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .any(|(_, path)| path == "/machine/model"));
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    stop_pump_until(|| stop.is_finished()).await;
+    refused(
+        stop.await.unwrap(),
+        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+    );
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(_, path)| path != "/machine/code"));
+    drop(held);
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn http_stop_command_locks_expire_without_network_requests() {
+    let clock = stop_clock_driver();
+    for octo in [false, true] {
+        let (backend, server, requests) = if octo {
+            let (backend, m, server) = stop_octo_mock().await;
+            (backend, server, EitherStopRequests::Octo(m))
+        } else {
+            let (backend, m, server) = prusa_mock().await;
+            (backend, server, EitherStopRequests::Prusa(m))
+        };
+        let lock = backend.stop_commands["test"].clone();
+        let held = lock.lock().await;
+        let stop =
+            tokio::spawn(
+                async move { backend.stop_live("test", "7", "external.gcode", None).await },
+            );
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(std::time::Duration::from_secs(4)).await;
+        stop_pump_until(|| stop.is_finished()).await;
+        refused(
+            stop.await.unwrap(),
+            "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        );
+        match requests {
+            EitherStopRequests::Octo(m) => assert!(m.requests.lock().await.is_empty()),
+            EitherStopRequests::Prusa(m) => assert!(m.requests.lock().await.is_empty()),
+        }
+        drop(held);
+        server.abort();
+    }
+    clock.abort();
+}
+enum EitherStopRequests {
+    Octo(Arc<StopOctoMock>),
+    Prusa(Arc<PrusaMock>),
+}
+
+#[tokio::test(start_paused = true)]
+async fn moonraker_stop_deadline_at_identity_lock_and_send_boundaries() {
+    for scenario in ["identity", "lock", "sent"] {
+        let clock = stop_clock_driver();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m = Arc::new(StopMoon {
+            phase: Mutex::new(0),
+            scenario: "confirmed",
+            commands: Mutex::new(0),
+        });
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let app = Router::new()
+            .fallback(any({
+                let entered = entered.clone();
+                move |state: State<Arc<StopMoon>>, request: axum::extract::Request| {
+                    let entered = entered.clone();
+                    async move {
+                        if request.uri().path() == "/printer/print/cancel" || scenario == "identity"
+                        {
+                            entered.notify_one();
+                        }
+                        stop_moon_reply(state, request).await
+                    }
+                }
+            }))
+            .with_state(m.clone());
+        let mut backend = empty();
+        let config = crate::config::Printer {
+            id: "test".into(),
+            kind: Some("moonraker".into()),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        backend.moonraker.insert(
+            "test".into(),
+            Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
+        );
+        backend.configs.push(config);
+        let lock = Arc::new(Mutex::new(()));
+        backend.stop_commands.insert("test".into(), lock.clone());
+        let held = lock.lock().await;
+        let identity = if scenario == "identity" {
+            Some(m.phase.lock().await)
+        } else {
+            None
+        };
+        let reply = if scenario == "sent" {
+            Some(m.commands.lock().await)
+        } else {
+            None
+        };
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let stop =
+            tokio::spawn(
+                async move { backend.stop_live("test", "A", "external.gcode", None).await },
+            );
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        if scenario == "sent" {
+            tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+        }
+        if scenario != "lock" {
+            drop(held);
+            entered.notified().await;
+        } else {
+            // Keep the guard until the refusal has completed.
+            tokio::time::advance(std::time::Duration::from_secs(4)).await;
+            stop_pump_until(|| stop.is_finished()).await;
+            drop(held);
+        }
+        if scenario != "lock" {
+            tokio::time::advance(std::time::Duration::from_secs(4)).await;
+        }
+        if scenario == "sent" {
+            assert!(!stop.is_finished());
+            drop(reply);
+            stop_pump_until(|| stop.is_finished()).await;
+            assert_eq!(stop.await.unwrap().unwrap().state, PrinterState::Idle);
+            assert_eq!(*m.commands.lock().await, 1);
+        } else {
+            stop_pump_until(|| stop.is_finished()).await;
+            refused(
+                stop.await.unwrap(),
+                "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+            );
+            assert_eq!(*m.commands.lock().await, 0);
+        }
+        drop(identity);
+        server.abort();
+        clock.abort();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn octoprint_stop_sent_before_deadline_reconciles_once() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = stop_octo_mock().await;
+    *m.state.lock().await = "Printing".into();
+    *m.jobs.lock().await = [octo_job("external.gcode", "external.gcode", "local")].into();
+    *m.after_cancel.lock().await = Some(("Operational".into(), json!({"date":11,"success":false})));
+    let reply = m.after_cancel.lock().await;
+    let lock = backend.stop_commands["test"].clone();
+    let held = lock.lock().await;
+    let stop = tokio::spawn(async move {
+        backend
+            .stop_live(
+                "test",
+                "local/external.gcode",
+                "external.gcode",
+                Some("external.gcode"),
+            )
+            .await
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+    drop(held);
+    for _ in 0..100_000 {
+        if m.requests.lock().await.contains(&Method::POST) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(m.requests.lock().await.contains(&Method::POST));
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    drop(reply);
+    stop_pump_until(|| stop.is_finished()).await;
+    assert_eq!(stop.await.unwrap().unwrap().state, PrinterState::Idle);
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|method| **method == Method::POST)
+            .count(),
+        1
+    );
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_stop_lock_deadline_precedes_io_for_every_printer_kind() {
+    for kind in [
+        "prusalink",
+        "octoprint",
+        "moonraker",
+        "duet-sbc",
+        "bambu",
+        "elegoo-sdcp",
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut backend = empty();
+        backend.configs.push(crate::config::Printer {
+            id: "test".into(),
+            kind: Some(kind.into()),
+            lan_control: true,
+            profile: Some("resin".into()),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            host: Some("127.0.0.1".into()),
+            port: Some(listener.local_addr().unwrap().port()),
+            ..Default::default()
+        });
+        let lock = Arc::new(Mutex::new(()));
+        backend.stop_commands.insert("test".into(), lock.clone());
+        let held = lock.lock().await;
+        refused(
+            backend
+                .stop_live("test", "task", "external.gcode", None)
+                .await,
+            "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        );
+        assert!(lock.try_lock().is_err(), "{kind}");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), listener.accept())
+                .await
+                .is_err(),
+            "{kind}"
+        );
+        drop(held);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn duet_stop_sent_before_deadline_keeps_reply_and_terminal_identity() {
+    let clock = stop_clock_driver();
+    let (backend, m, server) = duet_dispatch_mock().await;
+    let identity = "0:/gcodes/external.gcode";
+    m.model.lock().await["state"]["status"] = json!("paused");
+    m.model.lock().await["job"] = json!({"file":{"fileName":identity},"lastFileName":identity});
+    *m.command_mode.lock().await = "ended".into();
+    let held = m.command_mode.lock().await;
+    let stop = tokio::spawn(async move {
+        crate::stop_deadline::run(async {
+            tokio::time::sleep(std::time::Duration::from_millis(3999)).await;
+            backend
+                .stop_duet(
+                    backend.duet.get("test").unwrap(),
+                    identity,
+                    "external.gcode",
+                )
+                .await
+        })
+        .await
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+    for _ in 0..100_000 {
+        if m.requests
+            .lock()
+            .await
+            .iter()
+            .any(|(_, path)| path == "/machine/code")
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .any(|(_, path)| path == "/machine/code"));
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    drop(held);
+    stop_pump_until(|| stop.is_finished()).await;
+    stop.await.unwrap().unwrap();
+    assert_eq!(
+        m.requests
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, path)| path == "/machine/code")
+            .count(),
+        1
+    );
+    server.abort();
+    clock.abort();
+}

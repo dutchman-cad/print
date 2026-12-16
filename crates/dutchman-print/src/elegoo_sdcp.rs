@@ -1608,7 +1608,7 @@ mod command_delivery_tests {
 
     // Keep the paused runtime runnable while loopback I/O completes, advancing only
     // explicitly so OS scheduling cannot consume the command's virtual deadline.
-    async fn retained_stop_deadline(drops: usize) {
+    async fn retained_stop_deadline(drops: usize, expired: bool) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let peer = tokio::spawn(async move {
@@ -1646,7 +1646,7 @@ mod command_delivery_tests {
                     }
                 }
             }
-            assert_eq!(stops, 1);
+            assert_eq!(stops, usize::from(!expired));
         });
         let c = client();
         let link = Link {
@@ -1669,9 +1669,18 @@ mod command_delivery_tests {
         let t = c.state.borrow().clone();
         let mut rx = c.command_rx.lock().await.take().unwrap();
         let (sent, done) = oneshot::channel();
+        let mut budget = None;
+        if expired {
+            let result: Result<(), Error> = crate::stop_deadline::run(async {
+                budget = crate::stop_deadline::current();
+                std::future::pending().await
+            })
+            .await;
+            assert!(matches!(result, Err(Error::Refused(_))));
+        }
         c.commands
             .send(Outgoing {
-                budget: crate::stop_deadline::current(),
+                budget,
                 text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
                 generation: t.generation,
                 stop_identity: Some(execution(&t)),
@@ -1700,7 +1709,15 @@ mod command_delivery_tests {
             receipt.is_finished(),
             "Stop must fit inside its original receipt"
         );
-        receipt.await.unwrap().unwrap().unwrap().unwrap();
+        let result = receipt.await.unwrap().unwrap().unwrap();
+        if expired {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+            );
+        } else {
+            result.unwrap();
+        }
         assert!(
             started.elapsed() < Duration::from_secs(3),
             "Backoff must not delay Stop"
@@ -1712,12 +1729,124 @@ mod command_delivery_tests {
 
     #[tokio::test(start_paused = true)]
     async fn retained_stop_skips_first_reconnect_backoff() {
-        retained_stop_deadline(1).await;
+        retained_stop_deadline(1, false).await;
     }
 
     #[tokio::test(start_paused = true)]
     async fn retained_stop_skips_third_reconnect_backoff() {
-        retained_stop_deadline(3).await;
+        retained_stop_deadline(3, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_sent_before_sdcp_deadline_keeps_reply_and_outcome() {
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = client();
+        c.config.port = Some(listener.local_addr().unwrap().port());
+        let c = std::sync::Arc::new(c);
+        let (entered, received) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::text(json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":3}
+            }}).to_string())).await.unwrap();
+            while let Some(Ok(frame)) = ws.next().await {
+                if let Message::Text(text) = frame {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if value.pointer("/Data/Cmd") == Some(&json!(STOP)) {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        ws.send(Message::text(json!({"Data":{
+                            "MainboardID":"board","Cmd":STOP,
+                            "RequestID":value.pointer("/Data/RequestID").unwrap(),"Data":{"Ack":0}
+                        }}).to_string())).await.unwrap();
+                        ws.send(Message::text(json!({"MainboardID":"board","Status":{
+                            "CurrentStatus":[0],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":8}
+                        }}).to_string())).await.unwrap();
+                        // Drain until shutdown; a second Stop is a test failure.
+                        while let Some(Ok(frame)) = ws.next().await {
+                            if let Message::Text(text) = frame {
+                                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                    assert_ne!(value.pointer("/Data/Cmd"), Some(&json!(STOP)));
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            panic!("Stop did not reach the synthetic socket");
+        });
+        c.begin().await;
+        for _ in 0..100_000 {
+            if c.state.borrow().status.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(c.state.borrow().status.is_some());
+        let stop = tokio::spawn({
+            let c = c.clone();
+            async move {
+                crate::stop_deadline::run(async {
+                    tokio::time::sleep(Duration::from_millis(3999)).await;
+                    c.stop("task", "job.ctb").await
+                })
+                .await
+            }
+        });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(3999)).await;
+        received.await.unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!stop.is_finished());
+        release.send(()).unwrap();
+        for _ in 0..100_000 {
+            if stop.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(stop.is_finished());
+        stop.await.unwrap().unwrap();
+        c.shutdown().await;
+        peer.await.unwrap();
+        clock.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_budget_expires_during_sdcp_identity_read_without_connecting() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = client();
+        c.config.host = Some("127.0.0.1".into());
+        c.config.port = Some(listener.local_addr().unwrap().port());
+        let held = c.worker.lock().await;
+        let result = crate::stop_deadline::run(c.stop("task", "job.ctb")).await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), listener.accept())
+                .await
+                .is_err()
+        );
+        drop(held);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_budget_expired_before_reconnect_sends_nothing() {
+        retained_stop_deadline(1, true).await;
     }
 
     #[tokio::test]
