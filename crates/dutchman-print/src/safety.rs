@@ -1108,10 +1108,6 @@ impl Backend for Safety {
                 );
                 state.cleared.insert(before.printer, false);
             }
-            {
-                let state = self.state.lock().await;
-                let _ = self.checkpoint(&state).await;
-            }
             drop(pending);
             let job = result?;
             self.record_job_best_effort(&job);
@@ -1140,10 +1136,6 @@ impl Backend for Safety {
             }
             drop(pending);
             // Persistence errors cannot prevent sending Stop.
-            {
-                let state = self.state.lock().await;
-                let _ = self.checkpoint(&state).await;
-            }
             self.state
                 .lock()
                 .await

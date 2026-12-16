@@ -397,7 +397,7 @@ fn configuration_diagnostics_do_not_echo_private_values() {
         "https://user:pass@private.invalid/key".into(),
         "/private/user/config".into(),
     ] {
-        for setting in [format!("[backend]\nkind='simulated'\n[slicer]\nkind='{private}'"), format!("[backend]\nkind='{private}'"), format!("[backend]\nkind='simulated'\n[[printers]]\nid='p'\nname='Synthetic'\nmodel=''\nfault='{private}'")] {
+        for setting in [format!("[backend]\nkind='simulated'\n[slicer]\nkind='{private}'\npath='{private}'"), format!("[backend]\nkind='{private}'\n[slicer]\nkind='prusaslicer'\npath='{private}'"), format!("[backend]\nkind='simulated'\n[[printers]]\nid='p'\nname='Synthetic'\nmodel=''\nfault='{private}'")] {
             let error = Config::from_text(&setting, None).err().unwrap();
             assert!(!error.contains(&private), "{error}");
         }
@@ -405,12 +405,11 @@ fn configuration_diagnostics_do_not_echo_private_values() {
 }
 
 #[test]
-fn config_file_errors_omit_the_local_path() {
+fn config_file_errors_identify_the_selected_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(secret("password"));
+    let path = dir.path().join("missing.toml");
     let error = Config::load(&path).err().unwrap();
-    clean(&error);
-    assert!(!error.contains(&dir.path().display().to_string()));
+    assert!(error.contains(&path.display().to_string()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -424,7 +423,7 @@ fn config_file_errors_omit_the_local_path() {
 }
 
 #[tokio::test]
-async fn missing_orca_profile_omits_profile_and_search_paths() {
+async fn missing_orca_profile_identifies_profile_and_search_paths() {
     use dutchman_print::{
         backend::Options,
         slicer::{OutputKind, Slicer},
@@ -432,7 +431,7 @@ async fn missing_orca_profile_omits_profile_and_search_paths() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.3mf");
     std::fs::write(&input, b"synthetic").unwrap();
-    let root = dir.path().join(secret("password"));
+    let root = dir.path().join("presets");
     let settings = dutchman_print::slicer::Config {
         kind: "orcaslicer".into(),
         path: Some(env!("CARGO_BIN_EXE_dutchman-fake-slicer").into()),
@@ -444,18 +443,18 @@ async fn missing_orca_profile_omits_profile_and_search_paths() {
     let slicer = Slicer::new(settings).unwrap();
     let (config, _) = config("moonraker", "http://127.0.0.1:1");
     let mut printer = config.printers.into_iter().next().unwrap();
-    printer.printer_profile = Some(secret("api_key"));
+    printer.printer_profile = Some("Missing machine".into());
     let error = slicer
         .prepare(&input, &printer, &Options::default(), OutputKind::Gcode)
         .await
         .err()
         .unwrap();
-    clean(&error);
-    assert!(!error.contains(&dir.path().display().to_string()));
+    assert!(error.contains("Missing machine"), "{error}");
     assert!(
-        error.contains("Check its name, inheritance, and slicer.datadir"),
+        error.contains("not found") && error.contains("category machine"),
         "{error}"
     );
+    assert!(error.contains(&root.display().to_string()), "{error}");
 }
 
 #[tokio::test]

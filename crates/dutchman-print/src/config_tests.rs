@@ -268,7 +268,7 @@ name="Printer"
 model="Model"
 "###, "Use at most 64 printers in the config."),
         ("backend_kind", r###"[backend]
-kind="other""###, "Backend kind is not supported yet. Use simulated or printers."),
+kind="other""###, "Backend kind \"other\" is not supported yet. Use simulated or printers."),
         ("mixed_slicer_tables", r###"[backend]
 kind="simulated"
 [slicer]
@@ -1102,11 +1102,11 @@ kind="orcaslicer""###, "Printer p requires prusaslicer. Choose a slicer of that 
         ("kind_slicer", r###"[backend]
 kind="simulated"
 [slicer]
-kind="other""###, "Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura."),
+kind="other""###, "Slicer kind \"other\" is not supported yet. Use prusaslicer, orcaslicer or cura."),
         ("kind_slicers_named", r###"[backend]
 kind="simulated"
 [slicers.named]
-kind="other""###, "Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura."),
+kind="other""###, "Slicer kind \"other\" is not supported yet. Use prusaslicer, orcaslicer or cura."),
         ("cura_datadir_slicer", r###"[backend]
 kind="simulated"
 [slicer]
@@ -1308,7 +1308,7 @@ kind="unknown\\kind""###,
     .unwrap();
     assert_eq!(
         config.validate().unwrap_err(),
-        r###"Backend kind is not supported yet. Use simulated or printers."###
+        r###"Backend kind "unknown\kind" is not supported yet. Use simulated or printers."###
     );
 }
 
@@ -1341,7 +1341,7 @@ kind="unknown\\kind""###,
     .unwrap();
     assert_eq!(
         config.validate().unwrap_err(),
-        r###"Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura."###
+        r###"Slicer kind "unknown\kind" is not supported yet. Use prusaslicer, orcaslicer or cura."###
     );
 }
 
@@ -1502,4 +1502,16 @@ fn diagnostic_label_does_not_repeat_private_values() {
             "Printer entry 1: missing name. Add name as a string."
         );
     }
+}
+
+#[test]
+fn short_example_secrets_do_not_change_setting_names() {
+    assert_eq!(
+        super::private_diagnostic("api_key='key'", "Set api_key.".into()),
+        "Set api_key."
+    );
+    assert_eq!(
+        super::private_diagnostic("api_key='secret-key'", "Invalid secret-key.".into()),
+        "Invalid [redacted]."
+    );
 }

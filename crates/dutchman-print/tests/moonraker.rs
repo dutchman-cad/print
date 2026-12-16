@@ -2454,7 +2454,7 @@ async fn cli_stop_beside_service_prepare_start_and_poll() {
         let data = dir.path().join("data");
         dutchman_serve::prepare_data_dir(&data).unwrap();
         let config = dir.path().join("config.toml");
-        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), f.url)).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -2739,7 +2739,7 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
     let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let refused_address = refused.local_addr().unwrap();
     drop(refused);
-    let mut config = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='test'\nname='Recovery'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nurl='{}'\napi_key='secret'\n", fake.url);
+    let mut config = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nid='test'\nname='Recovery'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nurl='{}'\napi_key='secret'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), fake.url);
     for (kind, address) in [
         ("prusalink", refused_address),
         ("octoprint", silent_address),
@@ -3205,7 +3205,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         reviewed.save(&data.join("safety.json")).await.unwrap();
         drop((reviewed, raw));
         let config = root.path().join("config.toml");
-        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", f.url)).unwrap();
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), f.url)).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -3366,7 +3366,7 @@ async fn cli_damaged_safety_refuses_actions_but_stop_still_reaches_printer() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), f.url)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

@@ -33,8 +33,9 @@ Choose a file with `--config FILE` or `DUTCHMAN_PRINT_CONFIG`; the option takes 
 Print reads only that file. Create it with private permissions (`chmod 600` on Unix).
 Group and other permissions are refused before reading, even for the simulator. Backend
 credentials belong in private config, never in logs or responses. Parser errors do not echo
-config contents. File-open and permission errors omit local paths. Invalid backend,
-slicer and simulator fault values are not repeated.
+config contents. File-open errors identify the selected config file; permission errors
+omit local paths. Unsupported backend and slicer kinds are named so you can correct
+them. Simulator fault values are not repeated.
 
 ```toml
 [backend]
@@ -73,8 +74,8 @@ Config mistakes are refused before printer connections are created. Diagnostics 
 the printer ID (or its numbered entry when the ID is absent or malformed), the field,
 and a correction. Fix the first reported mistake and run the command again to find the
 next one. Field type and unknown-setting errors never quote configured values.
-Private credentials, certificate digests, addresses and paths reused in diagnostic
-labels are redacted.
+Configured private values of at least six characters reused in diagnostic labels
+are redacted. Short example values do not replace parts of setting names.
 For Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers, the connection
 port must be an integer from 1 to 65535; Bambu also checks its FTPS port. HTTP
 printers use the port in `url` and ignore separate `port` and `ftps_port` settings.

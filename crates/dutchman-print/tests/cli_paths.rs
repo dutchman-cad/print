@@ -848,7 +848,7 @@ fn failed_save_after_an_action_keeps_one_json_document() {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             name.starts_with("simulation-")
                 && name.ends_with(".json")
-                && !name.ends_with(".safety.json")
+                && name.len() == "simulation-".len() + 16 + ".json".len()
         })
         .unwrap();
     // A folder in the way of the temporary file makes the final save fail.
@@ -939,7 +939,7 @@ fn full_disk_after_stop_returns_one_and_preserves_the_action_result() {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             name.starts_with("simulation-")
                 && name.ends_with(".json")
-                && !name.ends_with(".safety.json")
+                && name.len() == "simulation-".len() + 16 + ".json".len()
         })
         .unwrap();
     let before = std::fs::read(&saved).unwrap();

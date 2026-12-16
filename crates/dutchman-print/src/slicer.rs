@@ -62,9 +62,10 @@ fn default_timeout() -> u64 {
 impl Config {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if !matches!(self.kind.as_str(), "prusaslicer" | "orcaslicer" | "cura") {
-            return Err(
-                "Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura.".into(),
-            );
+            return Err(format!(
+                "Slicer kind \"{}\" is not supported yet. Use prusaslicer, orcaslicer or cura.",
+                crate::terminal_line(&self.kind)
+            ));
         }
         if self.kind == "cura" {
             if self.datadir.is_some() {
@@ -215,8 +216,7 @@ impl Slicer {
                     let lookup_name = name.clone();
                     let lookup_folder = folder.to_path_buf();
                     let path = tokio::task::spawn_blocking(move || {
-                        preset(&lookup_root, category, &lookup_name, &lookup_folder).map_err(|_|
-                            "Cannot resolve the Orca profile. Check its name, inheritance, and slicer.datadir; choose a unique preset with readable files.".to_string())
+                        preset(&lookup_root, category, &lookup_name, &lookup_folder)
                     })
                     .await
                     .map_err(|_| "Cannot search Orca presets.".to_string())??;

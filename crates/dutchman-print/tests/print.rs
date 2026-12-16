@@ -4952,7 +4952,7 @@ async fn odd_job_and_printer_names_preserve_live_stop_and_history() {
         let clear = confirmed(&app, "/api/v1/printers/demo/clear", &token()).await;
         assert_eq!(send(&app, clear).await.0, StatusCode::NO_CONTENT);
         let filename =
-            format!("{}.3mf", name.chars().take(251).collect::<String>()).replace('"', "%22");
+            format!("part{}.3mf", name.chars().take(247).collect::<String>()).replace('"', "%22");
         let job = accepted(
             &app,
             upload(

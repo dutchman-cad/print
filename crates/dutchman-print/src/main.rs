@@ -995,6 +995,10 @@ async fn real_command(
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
+        let address = listener
+            .local_addr()
+            .map_err(|_| "Cannot read the listening address.")?;
+        eprintln!("dutchman-print: listening on http://{address}");
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());

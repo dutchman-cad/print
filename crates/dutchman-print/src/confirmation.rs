@@ -1074,6 +1074,7 @@ mod coverage_tests {
             None,
         )));
         safety.restore(&state).await.unwrap();
+        safety.clear("p").await.unwrap();
         let c = Confirmations::new(None);
         let challenge = c
             .issue(

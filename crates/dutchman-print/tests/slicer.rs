@@ -603,12 +603,7 @@ async fn non_executable_and_signal_exit_name_the_next_step() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut cfg = config(&dir, "prusaslicer");
     cfg.path = Some(script.clone());
-    let error = Slicer::new(cfg.clone())
-        .unwrap()
-        .prepare(&input, &printer(), &options(), OutputKind::Gcode)
-        .await
-        .err()
-        .unwrap();
+    let error = Slicer::new(cfg.clone()).err().unwrap();
     assert_eq!(
         error,
         "Cannot find prusaslicer. Install it separately and set slicer.path to its executable."
