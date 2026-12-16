@@ -172,7 +172,7 @@ async fn main() -> ExitCode {
     match run(Args::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("dutchman-print: {err}");
+            eprintln!("dutchman-print: {}", dutchman_print::terminal_text(&err));
             ExitCode::FAILURE
         }
     }
@@ -508,8 +508,8 @@ async fn command(
                     print!("{}", dutchman_print::history::csv(&records));
                 } else if json { output(&records).map_err(dutchman_print::backend::Error::Failed)?; } else {
                     for record in records {
-                        println!("{} {} {} {}", record.ended_at, record.printer, record.outcome,
-                            record.job_name.as_deref().unwrap_or("Bed clear"));
+                        println!("{} {} {} {}", dutchman_print::terminal_text(&record.ended_at), dutchman_print::terminal_text(&record.printer), dutchman_print::terminal_text(&record.outcome),
+                            dutchman_print::terminal_text(record.job_name.as_deref().unwrap_or("Bed clear")));
                     }
                 }
                 }

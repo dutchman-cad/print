@@ -2057,3 +2057,6 @@ The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+Terminal lists, history labels and error messages escape control characters in
+untrusted text, including line breaks. JSON output retains JSON string escaping.

@@ -83,10 +83,28 @@ pub fn job_dir(data_dir: &std::path::Path, id: &str) -> Result<std::path::PathBu
     Ok(data_dir.join(id))
 }
 
+/// Escape untrusted labels before placing them on a terminal line.
+pub fn terminal_text(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
 pub fn text_report(reports: &[Printer]) -> String {
     let mut text = String::new();
     for report in reports {
-        text.push_str(&format!("{}: {}", report.name, report.state));
+        text.push_str(&format!(
+            "{}: {}",
+            terminal_text(&report.name),
+            report.state
+        ));
         if let Some(progress) = report.progress {
             text.push_str(&format!(", {:.1}%", progress * 100.0));
         }

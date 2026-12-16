@@ -728,3 +728,6 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+CLI terminal label escaping does not change API fields or JSON serialization.
+Control characters in JSON strings continue to use JSON escaping.
