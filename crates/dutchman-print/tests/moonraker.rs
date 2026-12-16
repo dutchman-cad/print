@@ -3332,3 +3332,102 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         controls::unchanged(dir.path(), file);
     }
 }
+
+// Exercise the shipped command parser, error renderer and exit status, rather
+// than calling the command implementation in-process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_damaged_safety_refuses_actions_but_stop_still_reaches_printer() {
+    use std::hash::{Hash as _, Hasher as _};
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    std::fs::canonicalize(&config).unwrap().hash(&mut hash);
+    let state = data.join(format!("simulation-{:016x}.printers.json", hash.finish()));
+    let damaged = state.with_extension("safety.json");
+    std::fs::write(&damaged, b"{damaged").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(args)
+            .env_remove("DUTCHMAN_PRINT_PASSWORD")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let file = input(dir.path());
+    for args in [
+        vec![
+            "print",
+            file.to_str().unwrap(),
+            "--printer",
+            "test",
+            "--bed-clear",
+            "--yes",
+        ],
+        vec!["pause", "test", "--yes"],
+        vec!["resume", "test", "--yes"],
+        vec!["cancel", "synthetic-job", "--yes"],
+        vec!["clear", "test", "--yes"],
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{args:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("Cannot read safety.json. Check the private data folder and restore a valid backup."), "{args:?}: {error}");
+        assert!(
+            f.shared.machine.lock().await.records.is_empty(),
+            "{args:?} contacted the printer"
+        );
+        assert_eq!(std::fs::read(&damaged).unwrap(), b"{damaged");
+    }
+
+    // Queue is a client of the service, which uses an unprefixed safety file.
+    let service_data = dir.path().join("service");
+    std::fs::create_dir(&service_data).unwrap();
+    let service_damage = service_data.join("safety.json");
+    std::fs::write(&service_damage, b"{damaged").unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = service_data;
+    let app = dutchman_print::router(Arc::new(Printers::new(f.config()).unwrap()), settings);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let out = run(&["queue", "--server", &server, "list"]);
+    task.abort();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains(
+            "Cannot read safety.json. Check the private data folder and restore a valid backup."
+        ),
+        "{error}"
+    );
+    assert!(f.shared.machine.lock().await.records.is_empty());
+    assert_eq!(std::fs::read(&service_damage).unwrap(), b"{damaged");
+
+    {
+        let mut machine = f.shared.machine.lock().await;
+        machine.state = "printing".into();
+        machine.name = "synthetic.gcode".into();
+    }
+    let out = run(&["stop", "test", "--yes"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"{damaged");
+    assert_eq!(std::fs::read(&service_damage).unwrap(), b"{damaged");
+}
