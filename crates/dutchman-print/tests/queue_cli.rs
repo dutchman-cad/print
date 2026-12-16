@@ -404,7 +404,17 @@ fn dispatch_preserves_not_sent_in_json_errors() {
         );
         assert_eq!(out.status.code(), Some(1));
         let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(value["error"], problem["error"]);
+        let message = value["error"].as_str().unwrap();
+        assert!(message.starts_with(problem["error"].as_str().unwrap()));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(message));
+        if sent == Some(false) {
+            assert!(message.contains("Nothing was sent to the printer."));
+            assert!(message.contains("still-fresh bed acknowledgement still counts"));
+            assert!(message.contains("request a new confirmation"));
+        } else {
+            assert!(message.contains("Read printer and job status"));
+            assert!(message.contains("never repeat Start"));
+        }
         assert_eq!(
             value.get("sent"),
             if sent == Some(false) {
@@ -414,5 +424,42 @@ fn dispatch_preserves_not_sent_in_json_errors() {
             }
         );
         assert_eq!(requests.len(), 2);
+    }
+}
+
+#[test]
+fn dispatch_success_returns_job_and_uncertain_reply_never_repeats_start() {
+    for (status, body) in [
+        (200, r#"{"id":"job","state":"printing"}"#),
+        (500, r#"{"error":"Start outcome is uncertain."}"#),
+        (200, "broken JSON"),
+    ] {
+        let (out, requests) = exchange(
+            &["dispatch", "entry", "--printer", "p", "--yes"],
+            &[
+                (200, r#"{"summary":"Start job","id":"start"}"#),
+                (status, body),
+            ],
+        );
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.starts_with("POST /api/v1/queue/entry/dispatch "))
+                .count(),
+            1
+        );
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        if status == 200 && body != "broken JSON" {
+            assert!(out.status.success());
+            assert_eq!(value["state"], "printing");
+        } else {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(value.get("sent").is_none());
+            let message = value["error"].as_str().unwrap();
+            assert!(message.contains("Read printer and job status"));
+            assert!(message.contains("never repeat Start"));
+            assert!(String::from_utf8_lossy(&out.stderr).contains(message));
+        }
     }
 }

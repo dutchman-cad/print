@@ -134,7 +134,7 @@ It is withdrawn on any non-idle or unknown state, failed read, observation gap l
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
 attempt consumes it when sending is possible, including uncertain failures. An explicit
-`sent: false` refusal preserves an otherwise fresh acknowledgement and adds no history start time. Bed-clear polling stops when no remote
+`sent: false` refusal preserves an otherwise fresh acknowledgement and adds no history start time. The CLI adds explicit nothing-was-sent advice to Start errors with this guarantee; uncertain Start errors instead direct the operator to read status and never repeat Start. Bed-clear polling stops when no remote
 acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
 change cannot be detected; clearance is not proof that no physical activity occurred.
 PrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`

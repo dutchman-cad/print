@@ -386,6 +386,16 @@ to stdout. `status`, `pause`, `resume`, and confirmed `cancel` return job JSON.
 `pause PRINTER_ID` and `resume PRINTER_ID` take configured printer ids.
 `cancel`, `pause`, and `resume` ask for confirmation on a terminal unless given `--yes`.
 Scripts must pass `print ... --bed-clear --yes` after checking the bed.
+Start is performed by `print`; there is no standalone `start` command. Successful
+Start returns the printing job and exits 0. A missing bed acknowledgement exits 1,
+says nothing was sent, and returns `"sent": false` in the error JSON. Follow the
+bed-check instructions before confirming again. An explicit backend unsent refusal
+also says nothing was sent: a still-fresh bed acknowledgement continues to count
+unless Stop or a printer change invalidated it. Read fresh status and request a new
+confirmation. An uncertain Start exits 1 and tells you to read printer and job
+status to reconcile the outcome; never repeat Start. Its JSON omits `sent`.
+Plain and JSON modes give the same delivery advice on stderr.
+
 `clear <printer> [--yes]` only prints what would be acknowledged and explains that clearance
 is kept only by a running server; it cannot authorize a later CLI run.
 
@@ -2244,7 +2254,13 @@ finishes, even if it failed. Restored prepared jobs also need a new bed check.
 After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
-Successful dispatch removes the entry and returns the tracked job. A refusal leaves
+Successful dispatch exits 0, removes the entry and returns the tracked job.
+Dispatch errors exit 1. An explicit `sent: false` error says nothing was sent and
+explains when the bed acknowledgement still counts; read fresh status and request
+a new confirmation. Other dispatch errors, including a lost or unreadable response,
+tell you to read printer and job status and never repeat Start. JSON omits `sent`
+when delivery is uncertain; stderr carries the same advice.
+ A refusal leaves
 it queued with a reason, visible in queue list JSON. Requesting proposals clears a previous refusal when that entry has a compatible ready printer
 available in FIFO order. Old reasons never prevent matching. A confirmed dispatch
 also clears the old reason before attempting Start; a new refusal replaces it.

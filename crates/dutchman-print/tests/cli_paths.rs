@@ -1470,3 +1470,50 @@ fn not_sent_cli_controls_leave_no_history_receipt_or_queue() {
         }
     }
 }
+
+#[test]
+fn simulated_start_reports_unsent_refusal_and_success_in_both_modes() {
+    for json_mode in [false, true] {
+        for bed_clear in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let cfg = simulated(root.path(), PRINTER);
+            let part = root.path().join("part.3mf");
+            model(&part);
+            let mut args = vec![
+                "print",
+                part.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--yes",
+            ];
+            if bed_clear {
+                args.push("--bed-clear");
+            }
+            if json_mode {
+                args.push("--json");
+            }
+            let out = run(root.path(), &cfg, &args);
+            assert_eq!(
+                out.status.code(),
+                Some(if bed_clear { 0 } else { 1 }),
+                "{}",
+                stderr(&out)
+            );
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            if bed_clear {
+                assert_eq!(value["state"], "printing");
+                assert!(value.get("sent").is_none());
+            } else {
+                assert_eq!(value["sent"], false);
+                let message = value["error"].as_str().unwrap();
+                assert!(message.contains("Nothing was sent to the printer."));
+                assert!(message.contains("Use --bed-clear --yes after checking the bed"));
+                assert!(stderr(&out).contains(message));
+                assert!(json(run(root.path(), &cfg, &["history", "--json"]))
+                    .as_array()
+                    .unwrap()
+                    .is_empty());
+            }
+        }
+    }
+}

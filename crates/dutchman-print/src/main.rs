@@ -251,6 +251,17 @@ impl From<dutchman_print::backend::Error> for CliError {
         }
     }
 }
+impl CliError {
+    fn start_failure(mut self) -> Self {
+        let advice = if self.not_sent {
+            "Nothing was sent to the printer. A still-fresh bed acknowledgement still counts unless Stop or a printer change invalidated it. Read fresh status and request a new confirmation before starting again."
+        } else {
+            "Read printer and job status to reconcile the outcome; never repeat Start."
+        };
+        self.message = format!("{} {advice}", self.message);
+        self
+    }
+}
 impl std::ops::Deref for CliError {
     type Target = str;
     fn deref(&self) -> &str {
@@ -728,7 +739,7 @@ async fn command(
                 }
                 let start = if json && !yes { false } else {
                     if yes && !bed_clear {
-                        return Err(dutchman_print::backend::Error::Refused("Use --bed-clear --yes after checking the bed, or confirm interactively.".into()));
+                        return Err(dutchman_print::backend::Error::NotSent("Nothing was sent to the printer. Use --bed-clear --yes after checking the bed, or confirm interactively.".into()));
                     }
                     if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? {
                         // The job stays prepared, as when the second question is declined.
@@ -737,7 +748,12 @@ async fn command(
                     confirm_action(backend, &confirmations, "start", &printer, Some(&id), yes).await?
                 };
                 let job = if start {
-                    let job = backend.start(&id).await?;
+                    let job = backend.start(&id).await.map_err(|error| {
+                        match CliError::from(error).start_failure() {
+                            error if error.not_sent => dutchman_print::backend::Error::NotSent(error.message),
+                            error => dutchman_print::backend::Error::Failed(error.message),
+                        }
+                    })?;
                     dutchman_print::log_action("start", &job);
                     job
                 } else {
