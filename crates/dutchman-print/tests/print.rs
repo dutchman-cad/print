@@ -6053,17 +6053,73 @@ async fn action_error_replies_identify_only_not_sent() {
     }
 }
 
+// Compare every report field, including future timestamps and outcomes. A detail
+// may be added only when it explicitly says that no command was sent.
+fn assert_unsent_job(before: &Value, after: &Value) {
+    let mut after = after.clone();
+    if after.get("detail") != before.get("detail") {
+        let detail = after["detail"].as_str().unwrap();
+        assert!(detail.contains("Nothing was sent") || detail.contains("No command left"));
+        after.as_object_mut().unwrap().remove("detail");
+        if let Some(detail) = before.get("detail") {
+            after["detail"] = detail.clone();
+        }
+    }
+    assert_eq!(&after, before);
+}
+
+// Read the durable history with both CLI presentations as well as the API.
+// Copy only the history log: a second process must not reconcile the live
+// server's pending jobs as though the server had restarted.
+async fn unsent_history_views(app: &Router, data: &Path) -> (Value, Vec<u8>, Vec<Vec<u8>>) {
+    let rows = accepted(app, get("/api/v1/history"), 200).await;
+    let (status, _, csv) = send(app, get("/api/v1/history?format=csv")).await;
+    assert_eq!(status, StatusCode::OK);
+    let root = tempfile::tempdir().unwrap();
+    let config = private_config(root.path(), CONFIG);
+    let copy = root.path().join("data");
+    std::fs::create_dir(&copy).unwrap();
+    match std::fs::read(data.join("history.jsonl")) {
+        Ok(bytes) => std::fs::write(copy.join("history.jsonl"), bytes).unwrap(),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    }
+    let mut outputs = Vec::new();
+    for args in [
+        vec!["history"],
+        vec!["history", "--json"],
+        vec!["history", "--csv"],
+    ] {
+        let out = cli(&config, &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if args.contains(&"--json") {
+            assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), rows);
+        } else if args.contains(&"--csv") {
+            assert_eq!(out.stdout, csv);
+        }
+        outputs.push(out.stdout);
+    }
+    (rows, csv, outputs)
+}
+
 // Keep an unrelated queue proposal present while each control is refused.
 #[tokio::test]
 async fn not_sent_controls_preserve_history_bed_receipts_and_queue() {
-    for action in ["stop", "cancel", "pause", "resume"] {
+    for action in ["start", "stop", "cancel", "pause", "resume"] {
         let dir = tempfile::tempdir().unwrap();
         let clock = Arc::new(TestClock::default());
         let inner = simulation(clock.clone());
         let backend = Arc::new(HeaderBackend {
             inner: inner.clone(),
             actions: AtomicU64::new(0),
-            failure: Some("not_sent"),
+            failure: Some(if action == "start" {
+                "not_sent_start"
+            } else {
+                "not_sent"
+            }),
         });
         let (app, safety) =
             dutchman_print::router_with_shutdown(backend, settings(dir.path(), clock));
@@ -6071,20 +6127,25 @@ async fn not_sent_controls_preserve_history_bed_receipts_and_queue() {
         let job = ready(&app).await;
         let id = job["id"].as_str().unwrap();
         let token = || dutchman_print::new_job_id().unwrap().repeat(2);
-        accepted(
-            &app,
-            confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
-            200,
-        )
-        .await;
+        if action != "start" {
+            accepted(
+                &app,
+                confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                200,
+            )
+            .await;
+        }
         if action == "resume" {
             inner.pause("demo").await.unwrap();
         }
         let before = accepted(&app, get("/api/v1/printers"), 200).await;
         let queue = accepted(&app, get("/api/v1/queue"), 200).await;
+        let report = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        safety.flush_history().await;
+        let views = unsent_history_views(&app, dir.path()).await;
         let history = accepted(&app, get("/api/v1/history"), 200).await;
-        let path = if action == "cancel" {
-            format!("/api/v1/jobs/{id}/cancel")
+        let path = if action == "cancel" || action == "start" {
+            format!("/api/v1/jobs/{id}/{action}")
         } else {
             format!("/api/v1/printers/demo/{action}")
         };
@@ -6094,6 +6155,15 @@ async fn not_sent_controls_preserve_history_bed_receipts_and_queue() {
         let reply: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(reply["sent"], false, "{action}: {reply}");
         safety.flush_history().await;
+        assert_unsent_job(
+            &report,
+            &accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await,
+        );
+        assert_eq!(
+            unsent_history_views(&app, dir.path()).await,
+            views,
+            "{action}"
+        );
         assert_eq!(
             accepted(&app, get("/api/v1/history"), 200).await,
             history,
@@ -6145,12 +6215,22 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
         .await;
         let before = accepted(&app, get("/api/v1/queue"), 200).await;
         let printers = accepted(&app, get("/api/v1/printers"), 200).await;
+        let job_path = format!("/api/v1/jobs/{}", entry["job"].as_str().unwrap());
+        let report = accepted(&app, get(&job_path), 200).await;
+        safety.flush_history().await;
+        let views = unsent_history_views(&app, dir.path()).await;
         let history = accepted(&app, get("/api/v1/history"), 200).await;
         let (status, _, bytes) = send(&app, queue_dispatch(id, &confirmation)).await;
         assert_eq!(status, StatusCode::CONFLICT);
         let reply: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(reply["sent"], false);
         safety.flush_history().await;
+        assert_unsent_job(&report, &accepted(&app, get(&job_path), 200).await);
+        assert_eq!(
+            unsent_history_views(&app, dir.path()).await,
+            views,
+            "{target}"
+        );
         // The entry stays queued, unreserved, with the refusal as its reason.
         let mut queue = accepted(&app, get("/api/v1/queue"), 200).await;
         assert_eq!(queue[0]["reason"], reply["error"], "{target}");
