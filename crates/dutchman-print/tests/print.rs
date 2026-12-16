@@ -3488,6 +3488,7 @@ async fn queue_capacity_restore_and_field_boundaries() {
 
 // Count commands at the backend boundary, including commands that would fail.
 struct HeaderBackend {
+    failure: Option<&'static str>,
     inner: Arc<Simulated>,
     actions: AtomicU64,
 }
@@ -3501,6 +3502,18 @@ macro_rules! counted_header_job {
             self.inner.$method(id)
         }
     };
+}
+impl HeaderBackend {
+    fn action_error(&self) -> Option<dutchman_print::backend::Error> {
+        use dutchman_print::backend::Error;
+        const MESSAGE: &str = "No command left the backend. Read fresh status and confirm again.";
+        match self.failure {
+            Some("not_sent") => Some(Error::NotSent(MESSAGE.into())),
+            Some("refused") => Some(Error::Refused(MESSAGE.into())),
+            Some("failed") => Some(Error::Failed(MESSAGE.into())),
+            _ => None,
+        }
+    }
 }
 impl Backend for HeaderBackend {
     fn printers(
@@ -3518,7 +3531,16 @@ impl Backend for HeaderBackend {
         self.inner.prepare(id, path, printer, options)
     }
     counted_header_job!(start);
-    counted_header_job!(cancel);
+    fn cancel<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        self.actions.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = self.action_error() {
+            return Box::pin(async move { Err(error) });
+        }
+        self.inner.cancel(id)
+    }
     counted_header_job!(pause);
     counted_header_job!(resume);
     forward_job!(job);
@@ -3534,6 +3556,9 @@ impl Backend for HeaderBackend {
         path: Option<&'a str>,
     ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
         self.actions.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = self.action_error() {
+            return Box::pin(async move { Err(error) });
+        }
         self.inner.stop(printer, identity, name, path)
     }
     fn forget<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
@@ -3563,6 +3588,7 @@ async fn confirmation_headers_refuse_every_action_without_consuming_challenge_an
                 let dir = tempfile::tempdir().unwrap();
                 let clock = Arc::new(TestClock::default());
                 let backend = Arc::new(HeaderBackend {
+                    failure: None,
                     inner: simulation(clock.clone()),
                     actions: AtomicU64::new(0),
                 });
@@ -5966,4 +5992,45 @@ fn cli_preparation_writes_only_documented_data_files() {
     assert!(files
         .iter()
         .any(|file| file.starts_with("simulation-") && file.ends_with(".json")));
+}
+
+#[tokio::test]
+async fn action_error_replies_identify_only_not_sent() {
+    for act in ["stop", "cancel"] {
+        for failure in ["not_sent", "refused", "failed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let backend = Arc::new(HeaderBackend {
+                inner: simulation(clock.clone()),
+                actions: AtomicU64::new(0),
+                failure: Some(failure),
+            });
+            let app = router(backend.clone(), settings(dir.path(), clock));
+            let job = ready(&app).await;
+            let id = job["id"].as_str().unwrap();
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            accepted(
+                &app,
+                confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                200,
+            )
+            .await;
+            let path = if act == "stop" {
+                "/api/v1/printers/demo/stop".to_owned()
+            } else {
+                format!("/api/v1/jobs/{id}/cancel")
+            };
+            let before = backend.actions.load(Ordering::SeqCst);
+            let request = confirmed(&app, &path, &token()).await;
+            let (status, _, bytes) = send(&app, request).await;
+            assert_eq!(status.as_u16(), if failure == "failed" { 500 } else { 409 });
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let mut expected = json!({"error": "No command left the backend. Read fresh status and confirm again."});
+            if failure == "not_sent" {
+                expected["sent"] = json!(false);
+            }
+            assert_eq!(body, expected, "{act}: {failure}");
+            assert_eq!(backend.actions.load(Ordering::SeqCst), before + 1);
+        }
+    }
 }

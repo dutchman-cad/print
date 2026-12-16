@@ -96,9 +96,44 @@ struct App {
     runs: Semaphore,
 }
 type Shared = Arc<App>;
-type Problem = (StatusCode, String);
+type Problem = (StatusCode, ProblemMessage);
+
+#[derive(Clone, Debug, PartialEq)]
+struct ProblemMessage {
+    message: String,
+    not_sent: bool,
+}
+impl From<String> for ProblemMessage {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            not_sent: false,
+        }
+    }
+}
+impl From<&str> for ProblemMessage {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+impl std::fmt::Display for ProblemMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.message.fmt(f)
+    }
+}
+#[derive(Clone)]
+struct NotSent;
+impl IntoResponse for ProblemMessage {
+    fn into_response(self) -> Response {
+        let mut response = self.message.into_response();
+        if self.not_sent {
+            response.extensions_mut().insert(NotSent);
+        }
+        response
+    }
+}
 fn bad(message: impl Into<String>) -> Problem {
-    (StatusCode::BAD_REQUEST, message.into())
+    (StatusCode::BAD_REQUEST, message.into().into())
 }
 fn saved_state_error() -> Problem {
     (
@@ -122,7 +157,7 @@ fn sent_action_save_error(action: &str) -> Problem {
     };
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        format!("{name} was sent. Cannot keep the job files. Check the private data folder and the printer's status."),
+        format!("{name} was sent. Cannot keep the job files. Check the private data folder and the printer's status.").into(),
     )
 }
 fn backend_error(error: Error) -> Problem {
@@ -134,7 +169,13 @@ fn backend_error(error: Error) -> Problem {
         }
         Error::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
-    (status, error.to_string())
+    (
+        status,
+        ProblemMessage {
+            message: error.to_string(),
+            not_sent: matches!(error, Error::NotSent(_)),
+        },
+    )
 }
 
 #[test]
@@ -143,10 +184,12 @@ fn unsent_refusal_keeps_conflict_status_and_message() {
         "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
         "No command left the backend. Read fresh status and confirm again.",
     ] {
-        assert_eq!(
-            backend_error(Error::NotSent(message.into())),
-            backend_error(Error::Refused(message.into()))
-        );
+        let (status, body) = backend_error(Error::NotSent(message.into()));
+        let (refused_status, refused) = backend_error(Error::Refused(message.into()));
+        assert_eq!(status, refused_status);
+        assert_eq!(body.message, refused.message);
+        assert!(body.not_sent);
+        assert!(!refused.not_sent);
     }
 }
 
@@ -255,7 +298,11 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         } else {
             &message
         };
-        response = (parts.status, Json(serde_json::json!({"error": message}))).into_response();
+        let mut problem = serde_json::json!({"error": message});
+        if parts.extensions.get::<NotSent>().is_some() {
+            problem["sent"] = serde_json::json!(false);
+        }
+        response = (parts.status, Json(problem)).into_response();
         for name in [header::WWW_AUTHENTICATE, header::ALLOW] {
             if let Some(value) = parts.headers.get(&name) {
                 response.headers_mut().insert(name, value.clone());
@@ -345,7 +392,8 @@ async fn prepare_for_stop(app: &Shared) -> Result<(), Problem> {
         Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             "Reading the saved jobs takes too long. Check the disk with the private data folder."
-                .to_owned(),
+                .to_owned()
+                .into(),
         ))
     };
     let loaded = app.initialized.try_lock().ok().map(|loaded| *loaded);
@@ -381,7 +429,7 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         app.backend
             .restore(&app.config.storage.data_dir.join("safety.json"))
             .await
-            .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))?;
+            .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message.into()))?;
         match crate::safety::read_state(&app.config.storage.data_dir.join("saved.json")).await {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
@@ -570,8 +618,11 @@ async fn checklist(
         // Configuration refuses such ids, so no printer can have one.
         Failure::Id => backend_error(Error::NotFound),
         Failure::Backend(error) => backend_error(error),
-        Failure::Timeout => (StatusCode::SERVICE_UNAVAILABLE, failure.to_string()),
-        Failure::Files(_) => (StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
+        Failure::Timeout => (StatusCode::SERVICE_UNAVAILABLE, failure.to_string().into()),
+        Failure::Files(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            failure.to_string().into(),
+        ),
     })
 }
 async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Job>, Problem> {
@@ -654,7 +705,7 @@ fn validation_error(error: crate::upload::CheckError) -> Problem {
     } else {
         StatusCode::BAD_REQUEST
     };
-    (status, error.message)
+    (status, error.message.into())
 }
 
 /// An upload that breaks off is the sender's problem, never a fault in this service.
@@ -1222,7 +1273,7 @@ mod coverage_tests {
             error,
             (
                 StatusCode::SERVICE_UNAVAILABLE,
-                crate::check::Failure::Timeout.to_string()
+                crate::check::Failure::Timeout.to_string().into()
             )
         );
     }

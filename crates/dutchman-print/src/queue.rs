@@ -42,6 +42,7 @@ pub(super) struct Selection {
 fn reason(problem: &Problem) -> String {
     problem
         .1
+        .message
         .char_indices()
         .take_while(|(offset, ch)| offset + ch.len_utf8() <= 1024)
         .map(|(_, ch)| ch)
@@ -533,7 +534,7 @@ mod state_parser_tests {
         ] {
             let result = parse_queue(bytes);
             assert_eq!(
-                result.err().unwrap().1,
+                result.err().unwrap().1.message,
                 "Cannot read queue.json. Check the private data folder and restore a valid backup."
             );
         }
@@ -688,7 +689,7 @@ mod coverage_tests {
         assert_eq!(entries[0].job, job);
         assert_eq!(entries[0].prepared.as_deref(), Some(job.as_str()));
         assert!(!entries[0].attempted);
-        assert_eq!(entries[0].reason.as_deref(), Some(error.1.as_str()));
+        assert_eq!(entries[0].reason.as_deref(), Some(error.1.message.as_str()));
     }
     #[tokio::test]
     async fn direct_start_refuses_original_and_prepared_queue_jobs() {
