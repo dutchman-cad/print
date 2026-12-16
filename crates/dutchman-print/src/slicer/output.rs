@@ -446,6 +446,85 @@ mod tests {
     }
 
     #[test]
+    fn odd_time_estimates_survive_gcode_and_three_mf() {
+        for key in [
+            "TIME",
+            "estimated printing time (normal mode)",
+            "model printing time",
+            "total estimated time",
+        ] {
+            let unit = if key == "TIME" { "" } else { "s" };
+            for (value, seconds) in [
+                (format!("0{unit}"), Some(0)),
+                (format!("2678400{unit}"), Some(2_678_400)),
+                (format!("-1{unit}"), None),
+                ("NaN".into(), None),
+                ("infinity".into(), None),
+                ("01:02:03".into(), None),
+                ("18446744073709551616s".into(), None),
+            ] {
+                for orca in [false, true] {
+                    for kind in [OutputKind::Gcode, OutputKind::ThreeMf] {
+                        let dir = tempfile::tempdir().unwrap();
+                        let input = dir.path().join("input.3mf");
+                        let gcode = dir.path().join("output.gcode");
+                        let output = dir.path().join("output.3mf");
+                        let text = format!("; {key}: {value}\nG1 X0\n");
+                        archive(&input, &[("3D/demo.model", b"<model/>")]);
+                        if orca {
+                            archive(&output, &[("Metadata/plate_1.gcode", text.as_bytes())]);
+                        } else {
+                            std::fs::write(&gcode, &text).unwrap();
+                        }
+                        let prepared = finish(&input, &gcode, &output, kind, orca).unwrap();
+                        assert_eq!(prepared.estimate.seconds, seconds, "{key}: {value}");
+                        assert!(prepared.path.is_file());
+                        let json = serde_json::to_value(&prepared.estimate).unwrap();
+                        assert_eq!(
+                            json.get("seconds").and_then(serde_json::Value::as_u64),
+                            seconds
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn odd_material_estimates_are_exact_or_absent() {
+        for (key, field, scale, suffix) in [
+            ("Filament used", "filament_mm", 1000.0, "m"),
+            ("filament used [mm]", "filament_mm", 1.0, ""),
+            ("total filament length [mm]", "filament_mm", 1.0, ""),
+            ("filament used [g]", "filament_g", 1.0, ""),
+            ("total filament weight [g]", "filament_g", 1.0, ""),
+        ] {
+            for (value, expected) in [
+                ("0", Some(0.0)),
+                ("1.25, 2.5", Some(3.75 * scale)),
+                ("1e3", Some(1000.0 * scale)),
+                ("-1", None),
+                ("NaN", None),
+                ("inf", None),
+                ("1e309", None),
+                ("1, -2", None),
+                ("1, NaN", None),
+                ("1e308, 1e308", None),
+                ("unknown", None),
+                ("", None),
+            ] {
+                let estimate = parse(&format!("; {key} = {value}{suffix}\n"));
+                let json = serde_json::to_value(estimate).unwrap();
+                assert_eq!(
+                    json.get(field).and_then(serde_json::Value::as_f64),
+                    expected,
+                    "{key}: {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn cura_comments() {
         let estimate = parse(";FLAVOR:Marlin\n;TIME:123\n;Filament used: 1.2m\n");
         assert_eq!(estimate.seconds, Some(123));

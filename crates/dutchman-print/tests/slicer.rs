@@ -744,3 +744,54 @@ async fn odd_metadata_names_never_become_slicer_arguments_or_paths() {
         }
     }
 }
+
+#[tokio::test]
+async fn odd_estimates_do_not_block_prepare_or_stop() {
+    struct FixedClock;
+    impl dutchman_print::simulated::Clock for FixedClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+    for value in ["0s", "31d", "-1s", "NaN", "unknown", "1:02:03"] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let input = input(&dir);
+        expected(&dir, "prusaslicer");
+        std::fs::write(dir.join("output.gcode"), format!(
+            "; estimated printing time (normal mode) = {value}\n; filament used [mm] = NaN\n; filament used [g] = -1\nG1 X0\n"
+        )).unwrap();
+        let cfg = dutchman_print::config::Config {
+            backend: dutchman_print::config::Backend {
+                kind: "simulated".into(),
+                slice: true,
+            },
+            slicer: Some(config(&dir, "prusaslicer")),
+            slicers: Default::default(),
+            printers: vec![printer()],
+        };
+        let backend = dutchman_print::simulated::Simulated::new(cfg, Arc::new(FixedClock)).unwrap();
+        let estimate = backend
+            .prepare("odd", &input, "demo", options())
+            .await
+            .unwrap();
+        assert_eq!(
+            estimate.seconds,
+            match value {
+                "0s" => Some(0),
+                "31d" => Some(2_678_400),
+                _ => None,
+            }
+        );
+        assert!(estimate.filament_mm.is_none() && estimate.filament_g.is_none());
+        let job = backend.start("odd").await.unwrap();
+        backend
+            .stop("demo", &job.id, &job.name, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.job("odd").await.unwrap().state,
+            dutchman_print::backend::JobState::Cancelled
+        );
+    }
+}
