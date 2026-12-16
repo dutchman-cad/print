@@ -691,3 +691,44 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         controls::unchanged(dir.path(), file);
     }
 }
+
+#[tokio::test]
+async fn printer_stop_matches_history_execution_and_filename() {
+    let f = u1().await;
+    let b = Safety::new(Arc::new(Printers::new(config(&f)).unwrap()));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+    }
+    let live = b.printer("test").await.unwrap();
+    for (id, name) in [
+        ("old-execution", live.job_name.as_deref().unwrap()),
+        (live.job_id.as_deref().unwrap(), "other.gcode"),
+    ] {
+        assert!(b.stop("test", id, name, None).await.is_err());
+        assert!(f.commands().await.is_empty());
+    }
+    let stopped = b
+        .stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stopped.state, PrinterState::Idle);
+    assert_eq!(stopped.needs_clearing, Some(true));
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    assert!(!f
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .any(|(method, _, _)| method == "DELETE"));
+}
