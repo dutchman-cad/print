@@ -2192,8 +2192,10 @@ codes or job outcomes in the API.
 
 ## Service shutdown
 
-Stopping the service accepts no new requests and gives those already being answered, such as
-a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause, cancel or
+After a stop signal the service continues accepting requests for one second, including
+confirmation and Stop requests on fresh connections. It then closes the listener and gives
+requests already being answered two seconds to finish. Printer connections remain open
+through that drain; releasing connections and writing pending history then have a separate
+three-second deadline. Shutdown itself sends no pause, cancel or
 Start. A Start already sent can still have reached the printer; the next start of the service
-reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
-history is written within the same three seconds, and a history problem never blocks shutdown.
+reads the printer to settle it and never sends it again. Saved jobs stay available. A history problem never blocks shutdown.

@@ -1271,6 +1271,67 @@ mod tests {
         assert_eq!(fake.count("/api/v1/disconnect").await, 1);
     }
 
+    #[tokio::test]
+    async fn shutdown_accepts_a_fresh_safety_connection_before_disconnecting() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let fake = shutdown_fake::Fake2::new(shutdown_fake::Approval::Immediate).await;
+        let backend = Arc::new(dutchman_print::printers::Printers::new(fake.config()).unwrap());
+        backend.printers().await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let app = axum::Router::new().route(
+            "/stop",
+            axum::routing::post({
+                let entered = entered.clone();
+                let release = release.clone();
+                move || {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        "Stop was sent."
+                    }
+                }
+            }),
+        );
+        let (stop, signal) = tokio::sync::oneshot::channel();
+        let (seen, received) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            serve_until(listener, app, backend.as_ref(), async {
+                let _ = signal.await;
+                let _ = seen.send(());
+            })
+            .await
+        });
+        stop.send(()).unwrap();
+        received.await.unwrap();
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        socket.write_all(b"POST /stop HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(fake.count("/api/v1/disconnect").await, 0);
+        release.notify_one();
+        let mut response = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            socket.read_to_string(&mut response),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(response.contains("Stop was sent."));
+        tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(fake.count("/api/v1/disconnect").await, 1);
+    }
+
     #[test]
     fn confirmation_defaults_to_no_and_names_the_job_and_printer() {
         for (answer, expected) in [

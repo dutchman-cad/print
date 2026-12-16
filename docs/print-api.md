@@ -857,5 +857,6 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 
 ## Service shutdown
 
-See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
+See [Service shutdown](print.md#service-shutdown) for the one-second admission window,
+two-second request drain, separate three-second cleanup deadline,
 pending requests, history writes, and reconciliation after restart.
