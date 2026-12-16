@@ -11,7 +11,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub const KEY: &str = "synthetic-repetier-key";
 pub const SLUG: &str = "bench_1";
@@ -63,10 +63,13 @@ pub struct Machine {
     pub stall_start: Option<bool>,
     pub start_refused: bool,
     pub stop_lost: bool,
+    pub hold_stop_reply: bool,
     pub delay_reads: usize,
     pub pending: Option<(Value, Option<u64>)>,
 }
 pub struct Shared {
+    pub entered: Notify,
+    pub release: Notify,
     pub machine: Mutex<Machine>,
 }
 pub struct Fake {
@@ -318,6 +321,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             if m.stop_lost {
                 return lost();
             }
+            if m.hold_stop_reply {
+                m.hold_stop_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+                return axum::Json(json!({})).into_response();
+            }
             json!({})
         }
         "removeJob" => {
@@ -342,6 +352,8 @@ impl Fake {
     }
     pub async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
+            entered: Notify::new(),
+            release: Notify::new(),
             machine: Mutex::new(Machine {
                 key: KEY.into(),
                 replies: BTreeMap::new(),
@@ -372,6 +384,7 @@ impl Fake {
                 stall_start: None,
                 start_refused: false,
                 stop_lost: false,
+                hold_stop_reply: false,
                 delay_reads: 0,
                 pending: None,
             }),
