@@ -3,7 +3,7 @@
 use axum::body::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     io::BufRead as _,
     path::Path,
