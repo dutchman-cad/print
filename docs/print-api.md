@@ -442,7 +442,7 @@ Repetier-Server uses it for every ending not caused by this companion's cancella
 Incompatible actions return 409. Printer pause and resume target that printer's active job.
 See [Printer Stop and staged file cleanup](#printer-stop-and-staged-file-cleanup)
 for the shared Stop, Cancel, Pause and Resume four-second limit, supported backends,
-refusal response and dispatch boundary.
+refusal response and when the sending deadline ends.
 
 Jobs may expire; subsequent reads return 404. Dutchman Print retains finished jobs for one hour and
 persists service jobs in its private data folder. Startup reloads tracked jobs and reconciles
