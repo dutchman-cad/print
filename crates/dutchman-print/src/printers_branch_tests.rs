@@ -1412,11 +1412,7 @@ async fn consumed_starts_and_profile_changes_are_rejected_before_network_access_
         };
         refused(
             result,
-            if kind == "prusa" {
-                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start."
-            } else {
-                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start."
-            },
+            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
         );
         p.attempted = false;
         let result = match kind {
