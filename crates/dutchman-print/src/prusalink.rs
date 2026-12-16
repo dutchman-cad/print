@@ -216,6 +216,13 @@ impl Client {
         crate::progress::touch(&progress);
         let updates = progress.subscribe();
         let size = body.len() as u64;
+        let preflight_error = |message: &str| {
+            if read_only(&method, upload) {
+                Error::Refused(message.into())
+            } else {
+                not_sent(message)
+            }
+        };
         let operation = async {
             if active.as_ref().is_some_and(|c| c.sender.is_closed()) {
                 active = None;
@@ -235,10 +242,10 @@ impl Client {
                     })?;
                 let stream: Box<dyn Stream> = if https {
                     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-                        .map_err(|_| not_sent("Check the HTTPS hostname."))?;
+                        .map_err(|_| preflight_error("Check the HTTPS hostname."))?;
                     Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket).await
-                        .map_err(|error| { crate::status_detail::certificate(&error); not_sent("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
+                        .map_err(|error| { crate::status_detail::certificate(&error); preflight_error("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
                 } else {
                     Box::new(socket)
                 };
@@ -259,7 +266,7 @@ impl Client {
             let connection = active.as_mut().ok_or(Error::Unavailable)?;
             crate::progress::touch(&connection.progress);
             let mut request = Request::builder()
-                .method(method)
+                .method(method.clone())
                 .uri(path)
                 .header(
                     "Host",
@@ -281,7 +288,7 @@ impl Client {
             }
             let request = request
                 .body(Full::new(body))
-                .map_err(|_| not_sent("Check printer credentials."))?;
+                .map_err(|_| preflight_error("Check printer credentials."))?;
             if matches!(*request.method(), Method::DELETE | Method::PUT)
                 && request.uri().path().starts_with("/api/v1/job/")
             {
@@ -383,7 +390,11 @@ impl Client {
             drop(cache);
             let (code, headers, bytes) = self
                 .raw(method.clone(), path, body.clone(), auth, upload, deadline)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    Error::NotSent(message) if attempt > 0 => Error::Refused(message),
+                    other => other,
+                })?;
             if code == StatusCode::UNAUTHORIZED {
                 let challenge = headers
                     .get("www-authenticate")
@@ -733,6 +744,62 @@ mod tests {
 
     use crate::proxy::test_proxy;
 
+    #[tokio::test]
+    async fn control_write_and_failed_followup_never_claim_not_sent() {
+        for tls_failure in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut client = Client::new(crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                api_key: Some("synthetic-key".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                assert!(head(&mut socket).await);
+                if tls_failure {
+                    socket
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    let (mut tls, _) = listener.accept().await.unwrap();
+                    let mut bytes = [0; 4096];
+                    assert!(tls.read(&mut bytes).await.unwrap() > 0);
+                    tls.shutdown().await.unwrap();
+                } else {
+                    socket
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{}")
+                        .await
+                        .unwrap();
+                    socket.get_mut().shutdown().await.unwrap();
+                }
+            });
+            let result = client
+                .request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false)
+                .await;
+            if tls_failure {
+                assert!(result.is_ok());
+                client.uri = format!("https://{address}").parse().unwrap();
+                client.connection.lock().await.take();
+                assert!(matches!(
+                    client.json("/api/v1/status").await,
+                    Err(Error::Refused(_))
+                ));
+            } else {
+                assert!(matches!(result, Err(Error::Unavailable)));
+            }
+            tokio::time::timeout(Duration::from_secs(30), server)
+                .await
+                .unwrap()
+                .unwrap();
+            client.shutdown().await;
+        }
+    }
+
     #[test]
     fn explicit_ports_and_truncated_digest_escape() {
         let mut config = crate::config::Printer {
@@ -832,7 +899,7 @@ mod tests {
             });
             assert!(
                 matches!(clients[0].request(Method::GET, "/invalid\npath", Bytes::new(), false).await,
-                Err(Error::NotSent(message)) if message == "Check printer credentials.")
+                Err(Error::Refused(message)) if message == "Check printer credentials.")
             );
             assert!(matches!(
                 clients[1].json("/api/v1/status").await,
@@ -1163,7 +1230,7 @@ mod tests {
             } else {
                 let error = client.json("/api/v1/status").await.unwrap_err();
                 assert!(
-                    matches!(error, Error::NotSent(ref message) if message.contains("certificate trust and hostname"))
+                    matches!(error, Error::Refused(ref message) if message.contains("certificate trust and hostname"))
                 );
             }
             server.await.unwrap();

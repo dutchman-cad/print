@@ -6,7 +6,7 @@
 //! waits for states 1 and 3; state 4 lets saving and cleanup finish without sending.
 use crate::backend::Error;
 use std::sync::{
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc,
 };
 use tokio::time::{Duration, Instant};
@@ -15,6 +15,7 @@ pub(crate) struct Budget {
     deadline: Instant,
     final_control: bool,
     state: Arc<AtomicU8>,
+    intermediate_written: Arc<AtomicBool>,
 }
 tokio::task_local! { static CURRENT: Budget; }
 const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
@@ -71,6 +72,12 @@ pub(crate) fn intermediate() -> Result<InFlight, Error> {
     }
     Ok(InFlight(budget))
 }
+// Record the conservative write boundary of a preliminary machine command.
+pub(crate) fn intermediate_writing() {
+    if let Some(budget) = current() {
+        budget.intermediate_written.store(true, Ordering::SeqCst);
+    }
+}
 pub(crate) fn sending() -> Result<(), Error> {
     current().map_or(Ok(()), |budget| budget.sending())
 }
@@ -100,8 +107,10 @@ async fn run_with<T>(
         final_control,
         deadline: Instant::now() + Duration::from_secs(4),
         state: Arc::new(AtomicU8::new(0)),
+        intermediate_written: Arc::new(AtomicBool::new(false)),
     };
-    CURRENT.scope(budget.clone(), async move {
+    let written = budget.intermediate_written.clone();
+    let result = CURRENT.scope(budget.clone(), async move {
         tokio::pin!(future);
         tokio::select! {
             biased;
@@ -120,12 +129,52 @@ async fn run_with<T>(
             }
             result = &mut future => result,
         }
-    }).await
+    }).await;
+    match result {
+        Err(Error::NotSent(_)) if written.load(Ordering::SeqCst) => Err(Error::Refused(
+            "A preliminary command may have reached the printer. Read fresh status before another action.".into(),
+        )),
+        other => other,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn preliminary_write_then_expiry_is_uncertain() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 3];
+            socket.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"M25");
+        });
+        let result: Result<(), Error> = run(async {
+            let mut socket = tokio::net::TcpStream::connect(address)
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            let guard = intermediate()?;
+            intermediate_writing();
+            socket
+                .write_all(b"M25")
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            drop(guard);
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            sending()?;
+            Ok(())
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Refused(_))));
+        tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn held_lock_expires_without_taking_the_lock() {
         let lock = tokio::sync::Mutex::new(());

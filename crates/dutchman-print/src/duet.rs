@@ -326,6 +326,9 @@ impl Http {
             if stop {
                 crate::stop_deadline::sending()?;
             }
+            if _in_flight.is_some() {
+                crate::stop_deadline::intermediate_writing();
+            }
             let response = sender
                 .send_request(request)
                 .await

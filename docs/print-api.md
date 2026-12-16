@@ -767,7 +767,10 @@ An unsupported Stop also returns HTTP 409 before dispatch:
 ```
 
 The field is omitted for all other errors, including other refusals and uncertain
-outcomes. Absence does not establish that a command was sent or completed.
+outcomes. A failed PrusaLink status connection after dispatch cannot establish
+`sent: false`. A Duet preliminary pause that may have been written also prevents
+`sent: false` on subsequent deadline expiry. Absence does not establish that a
+command was sent or completed.
 Clients may use `sent: false` to recognize that nothing was sent without parsing
 the message; any retry still requires fresh status and confirmation. A Cancel with
 `sent: false` leaves no cancellation mark of its own: subsequent job reads do not
