@@ -475,6 +475,7 @@ impl Client {
                 .into(),
             ),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,
