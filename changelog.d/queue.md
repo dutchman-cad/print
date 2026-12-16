@@ -9,3 +9,4 @@
 - Printer suggestions for queued jobs explain why a new bed check is needed.
 - A queued Start refused before anything was sent stays queued and frees its printer; confirm
   again to send it.
+- A queued entry's old refusal reason clears once a printer is ready for it or it is dispatched.
