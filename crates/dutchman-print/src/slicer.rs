@@ -362,6 +362,11 @@ fn executable_candidates(
                 .unwrap_or_default()
                 .join("Applications"),
         ] {
+            if config.kind == "cura" {
+                for bundle in ["UltiMaker Cura", "Ultimaker Cura", "Cura"] {
+                    candidates.push(base.join(format!("{bundle}.app/Contents/MacOS/CuraEngine")));
+                }
+            }
             candidates.push(base.join(format!("{app}.app/Contents/MacOS/{app}")));
             candidates.push(base.join(format!(
                 "Original Prusa Drivers/{app}.app/Contents/MacOS/{app}"
@@ -679,6 +684,29 @@ mod tests {
                 dir.path().join("system").display()
             )
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cura_bundle_candidates_precede_other_application_fallbacks() {
+        let config = Config {
+            kind: "cura".into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 10,
+        };
+        let candidates = executable_candidates(&config, None, None).unwrap();
+        assert_eq!(
+            candidates.first().unwrap(),
+            &PathBuf::from("/Applications/UltiMaker Cura.app/Contents/MacOS/CuraEngine")
+        );
+        for bundle in ["Ultimaker Cura", "Cura"] {
+            assert!(candidates.contains(&PathBuf::from(format!(
+                "/Applications/{bundle}.app/Contents/MacOS/CuraEngine"
+            ))));
+        }
     }
 
     #[test]
