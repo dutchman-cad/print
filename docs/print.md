@@ -2223,7 +2223,11 @@ After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
 Successful dispatch removes the entry and returns the tracked job. A refusal leaves
-it queued with a reason. Once a backend Start attempt begins, dispatch is durably
+it queued with a reason. An explicit backend refusal before sending reports
+`sent: false` in API and queue CLI JSON errors and clears the attempt marker,
+releasing the printer reservation. Read fresh status and request a new confirmation
+before dispatching again. If the cleared marker cannot be saved, restart retains the
+reservation. Otherwise, once a backend Start attempt begins, dispatch is durably
 blocked from retrying that entry, even after failure or restart. Read its `prepared`
 job's status and reconcile any uncertain result before deciding what to do next.
 The service retains queued job files beyond normal expiry; removing or successfully

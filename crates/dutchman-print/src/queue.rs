@@ -48,6 +48,12 @@ fn reason(problem: &Problem) -> String {
         .map(|(_, ch)| ch)
         .collect()
 }
+fn record_start_failure(entry: &mut Entry, error: &crate::backend::Error) {
+    // Only an explicit transport guarantee can release the durable reservation.
+    if matches!(error, crate::backend::Error::NotSent(_)) {
+        entry.attempted = false;
+    }
+}
 fn missing() -> Problem {
     (
         StatusCode::NOT_FOUND,
@@ -482,6 +488,9 @@ pub(super) async fn dispatch(
             Ok(Json(job))
         }
         Err(error) => {
+            if let Some(current) = entries.iter_mut().find(|e| e.id == id) {
+                record_start_failure(current, &error);
+            }
             let error = backend_error(error);
             if let Some(current) = entries.iter_mut().find(|e| e.id == id) {
                 current.reason = Some(reason(&error));
@@ -655,6 +664,33 @@ mod coverage_tests {
         printer.controls.push("start".into());
         e.attempted = true;
         assert!(!matches(&app, &e, &printer).await);
+    }
+    #[tokio::test]
+    async fn start_failure_releases_only_proven_unsent_reservations() {
+        for error in [
+            Error::NotSent("Nothing was sent. Read fresh status and confirm again.".into()),
+            Error::Refused("Read status before another action.".into()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = super::super::coverage_tests::app(dir.path());
+            let job = "b".repeat(32);
+            let mut e = entry(&job);
+            e.prepared = Some(job);
+            e.attempted = true;
+            let unsent = matches!(error, Error::NotSent(_));
+            record_start_failure(&mut e, &error);
+            let problem = backend_error(error);
+            e.reason = Some(reason(&problem));
+            assert_eq!(problem.1.not_sent, unsent);
+            save(&app, &[e]).await.unwrap();
+            let restored = load(&app).await.unwrap();
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0].attempted, !unsent);
+            assert_eq!(
+                restored[0].reason.as_deref(),
+                Some(problem.1.message.as_str())
+            );
+        }
     }
     #[tokio::test]
     async fn dispatch_refuses_entry_without_matching_printer_before_confirmation() {
@@ -885,6 +921,24 @@ mod cross_printer_tests {
             proposals[1].reason.as_deref(),
             Some("No compatible idle printer with a cleared bed is available.")
         );
+    }
+    #[tokio::test]
+    async fn only_unsent_failure_releases_printer_for_proposals() {
+        for error in [
+            Error::NotSent("Nothing was sent.".into()),
+            Error::Unavailable,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = app(dir.path(), false);
+            saved(&app).await;
+            let mut attempted = entry();
+            attempted.attempted = true;
+            attempted.prepared = Some("profiled".into());
+            let unsent = matches!(error, Error::NotSent(_));
+            record_start_failure(&mut attempted, &error);
+            let proposals = propose(&app, &[attempted, entry()]).await.unwrap();
+            assert_eq!(proposals.iter().any(|p| p.printer.is_some()), unsent);
+        }
     }
     #[tokio::test]
     async fn proposals_explain_bed_checks_and_preserve_other_reasons() {

@@ -1,5 +1,5 @@
 //! Thin client of the running server; queue commands never open backend connections.
-use super::{confirm, output};
+use super::{confirm, output, CliError};
 use axum::body::Body;
 use clap::{Args, Subcommand};
 use hyper::{Method, Request, Uri};
@@ -74,7 +74,7 @@ impl Client {
         body: Vec<u8>,
         upload: bool,
         confirmed: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CliError> {
         let uri: Uri = format!("{}{path}", self.server.trim_end_matches('/'))
             .parse()
             .map_err(|_| "Use an HTTP server URL.")?;
@@ -149,11 +149,14 @@ impl Client {
                     serde_json::from_slice(&bytes).map_err(|_| "Cannot read queue JSON.")?
                 };
                 if !status.is_success() {
-                    return Err(value
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("The queue server refused the request.")
-                        .to_string());
+                    return Err(CliError {
+                        not_sent: value.get("sent").and_then(Value::as_bool) == Some(false),
+                        message: value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("The queue server refused the request.")
+                            .to_string(),
+                    });
                 }
                 Ok(value)
             }
@@ -164,7 +167,7 @@ impl Client {
         tokio::time::timeout(Duration::from_secs(900), task)
             .await
             .map_err(|_| {
-                "Queue request timed out. Read status before another dispatch.".to_string()
+                CliError::from("Queue request timed out. Read status before another dispatch.")
             })?
     }
     async fn json(
@@ -173,7 +176,7 @@ impl Client {
         path: &str,
         value: Value,
         confirmed: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CliError> {
         self.request(
             method,
             path,
@@ -189,7 +192,7 @@ impl Client {
         .await
     }
 }
-pub(super) async fn run(flags: Flags) -> Result<(), String> {
+pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
     let client = Client {
         server: flags.server,
         user: flags.user,
@@ -304,7 +307,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
             client.json(Method::POST, &format!("{path}/dispatch"), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?
         }
     };
-    output(&result)
+    output(&result).map_err(Into::into)
 }
 
 #[cfg(test)]

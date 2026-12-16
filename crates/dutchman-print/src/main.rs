@@ -315,7 +315,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
     if let Command::Queue(flags) = args.command {
-        return queue_cli::run(flags).await.map_err(Into::into);
+        return queue_cli::run(flags).await;
     }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {

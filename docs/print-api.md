@@ -962,7 +962,7 @@ without a match do not prevent later entries matching different printers. Matchi
 has a 30-second deadline (503 on expiry). Proposals themselves are advisory. Before
 matching, every attempted entry with a bound job reserves that job's printer while the
 entry remains queued, regardless of FIFO position or still-idle telemetry. Reservations
-also remain after refusal and restart; reconcile the execution before removing its entry.
+also remain after uncertain failure and restart; reconcile the execution before removing its entry.
 If a bound printer lookup fails, matching returns an error without proposals. An attempted
 entry without a bound job reserves nothing.
 
@@ -985,7 +985,11 @@ backend refusals retain the entry and record a safe `reason`. Dispatch uses the 
 the bound tracked job. The original prepared record remains available.
 
 Before calling backend Start, the entry is durably marked `attempted: true`. This
-entry can never dispatch again, including after an uncertain result, storage failure,
+marker is cleared only when backend Start explicitly reports that nothing was sent
+(`sent: false` in the API and queue CLI JSON error). The entry stays queued with its
+reason and releases its printer reservation; dispatch requires a fresh confirmation.
+If saving the cleared marker fails, restart conservatively retains the reservation.
+Otherwise the entry can never dispatch again, including after an uncertain result, storage failure,
 or restart; a crash after success may leave this blocked entry in the queue. Read
 `GET /api/v1/jobs/{prepared}` to reconcile the outcome. No queue request or background
 work automatically retries Start. Normal tracked-job controls remain available with

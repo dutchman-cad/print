@@ -386,3 +386,33 @@ fn unavailable_queue_server_has_specific_error() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot connect to the queue server."));
 }
+
+#[test]
+fn dispatch_preserves_not_sent_in_json_errors() {
+    for sent in [Some(false), Some(true), None] {
+        let mut problem = serde_json::json!({"error":"Read fresh status and confirm again."});
+        if let Some(sent) = sent {
+            problem["sent"] = serde_json::json!(sent);
+        }
+        let body = problem.to_string();
+        let (out, requests) = exchange(
+            &["dispatch", "entry", "--printer", "p", "--yes"],
+            &[
+                (200, r#"{"summary":"Start job","id":"start"}"#),
+                (409, &body),
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["error"], problem["error"]);
+        assert_eq!(
+            value.get("sent"),
+            if sent == Some(false) {
+                Some(&serde_json::Value::Bool(false))
+            } else {
+                None
+            }
+        );
+        assert_eq!(requests.len(), 2);
+    }
+}
