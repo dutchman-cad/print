@@ -367,6 +367,31 @@ reloaded and reconciled from live status before control after a restart.
 For unreadable or damaged saved files, see [Damaged private state](#damaged-private-state).
 History failures are handled separately as described in [Print history](#print-history).
 
+The five-minute expiry timer saves job state only after expiry changes it or after an
+earlier save failed or ran out of time, and then retries on each tick until one succeeds. Printer polling alone does not checkpoint
+`jobs.json`, `saved.json` or `safety.json`. Machine actions retain their immediate
+checkpoints; Stop and Cancel still reach the printer before their bounded save.
+
+| Service file | Write trigger | Steady idle / printing / offline writes |
+| --- | --- | --- |
+| `jobs.json` | Preparation, job actions, forgetting expired jobs | None from the timer without expiry; actions save immediately |
+| `saved.json` | Saved job metadata and action checkpoints, expiry | None without a checkpoint requiring changes or a failed-save retry |
+| `queue.json` | Queue add, edit, removal, preparation and dispatch results | None without queue operations |
+| `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
+| `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
+| `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
+| `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
+| `history.lock`, service lock | Open/create for exclusive access | No periodic content writes |
+| State `.new` files | Atomic replacement of the corresponding state file | Same trigger as that state save; no independent timer |
+| Job input, sliced output, preview and slicer scratch files | Upload, preparation and slicing | None without preparation; expiry removes old job folders |
+| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; repeated failures may produce diagnostics on each poll, and an external log collector may store them |
+
+Printing progress and an offline printer do not by themselves cause periodic state
+saves. Terminal transitions can add history records. Expiry checks run every five
+minutes, skip printing, paused and queued jobs, and retry failed checkpoints until
+a save succeeds. Preparation and action requests can also checkpoint unchanged
+companion state as part of their immediate durability boundary.
+
 ### Private job paths
 
 Service job and queue entry ids are generated as 32 lowercase hexadecimal characters.
