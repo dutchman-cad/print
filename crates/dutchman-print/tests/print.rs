@@ -6336,3 +6336,237 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
         assert_eq!(rows[0]["job_id"], started["id"]);
     }
 }
+
+// Faults are armed only after setup and confirmation, so each row reaches the
+// intended boundary rather than failing an earlier prerequisite.
+struct DeliveryMatrixBackend {
+    inner: Arc<Simulated>,
+    telemetry: Option<Arc<dyn Backend>>,
+    fault: AtomicU64,
+    review: bool,
+    hits: AtomicU64,
+}
+impl DeliveryMatrixBackend {
+    fn failure(&self) -> Result<(), Error> {
+        let fault = self.fault.load(Ordering::SeqCst);
+        if fault == 0 {
+            return Ok(());
+        }
+        self.hits.fetch_add(1, Ordering::SeqCst);
+        let message = "No command left the backend. Read fresh status and confirm again.".into();
+        Err(if fault == 1 {
+            Error::NotSent(message)
+        } else {
+            Error::Failed(message)
+        })
+    }
+}
+impl Backend for DeliveryMatrixBackend {
+    fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
+        self.inner.queue_profile(printer)
+    }
+    fn printers(
+        &self,
+    ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
+        match &self.telemetry {
+            Some(remote) => remote.printers(),
+            None => self.inner.printers(),
+        }
+    }
+    fn review_action<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, ()> {
+        Box::pin(async move {
+            if self.review {
+                self.failure()?;
+            }
+            Ok(())
+        })
+    }
+    fn prepare<'a>(
+        &'a self,
+        id: &'a str,
+        path: &'a Path,
+        printer: &'a str,
+        options: Options,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Estimate> {
+        self.inner.prepare(id, path, printer, options)
+    }
+    forward_job!(job);
+    fn start<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            self.failure()?;
+            self.inner.start(id).await
+        })
+    }
+    fn cancel<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            self.failure()?;
+            self.inner.cancel(id).await
+        })
+    }
+    fn pause<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            self.failure()?;
+            self.inner.pause(id).await
+        })
+    }
+    fn resume<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            self.failure()?;
+            self.inner.resume(id).await
+        })
+    }
+    fn clear<'a>(&'a self, printer: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        Box::pin(async move {
+            self.failure()?;
+            self.inner.clear(printer).await
+        })
+    }
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        Box::pin(async move {
+            self.failure()?;
+            self.inner.stop(printer, identity, name, path).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn every_documented_delivery_route_preserves_error_and_delivery_marker() {
+    // These are the nine routes called out in print-api.md. Confirmation routes
+    // cannot send a command: their unclassified backend failure must still omit
+    // the marker, just as an uncertain action outcome does.
+    for route in [
+        "confirmations",
+        "start",
+        "cancel",
+        "pause",
+        "resume",
+        "stop",
+        "clear",
+        "queue-confirmations",
+        "dispatch",
+    ] {
+        for fault in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let remote = matches!(route, "confirmations" | "clear");
+            let mut server = None;
+            let telemetry: Option<Arc<dyn Backend>> = if remote {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                let fixture = Router::new().route(
+                    "/api/v1/status",
+                    axum::routing::get(|| async {
+                        axum::Json(
+                            json!({"printer":{"state":"IDLE","temp_nozzle":20.0,"temp_bed":20.0}}),
+                        )
+                    }),
+                );
+                server = Some(tokio::spawn(async move {
+                    axum::serve(listener, fixture).await.unwrap();
+                }));
+                let config: Config = toml::from_str(&format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='prusalink'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nid='demo'\nname='Demo printer'\nmodel='Example model'\nurl='{url}'\napi_key='synthetic-key'\n")).unwrap();
+                Some(Arc::new(
+                    dutchman_print::printers::Printers::new(config).unwrap(),
+                ))
+            } else {
+                None
+            };
+            let backend = Arc::new(DeliveryMatrixBackend {
+                inner: simulation(clock.clone()),
+                telemetry,
+                fault: AtomicU64::new(0),
+                review: matches!(route, "confirmations" | "queue-confirmations"),
+                hits: AtomicU64::new(0),
+            });
+            let app = router(backend.clone(), settings(dir.path(), clock));
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            let request = if remote {
+                if route == "confirmations" {
+                    queue_json(
+                        "/api/v1/confirmations",
+                        json!({"action":"clear","printer":"demo"}),
+                    )
+                } else {
+                    confirmed(&app, "/api/v1/printers/demo/clear", &token()).await
+                }
+            } else if matches!(route, "queue-confirmations" | "dispatch") {
+                let entry = queue_add(&app, "demo").await;
+                queue_clear(&app, "demo").await;
+                let id = entry["id"].as_str().unwrap();
+                let path = format!("/api/v1/queue/{id}/confirmations");
+                if route == "queue-confirmations" {
+                    queue_json(&path, json!({"printer":"demo"}))
+                } else {
+                    let confirmation =
+                        accepted(&app, queue_json(&path, json!({"printer":"demo"})), 201).await;
+                    queue_dispatch(id, &confirmation)
+                }
+            } else {
+                let job = ready(&app).await;
+                let id = job["id"].as_str().unwrap();
+                if route != "start" {
+                    accepted(
+                        &app,
+                        confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                        200,
+                    )
+                    .await;
+                }
+                if route == "resume" {
+                    backend.inner.pause("demo").await.unwrap();
+                }
+                let path = if matches!(route, "start" | "cancel") {
+                    format!("/api/v1/jobs/{id}/{route}")
+                } else {
+                    format!("/api/v1/printers/demo/{route}")
+                };
+                confirmed(&app, &path, &token()).await
+            };
+            backend.fault.store(fault, Ordering::SeqCst);
+            let (status, _, bytes) = send(&app, request).await;
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                status,
+                if fault == 1 {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                },
+                "{route}/{fault}: {body}"
+            );
+            // Exact message from action_error_replies_identify_only_not_sent.
+            let mut expected = json!({"error":"No command left the backend. Read fresh status and confirm again."});
+            if fault == 1 {
+                expected["sent"] = json!(false);
+            }
+            assert_eq!(body, expected, "{route}/{fault}");
+            assert_eq!(backend.hits.load(Ordering::SeqCst), 1, "{route}/{fault}");
+            if let Some(server) = server {
+                server.abort();
+            }
+        }
+    }
+}
