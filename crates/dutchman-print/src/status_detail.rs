@@ -255,7 +255,7 @@ mod tests {
     async fn hostname_failure_is_redacted_and_keeps_unavailable() {
         CAUSE.scope(Cell::new(None), async {
             assert!(matches!(host_not_found(), Error::Unavailable));
-            assert_eq!(CAUSE.with(Cell::get), Some("Printer host was not found. Check the configured hostname and name resolution."));
+            assert_eq!(CAUSE.with(Cell::get), Some(("Printer host was not found. Check the configured hostname and name resolution.", false)));
         }).await;
     }
 
