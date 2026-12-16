@@ -5011,7 +5011,6 @@ async fn branch_printer_defaults_are_live_and_idle() {
     .unwrap();
 }
 
-<<<<<<< ours
 #[tokio::test(start_paused = true)]
 async fn slow_stop_identity_reads_have_fixed_budgets() {
     use std::time::Duration;
@@ -5029,7 +5028,9 @@ async fn slow_stop_identity_reads_have_fixed_budgets() {
         assert!(safety.control_printer("test").await.is_err());
         assert!(began.elapsed() <= Duration::from_secs(4));
         server.abort();
-=======
+    }
+}
+
 #[tokio::test]
 async fn snapmaker_u1_stop_bypasses_pending_machine_command() {
     for scenario in ["confirmed"] {
@@ -5155,6 +5156,5 @@ async fn snapmaker_monitoring_stop_refuses_before_shared_locks_or_network() {
                 .await
                 .is_err()
         );
->>>>>>> theirs
     }
 }
