@@ -142,7 +142,9 @@ from both confirmations and action routes, before reading printer status.
 Simulated, PrusaLink, OctoPrint, and Duet printers list all six. Moonraker and Snapmaker U1
 list all six with `resume_commissioned = true`, otherwise they omit `resume`. Bambu lists all
 six only with `lan_control = true`, otherwise `[]`. Repetier-Server lists
-`["start", "cancel", "clear"]`. Elegoo resin lists `["stop"]`; Centauri, Snapmaker 2.0, J1,
+`["start", "cancel", "clear"]`. Elegoo resin lists `["stop"]`: Print can monitor it and
+send Stop. Pause, Resume, Start and Cancel are refused with `"sent": false`, before
+contacting the printer. Centauri, Snapmaker 2.0, J1,
 and Artisan list `[]`. Readiness and reviewed tooling still apply.
 
 A remote bed-clear acknowledgement exists only in the running process. While it is held,

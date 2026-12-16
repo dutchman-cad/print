@@ -10,3 +10,4 @@
 - Add Repetier-Server monitoring and guarded G-code printing by printer slug. Cancel applies
   only to jobs started by this companion; stopping other jobs, pause, and resume are not
   supported yet.
+- Elegoo resin Pause and Resume refusals say plainly that Stop is the one control Print can send.

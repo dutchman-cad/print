@@ -664,6 +664,31 @@ async fn api_reports_controls_and_refuses_unsupported_actions_without_reads() {
 }
 
 #[tokio::test]
+async fn resin_pause_resume_api_refusals_name_stop_without_contacting_printer() {
+    let f = Fake::new(printing()).await;
+    let (_dir, app) = controls::app(f.config("resin"));
+    let message =
+        "Print can send only Stop to Elegoo resin printers. Pause or resume on the printer.";
+    for action in ["pause", "resume"] {
+        let (code, body) = challenge(&app, action).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(body, json!({"error": message, "sent": false}));
+        let (code, body) = api(
+            &app,
+            &format!("/api/v1/printers/test/{action}"),
+            json!({}),
+            Some(1),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(body, json!({"error": message, "sent": false}));
+    }
+    let machine = f.machine.lock().await;
+    assert_eq!(machine.connections, 0);
+    assert!(machine.requests.is_empty());
+}
+
+#[tokio::test]
 async fn shutdown_closes_sdcp_socket_without_machine_commands() {
     let f = Fake::new(resin(&[0], 9, "task-a", "part.ctb", 0)).await;
     let backend = Printers::new(f.config("resin")).unwrap();

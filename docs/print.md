@@ -1918,6 +1918,9 @@ check on a real Repetier-Server 2.0:
 ## Elegoo (SDCP)
 
 Controls: `stop` only for resin; none for Centauri. Bed clearance is unavailable for both.
+Print can monitor Elegoo resin printers and send Stop. Pause, Resume, Start and Cancel
+are refused with `"sent": false`, before contacting the printer. Send resin jobs from
+a resin slicer or the printer; use the printer to pause or resume.
 
 `kind = "elegoo-sdcp"` monitors Elegoo printers that speak SDCP, a JSON protocol over a
 WebSocket. Set `profile` to say which protocol variant the printer uses; there is no default
