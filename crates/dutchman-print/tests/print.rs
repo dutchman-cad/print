@@ -3009,3 +3009,241 @@ async fn simultaneous_simulated_queue_dispatch_sends_exactly_one_command() {
     concurrent::queue_pair(raw.clone(), &model()).await;
     assert_eq!(raw.commands.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn queue_edits_restart_after_every_step_without_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut expected = Vec::<Value>::new();
+    // Every add uploads the same synthetic model as a distinct prepared job.
+    for count in 0..4 {
+        let backend = Arc::new(QueueBackend {
+            inner: Simulated::new(toml::from_str(CONFIG).unwrap(), clock.clone()).unwrap(),
+            starts: AtomicU64::new(0),
+            fail: false,
+            start_gate: None,
+        });
+        let app = router(backend.clone(), settings(dir.path(), clock.clone()));
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(expected)
+        );
+        if count < 3 {
+            let entry = queue_add(&app, "demo").await;
+            assert!(expected.iter().all(|old| old["job"] != entry["job"]));
+            expected.push(entry);
+        }
+        if expected.len() == 1 {
+            let id = expected[0]["id"].as_str().unwrap();
+            accepted(
+                &app,
+                queue_json(&format!("/api/v1/queue/{id}/move"), json!({"position":0})),
+                200,
+            )
+            .await;
+            exact_problem(
+                &app,
+                queue_json(&format!("/api/v1/queue/{id}/move"), json!({"position":1})),
+                400,
+                "Use a zero-based position inside the queue.",
+            )
+            .await;
+        }
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    }
+    // Include moves to both ends, a no-op, and removal down to an empty queue.
+    for position in [0, 2, 1, 1] {
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        let entry = expected.remove(1);
+        let id = entry["id"].as_str().unwrap();
+        accepted(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{id}/move"),
+                json!({"position":position}),
+            ),
+            200,
+        )
+        .await;
+        expected.insert(position, entry);
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(expected)
+        );
+    }
+    while let Some(entry) = expected.pop() {
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        let id = entry["id"].as_str().unwrap();
+        assert_eq!(
+            send(
+                &app,
+                Request::delete(format!("/api/v1/queue/{id}"))
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        exact_problem(
+            &app,
+            Request::delete(format!("/api/v1/queue/{id}"))
+                .body(Body::empty())
+                .unwrap(),
+            404,
+            "Queue entry not found. List the queue again.",
+        )
+        .await;
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(expected)
+        );
+    }
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+}
+
+#[tokio::test]
+async fn queue_concurrent_client_edits_are_serialized_and_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let first = queue_add(&app, "any").await;
+    let second = queue_add(&app, "any").await;
+    let third = queue_add(&app, "any").await;
+    let first_id = first["id"].as_str().unwrap();
+    let third_id = third["id"].as_str().unwrap();
+    let (removed, moved) = tokio::join!(
+        send(
+            &app,
+            Request::delete(format!("/api/v1/queue/{first_id}"))
+                .body(Body::empty())
+                .unwrap()
+        ),
+        send(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{third_id}/move"),
+                json!({"position":0})
+            )
+        )
+    );
+    assert_eq!(removed.0, StatusCode::NO_CONTENT);
+    assert_eq!(moved.0, StatusCode::OK);
+    let expected = json!([third, second]);
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, expected);
+    drop(app);
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, expected);
+}
+
+#[tokio::test]
+async fn queue_removed_printer_keeps_entry_and_refuses_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let entry = queue_add(&app, "demo").await;
+    drop(app);
+    let config = CONFIG.replace("id = \"demo\"", "id = \"replacement\"");
+    let backend =
+        Arc::new(Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap());
+    let app = router(backend, settings(dir.path(), clock));
+    assert_eq!(
+        accepted(&app, get("/api/v1/queue"), 200).await,
+        json!([entry.clone()])
+    );
+    let proposals = accepted(&app, get("/api/v1/queue/proposals"), 200).await;
+    assert_eq!(
+        proposals[0]["reason"],
+        "No compatible idle printer with a cleared bed is available."
+    );
+    let id = entry["id"].as_str().unwrap();
+    exact_problem(
+        &app,
+        queue_json(
+            &format!("/api/v1/queue/{id}/confirmations"),
+            json!({"printer":"replacement"}),
+        ),
+        409,
+        "Choose this entry's current proposed printer and confirm again.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn queue_source_changes_and_deletion_preserve_uploaded_snapshot_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let source = dir.path().join("original.3mf");
+    let bytes = model();
+    std::fs::write(&source, &bytes).unwrap();
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let mut entries = Vec::new();
+    for _ in 0..2 {
+        let job = accepted(
+            &app,
+            upload(
+                &[("original.3mf", &std::fs::read(&source).unwrap())],
+                &[("printer", "demo")],
+            ),
+            201,
+        )
+        .await;
+        entries.push(
+            accepted(
+                &app,
+                queue_json("/api/v1/queue", json!({"job":job["id"],"target":"demo"})),
+                201,
+            )
+            .await,
+        );
+    }
+    assert_ne!(entries[0]["job"], entries[1]["job"]);
+    drop(app);
+    for deleted in [false, true] {
+        if deleted {
+            // Test-local source deletion; the service's uploaded copies remain intact.
+            std::fs::remove_file(&source).unwrap();
+        } else {
+            std::fs::write(&source, b"changed after upload").unwrap();
+        }
+        let backend = Arc::new(QueueBackend {
+            inner: Simulated::new(toml::from_str(CONFIG).unwrap(), clock.clone()).unwrap(),
+            starts: AtomicU64::new(0),
+            fail: false,
+            start_gate: None,
+        });
+        let app = router(backend.clone(), settings(dir.path(), clock.clone()));
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(entries)
+        );
+        for entry in &entries {
+            let job = entry["job"].as_str().unwrap();
+            assert_eq!(
+                std::fs::read(dir.path().join(job).join("input.3mf")).unwrap(),
+                bytes
+            );
+            assert_eq!(
+                accepted(&app, get(&format!("/api/v1/jobs/{job}")), 200).await["state"],
+                "ready"
+            );
+        }
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    }
+}
