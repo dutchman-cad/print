@@ -9,3 +9,4 @@
 - Export filtered history as CSV with `history --csv` or `GET /api/v1/history?format=csv`.
 - Write history delayed by many jobs ending at once on the next poll instead of dropping it.
 - Keep stopped-job records after expiry, and do not record a refused Stop as a stopped job.
+- A Stop sent from the command line beside a running service is recorded as stopped.

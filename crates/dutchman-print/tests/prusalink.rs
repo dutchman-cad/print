@@ -1496,8 +1496,10 @@ async fn status_remains_bounded_while_an_upload_holds_the_job_lock() {
     let (single, fleet) = tokio::time::timeout(std::time::Duration::from_secs(30), reads)
         .await
         .unwrap();
-    assert_eq!(single.unwrap().state, PrinterState::Offline);
-    assert_eq!(fleet.unwrap()[0].state, PrinterState::Offline);
+    // Upload has not started the job; live status remains reachable and idle.
+    assert!(!start.is_finished());
+    assert_eq!(single.unwrap().state, PrinterState::Idle);
+    assert_eq!(fleet.unwrap()[0].state, PrinterState::Idle);
     fake.shared.release.notify_one();
     assert_eq!(start.await.unwrap().unwrap().state, JobState::Printing);
 }

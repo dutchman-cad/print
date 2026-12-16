@@ -29,6 +29,14 @@ struct State {
     #[serde(default)]
     observed: HashMap<String, (Option<String>, Option<String>)>,
 }
+// One receipt per printer lets a separate CLI process explain a confirmed Stop
+// without rewriting the service's jobs or safety checkpoints.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StopReceipt {
+    name: String,
+    sent_at: String,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Review {
     printer: String,
@@ -433,6 +441,33 @@ impl Safety {
     pub(crate) fn history_write_hook(&self) -> Arc<crate::history_pending::WriteHook> {
         self.history_pending.hook.clone()
     }
+    fn stop_receipt_path(&self, printer: &str) -> Option<std::path::PathBuf> {
+        self.history_root
+            .as_ref()
+            .map(|root| root.join(format!("stop-{}.json", hash(printer.as_bytes()))))
+    }
+    async fn stopped_elsewhere(&self, record: &crate::history::Record) -> bool {
+        let Some(path) = self.stop_receipt_path(&record.printer) else {
+            return false;
+        };
+        let Ok(bytes) = read_state(&path).await else {
+            return false;
+        };
+        let Ok(receipt) = serde_json::from_slice::<StopReceipt>(&bytes) else {
+            return false;
+        };
+        let Some(start) = record
+            .started_at
+            .as_deref()
+            .and_then(|s| crate::history::parse_time(s).ok())
+        else {
+            return false;
+        };
+        let Ok(sent) = crate::history::parse_time(&receipt.sent_at) else {
+            return false;
+        };
+        record.file_name.as_deref() == Some(receipt.name.as_str()) && sent >= start
+    }
     async fn record_job(&self, job: &Job, outcome: Option<&str>) -> Result<(), Error> {
         let Some(root) = &self.history_root else {
             return Ok(());
@@ -454,7 +489,8 @@ impl Safety {
             JobState::Ended => "ended",
             _ => return Ok(()),
         };
-        let stopped = terminal == "cancelled" && record.outcome == "stopped";
+        let stopped = terminal == "cancelled"
+            && (record.outcome == "stopped" || self.stopped_elsewhere(&record).await);
         record.outcome = outcome
             .unwrap_or(if stopped { "stopped" } else { terminal })
             .into();
@@ -1164,6 +1200,23 @@ impl Backend for Safety {
             self.inner.check_action(printer, "stop")?;
             let pending = self.block_printer(printer);
             let result = self.inner.stop(printer, identity, name, path).await;
+            if result.is_ok() {
+                if let Some(path) = self.stop_receipt_path(printer) {
+                    let receipt = StopReceipt {
+                        name: name.into(),
+                        sent_at: crate::history::now(),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&receipt) {
+                        // Best effort, after Stop went out. Awaited so a command-line
+                        // process does not exit first, but never for long.
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(500),
+                            write_state(&path, &bytes),
+                        )
+                        .await;
+                    }
+                }
+            }
             {
                 let mut state = self.state.lock().await;
                 state.stop_required.insert(printer.into());
@@ -1660,6 +1713,30 @@ mod tests {
             duration_seconds: None,
             estimate: None,
         }
+    }
+
+    #[tokio::test]
+    async fn separate_stop_receipt_matches_only_the_current_file_execution() {
+        let (dir, safety, _) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let path = safety.stop_receipt_path("one").unwrap();
+        let mut record = pending_record("one", "selected", true);
+        record.file_name = Some("synthetic.gcode".into());
+        let receipt = StopReceipt {
+            name: "synthetic.gcode".into(),
+            sent_at: "2026-01-02T00:00:00Z".into(),
+        };
+        write_state(&path, &serde_json::to_vec(&receipt).unwrap())
+            .await
+            .unwrap();
+        assert!(safety.stopped_elsewhere(&record).await);
+        record.file_name = Some("replacement.gcode".into());
+        assert!(!safety.stopped_elsewhere(&record).await);
+        record.file_name = Some(receipt.name);
+        record.started_at = Some("2026-01-03T00:00:00Z".into());
+        assert!(!safety.stopped_elsewhere(&record).await);
+        write_state(&path, b"{damaged").await.unwrap();
+        assert!(!safety.stopped_elsewhere(&record).await);
     }
 
     #[tokio::test]
