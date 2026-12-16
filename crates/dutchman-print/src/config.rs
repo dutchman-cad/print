@@ -372,9 +372,7 @@ fn private_diagnostic(text: &str, mut message: String) -> String {
                             | "path"
                             | "datadir"
                     ) {
-                        if let Some(value) =
-                            value.as_str().filter(|value| value.chars().count() >= 6)
-                        {
+                        if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
                             secrets.push(value.to_owned());
                         }
                     }
@@ -394,7 +392,25 @@ fn private_diagnostic(text: &str, mut message: String) -> String {
         collect(&toml::Value::Table(table), &mut secrets);
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
         for secret in secrets {
-            message = message.replace(&secret, "[redacted]");
+            if secret.chars().count() >= 6 {
+                message = message.replace(&secret, "[redacted]");
+            } else {
+                // Underscores belong to setting names, Unicode letters and digits to words.
+                let token_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+                let positions: Vec<usize> = message
+                    .match_indices(&secret)
+                    .filter_map(|(start, _)| {
+                        let end = start + secret.len();
+                        let before = message.get(..start)?.chars().next_back();
+                        let after = message.get(end..)?.chars().next();
+                        (!before.is_some_and(token_char) && !after.is_some_and(token_char))
+                            .then_some(start)
+                    })
+                    .collect();
+                for start in positions.into_iter().rev() {
+                    message.replace_range(start..start + secret.len(), "[redacted]");
+                }
+            }
         }
     }
     message

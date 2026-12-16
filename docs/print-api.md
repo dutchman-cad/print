@@ -687,7 +687,9 @@ they follow the same lookup or confirmation refusals as unknown ids.
 Configuration errors prevent service startup before printer connections are created.
 The command line reports the printer, field, and correction without echoing configured
 values. Configured private values of at least six characters reused in labels or
-setting names are redacted. Unsupported backend and slicer kinds are named; simulator
+setting names are redacted. Shorter nonempty private values are redacted only as
+whole tokens, bounded by characters other than letters, digits, or underscores.
+Unsupported backend and slicer kinds are named; simulator
 fault values are omitted. File-open errors identify the selected config file. Orca
 lookup errors name the profile, category and searched folders. Correct the first error and
 restart to check the remaining configuration.

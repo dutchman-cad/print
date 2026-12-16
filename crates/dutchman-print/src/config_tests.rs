@@ -1515,3 +1515,49 @@ fn short_example_secrets_do_not_change_setting_names() {
         "Invalid [redacted]."
     );
 }
+
+#[test]
+fn short_private_values_are_redacted_only_as_whole_tokens() {
+    for (secret, setting, word) in [
+        ("key", "api_key", "monkey"),
+        ("port", "ftps_port", "portable"),
+        ("print", "print_profile", "printing"),
+    ] {
+        for field in ["api_key", "password", "access_code"] {
+            let text = format!("{field}='{secret}'");
+            let message = format!(
+                "{secret} '{secret}', {setting} {word} {secret}_suffix prefix_{secret} é{secret} {secret}９ {secret}"
+            );
+            let expected = format!(
+                "[redacted] '[redacted]', {setting} {word} {secret}_suffix prefix_{secret} é{secret} {secret}９ [redacted]"
+            );
+            assert_eq!(super::private_diagnostic(&text, message), expected);
+        }
+    }
+}
+
+#[test]
+fn long_private_values_still_redact_inside_words_and_empty_values_are_ignored() {
+    assert_eq!(
+        super::private_diagnostic(
+            "password='secret'\naccess_code=''",
+            "prefixsecretsuffix".into()
+        ),
+        "prefix[redacted]suffix"
+    );
+}
+
+#[test]
+fn short_private_values_reused_as_unknown_settings_are_redacted() {
+    for secret in ["key", "pass", "print"] {
+        for field in ["password", "access_code"] {
+            let text = format!(
+                "backend={{kind='simulated'}}\n[[printers]]\nid='bench'\nname='Bench'\nmodel='Model'\n{field}='{secret}'\n{secret}='unused'"
+            );
+            assert_eq!(
+                Config::from_text(&text, None).err().unwrap(),
+                "Printer bench: unknown field [redacted]. Remove this setting; see docs/print.md."
+            );
+        }
+    }
+}
