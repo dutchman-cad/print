@@ -1303,6 +1303,10 @@ async fn queued_stop_with_live_budget_publishes_once() {
 // Keep the receipt open after dispatch returns, so the budget rather than a
 // closed receipt must prevent the queued publish on the replacement connection.
 async fn queued_stop_after_reply(mode: Option<u8>) {
+    queued_control_after_reply(mode, "stop").await;
+}
+
+async fn queued_control_after_reply(mode: Option<u8>, action: &str) {
     let mut budget = None;
     if mode.is_none() {
         let result: Result<(), Error> = crate::stop_deadline::run(async {
@@ -1316,15 +1320,16 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
     fake.ready.store(true, Ordering::SeqCst);
     let c = control_client(&fake);
     let (sent, mut received) = oneshot::channel();
+    let writing = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let result: Result<(), Error> = crate::stop_deadline::run(async {
         if mode.is_some() {
             budget = crate::stop_deadline::current();
         }
         c.stops
             .send(CommandRequest {
-                writing: Default::default(),
+                writing: writing.clone(),
                 budget,
-                payload: json!({"print":{"command":"stop"}}),
+                payload: json!({"print":{"command":action}}),
                 identity: None,
                 name: "Test cube".into(),
                 sent,
@@ -1345,6 +1350,10 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
     })
     .await;
     assert_eq!(result.is_err(), matches!(mode, Some(0 | 1)));
+    if mode == Some(3) {
+        // Model the caller claiming cancellation while the receipt stays alive.
+        assert!(!writing.swap(true, Ordering::SeqCst));
+    }
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;
@@ -1369,6 +1378,7 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
                 break;
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) if mode == Some(3) => break,
             Err(error) => panic!("Stop receipt closed: {error}"),
         }
     }
@@ -1380,7 +1390,7 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
             }
             tokio::task::yield_now().await;
         }
-    } else {
+    } else if mode != Some(3) {
         assert_eq!(outcome.unwrap().unwrap_err().to_string(),
             "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
     }
@@ -1761,4 +1771,170 @@ async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
         assert_eq!(fake.connections.load(Ordering::SeqCst), 0, "{action}");
     }
     c.shutdown().await;
+}
+
+// Leave the receipt alive after expiry: reconnect must consult the budget,
+// rather than relying on cancellation of the receiver to suppress the write.
+#[tokio::test(start_paused = true)]
+async fn all_controls_expired_before_reconnect_publish_nothing() {
+    for action in ["stop", "pause", "resume"] {
+        queued_control_after_reply(None, action).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_sender_claim_before_deadline_has_uncertain_outcome() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::run(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"stop"}}),
+                    "Test cube",
+                    "FAILED",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_sender_claim_before_deadline_has_uncertain_outcome() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"pause"}}),
+                    "Test cube",
+                    "PAUSE",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_sender_claim_before_deadline_has_uncertain_outcome() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"resume"}}),
+                    "Test cube",
+                    "RUNNING",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_claim_with_live_receipt_prevents_all_control_publishes() {
+    for action in ["stop", "pause", "resume"] {
+        queued_control_after_reply(Some(3), action).await;
+    }
 }

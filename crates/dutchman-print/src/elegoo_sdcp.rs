@@ -1719,6 +1719,16 @@ mod command_delivery_tests {
     }
 
     async fn retained_stop_after_reply(drops: usize, expired: bool, returned: Option<bool>) {
+        retained_control_after_reply(drops, expired, returned, STOP, false).await;
+    }
+
+    async fn retained_control_after_reply(
+        drops: usize,
+        expired: bool,
+        returned: Option<bool>,
+        cmd: u64,
+        claimed: bool,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let peer = tokio::spawn(async move {
@@ -1748,7 +1758,7 @@ mod command_delivery_tests {
                             .unwrap();
                             reported = true;
                         }
-                        Some(STOP) => {
+                        Some(code) if code == cmd => {
                             assert!(reported, "Stop requires a new status reply");
                             stops += 1;
                         }
@@ -1756,7 +1766,10 @@ mod command_delivery_tests {
                     }
                 }
             }
-            assert_eq!(stops, usize::from(!expired && returned.is_none()));
+            assert_eq!(
+                stops,
+                usize::from(!expired && returned.is_none() && !claimed)
+            );
         });
         let c = client();
         let link = Link {
@@ -1779,6 +1792,7 @@ mod command_delivery_tests {
         let t = c.state.borrow().clone();
         let mut rx = c.command_rx.lock().await.take().unwrap();
         let (sent, done) = oneshot::channel();
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut budget = None;
         if expired {
             let result: Result<(), Error> = crate::stop_deadline::run(async {
@@ -1794,9 +1808,9 @@ mod command_delivery_tests {
             }
             c.commands
                 .send(Outgoing {
-                    writing: Default::default(),
+                    writing: writing.clone(),
                     budget,
-                    text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
+                    text: envelope(Profile::Resin, cmd, "synthetic", "board", "").to_string(),
                     generation: t.generation,
                     stop_identity: Some(execution(&t)),
                     sent,
@@ -1820,6 +1834,9 @@ mod command_delivery_tests {
         })
         .await;
         assert_eq!(result.is_err(), returned.is_some());
+        if claimed {
+            assert!(!writing.swap(true, std::sync::atomic::Ordering::SeqCst));
+        }
         let started = Instant::now();
         let receipt =
             tokio::spawn(async move { tokio::time::timeout_at(started + RECEIPT, done).await });
@@ -1841,14 +1858,16 @@ mod command_delivery_tests {
             receipt.is_finished(),
             "Stop must fit inside its original receipt"
         );
-        let result = receipt.await.unwrap().unwrap().unwrap();
-        if expired || returned.is_some() {
+        let result = receipt.await.unwrap().unwrap();
+        if claimed {
+            assert!(result.is_err());
+        } else if expired || returned.is_some() {
             assert_eq!(
-                result.unwrap_err().to_string(),
+                result.unwrap().unwrap_err().to_string(),
                 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
             );
         } else {
-            result.unwrap();
+            result.unwrap().unwrap();
         }
         assert!(
             started.elapsed() < Duration::from_secs(3),
@@ -1857,6 +1876,13 @@ mod command_delivery_tests {
         worker.abort();
         let _ = worker.await;
         peer.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_claim_before_reconnect_sends_nothing_with_live_receipt() {
+        for cmd in [STOP] {
+            retained_control_after_reply(1, false, None, cmd, true).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1961,6 +1987,94 @@ mod command_delivery_tests {
         }
         assert!(stop.is_finished());
         stop.await.unwrap().unwrap();
+        c.shutdown().await;
+        peer.await.unwrap();
+        clock.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_sender_claim_before_deadline_is_uncertain() {
+        for cmd in [STOP] {
+            sender_claim_before_deadline_is_uncertain(cmd).await;
+        }
+    }
+
+    async fn sender_claim_before_deadline_is_uncertain(cmd: u64) {
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = client();
+        c.config.port = Some(listener.local_addr().unwrap().port());
+        let c = std::sync::Arc::new(c);
+        let (entered, received) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::text(json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":3}
+            }}).to_string())).await.unwrap();
+            while let Some(Ok(frame)) = ws.next().await {
+                if let Message::Text(text) = frame {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if value.pointer("/Data/Cmd") == Some(&json!(cmd)) {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        // Drain until shutdown; a second Stop is a test failure.
+                        while let Some(Ok(frame)) = ws.next().await {
+                            if let Message::Text(text) = frame {
+                                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                    assert_ne!(value.pointer("/Data/Cmd"), Some(&json!(cmd)));
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            panic!("Stop did not reach the synthetic socket");
+        });
+        c.begin().await;
+        for _ in 0..100_000 {
+            if c.state.borrow().status.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(c.state.borrow().status.is_some());
+        let stop = tokio::spawn({
+            let c = c.clone();
+            async move {
+                crate::stop_deadline::run(async {
+                    tokio::time::sleep(Duration::from_millis(3999)).await;
+                    let telemetry = c.state.borrow().clone();
+                    c.command(cmd, "Control", "board", &telemetry).await
+                })
+                .await
+            }
+        });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(3999)).await;
+        received.await.unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!stop.is_finished());
+        release.send(()).unwrap();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        for _ in 0..100_000 {
+            if stop.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(stop.is_finished());
+        assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
         c.shutdown().await;
         peer.await.unwrap();
         clock.abort();
