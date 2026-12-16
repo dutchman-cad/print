@@ -48,7 +48,7 @@ model = "Example printer"
 
 To write this file for one printer, run `dutchman-print init` (see [Commands](#commands)).
 Repeat `[[printers]]` to add printers. Leave it out for an empty fleet. Unknown backend kinds
-produce an error naming the kind. With `kind = "printers"`, each printer's `kind` must be one
+are refused with a list of supported kinds. With `kind = "printers"`, each printer's `kind` must be one
 of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapmaker-j1`,
 `duet`, `duet-sbc`, `repetier`, `bambu` or `elegoo-sdcp`; any other kind is refused with that
 list. Every printer that can start a job also asks for the bed check.
@@ -117,7 +117,7 @@ settings and slicer defaults in effect. Profile names must contain 1–256 bytes
 plain text without control characters and cannot start with `-`. This applies to config,
 CLI flags, and both API upload forms; refusal says "Profile names can't start with '-'. Choose a name without a leading hyphen."
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
-Unknown slicer kinds produce an error naming the kind.
+Unknown slicer kinds are refused with a list of supported kinds.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
 optional `datadir`, optional Cura `definition` and `settings`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
 one. Without a name, Dutchman selects the only slicer of the required kind: PrusaLink needs
@@ -363,6 +363,9 @@ so later commands can read and control it. Jobs older than one hour are removed 
 next command. One CLI command at a time may change that state.
 With real printers, `stop` goes out even while another command is running or when the data
 folder cannot be used; it then adds no history record of its own.
+
+### Saved service state
+
 The service persists its separate job state in its private data folder. Only one server may
 use a data folder at once. Operating-system locks release when the holding process exits, including after a crash.
 Leave `serve.lock` and CLI `.lock` files in place; removing a live lock file can allow
@@ -371,12 +374,12 @@ reloaded and reconciled from live status before control after a restart.
 For unreadable or damaged saved files, see [Damaged private state](#damaged-private-state).
 History failures are handled separately as described in [Print history](#print-history).
 
-The five-minute expiry timer saves job state only after expiry changes it or after an
-earlier save failed or ran out of time, and then retries on each tick until one succeeds. Printer polling alone does not checkpoint
+Every five minutes, the service checks for expired jobs. It saves state only when
+expiry changes it or an earlier expiry save needs retrying. Printer polling alone does not save
 `jobs.json`, `saved.json` or `safety.json`. Machine actions retain their immediate
-checkpoints; Stop and Cancel still reach the printer before their bounded save,
-even while Start holds a safety checkpoint open. Pending history writes do not
-delay sending Stop or Cancel. A Stop or Cancel during that checkpoint prevents
+saves; Stop and Cancel still reach the printer before saving their result,
+even while Start is waiting for its safety state to be saved. Pending history writes do not
+delay sending Stop or Cancel. A Stop or Cancel during that save prevents
 the pending Start from being sent.
 
 | Service file | Write trigger | Steady idle / printing / offline writes |
@@ -394,10 +397,9 @@ the pending Start from being sent.
 | Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; repeated failures may produce diagnostics on each poll, and an external log collector may store them |
 
 Printing progress and an offline printer do not by themselves cause periodic state
-saves. Terminal transitions can add history records. Expiry checks run every five
-minutes, skip printing, paused and queued jobs, and retry failed checkpoints until
-a save succeeds. Preparation and action requests can also checkpoint unchanged
-companion state as part of their immediate durability boundary.
+saves. Finished jobs can add history records. Expiry skips printing, paused and
+queued jobs. Preparing a job or acting on one can also save related state even
+when that state has not changed.
 
 ### Private job paths
 
@@ -559,8 +561,8 @@ Back up the data folder if longer retention is needed.
 dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir private-jobs
 ```
 
-On Ctrl-C or SIGTERM, `serve` closes printer connections within three seconds without
-sending machine actions; CLI commands also close their connections after saving state.
+On Ctrl-C or SIGTERM, `serve` follows [Service shutdown](#service-shutdown).
+CLI commands also close their connections after saving state.
 
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
@@ -637,8 +639,11 @@ body. Send the id once. Clear and Start require separate challenges and separate
 Every machine route still requires exactly one `Plugin-Confirmation` header containing
 64 lowercase hexadecimal characters. Missing, malformed, or duplicate headers and missing
 challenge ids return 403. A challenge must be unused, unexpired, and match the action,
-printer, job, and reviewed input digest. Current state, vendor detail, job identity, whole
-percent progress, bed clearance, and tracked job state must still match the observation.
+printer, job, and reviewed input digest. For Start and Clear, current state, vendor
+detail, job identity, whole percent progress, and bed clearance must still match the
+observation. The tracked job state must still match for job actions.
+For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
+live job identity, name, and optional file path must still match.
 An unused challenge from before a service restart returns 409 with
 `The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with
@@ -662,6 +667,16 @@ A job cancelled during its upload or before the printer reports it live is cance
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
+## Service shutdown
+
+Stopping the service accepts no new requests and gives those already being answered, such as
+a Stop or Cancel, up to two seconds to finish before it disconnects from the printers, all
+within three seconds. Shutdown itself sends no pause, cancel or
+Start. A Start already sent can still have reached the printer; the next start of the service
+reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
+history writes have only the time remaining within those three seconds; a history
+problem never blocks shutdown. Check history after restarting if a write could not finish.
+
 ## Server settings and hardening
 
 | Option | Environment | Default |
@@ -679,8 +694,8 @@ replace a newer cancellation or restore a forgotten job.
 - Set a password unless everyone who can reach the service may read job names and control
   jobs. Listening beyond loopback without a password prints a warning. Use an HTTPS reverse
   proxy when basic authentication crosses an untrusted network; keep the companion port private.
-- Every POST checks `Sec-Fetch-Site` and `Origin`, in addition to password and action
-  confirmation. Cross-site requests are refused. Origin must match Host including its port,
+- Every POST and DELETE checks `Sec-Fetch-Site` and `Origin`, in addition to login.
+  Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
   or an exact configured public origin. Requests without either header are allowed. Preserve
   Host through a proxy or set `--public-origin`.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
@@ -2238,12 +2253,3 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
-
-## Service shutdown
-
-Stopping the service accepts no new requests and gives those already being answered, such as
-a Stop or Cancel, up to two seconds to finish before it disconnects from the printers, all
-within three seconds. Shutdown itself sends no pause, cancel or
-Start. A Start already sent can still have reached the printer; the next start of the service
-reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
-history is written within the same three seconds, and a history problem never blocks shutdown.

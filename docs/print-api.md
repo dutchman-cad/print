@@ -45,10 +45,6 @@ GET routes also accept HEAD (without a response body). HEAD `/healthz` passes th
 authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
 return 405 with `Allow`; unknown paths return 404 after the same guards.
 
-The service expiry timer checkpoints only after expiry changes state, or retries a
-failed expiry checkpoint. Status polling alone does not save job state. Machine
-action durability and Stop/Cancel ordering are unchanged.
-
 ## Prepare a job
 
 SolidCraft's host sends the 3MF itself as the body, with `Content-Type: model/3mf` or
@@ -540,8 +536,9 @@ body. Send the id once. Clear and Start require separate challenges and separate
 Every machine route still requires exactly one `Plugin-Confirmation` header containing
 64 lowercase hexadecimal characters. Missing, malformed, or duplicate headers and missing
 challenge ids return 403. A challenge must be unused, unexpired, and match the action,
-printer, job, and reviewed input digest. Current state, vendor detail, job identity, whole
-percent progress, bed clearance, and tracked job state must still match the observation.
+printer, job, and reviewed input digest. For Start and Clear, current state, vendor
+detail, job identity, whole percent progress, and bed clearance must still match the
+observation. The tracked job state must still match for job actions.
 For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
 live name, and optional live file path must still match.
 An unused challenge from before a service restart returns 409 with
@@ -620,6 +617,9 @@ proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Due
 and Repetier-Server. These messages contain no proxy address or login; command
 errors are unchanged.
 
+The service expiry timer saves state only after expiry changes it, or to retry a
+failed expiry save. Status polling alone does not save job state.
+
 State saves are limited to three seconds; a save that takes longer is refused and never
 replaces the file later. Actions that need the save get the 503 "could not save its
 state" refusal. Stop and Cancel wait at most 250 milliseconds per confirmation save and
@@ -628,7 +628,7 @@ sent" error. Confirmations stay single use in memory.
 
 State reads are limited to three seconds too, and the requests Stop and Cancel need wait for initialization at
 most about one second each, however many other requests are waiting. While a saved file cannot be read, requests
-get its 500 refusal, except the ones Stop needs: `GET /api/v1/printers` lists each printer
+get its 500 refusal, with the following Stop and Cancel exceptions: `GET /api/v1/printers` lists each printer
 with the problem in `detail` and at most `stop` in `controls`, and a `stop` confirmation and
 `POST /api/v1/printers/{id}/stop` work as usual. A `cancel` confirmation and
 `POST /api/v1/jobs/{id}/cancel` also bypass initialization after that bounded wait,
