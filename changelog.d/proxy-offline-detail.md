@@ -1,4 +1,3 @@
 ### Reports
 
-- Offline HTTP printers identify proxy failures using fixed messages without addresses or credentials.
-- docs/print.md and docs/print-api.md describe proxy status diagnostics.
+- An offline printer behind a proxy now says when the proxy is the problem: not reachable, needs a login, refuses the connection, or cannot reach the printer.
