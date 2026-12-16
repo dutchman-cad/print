@@ -294,6 +294,64 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
             ],
         ),
         (
+            r#"| [PrusaLink](#prusalink), reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |"#,
+            &[(
+                include_str!("../src/prusalink.rs"),
+                "stop_waiting_for_replacement_connection_obeys_original_budget",
+            )],
+        ),
+        (
+            r#"| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), connection failure | A connection refusal, DNS failure or TLS failure before sending reports not sent; status remains offline. |"#,
+            &[
+                (
+                    include_str!("../src/bambu_tests.rs"),
+                    "control_connection_failures_are_not_sent_and_status_is_offline",
+                ),
+                (
+                    include_str!("../src/bambu_tests.rs"),
+                    "reserved_dns_failure_leaves_controls_not_sent_and_status_offline",
+                ),
+                (
+                    include_str!("../src/elegoo_sdcp.rs"),
+                    "stop_connection_failures_are_not_sent_and_status_stays_offline",
+                ),
+                (
+                    include_str!("../src/elegoo_sdcp.rs"),
+                    "reserved_dns_failure_leaves_controls_not_sent_and_status_offline",
+                ),
+            ],
+        ),
+        (
+            r#"| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), send budget expires first | Reports not sent and sends nothing later, including after reconnect, even while the reply receiver remains alive. |"#,
+            &[
+                (
+                    include_str!("../src/bambu_tests.rs"),
+                    "all_controls_expired_before_reconnect_publish_nothing",
+                ),
+                (
+                    include_str!("../src/bambu_tests.rs"),
+                    "timeout_claim_with_live_receipt_prevents_all_control_publishes",
+                ),
+                (
+                    include_str!("../src/elegoo_sdcp.rs"),
+                    "timeout_claim_before_reconnect_sends_nothing_with_live_receipt",
+                ),
+            ],
+        ),
+        (
+            r#"| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |"#,
+            &[
+                (
+                    include_str!("../src/bambu_tests.rs"),
+                    "stop_sender_claim_before_deadline_has_uncertain_outcome",
+                ),
+                (
+                    include_str!("../src/elegoo_sdcp.rs"),
+                    "stop_sender_claim_before_deadline_is_uncertain",
+                ),
+            ],
+        ),
+        (
             r#"| [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |"#,
             &[(
                 include_str!("print.rs"),
@@ -319,7 +377,18 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
         assert!(!tests.is_empty(), "Missing coverage: {row}");
         for (source, name) in *tests {
             assert!(
-                source.contains(&format!("#[tokio::test]\nasync fn {name}()")),
+                source
+                    .lines()
+                    .map(str::trim)
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .any(|lines| {
+                        matches!(lines, [attribute, function]
+                            if (*attribute == "#[tokio::test]"
+                                || (attribute.starts_with("#[tokio::test(")
+                                    && attribute.ends_with(")]")))
+                                && *function == format!("async fn {name}() {{"))
+                    }),
                 "Missing synthetic test {name} for {row}"
             );
         }
