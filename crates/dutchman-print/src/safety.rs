@@ -426,10 +426,10 @@ impl Safety {
             let bytes = self
                 .history_pending
                 .safety_bytes(state)
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
             write_state(path, &bytes)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
         }
         Ok(())
     }
@@ -1945,10 +1945,7 @@ mod tests {
             "Cannot save safety state."
         );
         let safety = safety.with_store(bad_path);
-        assert!(matches!(
-            safety.start("job0").await,
-            Err(Error::Unavailable)
-        ));
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -2133,10 +2130,7 @@ mod tests {
             "Cannot save safety state."
         );
         let safety = safety.with_store(blocker.join("state"));
-        assert!(matches!(
-            safety.start("job0").await,
-            Err(Error::Unavailable)
-        ));
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
         assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);

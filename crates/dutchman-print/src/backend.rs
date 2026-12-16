@@ -18,6 +18,9 @@ pub enum Error {
     Refused(String),
     #[error("The backend is unavailable or offline. Try again later.")]
     Unavailable,
+    /// The action was refused before anything went to the printer.
+    #[error("Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.")]
+    NotSaved,
     #[error("Printer authentication failed. Check its configured credentials.")]
     Authentication,
     #[error("{0}")]

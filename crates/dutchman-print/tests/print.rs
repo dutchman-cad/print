@@ -4160,12 +4160,12 @@ async fn blocked_start_attempt_is_refused_before_backend_and_stop_remains_availa
     let token = || dutchman_print::new_job_id().unwrap().repeat(2);
     let fault = dir.path().join("safety.new");
     std::fs::create_dir(&fault).unwrap();
-    // The backend error wins over the failed checkpoint; Start never ran.
+    // The refusal wins over the failed checkpoint; Start never ran.
     exact_problem(
         &app,
         confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
         503,
-        "The backend is unavailable or offline. Try again later.",
+        "Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.",
     )
     .await;
     assert_eq!(inner.job(id).await.unwrap().state, JobState::Ready);
@@ -4275,7 +4275,7 @@ async fn readonly_safety_store_refuses_start_but_forwards_cancel_and_stop() {
         assert_eq!(save.unwrap_err(), "Cannot save safety state.");
         assert_eq!(
             refused.unwrap_err().to_string(),
-            "The backend is unavailable or offline. Try again later."
+            "Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space."
         );
         assert_eq!(inner.job("job").await.unwrap().state, JobState::Ready);
         safety.printers().await.unwrap();
@@ -4338,7 +4338,7 @@ async fn stop_and_cancel_go_out_when_confirmations_cannot_be_saved() {
                     json!({"action":"pause","printer":"demo"}).to_string(),
                 ))
                 .unwrap();
-            assert!(send(&app, pause).await.0.is_server_error());
+            exact_problem(&app, pause, 503, "Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.").await;
             assert_eq!(inner.job(id).await.unwrap().state, JobState::Printing);
 
             let path = if act == "stop" {

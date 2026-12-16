@@ -122,13 +122,13 @@ impl Confirmations {
     }
     async fn save(&self, ledger: &Ledger) -> Result<(), Error> {
         if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec(ledger).map_err(|_| Error::Unavailable)?;
+            let bytes = serde_json::to_vec(ledger).map_err(|_| Error::NotSaved)?;
             if bytes.len() > 16 << 20 {
-                return Err(Error::Unavailable);
+                return Err(Error::NotSaved);
             }
             crate::safety::write_state(path, &bytes)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
         }
         Ok(())
     }
@@ -468,7 +468,7 @@ mod coverage_tests {
             .summary
             .push('x');
         assert_eq!(serde_json::to_vec(&ledger).unwrap().len(), (16 << 20) + 1);
-        assert!(matches!(c.save(&ledger).await, Err(Error::Unavailable)));
+        assert!(matches!(c.save(&ledger).await, Err(Error::NotSaved)));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
     }
 
@@ -693,14 +693,14 @@ mod coverage_tests {
         std::fs::write(dir.path().join("missing"), b"file").unwrap();
         assert!(matches!(
             c.save(&Ledger::default()).await,
-            Err(Error::Unavailable)
+            Err(Error::NotSaved)
         ));
         let c = Confirmations::new(Some(dir.path().join("ledger.json")));
         let mut ledger = Ledger::default();
         let mut e = entry();
         e.challenge.summary = "x".repeat(16 << 20);
         ledger.challenges.insert("review".into(), e);
-        assert!(matches!(c.save(&ledger).await, Err(Error::Unavailable)));
+        assert!(matches!(c.save(&ledger).await, Err(Error::NotSaved)));
         assert!(!dir.path().join("ledger.json").exists());
     }
     #[tokio::test]

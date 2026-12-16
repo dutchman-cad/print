@@ -126,7 +126,9 @@ fn backend_error(error: Error) -> Problem {
     let status = match &error {
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Busy | Error::Refused(_) => StatusCode::CONFLICT,
-        Error::Unavailable | Error::Authentication => StatusCode::SERVICE_UNAVAILABLE,
+        Error::Unavailable | Error::NotSaved | Error::Authentication => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Error::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string())

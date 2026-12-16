@@ -562,7 +562,9 @@ Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend no
 errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with
 `The printer is busy. Wait for its current job to finish.` Unavailable and authentication
 backend errors are 503 with `The backend is unavailable or offline. Try again later.` or
-`Printer authentication failed. Check its configured credentials.` Backend refusal text
+`Printer authentication failed. Check its configured credentials.` When Print cannot save
+before an action, it refuses with 503 and `Print could not save its state, so nothing was sent to the printer. Check
+the private data folder and its free space.` Backend refusal text
 is returned with 409; backend failure text with 500.
 
 Messages are suitable for people and contain no credentials, confirmation values, or private
