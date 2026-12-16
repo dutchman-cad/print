@@ -1720,7 +1720,8 @@ async fn external_stop_encodes_file_components() {
 
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = f.backend(dir.path()).await;
@@ -1732,5 +1733,6 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }

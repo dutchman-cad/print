@@ -786,7 +786,8 @@ async fn ipv6_literal_status_read() {
 
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let f = Fake::new().await;
         let api = Api::new(&f).await;
         api.ok("clear").await;
@@ -798,5 +799,6 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(value["error"].as_str(), Some("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated."));
         assert_eq!(api.action("start").await.0, StatusCode::CONFLICT);
         assert_eq!(f.commands().await, vec![start_command()]);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }

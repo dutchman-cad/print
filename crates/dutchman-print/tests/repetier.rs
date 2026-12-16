@@ -905,7 +905,8 @@ async fn lost_cancel_reply_is_reconciled_without_repeating_stop() {
 
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let app = api(&f, dir.path()).await;
@@ -924,5 +925,6 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
             StatusCode::CONFLICT
         );
         assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
