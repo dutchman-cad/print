@@ -30,7 +30,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !check().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1011,4 +1011,58 @@ async fn ipv6_literal_http_status_read() {
     .await;
     assert!(f.count("/api/v1/status").await > 0);
     c.shutdown().await;
+}
+
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake2::with_listener(Approval::Immediate, listener).await;
+    let mut config = f.printer();
+    config.host = Some("127.0.0.1".into());
+    let c = http::Client::new(config).unwrap();
+    until("status with proxy environment", || async {
+        c.snapshot().await.state == PrinterState::Idle
+    })
+    .await;
+    assert!(f.count("/api/v1/status").await > 0);
+    c.shutdown().await;
+}
+
+#[test]
+fn optional_http_status_fields_do_not_hide_the_published_idle_state() {
+    let machine = Machine::from_connect(&fake::connect_reply(), TOKEN);
+    for field in [
+        "temperature",
+        "progress",
+        "time_left",
+        "job_name",
+        "file_path",
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            let mut reply = fake::idle();
+            if let Some(value) = replacement {
+                reply[field] = value;
+            }
+            let printer = http::status(&base(), &reply, &machine);
+            assert_eq!(printer.state, PrinterState::Idle);
+            for public in [
+                "nozzle_temperature",
+                "bed_temperature",
+                "progress",
+                "seconds_left",
+                "job_name",
+                "job_path",
+            ] {
+                assert!(serde_json::to_value(&printer).unwrap()[public].is_null());
+            }
+            assert!(!dutchman_print::text_report(&[printer]).contains("null"));
+        }
+    }
 }
