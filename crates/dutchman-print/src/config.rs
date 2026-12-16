@@ -166,7 +166,7 @@ impl Printer {
         if let Some(fault) = &self.fault {
             if !matches!(fault.as_str(), "error" | "attention") {
                 return Err(format!(
-                    "Printer {} sets fault to \"{fault}\". Use \"error\" or \"attention\".",
+                    "Printer {} sets an unsupported fault. Use \"error\" or \"attention\".",
                     self.id
                 ));
             }
@@ -263,13 +263,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
             if let Err(error) = toml::Value::Table(probe).try_into::<Printer>() {
                 if error.message().starts_with("unknown field") && field != "start_profile" {
                     // Unknown keys can contain arbitrary private text too.
-                    let field = if field.len() <= 64
-                        && field.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-                    {
-                        field.as_str()
-                    } else {
-                        "(unrecognized)"
-                    };
+                    let field = "(unrecognized)";
                     return Err(format!(
                         "{label}: unknown field {field}. Remove this setting; see docs/print.md."
                     ));
@@ -351,6 +345,51 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Error text must not repeat private values, even when reused as IDs or field names.
+fn private_diagnostic(text: &str, mut message: String) -> String {
+    fn collect(value: &toml::Value, secrets: &mut Vec<String>) {
+        match value {
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    if matches!(
+                        key.as_str(),
+                        "api_key"
+                            | "password"
+                            | "access_code"
+                            | "cert_sha256"
+                            | "proxy"
+                            | "url"
+                            | "host"
+                            | "ca_file"
+                            | "path"
+                            | "datadir"
+                    ) {
+                        if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
+                            secrets.push(value.to_owned());
+                        }
+                    }
+                    collect(value, secrets);
+                }
+            }
+            toml::Value::Array(values) => {
+                for value in values {
+                    collect(value, secrets);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Ok(table) = text.parse::<toml::Table>() {
+        let mut secrets = Vec::new();
+        collect(&toml::Value::Table(table), &mut secrets);
+        secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        for secret in secrets {
+            message = message.replace(&secret, "[redacted]");
+        }
+    }
+    message
+}
+
 impl Config {
     /// Reads only the selected file, refusing exposed secrets before reading its contents.
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -364,7 +403,7 @@ impl Config {
 
     fn load_mode(path: &Path, enrollment: Option<&str>) -> Result<Self, String> {
         let file = std::fs::File::open(path)
-            .map_err(|err| format!("Cannot open config {}: {err}", path.display()))?;
+            .map_err(|_| "Cannot open config. Check --config and file permissions.")?;
         let metadata = file
             .metadata()
             .map_err(|_| "Cannot check config permissions.")?;
@@ -375,10 +414,7 @@ impl Config {
         {
             use std::os::unix::fs::PermissionsExt as _;
             if metadata.permissions().mode() & 0o077 != 0 {
-                return Err(format!(
-                    "Config is accessible to group or others. Run chmod 600 on {}.",
-                    path.display()
-                ));
+                return Err("Config is accessible to group or others. Run chmod 600 on the selected config file.".into());
             }
         }
         let mut bytes = Vec::new();
@@ -395,6 +431,10 @@ impl Config {
     /// Parses and validates config text as `load` does, after its file checks. `enrollment`
     /// names a Bambu printer that may still lack a trust decision.
     pub fn from_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
+        Self::parse_text(text, enrollment).map_err(|message| private_diagnostic(text, message))
+    }
+
+    fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         diagnose_printers(text)?;
         // Parser diagnostics can quote secret values, so do not pass them on.
@@ -413,10 +453,7 @@ impl Config {
             return Err("Use at most 64 printers in the config.".into());
         }
         if !matches!(self.backend.kind.as_str(), "simulated" | "printers") {
-            return Err(format!(
-                "Backend kind \"{}\" is not supported yet. Use simulated or printers.",
-                self.backend.kind
-            ));
+            return Err("Backend kind is not supported yet. Use simulated or printers.".into());
         }
         if self.slicer.is_some() && !self.slicers.is_empty() {
             return Err(

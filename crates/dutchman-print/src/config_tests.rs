@@ -268,7 +268,7 @@ name="Printer"
 model="Model"
 "###, "Use at most 64 printers in the config."),
         ("backend_kind", r###"[backend]
-kind="other""###, "Backend kind \"other\" is not supported yet. Use simulated or printers."),
+kind="other""###, "Backend kind is not supported yet. Use simulated or printers."),
         ("mixed_slicer_tables", r###"[backend]
 kind="simulated"
 [slicer]
@@ -417,7 +417,7 @@ kind="simulated"
 id="p"
 name="Printer"
 model="Model"
-fault="other""###, "Printer p sets fault to \"other\". Use \"error\" or \"attention\"."),
+fault="other""###, "Printer p sets an unsupported fault. Use \"error\" or \"attention\"."),
         ("external_job", r###"[backend]
 kind="simulated"
 [[printers]]
@@ -1102,11 +1102,11 @@ kind="orcaslicer""###, "Printer p requires prusaslicer. Choose a slicer of that 
         ("kind_slicer", r###"[backend]
 kind="simulated"
 [slicer]
-kind="other""###, "Slicer kind \"other\" is not supported yet. Use prusaslicer, orcaslicer or cura."),
+kind="other""###, "Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura."),
         ("kind_slicers_named", r###"[backend]
 kind="simulated"
 [slicers.named]
-kind="other""###, "Slicer kind \"other\" is not supported yet. Use prusaslicer, orcaslicer or cura."),
+kind="other""###, "Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura."),
         ("cura_datadir_slicer", r###"[backend]
 kind="simulated"
 [slicer]
@@ -1308,7 +1308,7 @@ kind="unknown\\kind""###,
     .unwrap();
     assert_eq!(
         config.validate().unwrap_err(),
-        r###"Backend kind "unknown\kind" is not supported yet. Use simulated or printers."###
+        r###"Backend kind is not supported yet. Use simulated or printers."###
     );
 }
 
@@ -1326,7 +1326,7 @@ fault="unknown\\fault""###,
     .unwrap();
     assert_eq!(
         config.validate().unwrap_err(),
-        r###"Printer p sets fault to "unknown\fault". Use "error" or "attention"."###
+        r###"Printer p sets an unsupported fault. Use "error" or "attention"."###
     );
 }
 
@@ -1341,7 +1341,7 @@ kind="unknown\\kind""###,
     .unwrap();
     assert_eq!(
         config.validate().unwrap_err(),
-        r###"Slicer kind "unknown\kind" is not supported yet. Use prusaslicer, orcaslicer or cura."###
+        r###"Slicer kind is not supported yet. Use prusaslicer, orcaslicer or cura."###
     );
 }
 

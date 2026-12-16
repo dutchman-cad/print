@@ -1212,10 +1212,9 @@ fn config_permissions_are_checked_before_parsing() {
         let output = cli(&path, &["printers"]);
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains(&format!(
-            "Config is accessible to group or others. Run chmod 600 on {}.",
-            path.display()
-        )));
+        assert!(error.contains(
+            "Config is accessible to group or others. Run chmod 600 on the selected config file."
+        ));
         assert!(!error.contains(SECRET));
     }
 }

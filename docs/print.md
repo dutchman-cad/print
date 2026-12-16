@@ -33,7 +33,8 @@ Choose a file with `--config FILE` or `DUTCHMAN_PRINT_CONFIG`; the option takes 
 Print reads only that file. Create it with private permissions (`chmod 600` on Unix).
 Group and other permissions are refused before reading, even for the simulator. Backend
 credentials belong in private config, never in logs or responses. Parser errors do not echo
-config contents.
+config contents. File-open and permission errors omit local paths. Invalid backend,
+slicer and simulator fault values and unknown setting names are not repeated.
 
 ```toml
 [backend]
@@ -72,6 +73,8 @@ Config mistakes are refused before printer connections are created. Diagnostics 
 the printer ID (or its numbered entry when the ID is absent or malformed), the field,
 and a correction. Fix the first reported mistake and run the command again to find the
 next one. Field type and unknown-setting errors never quote configured values.
+Private credentials, certificate digests, addresses and paths reused in diagnostic
+labels are redacted.
 For Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers, the connection
 port must be an integer from 1 to 65535; Bambu also checks its FTPS port. HTTP
 printers use the port in `url` and ignore separate `port` and `ftps_port` settings.
@@ -187,7 +190,8 @@ settings files. Orca CLI settings files need inherited values resolved. Dutchman
 catalog, and writes merged settings into the private job folder. Child values override
 parent values. Chains are limited to 32 presets; cycles, missing parents, ambiguous
 parents and merged settings above 1 MiB produce an error. The 64 MiB read limit includes
-inheritance reads.
+inheritance reads. Profile lookup failures ask you to check names, inheritance and
+`slicer.datadir` without printing profile values or searched local directories.
 
 Backends choose plain text G-code or a 3MF containing `Metadata/plate_1.gcode`.
 PrusaSlicer runs with binary G-code off. Its G-code can be packaged with the input 3MF;

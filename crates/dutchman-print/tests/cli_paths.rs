@@ -680,7 +680,7 @@ fn config_mistakes_name_printer_field_and_fix() {
     let cases = [
         ("missing_required", base.replace("name='Demo'\n", ""), "Printer demo: missing name. Add name as a string.".to_string()),
         ("wrong_type", base.replace("name='Demo'", "name=42"), "Printer demo: name has the wrong type. Use a string.".into()),
-        ("unknown_field", format!("{base}mistyped=true\n"), "Printer demo: unknown field mistyped. Remove this setting; see docs/print.md.".into()),
+        ("unknown_field", format!("{base}mistyped=true\n"), "Printer demo: unknown field (unrecognized). Remove this setting; see docs/print.md.".into()),
         ("unknown_kind", format!("{base}kind='{secret}'\n"), format!("Printer demo: kind is missing or not supported yet. Set kind to one of: {kinds}.")),
         ("duplicate_id", base.replace("id='demo'", "id='watch'"), "Printer watch: duplicate id. Give each printer a unique id.".into()),
         ("bad_address", format!("{base}kind='elegoo-sdcp'\nhost='http://{secret}/'\n"), "Printer demo: host is not a hostname or IP address. Set it without a scheme, path, or port.".into()),
