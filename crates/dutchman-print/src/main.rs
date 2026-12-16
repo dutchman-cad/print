@@ -1405,3 +1405,6 @@ mod queue_cli;
 #[cfg(test)]
 #[path = "../tests/helpers/docs_examples.rs"]
 mod docs_examples;
+
+#[cfg(test)]
+mod shutdown_real_stop;
