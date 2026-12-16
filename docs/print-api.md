@@ -529,10 +529,10 @@ and `--yes` create and consume the same observation-bound challenges internally.
 
 ## Request rejection details
 
-JSON extractor routes (confirmation issuance, queue addition, move, and queue challenge)
+Routes that read JSON bodies (confirmation issuance, queue addition, move, and queue challenge)
 return 400 for malformed JSON, 422 for missing required fields, unknown fields, or wrong
 types, 413 for oversized bodies, and 415 without a JSON Content-Type. Their schema errors
-use the extractor's diagnostic text. History query schemas reject unknown fields and
+use the JSON reader's own message. History query schemas reject unknown fields and
 malformed values with 400. Other read routes ignore query fields. Queue JSON schemas
 reject unknown fields; `job` and `target`, `position`, or `printer` are required for
 addition, move, or queue challenge respectively. Optional `profile`, `kind`, and intent
