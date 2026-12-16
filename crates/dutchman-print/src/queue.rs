@@ -982,6 +982,199 @@ mod cross_printer_tests {
             },
         );
     }
+    // Each telemetry read waits for an explicit permit, so mutations happen after
+    // the snapshot and before its validation without relying on scheduler timing.
+    struct Changing {
+        reads: tokio::sync::mpsc::UnboundedSender<()>,
+        release: tokio::sync::Semaphore,
+        starts: std::sync::atomic::AtomicUsize,
+    }
+    impl crate::backend::Backend for Changing {
+        fn queue_profile(&self, _: &str) -> Option<(String, Options)> {
+            Some(("synthetic".into(), Options::default()))
+        }
+        fn bed_ready(&self, _: &str, _: Option<&str>) -> bool {
+            true
+        }
+        fn printers(&self) -> crate::backend::Reply<'_, Vec<Printer>> {
+            Box::pin(async move {
+                self.reads.send(()).unwrap();
+                self.release.acquire().await.unwrap().forget();
+                let mut printer = crate::backend::coverage_tests::printer();
+                printer.id = "profiled".into();
+                Ok(vec![printer])
+            })
+        }
+        fn prepare<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a std::path::Path,
+            _: &'a str,
+            _: Options,
+        ) -> crate::backend::Reply<'a, crate::backend::Estimate> {
+            Box::pin(async { Ok(crate::backend::Estimate::default()) })
+        }
+        fn start<'a>(&'a self, _: &'a str) -> crate::backend::Reply<'a, Job> {
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn cancel<'a>(&'a self, _: &'a str) -> crate::backend::Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn pause<'a>(&'a self, _: &'a str) -> crate::backend::Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn resume<'a>(&'a self, _: &'a str) -> crate::backend::Reply<'a, Job> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn job<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, Job> {
+            crate::backend::Backend::job(&crate::backend::coverage_tests::Bare, id)
+        }
+        fn forget<'a>(&'a self, _: &'a str) -> crate::backend::Reply<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    fn changing(
+        dir: &std::path::Path,
+    ) -> (
+        Shared,
+        Arc<Changing>,
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+    ) {
+        let (reads, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let backend = Arc::new(Changing {
+            reads,
+            release: tokio::sync::Semaphore::new(0),
+            starts: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let app = super::super::coverage_tests::app_with(dir, backend.clone());
+        (app, backend, receiver)
+    }
+    async fn next_read(reads: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        tokio::time::timeout(Duration::from_secs(5), reads.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changing_every_snapshot_falls_back_after_three_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, backend, mut reads) = changing(dir.path());
+        saved(&app).await;
+        app.queue.lock().await.push(entry());
+        let started = tokio::time::Instant::now();
+        let matching = tokio::spawn({
+            let app = app.clone();
+            async move {
+                let (entries, result) = matched_queue(&app).await;
+                (entries.clone(), result.unwrap())
+            }
+        });
+        for attempt in 0..3 {
+            next_read(&mut reads).await;
+            app.queue.lock().await[0].reason = Some(format!("Changed {attempt}"));
+            backend.release.add_permits(1);
+        }
+        next_read(&mut reads).await;
+        assert!(
+            app.queue.try_lock().is_err(),
+            "Fourth match must hold the queue"
+        );
+        backend.release.add_permits(1);
+        let (entries, proposals) = tokio::time::timeout(Duration::from_secs(5), matching)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(entries[0].reason.as_deref(), Some("Changed 2"));
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].id, entries[0].id);
+        assert_eq!(proposals[0].printer.as_deref(), Some("profiled"));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(reads.try_recv().is_err(), "Only four matches are needed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dispatch_rematches_removed_entry_and_changed_printer() {
+        for removed in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, backend, mut reads) = changing(dir.path());
+            saved(&app).await;
+            let mut queued = entry();
+            queued.prepared = Some("profiled".into());
+            app.queue.lock().await.push(queued.clone());
+            let mut headers = HeaderMap::new();
+            headers.insert("Plugin-Confirmation", "a".repeat(64).parse().unwrap());
+            let dispatching = tokio::spawn(dispatch(
+                State(app.clone()),
+                Path(queued.id.clone()),
+                headers,
+                Request::new(axum::body::Body::empty()),
+            ));
+            next_read(&mut reads).await;
+            if removed {
+                remove(State(app.clone()), Path(queued.id.clone()))
+                    .await
+                    .unwrap();
+                let mut replacement = entry();
+                replacement.id = "b".repeat(32);
+                app.queue.lock().await.push(replacement);
+            } else {
+                app.queue.lock().await[0].target = "another".into();
+            }
+            backend.release.add_permits(1);
+            next_read(&mut reads).await;
+            backend.release.add_permits(1);
+            let result = tokio::time::timeout(Duration::from_secs(5), dispatching)
+                .await
+                .unwrap()
+                .unwrap();
+            let expected = if removed {
+                missing()
+            } else {
+                refused("The proposed printer changed. Ask for a new queue confirmation.")
+            };
+            assert_eq!(result.err().unwrap(), expected);
+            assert_eq!(backend.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+            let queue = app.queue.lock().await;
+            assert_eq!(queue.len(), 1);
+            assert!(!queue[0].attempted);
+            assert_eq!(
+                queue[0].id,
+                if removed { "b".repeat(32) } else { queued.id }
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_reserves_printer_for_newly_attempted_entry_behind_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, backend, mut reads) = changing(dir.path());
+        saved(&app).await;
+        app.queue.lock().await.push(entry());
+        let matching = tokio::spawn(proposals(State(app.clone())));
+        next_read(&mut reads).await;
+        let mut attempted = entry();
+        attempted.id = "b".repeat(32);
+        attempted.attempted = true;
+        attempted.prepared = Some("profiled".into());
+        app.queue.lock().await.push(attempted);
+        backend.release.add_permits(1);
+        next_read(&mut reads).await;
+        backend.release.add_permits(1);
+        let Json(rows) = tokio::time::timeout(Duration::from_secs(5), matching)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, entry().id);
+        assert!(rows.iter().all(|row| row.printer.is_none()));
+        assert!(app.queue.lock().await[1].attempted);
+        assert_eq!(backend.starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn matching_deadline_returns_specific_refusal() {
         let dir = tempfile::tempdir().unwrap();
