@@ -202,6 +202,149 @@ impl Printer {
     }
 }
 
+/// A bounded, value-free diagnostic pass before typed deserialization.
+fn diagnose_printers(text: &str) -> Result<(), String> {
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
+    }
+    let Ok(value) = text.parse::<toml::Value>() else {
+        return Ok(());
+    };
+    let Some(printers) = value.get("printers").and_then(toml::Value::as_array) else {
+        return Ok(());
+    };
+    if printers.len() > MAX_PRINTERS {
+        return Err("Use at most 64 printers in the config.".into());
+    }
+    // Simulated printers ignore kind, host and port, so only real ones are checked for them.
+    let connects = value
+        .get("backend")
+        .and_then(|backend| backend.get("kind"))
+        .and_then(toml::Value::as_str)
+        == Some("printers");
+    let mut ids = HashSet::new();
+    for (index, value) in printers.iter().enumerate() {
+        let label = value
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+            .map(|id| format!("Printer {id}"))
+            .unwrap_or_else(|| format!("Printer entry {}", index + 1));
+        let Some(table) = value.as_table() else {
+            return Err(format!(
+                "{label}: printers must contain tables. Use [[printers]]."
+            ));
+        };
+        for field in ["id", "name", "model"] {
+            if !table.contains_key(field) {
+                return Err(format!(
+                    "{label}: missing {field}. Add {field} as a string."
+                ));
+            }
+        }
+        // Probe each field against the actual schema, with valid required defaults.
+        for (field, value) in table {
+            let mut probe = toml::map::Map::new();
+            for required in ["id", "name", "model"] {
+                probe.insert(required.into(), toml::Value::String("diagnostic".into()));
+            }
+            probe.insert(field.clone(), value.clone());
+            if let Err(error) = toml::Value::Table(probe).try_into::<Printer>() {
+                if error.message().starts_with("unknown field") {
+                    // Unknown keys can contain arbitrary private text too.
+                    let field = if field.len() <= 64
+                        && field.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    {
+                        field.as_str()
+                    } else {
+                        "(unrecognized)"
+                    };
+                    return Err(format!(
+                        "{label}: unknown field {field}. Remove this setting; see docs/print.md."
+                    ));
+                }
+                let fix = if matches!(field.as_str(), "port" | "ftps_port") {
+                    "Use an integer between 1 and 65535."
+                } else {
+                    match field.as_str() {
+                        "lan_control" | "resume_commissioned" | "offline" | "bed_sensor" => {
+                            "Use true or false."
+                        }
+                        "fail_after_seconds" => "Use a positive integer.",
+                        "nozzle_diameter" => "Use a positive number in millimeters.",
+                        "ams_mapping" => "Use a table of integer tray numbers.",
+                        _ => "Use a string.",
+                    }
+                };
+                return Err(format!("{label}: {field} has the wrong type. {fix}"));
+            }
+        }
+        if let Some(id) = table.get("id").and_then(toml::Value::as_str) {
+            if !ids.insert(id) {
+                return Err(format!(
+                    "{label}: duplicate id. Give each printer a unique id."
+                ));
+            }
+        }
+        if !connects {
+            continue;
+        }
+        for field in ["port", "ftps_port"] {
+            if table.get(field).and_then(toml::Value::as_integer) == Some(0) {
+                return Err(format!(
+                    "{label}: {field} cannot be 0. Use an integer between 1 and 65535."
+                ));
+            }
+        }
+        if value
+            .get("kind")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|kind| !PRINTER_KINDS.contains(&kind))
+        {
+            return Err(format!(
+                "{label}: kind is missing or not supported yet. Set kind to one of: {}.",
+                PRINTER_KINDS.join(", ")
+            ));
+        }
+        let kind = table.get("kind").and_then(toml::Value::as_str);
+        if let Some(host) = table.get("host").and_then(toml::Value::as_str) {
+            // Accept exactly what each kind's own check accepts.
+            let accepted = match kind {
+                Some("bambu") => {
+                    !host.is_empty()
+                        && host.len() <= 253
+                        && !host.chars().any(|c| {
+                            c.is_control()
+                                || c.is_whitespace()
+                                || matches!(c, '/' | '@' | '#' | '?')
+                        })
+                        && (!host.contains(':') || host.parse::<std::net::IpAddr>().is_ok())
+                }
+                Some("elegoo-sdcp" | "snapmaker-2" | "snapmaker-j1") => {
+                    !host.is_empty()
+                        && host.len() <= 253
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                        && !host.starts_with(['-', '.'])
+                        || host.parse::<std::net::Ipv6Addr>().is_ok()
+                }
+                _ => true,
+            };
+            if !accepted {
+                return Err(format!("{label}: host is not a hostname or IP address. Set it without a scheme, path, or port."));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Config {
     /// Reads only the selected file, refusing exposed secrets before reading its contents.
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -246,6 +389,8 @@ impl Config {
     /// Parses and validates config text as `load` does, after its file checks. `enrollment`
     /// names a Bambu printer that may still lack a trust decision.
     pub fn from_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
+        // Inspect fields without exposing parser diagnostics or configured values.
+        diagnose_printers(text)?;
         // Parser diagnostics can quote secret values, so do not pass them on.
         let config: Self = toml::from_str(text)
             .map_err(|_| "Cannot read config TOML. Check the printer fields in docs/print.md.")?;
@@ -317,7 +462,7 @@ impl Config {
                     .as_deref()
                     .is_some_and(|kind| PRINTER_KINDS.contains(&kind))
                 {
-                    return Err(unknown_kind());
+                    return Err(unknown_kind(printer));
                 }
                 match printer.kind.as_deref() {
                     Some("prusalink") => {
@@ -335,7 +480,7 @@ impl Config {
                             enrollment == Some(printer.id.as_str()),
                         )?;
                     }
-                    _ => return Err(unknown_kind()),
+                    _ => return Err(unknown_kind(printer)),
                 }
                 if printer.storage.is_some() && printer.kind.as_deref() != Some("prusalink") {
                     return Err("Set storage only for PrusaLink printers.".into());
@@ -473,9 +618,10 @@ pub fn default_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "Cannot find your config folder. Set --config FILE.".into())
 }
 
-fn unknown_kind() -> String {
+fn unknown_kind(printer: &Printer) -> String {
     format!(
-        "Set each printer kind to one of: {}.",
+        "Printer {}: kind is missing or not supported yet. Set kind to one of: {}.",
+        printer.id,
         PRINTER_KINDS.join(", ")
     )
 }
@@ -483,6 +629,32 @@ fn unknown_kind() -> String {
 #[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn config_file_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut bytes = b"[backend]\nkind = \"simulated\"\n".to_vec();
+        bytes.resize(MAX_CONFIG_BYTES as usize, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(Config::load(&path).is_ok());
+        bytes.push(b' ');
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            Config::load(&path).err().unwrap(),
+            "Config exceeds 1 MiB. Use at most 64 printers."
+        );
+    }
+}
 
 #[cfg(test)]
 mod reply_privacy_tests {

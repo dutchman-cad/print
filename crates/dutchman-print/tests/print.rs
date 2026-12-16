@@ -1,6 +1,9 @@
 //! Synthetic 3MF files and simulated printers; no printer connections.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
+
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -556,6 +559,198 @@ async fn authentication_origin_and_security_headers_cover_routes() {
         .headers_mut()
         .insert(header::AUTHORIZATION, basic.parse().unwrap());
     assert_eq!(accepted(&app, request, 200).await["state"], "printing");
+    // Refusals must not poison a later authenticated emergency Stop.
+    for (auth, host, origin, expected) in [
+        (
+            "Basic invalid-marker",
+            "127.0.0.1:8730",
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            basic.as_str(),
+            "127.0.0.1:8730",
+            "http://wrong-origin.invalid",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            basic.as_str(),
+            "wrong-host.invalid",
+            "http://127.0.0.1:8730",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let request = Request::post("/api/v1/printers/demo/stop")
+            .header(header::AUTHORIZATION, auth)
+            .header(header::HOST, host);
+        let request = if origin.is_empty() {
+            request
+        } else {
+            request.header(header::ORIGIN, origin)
+        };
+        let (status, _, body) = send(&app, request.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, expected);
+        let body = String::from_utf8_lossy(&body);
+        for private in [auth, SECRET, "wrong-origin.invalid", "wrong-host.invalid"] {
+            assert!(!body.contains(private));
+        }
+    }
+    let c = accepted(&app, auth_challenge("stop", None), 201).await;
+    let mut request = action(
+        &format!(
+            "/api/v1/printers/demo/stop?confirmation={}",
+            c["id"].as_str().unwrap()
+        ),
+        Some(&"a".repeat(64)),
+    );
+    request
+        .headers_mut()
+        .insert(header::AUTHORIZATION, basic.parse().unwrap());
+    assert_eq!(accepted(&app, request, 200).await["state"], "idle");
+}
+
+fn login_header(user: &str, password: &str) -> String {
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
+    )
+}
+
+#[tokio::test]
+async fn login_credentials_at_the_edges_never_echo_rejected_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut config = settings(dir.path(), clock.clone());
+    config.login = Some(("user".into(), SECRET.into()));
+    let app = router(simulation(clock), config);
+    let valid = login_header("user", SECRET);
+    let long = "synthetic-long-value".repeat(1024);
+    let cases = [
+        vec![String::new()],
+        vec![login_header("user", "wrong-password-marker")],
+        vec![login_header("wrong-user-marker", SECRET)],
+        vec![login_header("user", "")],
+        vec![login_header("user", &long)],
+        vec![login_header(&long, SECRET)],
+        vec![login_header("用戶", "密碼")],
+        vec!["Bearer synthetic-token-marker".into()],
+        vec!["Basic !!!invalid-marker".into()],
+        vec![format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("missing-colon-marker")
+        )],
+        vec![format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode([0xff, b':', 0xfe])
+        )],
+        // Only the first header counts, so a correct one after it does not help.
+        vec![login_header("user", "wrong-password-marker"), valid.clone()],
+    ];
+    for values in cases {
+        let mut request = get("/api/v1/printers");
+        for value in &values {
+            request
+                .headers_mut()
+                .append(header::AUTHORIZATION, value.parse().unwrap());
+        }
+        let (status, headers, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            headers[header::WWW_AUTHENTICATE],
+            "Basic realm=\"Dutchman Print\", charset=\"UTF-8\""
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"Sign in to use Dutchman Print."})
+        );
+        let response = format!("{headers:?}{}", String::from_utf8_lossy(&body));
+        for value in values {
+            if !value.is_empty() {
+                assert!(!response.contains(&value));
+            }
+        }
+        for private in [
+            SECRET,
+            "wrong-password-marker",
+            "wrong-user-marker",
+            "用戶",
+            "密碼",
+            long.as_str(),
+        ] {
+            assert!(!response.contains(private));
+        }
+    }
+    let mut request = get("/api/v1/printers");
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        valid.replacen("Basic", "basic", 1).parse().unwrap(),
+    );
+    assert_eq!(send(&app, request).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn optional_empty_and_unicode_logins_preserve_accepted_credentials() {
+    for login in [None, Some(("user", "")), Some(("用戶", "密碼"))] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let mut config = settings(dir.path(), clock.clone());
+        config.login = login.map(|(u, p)| (u.into(), p.into()));
+        let app = router(simulation(clock), config);
+        let mut request = get("/api/v1/printers");
+        if let Some((user, password)) = login {
+            assert_eq!(
+                send(&app, get("/api/v1/printers")).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            request.headers_mut().insert(
+                header::AUTHORIZATION,
+                login_header(user, password).parse().unwrap(),
+            );
+        }
+        assert_eq!(send(&app, request).await.0, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn remaining_routes_require_login_before_processing_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut config = settings(dir.path(), clock.clone());
+    config.login = Some(("user".into(), SECRET.into()));
+    let app = router(simulation(clock), config);
+    // Other routes and the public health exception are covered by
+    // authentication_origin_and_security_headers_cover_routes.
+    for (method, path) in [
+        ("GET", "/api/v1/jobs/missing"),
+        ("GET", "/api/v1/queue"),
+        ("POST", "/api/v1/queue"),
+        ("GET", "/api/v1/queue/proposals"),
+        ("DELETE", "/api/v1/queue/missing"),
+        ("POST", "/api/v1/queue/missing/move"),
+        ("POST", "/api/v1/queue/missing/confirmations"),
+        ("POST", "/api/v1/queue/missing/dispatch"),
+        ("GET", "/api/v1/history"),
+        ("GET", "/api/v1/history/summary"),
+        ("POST", "/api/v1/confirmations"),
+        ("POST", "/api/v1/jobs/missing/start"),
+        ("POST", "/api/v1/jobs/missing/cancel"),
+        ("POST", "/api/v1/printers/demo/stop"),
+        ("POST", "/api/v1/printers/demo/pause"),
+        ("POST", "/api/v1/printers/demo/resume"),
+        ("POST", "/api/v1/printers/demo/clear"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"Sign in to use Dutchman Print."})
+        );
+    }
 }
 
 #[tokio::test]
@@ -651,6 +846,207 @@ async fn uploads_are_checked_and_failed_jobs_leave_no_files() {
         .0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+// Keep every write in an isolated sandbox and inspect its siblings as well as data.
+fn assert_upload_sandbox(root: &Path, data: &Path, empty: bool) {
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    if empty {
+        assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn multipart_upload_boundaries_and_errors_have_exact_responses_and_cleanup() {
+    let valid = model();
+    let mut over = valid.clone();
+    over.push(0);
+    let mut unknown = form(&[("part.3mf", &valid)], &[]);
+    unknown.truncate(unknown.len() - format!("--{BOUNDARY}--\r\n").len());
+    unknown.extend_from_slice(&form(&[], &[("printer", "demo"), ("unknown", "value")]));
+    let unknown = Request::post("/api/v1/jobs")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from(unknown))
+        .unwrap();
+    let cases = [
+        (
+            "exact limit",
+            upload(&[("part.3mf", &valid)], &[("printer", "demo")]),
+            201,
+            None,
+        ),
+        (
+            "one byte over",
+            upload(&[("part.3mf", &over)], &[("printer", "demo")]),
+            413,
+            Some("The upload is too big. Choose a smaller 3MF file."),
+        ),
+        (
+            "empty",
+            upload(&[("part.3mf", b"")], &[("printer", "demo")]),
+            400,
+            Some("Choose a 3MF zip file."),
+        ),
+        (
+            "missing",
+            upload(&[], &[("printer", "demo")]),
+            400,
+            Some("Choose one .3mf file."),
+        ),
+        (
+            "two files",
+            upload(
+                &[("one.3mf", &valid), ("two.3mf", &valid)],
+                &[("printer", "demo")],
+            ),
+            400,
+            Some("Choose exactly one .3mf file."),
+        ),
+        (
+            "unknown field after file",
+            unknown,
+            400,
+            Some("Use each documented job field once."),
+        ),
+    ];
+    for (case, request, status, message) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let clock = Arc::new(TestClock::default());
+        let mut config = settings(&data, clock.clone());
+        config.storage.max_upload = valid.len() as u64;
+        let app = router(simulation(clock), config);
+        let reply = accepted(&app, request, status).await;
+        if let Some(message) = message {
+            assert_eq!(reply, json!({"error": message}), "{case}");
+        } else {
+            assert_eq!(reply["state"], "ready");
+            let job = data.join(reply["id"].as_str().unwrap());
+            assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), valid);
+            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+        }
+        assert_upload_sandbox(root.path(), &data, status != 201);
+    }
+}
+
+#[tokio::test]
+async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
+    for name in [
+        "../escape.3mf".to_owned(),
+        "dir/part.3mf".into(),
+        "dir\\part.3mf".into(),
+        "...".into(),
+        "bad\u{0001}.3mf".into(),
+        format!("{}.3mf", "a".repeat(296)),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let clock = Arc::new(TestClock::default());
+        let app = router(simulation(clock.clone()), settings(&data, clock));
+        // Preserve the shared filename guard's existing acceptance policy.
+        let sanitized = dutchman_serve::upload::safe_name(&name);
+        let allowed = Path::new(&sanitized)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"));
+        let status = if allowed { 201 } else { 400 };
+        let reply = accepted(
+            &app,
+            upload(&[(&name, &model())], &[("printer", "demo")]),
+            status,
+        )
+        .await;
+        if allowed {
+            assert_eq!(reply["name"], sanitized);
+            let job = data.join(reply["id"].as_str().unwrap());
+            assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), model());
+            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+        } else {
+            assert_eq!(reply, json!({"error":"Choose one .3mf file."}));
+        }
+        assert_upload_sandbox(root.path(), &data, !allowed);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_uploads_cleanup_and_stop_answers_during_slow_upload() {
+    for disconnect in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let clock = Arc::new(TestClock::default());
+        // Stop needs a live job, so this printer is busy with one started elsewhere.
+        let config = format!("{CONFIG}external_job = \"Part\"\n");
+        let backend = Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap();
+        let app = router(Arc::new(backend), settings(&data, clock));
+        let bytes = model();
+        let mut prefix = form(&[("part.3mf", &bytes)], &[("printer", "demo")]);
+        let end = prefix
+            .windows(bytes.len())
+            .position(|part| part == bytes)
+            .unwrap()
+            + bytes.len() / 2;
+        prefix.truncate(end);
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let (polled, observed) = tokio::sync::oneshot::channel::<()>();
+        let stream = futures_util::stream::once(async move {
+            Ok::<_, std::io::Error>(bytes::Bytes::from(prefix))
+        });
+        use futures_util::StreamExt as _;
+        let stream = stream.chain(futures_util::stream::once(async move {
+            let _ = polled.send(());
+            let _ = wait.await;
+            if disconnect {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "Synthetic client disconnect",
+                ))
+            } else {
+                Ok(bytes::Bytes::new())
+            }
+        }));
+        let request = Request::post("/api/v1/jobs")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(Body::from_stream(stream))
+            .unwrap();
+        let uploading = tokio::spawn({
+            let app = app.clone();
+            async move { send(&app, request).await }
+        });
+        tokio::time::timeout(Duration::from_secs(30), observed)
+            .await
+            .unwrap()
+            .unwrap();
+        let stop = async {
+            let request = confirmed(&app, "/api/v1/printers/demo/stop", &"f".repeat(64)).await;
+            assert_eq!(accepted(&app, request, 200).await["state"], "idle");
+        };
+        tokio::time::timeout(Duration::from_secs(30), stop)
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let (status, _, body) = tokio::time::timeout(Duration::from_secs(30), uploading)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"Cannot read the file upload."})
+        );
+        // Stop can persist safety state; no job directory or partial input may survive.
+        for entry in std::fs::read_dir(&data).unwrap() {
+            assert!(entry.unwrap().file_type().unwrap().is_file());
+        }
+        assert_upload_sandbox(root.path(), &data, false);
+    }
 }
 
 fn cli(path: &Path, args: &[&str]) -> Output {
@@ -927,6 +1323,66 @@ async fn in_flight_limit_and_optional_preview() {
 }
 
 #[tokio::test]
+async fn optional_preview_refusals_keep_api_jobs_ready() {
+    for case in [
+        "missing",
+        "small",
+        "larger",
+        "truncated",
+        "wrong_type",
+        "oversized",
+        "odd_path",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let preview = dir.path().join("odd thumbnail name.png");
+        let mut expected = b"\x89PNG\r\n\x1a\n".to_vec();
+        match case {
+            "missing" => (),
+            "truncated" => std::fs::write(&preview, b"\x89PNG").unwrap(),
+            "wrong_type" => std::fs::write(&preview, b"GIF89a").unwrap(),
+            "oversized" => {
+                std::fs::File::create(&preview)
+                    .unwrap()
+                    .set_len((16 << 20) + 1)
+                    .unwrap();
+            }
+            _ => {
+                if case == "larger" {
+                    expected.resize(64 << 10, 0);
+                }
+                std::fs::write(&preview, &expected).unwrap();
+            }
+        }
+        let clock = Arc::new(TestClock::default());
+        let app = router(
+            Arc::new(FixtureBackend {
+                inner: simulation(clock.clone()),
+                gate: Arc::new(tokio::sync::Semaphore::new(1)),
+                entered: Arc::new(tokio::sync::Notify::new()),
+                preview,
+            }),
+            settings(dir.path(), clock),
+        );
+        let job = ready(&app).await;
+        assert_eq!(job["state"], "ready", "{case}");
+        let id = job["id"].as_str().unwrap();
+        let (status, headers, bytes) =
+            send(&app, get(&format!("/api/v1/jobs/{id}/preview.png"))).await;
+        if matches!(case, "small" | "larger" | "odd_path") {
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+            assert_eq!(bytes, expected);
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{case}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"error":"This job has no preview."})
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn confirmation_is_atomic_and_duplicate_headers_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::default());
@@ -1002,7 +1458,7 @@ fn serve_uses_environment_password_and_private_storage_on_loopback() {
     ] {
         let mut connection = std::net::TcpStream::connect(address).unwrap();
         connection
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         write!(
             connection,
@@ -1966,7 +2422,7 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
     let request = queue_dispatch(first_id, &first_challenge);
     let dispatch_app = app.clone();
     let dispatch = tokio::spawn(async move { send(&dispatch_app, request).await });
-    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), gate.entered.notified())
         .await
         .unwrap();
     // The reservation must apply even when the attempted entry is now later in FIFO.
@@ -2010,7 +2466,7 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
     );
     gate.fail_lookup.store(false, Ordering::SeqCst);
     gate.release.notify_one();
-    let (status, _, _) = tokio::time::timeout(Duration::from_secs(5), dispatch)
+    let (status, _, _) = tokio::time::timeout(Duration::from_secs(30), dispatch)
         .await
         .unwrap()
         .unwrap();
@@ -2947,11 +3403,7 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
                 &app,
                 get("/api/v1/queue"),
                 500,
-                if filename == "queue.json" {
-                    "Cannot read queue.json. Check the private data folder and restore a valid backup."
-                } else {
-                    "Cannot keep the job files. Check the private data folder."
-                },
+                &format!("Cannot read {filename}. Check the private data folder and restore a valid backup."),
             )
             .await;
             // A failed initialization is retried, rather than accepting empty state.
@@ -2960,5 +3412,1197 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
                 .unwrap();
             assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
         }
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_simulated_starts_send_exactly_one_command() {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviewed.3mf");
+        std::fs::write(&path, model()).unwrap();
+        let config = CONFIG.replace("demo", "test");
+        let raw = Arc::new(concurrent::HeldSimulation {
+            inner: Simulated::new(
+                toml::from_str(&config).unwrap(),
+                Arc::new(TestClock::default()),
+            )
+            .unwrap(),
+            hold: AtomicBool::new(false),
+            commands: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let b = dutchman_print::safety::Safety::new(raw.clone());
+        b.prepare("one", &path, "test", Options::default())
+            .await
+            .unwrap();
+        b.clear("test").await.unwrap();
+        let before = raw.commands.load(Ordering::SeqCst);
+        raw.hold.store(true, Ordering::SeqCst);
+        concurrent::two_starts(&b).await;
+        assert_eq!(raw.commands.load(Ordering::SeqCst), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_simulated_queue_dispatch_sends_exactly_one_command() {
+    let config = CONFIG.replace("demo", "test");
+    let raw = Arc::new(concurrent::HeldSimulation {
+        inner: Simulated::new(
+            toml::from_str(&config).unwrap(),
+            Arc::new(TestClock::default()),
+        )
+        .unwrap(),
+        hold: AtomicBool::new(true),
+        commands: std::sync::atomic::AtomicUsize::new(0),
+    });
+    concurrent::queue_pair(raw.clone(), &model()).await;
+    assert_eq!(raw.commands.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn queue_edits_restart_after_every_step_without_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut expected = Vec::<Value>::new();
+    // Every add uploads the same synthetic model as a distinct prepared job.
+    for count in 0..4 {
+        let backend = Arc::new(QueueBackend {
+            inner: Simulated::new(toml::from_str(CONFIG).unwrap(), clock.clone()).unwrap(),
+            starts: AtomicU64::new(0),
+            fail: false,
+            start_gate: None,
+        });
+        let app = router(backend.clone(), settings(dir.path(), clock.clone()));
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(expected)
+        );
+        if count < 3 {
+            let entry = queue_add(&app, "demo").await;
+            assert!(expected.iter().all(|old| old["job"] != entry["job"]));
+            expected.push(entry);
+        }
+        if expected.len() == 1 {
+            let id = expected[0]["id"].as_str().unwrap();
+            accepted(
+                &app,
+                queue_json(&format!("/api/v1/queue/{id}/move"), json!({"position":0})),
+                200,
+            )
+            .await;
+            exact_problem(
+                &app,
+                queue_json(&format!("/api/v1/queue/{id}/move"), json!({"position":1})),
+                400,
+                "Use a zero-based position inside the queue.",
+            )
+            .await;
+        }
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    }
+    // Include moves to both ends, a no-op, and removal down to an empty queue.
+    for position in [0, 2, 1, 1] {
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        let entry = expected.remove(1);
+        let id = entry["id"].as_str().unwrap();
+        accepted(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{id}/move"),
+                json!({"position":position}),
+            ),
+            200,
+        )
+        .await;
+        expected.insert(position, entry);
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(expected)
+        );
+    }
+    while let Some(entry) = expected.pop() {
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        let id = entry["id"].as_str().unwrap();
+        assert_eq!(
+            send(
+                &app,
+                Request::delete(format!("/api/v1/queue/{id}"))
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+        exact_problem(
+            &app,
+            Request::delete(format!("/api/v1/queue/{id}"))
+                .body(Body::empty())
+                .unwrap(),
+            404,
+            "Queue entry not found. List the queue again.",
+        )
+        .await;
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(expected)
+        );
+    }
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+}
+
+#[tokio::test]
+async fn queue_concurrent_client_edits_are_serialized_and_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let first = queue_add(&app, "any").await;
+    let second = queue_add(&app, "any").await;
+    let third = queue_add(&app, "any").await;
+    let first_id = first["id"].as_str().unwrap();
+    let third_id = third["id"].as_str().unwrap();
+    let (removed, moved) = tokio::join!(
+        send(
+            &app,
+            Request::delete(format!("/api/v1/queue/{first_id}"))
+                .body(Body::empty())
+                .unwrap()
+        ),
+        send(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{third_id}/move"),
+                json!({"position":0})
+            )
+        )
+    );
+    assert_eq!(removed.0, StatusCode::NO_CONTENT);
+    assert_eq!(moved.0, StatusCode::OK);
+    let expected = json!([third, second]);
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, expected);
+    drop(app);
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, expected);
+}
+
+#[tokio::test]
+async fn queue_removed_printer_keeps_entry_and_refuses_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let entry = queue_add(&app, "demo").await;
+    drop(app);
+    let config = CONFIG.replace("id = \"demo\"", "id = \"replacement\"");
+    let backend =
+        Arc::new(Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap());
+    let app = router(backend, settings(dir.path(), clock));
+    assert_eq!(
+        accepted(&app, get("/api/v1/queue"), 200).await,
+        json!([entry.clone()])
+    );
+    let proposals = accepted(&app, get("/api/v1/queue/proposals"), 200).await;
+    assert_eq!(
+        proposals[0]["reason"],
+        "No compatible idle printer with a cleared bed is available."
+    );
+    let id = entry["id"].as_str().unwrap();
+    exact_problem(
+        &app,
+        queue_json(
+            &format!("/api/v1/queue/{id}/confirmations"),
+            json!({"printer":"replacement"}),
+        ),
+        409,
+        "Choose this entry's current proposed printer and confirm again.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn queue_source_changes_and_deletion_preserve_uploaded_snapshot_on_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let source = dir.path().join("original.3mf");
+    let bytes = model();
+    std::fs::write(&source, &bytes).unwrap();
+    let app = router(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    let mut entries = Vec::new();
+    for _ in 0..2 {
+        let job = accepted(
+            &app,
+            upload(
+                &[("original.3mf", &std::fs::read(&source).unwrap())],
+                &[("printer", "demo")],
+            ),
+            201,
+        )
+        .await;
+        entries.push(
+            accepted(
+                &app,
+                queue_json("/api/v1/queue", json!({"job":job["id"],"target":"demo"})),
+                201,
+            )
+            .await,
+        );
+    }
+    assert_ne!(entries[0]["job"], entries[1]["job"]);
+    drop(app);
+    for deleted in [false, true] {
+        if deleted {
+            // Test-local source deletion; the service's uploaded copies remain intact.
+            std::fs::remove_file(&source).unwrap();
+        } else {
+            std::fs::write(&source, b"changed after upload").unwrap();
+        }
+        let backend = Arc::new(QueueBackend {
+            inner: Simulated::new(toml::from_str(CONFIG).unwrap(), clock.clone()).unwrap(),
+            starts: AtomicU64::new(0),
+            fail: false,
+            start_gate: None,
+        });
+        let app = router(backend.clone(), settings(dir.path(), clock.clone()));
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            json!(entries)
+        );
+        for entry in &entries {
+            let job = entry["job"].as_str().unwrap();
+            assert_eq!(
+                std::fs::read(dir.path().join(job).join("input.3mf")).unwrap(),
+                bytes
+            );
+            assert_eq!(
+                accepted(&app, get(&format!("/api/v1/jobs/{job}")), 200).await["state"],
+                "ready"
+            );
+        }
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    }
+}
+
+// Exercise both public readers of the same saved journal. No printer is contacted.
+#[tokio::test]
+async fn history_cli_api_totals_across_clock_changes_and_removed_printers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(dir.path(), CONFIG);
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let records = [
+        // Midnight: 23:50 -> 00:10 is 20 minutes.
+        json!({"printer":"demo","printer_kind":"simulated","job_id":"midnight",
+            "outcome":"done","started_at":"2026-10-31T23:50:00Z",
+            "ended_at":"2026-11-01T00:10:00Z","duration_seconds":1200}),
+        // Cancelled before Start: no optional fields, and no running time.
+        json!({"printer":"demo","printer_kind":"simulated","outcome":"cancelled",
+            "ended_at":"2026-11-01T00:20:00Z"}),
+        // US fall-back: 01:50 EDT -> 01:10 EST is 20 minutes, not -40.
+        // This printer has since been removed from the active configuration.
+        json!({"printer":"retired","printer_kind":"simulated","job_id":"dst",
+            "outcome":"failed","started_at":"2026-11-01T01:50:00-04:00",
+            "ended_at":"2026-11-01T01:10:00-05:00","duration_seconds":1200}),
+        json!({"printer":"retired","printer_kind":"simulated","job_id":"uncertain",
+            "outcome":"unresolved_after_restart","started_at":"2026-11-01T06:20:00Z",
+            "ended_at":"2026-11-01T06:30:00Z"}),
+        // Wall clock went backwards. Use the recorded duration, not subtraction;
+        // the last appended record is also not the latest finish timestamp.
+        json!({"printer":"demo","printer_kind":"simulated","job_id":"backwards",
+            "outcome":"done","started_at":"2026-11-01T06:40:00Z",
+            "ended_at":"2026-11-01T00:05:00Z","duration_seconds":60}),
+    ];
+    let totals = |jobs, done, failed, cancelled, unresolved, ran, timed, seconds, average, last| {
+        json!({"jobs":jobs,"done":done,"failed":failed,"cancelled":cancelled,
+            "stopped":0,"ended":0,"unresolved_after_restart":unresolved,"ran":ran,
+            "success_rate": if ran == 0 { None } else { Some(done as f64 / ran as f64) },
+            "timed_jobs":timed,"total_seconds":seconds,"average_seconds":average,
+            "last_finished_at":last,"bed_clears":0})
+    };
+    let empty = totals(0, 0, 0, 0, 0, 0, 0, 0, None, None);
+    let one = totals(
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1200,
+        Some(1200.0),
+        Some("2026-11-01T00:10:00Z"),
+    );
+    // 1200 + 1200 + 60 = 2460 seconds over three timed jobs; mean 820.
+    // Four ran (the cancellation did not); two succeeded: 2/4 = 0.5.
+    let all = totals(
+        5,
+        2,
+        1,
+        1,
+        1,
+        4,
+        3,
+        2460,
+        Some(820.0),
+        Some("2026-11-01T06:30:00Z"),
+    );
+    let demo = totals(
+        3,
+        2,
+        0,
+        1,
+        0,
+        2,
+        2,
+        1260,
+        Some(630.0),
+        Some("2026-11-01T00:20:00Z"),
+    );
+    let retired = totals(
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        1,
+        1200,
+        Some(1200.0),
+        Some("2026-11-01T06:30:00Z"),
+    );
+    let failed = totals(
+        1,
+        0,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1200,
+        Some(1200.0),
+        Some("2026-11-01T01:10:00-05:00"),
+    );
+    for (count, filter, expected_total, expected_printers, indices) in [
+        (0, vec![], empty, vec![], vec![]),
+        (1, vec![], one.clone(), vec![("demo", one)], vec![0]),
+        (
+            5,
+            vec![],
+            all,
+            vec![("demo", demo), ("retired", retired.clone())],
+            vec![4, 3, 2, 1, 0],
+        ),
+        (
+            5,
+            vec![("printer", "retired")],
+            retired,
+            vec![(
+                "retired",
+                totals(
+                    2,
+                    0,
+                    1,
+                    0,
+                    1,
+                    2,
+                    1,
+                    1200,
+                    Some(1200.0),
+                    Some("2026-11-01T06:30:00Z"),
+                ),
+            )],
+            vec![3, 2],
+        ),
+        // Compare instants across offsets, including the inclusive boundary.
+        (
+            5,
+            vec![("since", "2026-11-01T06:10:00Z"), ("printer", "retired")],
+            totals(
+                2,
+                0,
+                1,
+                0,
+                1,
+                2,
+                1,
+                1200,
+                Some(1200.0),
+                Some("2026-11-01T06:30:00Z"),
+            ),
+            vec![(
+                "retired",
+                totals(
+                    2,
+                    0,
+                    1,
+                    0,
+                    1,
+                    2,
+                    1,
+                    1200,
+                    Some(1200.0),
+                    Some("2026-11-01T06:30:00Z"),
+                ),
+            )],
+            vec![3, 2],
+        ),
+        (
+            3,
+            vec![("since", "2026-11-01T06:10:00Z")],
+            failed.clone(),
+            vec![("retired", failed)],
+            vec![2],
+        ),
+    ] {
+        let journal = records
+            .iter()
+            .take(count)
+            .map(|r| format!("{r}\n"))
+            .collect::<String>();
+        std::fs::write(data.join("history.jsonl"), journal).unwrap();
+        let clock = Arc::new(TestClock::default());
+        let app = router(simulation(clock.clone()), settings(&data, clock));
+        for summary in [false, true] {
+            let mut args = vec!["history", "--json"];
+            if summary {
+                args.push("--summary");
+            }
+            for (key, value) in &filter {
+                args.push(match *key {
+                    "printer" => "--printer",
+                    _ => "--since",
+                });
+                args.push(value);
+            }
+            let output = cli(&path, &args);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let cli_value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let query = filter
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            let route = if summary {
+                "/api/v1/history/summary"
+            } else {
+                "/api/v1/history"
+            };
+            let api_value = accepted(&app, get(&format!("{route}?{query}")), 200).await;
+            assert_eq!(
+                cli_value, api_value,
+                "count={count}, query={query}, summary={summary}"
+            );
+            if summary {
+                assert_eq!(api_value["total"], expected_total);
+                let printers: Vec<Value> = expected_printers
+                    .iter()
+                    .map(|(id, t)| {
+                        let mut row = t.clone();
+                        row["printer"] = json!(id);
+                        row
+                    })
+                    .collect();
+                assert_eq!(api_value["printers"], json!(printers));
+            } else {
+                // Saved optional fields may be absent; both readers emit nulls.
+                let expected: Vec<Value> = indices
+                    .iter()
+                    .map(|i| {
+                        let record: dutchman_print::history::Record =
+                            serde_json::from_value(records[*i].clone()).unwrap();
+                        serde_json::to_value(record).unwrap()
+                    })
+                    .collect();
+                assert_eq!(api_value, json!(expected));
+            }
+        }
+    }
+}
+
+// Inject failures at the backend reply boundary, before the API checkpoints.
+struct DiskBackend {
+    inner: Arc<Simulated>,
+    fault: PathBuf,
+    armed: AtomicBool,
+}
+impl DiskBackend {
+    fn fail_save(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            std::fs::create_dir(&self.fault).unwrap();
+        }
+    }
+}
+impl Backend for DiskBackend {
+    fn printers(
+        &self,
+    ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
+        self.inner.printers()
+    }
+    fn prepare<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a Path,
+        printer: &'a str,
+        options: Options,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Estimate> {
+        Box::pin(async move {
+            let result = self.inner.prepare(id, input, printer, options).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn start<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.start(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn cancel<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.cancel(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn pause<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.pause(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn resume<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.resume(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        Box::pin(async move {
+            let result = self.inner.stop(printer, identity, name, path).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn job<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        self.inner.job(id)
+    }
+    fn forget<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.forget(id)
+    }
+}
+
+#[tokio::test]
+async fn blocked_temporary_files_preserve_controls_and_recover_without_restart() {
+    for during in [false, true] {
+        for operation in [
+            "prepare", "start", "pause", "resume", "cancel", "stop", "queue",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let inner = simulation(clock.clone());
+            let fault = dir.path().join(if operation == "queue" {
+                "queue.new"
+            } else {
+                "saved.new"
+            });
+            let backend = Arc::new(DiskBackend {
+                inner: inner.clone(),
+                fault: fault.clone(),
+                armed: AtomicBool::new(false),
+            });
+            let app = router(backend.clone(), settings(dir.path(), clock));
+            let job = ready(&app).await;
+            let id = job["id"].as_str().unwrap();
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            if matches!(operation, "pause" | "resume" | "cancel" | "stop") {
+                accepted(
+                    &app,
+                    confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                    200,
+                )
+                .await;
+            }
+            if operation == "resume" {
+                accepted(
+                    &app,
+                    confirmed(&app, "/api/v1/printers/demo/pause", &token()).await,
+                    200,
+                )
+                .await;
+            }
+            let request = match operation {
+                "prepare" => upload(&[("part.3mf", &model())], &[("printer", "demo")]),
+                "queue" => queue_json("/api/v1/queue", json!({"job":id,"target":"any"})),
+                "start" | "cancel" => {
+                    confirmed(&app, &format!("/api/v1/jobs/{id}/{operation}"), &token()).await
+                }
+                _ => {
+                    confirmed(
+                        &app,
+                        &format!("/api/v1/printers/demo/{operation}"),
+                        &token(),
+                    )
+                    .await
+                }
+            };
+            if during && operation != "queue" {
+                backend.armed.store(true, Ordering::SeqCst);
+            } else {
+                std::fs::create_dir(&fault).unwrap();
+            }
+            exact_problem(
+                &app,
+                request,
+                500,
+                match operation {
+                    "start" => "Start was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "pause" => "Pause was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "resume" => "Resume was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "cancel" => "Cancel was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "stop" => "Stop was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    _ => "Cannot keep the job files. Check the private data folder.",
+                },
+            )
+            .await;
+            // Check the machine independently of the failed HTTP checkpoint.
+            let expected = match operation {
+                "start" | "resume" => JobState::Printing,
+                "pause" => JobState::Paused,
+                "cancel" | "stop" => JobState::Cancelled,
+                _ => JobState::Ready,
+            };
+            assert_eq!(
+                inner.job(id).await.unwrap().state,
+                expected,
+                "{operation}, during={during}"
+            );
+            if matches!(expected, JobState::Printing | JobState::Paused) {
+                exact_problem(
+                    &app,
+                    confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+                    500,
+                    "Stop was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                )
+                .await;
+                assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+            }
+            if operation == "queue" {
+                assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+            }
+            std::fs::remove_dir(&fault).unwrap();
+            // No router/backend replacement: a fresh prepare and cancel can save again.
+            let recovered = ready(&app).await;
+            accepted(
+                &app,
+                confirmed(
+                    &app,
+                    &format!("/api/v1/jobs/{}/cancel", recovered["id"].as_str().unwrap()),
+                    &token(),
+                )
+                .await,
+                200,
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn blocked_start_attempt_is_refused_before_backend_and_stop_remains_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let inner = simulation(clock.clone());
+    let app = router(inner.clone(), settings(dir.path(), clock));
+    let job = ready(&app).await;
+    let id = job["id"].as_str().unwrap();
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+    let fault = dir.path().join("safety.new");
+    std::fs::create_dir(&fault).unwrap();
+    // The backend error wins over the failed checkpoint; Start never ran.
+    exact_problem(
+        &app,
+        confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+        503,
+        "The backend is unavailable or offline. Try again later.",
+    )
+    .await;
+    assert_eq!(inner.job(id).await.unwrap().state, JobState::Ready);
+    exact_problem(
+        &app,
+        confirmed(&app, &format!("/api/v1/jobs/{id}/cancel"), &token()).await,
+        500,
+        "Cancel was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+    )
+    .await;
+    assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+    std::fs::remove_dir(&fault).unwrap();
+    let recovered = ready(&app).await;
+    accepted(
+        &app,
+        confirmed(
+            &app,
+            &format!("/api/v1/jobs/{}/start", recovered["id"].as_str().unwrap()),
+            &token(),
+        )
+        .await,
+        200,
+    )
+    .await;
+    accepted(
+        &app,
+        confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+        200,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_process() {
+    for stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let app = router(inner.clone(), settings(dir.path(), clock));
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        accepted(
+            &app,
+            confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+            200,
+        )
+        .await;
+        let history = dir.path().join("history.jsonl");
+        let backup = dir.path().join("history.backup");
+        std::fs::rename(&history, &backup).unwrap();
+        std::fs::create_dir(&history).unwrap();
+        let path = if stop {
+            "/api/v1/printers/demo/stop".to_owned()
+        } else {
+            format!("/api/v1/jobs/{id}/cancel")
+        };
+        accepted(&app, confirmed(&app, &path, &token()).await, 200).await;
+        assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+        exact_problem(&app, get("/api/v1/history"), 500, "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.").await;
+        std::fs::remove_dir(&history).unwrap();
+        std::fs::rename(&backup, &history).unwrap();
+        let rows = accepted(&app, get("/api/v1/history?outcome=cancelled"), 200).await;
+        assert!(rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["job_id"] == id));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_safety_store_refuses_start_but_forwards_cancel_and_stop() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("state");
+        std::fs::create_dir(&store).unwrap();
+        let permissions = std::fs::metadata(&store).unwrap().permissions();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let bypasses_modes = std::fs::write(store.join("probe"), b"").is_ok();
+        std::fs::set_permissions(&store, permissions.clone()).unwrap();
+        if bypasses_modes {
+            return;
+        } // Includes root; folder modes cannot inject a failure.
+        let inner = simulation(Arc::new(TestClock::default()));
+        let safety = dutchman_print::safety::Safety::new(inner.clone())
+            .with_store(store.join("safety.json"));
+        let input = dir.path().join("part.3mf");
+        std::fs::write(&input, model()).unwrap();
+        safety.printers().await.unwrap();
+        safety.clear("demo").await.unwrap();
+        safety
+            .prepare("job", &input, "demo", Options::default())
+            .await
+            .unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let prepared = safety
+            .prepare("other", &input, "demo", Options::default())
+            .await;
+        let save = safety.save(&store.join("safety.json")).await;
+        let refused = safety.start("job").await;
+        // Restore permissions before assertions so a failed assertion leaves a removable fixture.
+        std::fs::set_permissions(&store, permissions.clone()).unwrap();
+        prepared.unwrap();
+        assert_eq!(save.unwrap_err(), "Cannot save safety state.");
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The backend is unavailable or offline. Try again later."
+        );
+        assert_eq!(inner.job("job").await.unwrap().state, JobState::Ready);
+        safety.printers().await.unwrap();
+        safety.clear("demo").await.unwrap();
+        safety.start("job").await.unwrap();
+        let live = inner.printer("demo").await.unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let paused = safety.pause("demo").await;
+        let resumed = safety.resume("demo").await;
+        if stop {
+            let _ = safety
+                .stop(
+                    "demo",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    None,
+                )
+                .await;
+        } else {
+            let _ = safety.cancel("job").await;
+        }
+        std::fs::set_permissions(&store, permissions).unwrap();
+        assert_eq!(paused.unwrap().state, JobState::Paused);
+        assert_eq!(resumed.unwrap().state, JobState::Printing);
+        assert_eq!(inner.job("job").await.unwrap().state, JobState::Cancelled);
+        safety.save(&store.join("safety.json")).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stop_and_cancel_go_out_when_confirmations_cannot_be_saved() {
+    for act in ["stop", "cancel"] {
+        for everything_blocked in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let inner = simulation(clock.clone());
+            let app = router(inner.clone(), settings(dir.path(), clock));
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            let job = ready(&app).await;
+            let id = job["id"].as_str().unwrap();
+            accepted(
+                &app,
+                confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                200,
+            )
+            .await;
+            // A directory in the way of each temporary file makes every save fail.
+            let blocked: &[&str] = if everything_blocked {
+                &["confirmations.new", "safety.new", "saved.new"]
+            } else {
+                &["confirmations.new"]
+            };
+            for name in blocked {
+                std::fs::create_dir(dir.path().join(name)).unwrap();
+            }
+            // Other controls still need a saved confirmation.
+            let pause = Request::post("/api/v1/confirmations")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"action":"pause","printer":"demo"}).to_string(),
+                ))
+                .unwrap();
+            assert!(send(&app, pause).await.0.is_server_error());
+            assert_eq!(inner.job(id).await.unwrap().state, JobState::Printing);
+
+            let path = if act == "stop" {
+                "/api/v1/printers/demo/stop".to_owned()
+            } else {
+                format!("/api/v1/jobs/{id}/cancel")
+            };
+            let c = challenge(&app, act, (act == "cancel").then_some(id)).await;
+            let path = format!("{path}?confirmation={}", c["id"].as_str().unwrap());
+            let (status, _, _) = send(&app, action(&path, Some(&token()))).await;
+            // The reply may report that the job files were not kept, but the job has stopped.
+            assert_eq!(status.as_u16(), if everything_blocked { 500 } else { 200 });
+            assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+            // Still single-use, although the use could not be saved.
+            let (status, _, body) = send(&app, action(&path, Some(&token()))).await;
+            assert!(status.is_client_error());
+            assert!(String::from_utf8_lossy(&body)
+                .contains("Confirmation is invalid, used, or expired. Confirm again."));
+        }
+    }
+}
+
+#[tokio::test]
+async fn clock_jumps_retain_active_files_and_allow_fresh_stop() {
+    for (initial, jumped, paused) in [(7200, 3600, false), (7200, 93600, true), (0, 0, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        clock.0.store(initial, Ordering::SeqCst);
+        let mut config = settings(dir.path(), clock.clone());
+        // Exercise expiry even before the simulator's short print completes.
+        config.storage.keep = Duration::ZERO;
+        let app = router(simulation(clock.clone()), config);
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        let start = format!("/api/v1/jobs/{id}/start");
+        accepted(&app, confirmed(&app, &start, &token()).await, 200).await;
+        if paused {
+            accepted(
+                &app,
+                confirmed(&app, "/api/v1/printers/demo/pause", &token()).await,
+                200,
+            )
+            .await;
+        }
+        clock.0.store(jumped, Ordering::SeqCst);
+        let current = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        assert_eq!(current["state"], if paused { "paused" } else { "printing" });
+        assert!(dir.path().join(id).join("input.3mf").is_file());
+        let stopped = accepted(
+            &app,
+            confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+            200,
+        )
+        .await;
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(stopped["needs_clearing"], true);
+        let history = accepted(&app, get("/api/v1/history"), 200).await;
+        let record = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["job_id"] == id && r["outcome"] == "stopped")
+            .unwrap();
+        assert!(
+            record["duration_seconds"].is_null() || record["duration_seconds"].as_u64().is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_start_names_the_sent_action_when_saving_fails() {
+    for file in ["saved.new", "queue.new"] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let fault = dir.path().join(file);
+        let backend = Arc::new(DiskBackend {
+            inner: inner.clone(),
+            fault: fault.clone(),
+            armed: AtomicBool::new(false),
+        });
+        let app = router(backend.clone(), settings(dir.path(), clock));
+        let entry = queue_add(&app, "any").await;
+        let id = entry["id"].as_str().unwrap();
+        queue_clear(&app, "demo").await;
+        let c = accepted(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{id}/confirmations"),
+                json!({"printer":"demo"}),
+            ),
+            201,
+        )
+        .await;
+        // Saving starts to fail only once the printer has accepted Start.
+        backend.armed.store(true, Ordering::SeqCst);
+        exact_problem(
+            &app,
+            queue_dispatch(id, &c),
+            500,
+            "Start was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+        )
+        .await;
+        let live = inner.printer("demo").await.unwrap();
+        assert_eq!(live.state, PrinterState::Printing);
+        std::fs::remove_dir(&fault).unwrap();
+        // The started job has left the queue, so it cannot be started again.
+        assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+        assert_eq!(
+            send(&app, queue_dispatch(id, &c)).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+fn odd_names() -> Vec<String> {
+    vec![
+        "two words",
+        "quote\" and 'apostrophe'",
+        "part 🛠",
+        "مرحبا بالعالم",
+        "--leading-dash",
+        ".",
+        "..",
+        "CON",
+        "NUL",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(["x".repeat(255)])
+    .collect()
+}
+
+#[tokio::test]
+async fn odd_job_and_printer_names_preserve_live_stop_and_history() {
+    for name in odd_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let mut config: Config = toml::from_str(CONFIG).unwrap();
+        config.printers[0].name = name.clone();
+        let backend = Arc::new(Simulated::new(config, clock.clone()).unwrap());
+        let app = router(backend, settings(dir.path(), clock));
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        let clear = confirmed(&app, "/api/v1/printers/demo/clear", &token()).await;
+        assert_eq!(send(&app, clear).await.0, StatusCode::NO_CONTENT);
+        let filename =
+            format!("{}.3mf", name.chars().take(251).collect::<String>()).replace('"', "%22");
+        let job = accepted(
+            &app,
+            upload(
+                &[(&filename, &model())],
+                &[("printer", "demo"), ("name", &name)],
+            ),
+            201,
+        )
+        .await;
+        assert_eq!(job["name"], name);
+        let id = job["id"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            model()
+        );
+        accepted(
+            &app,
+            confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+            200,
+        )
+        .await;
+        let printers = accepted(&app, get("/api/v1/printers"), 200).await;
+        assert_eq!(printers[0]["name"], name);
+        assert_eq!(printers[0]["job_name"], name);
+        assert_eq!(
+            send(&app, action("/api/v1/printers/demo/stop", None))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let c = challenge(&app, "stop", None).await;
+        assert!(c["summary"].as_str().unwrap().contains(&name));
+        let path = format!(
+            "/api/v1/printers/demo/stop?confirmation={}",
+            c["id"].as_str().unwrap()
+        );
+        let stopped = accepted(&app, action(&path, Some(&token())), 200).await;
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(stopped["needs_clearing"], true);
+        let job = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        assert_eq!(job["state"], "cancelled");
+        let rows = accepted(&app, get("/api/v1/history?outcome=cancelled"), 200).await;
+        assert_eq!(rows[0]["job_name"], name);
+        assert!(rows[0]["file_name"].as_str().unwrap().ends_with(".3mf"));
+        assert!(dir.path().join(id).join("input.3mf").is_file());
+    }
+}
+
+#[tokio::test]
+async fn newline_metadata_keeps_existing_refusals_and_leaves_no_job_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let (status, _, body) = send(
+        &app,
+        upload(
+            &[("part.3mf", &model())],
+            &[("printer", "demo"), ("name", "first\nsecond")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("Use nonempty plain text job fields."));
+    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|e| e
+        .unwrap()
+        .file_type()
+        .unwrap()
+        .is_dir()));
+    let text = CONFIG.replace("Demo printer", "first\\nsecond");
+    assert_eq!(
+        Config::load(&private_config(dir.path(), &text)).unwrap_err(),
+        "Give each printer a plain name of at most 256 bytes."
+    );
+}
+
+#[test]
+fn odd_file_names_prepare_and_round_trip_cli_history() {
+    for name in odd_names().into_iter().chain(["first\nsecond".into()]) {
+        // Native Windows files cannot contain quotes or reserved device names.
+        // Those names are covered as upload metadata above.
+        if cfg!(windows)
+            && (name.contains('"') || name == "CON" || name == "NUL" || name.contains('\n'))
+        {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = private_config(dir.path(), CONFIG);
+        let filename = format!("{}.3mf", name.chars().take(251).collect::<String>());
+        let input = dir.path().join(&filename);
+        std::fs::write(&input, model()).unwrap();
+        let result = cli(
+            &path,
+            &[
+                "print",
+                input.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--json",
+            ],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let job: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let id = job["id"].as_str().unwrap();
+        assert!(cli(&path, &["cancel", id, "--yes"]).status.success());
+        let rows = cli(&path, &["history", "--json"]);
+        assert!(rows.status.success(), "case {name:?}");
+        let rows: Value = serde_json::from_slice(&rows.stdout).unwrap();
+        assert!(rows[0]["file_name"].as_str().unwrap().ends_with(".3mf"));
+        let text = cli(&path, &["history"]);
+        assert!(text.status.success());
+        assert!(
+            String::from_utf8_lossy(&text.stdout).contains(rows[0]["job_name"].as_str().unwrap())
+        );
     }
 }

@@ -123,10 +123,17 @@ async fn connect_with_trust(
             80
         });
     let Some(value) = &config.proxy else {
-        return tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+        let host = host.trim_matches(['[', ']']);
+        let addresses = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| crate::status_detail::host_not_found())?;
+        return tokio::net::TcpStream::connect(addresses.take(64).collect::<Vec<_>>().as_slice())
             .await
             .map(|stream| Box::new(stream) as Tunnel)
-            .map_err(|_| Error::Unavailable);
+            .map_err(|error| {
+                crate::status_detail::connection(&error);
+                Error::Unavailable
+            });
     };
     let proxy = parse(value).map_err(|_| refused(&invalid()))?;
     let operation = async {
@@ -334,6 +341,24 @@ mod tests {
             (
                 b"HTTP/1.1 200 \xff\r\n\r\n".to_vec(),
                 Some("Invalid proxy reply. Check proxy configuration."),
+            ),
+            (
+                {
+                    let mut reply = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                    reply.resize(8192 - 4, b'x');
+                    reply.extend_from_slice(b"\r\n\r\ntunnel");
+                    reply
+                },
+                None,
+            ),
+            (
+                {
+                    let mut reply = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                    reply.resize(8193 - 4, b'x');
+                    reply.extend_from_slice(b"\r\n\r\n");
+                    reply
+                },
+                Some("Proxy reply is too large. Check proxy configuration."),
             ),
             (b"HTTP/1.0 200 OK\r\n\r\ntunnel".to_vec(), None),
         ] {

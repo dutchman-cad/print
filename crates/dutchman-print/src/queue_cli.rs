@@ -273,7 +273,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
                     eprintln!("{summary}");
                 }
                 if !confirm(summary, yes)? {
-                    return Ok(());
+                    return output(&Value::Null);
                 }
                 client.json(Method::POST, &format!("/api/v1/printers/{}/clear", segment(&printer)), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?;
             }
@@ -294,10 +294,73 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
                 eprintln!("{summary}");
             }
             if !confirm(summary, yes)? {
-                return Ok(());
+                return output(&Value::Null);
             }
             client.json(Method::POST, &format!("{path}/dispatch"), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?
         }
     };
     output(&result)
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refused_connection_reports_queue_server_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = Client {
+            server: format!("http://{address}"),
+            user: "test".into(),
+        };
+        assert_eq!(
+            client
+                .request(Method::GET, "/api/v1/queue", Vec::new(), false, false)
+                .await
+                .unwrap_err(),
+            "Cannot connect to the queue server."
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_reply_requires_status_before_another_dispatch() {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (received, ready) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+                assert!(request.len() < 65536);
+            }
+            received.send(()).unwrap();
+            let mut remainder = Vec::new();
+            socket.read_to_end(&mut remainder).await.unwrap();
+            assert!(remainder.is_empty());
+        });
+        let request = tokio::spawn(async move {
+            let client = Client {
+                server: format!("http://{address}"),
+                user: "test".into(),
+            };
+            client
+                .request(Method::GET, "/api/v1/queue", Vec::new(), false, false)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(30), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(901)).await;
+        assert_eq!(
+            request.await.unwrap().unwrap_err(),
+            "Queue request timed out. Read status before another dispatch."
+        );
+        server.abort();
+    }
 }

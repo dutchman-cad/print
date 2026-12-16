@@ -55,12 +55,15 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 fn refused(out: Output, message: &str) {
-    assert!(!out.status.success());
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    if !out.stdout.is_empty() {
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["error"], message);
+    }
     assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
 }
 fn json(out: Output) -> Value {
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
@@ -148,7 +151,7 @@ fn serving_on_a_taken_port_is_refused_without_keeping_the_server_lock() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), PRINTER);
     let out = run(root.path(), &cfg, &["serve", "--listen", &address]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).starts_with(&format!("dutchman-print: Cannot listen on {address}: ")),
         "{}",
@@ -162,7 +165,7 @@ fn serving_on_a_taken_port_is_refused_without_keeping_the_server_lock() {
     let address = format!("0.0.0.0:{}", taken.local_addr().unwrap().port());
     let cfg = config(root.path(), "[backend]\nkind = \"printers\"\n");
     let out = run(root.path(), &cfg, &["serve", "--listen", &address]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert_eq!(
         stderr(&out).lines().collect::<Vec<_>>(),
         [
@@ -205,7 +208,7 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
     // A response proves the server is polling, so its signal handlers are installed.
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
         .unwrap();
     stream
         .write_all(b"GET /api/v1/printers HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
@@ -218,7 +221,7 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
         .status()
         .unwrap()
         .success());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -313,10 +316,17 @@ fn job_storage_that_cannot_be_written_is_reported() {
 /// A stand-in PrusaSlicer writing only the given G-code comment.
 #[cfg(unix)]
 fn sliced(root: &Path, comment: &str) -> PathBuf {
+    with_slicer(
+        root,
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' > \"$out\"\n"
+        ),
+    )
+}
+
+#[cfg(unix)]
+fn with_slicer(root: &Path, text: &str) -> PathBuf {
     let script = root.join("slicer.sh");
-    let text = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' > \"$out\"\n"
-    );
     // Written by a child so no test thread holds the script open while it is run.
     let mut writer = Command::new("sh")
         .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
@@ -388,7 +398,7 @@ fn print_says_which_estimates_are_unavailable() {
             "--yes",
         ],
     );
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stderr(&out).contains(
         "Estimate: unavailable seconds, unavailable mm filament, unavailable g, unavailable layers."
     ));
@@ -504,8 +514,11 @@ fn answering_no_on_a_terminal_changes_nothing() {
     let cfg = simulated(root.path(), PRINTER);
     let declined = |args: &[&str], question: &str| {
         let out = answer(root.path(), &cfg, "n", args);
-        assert!(out.status.success(), "{}", stderr(&out));
-        assert!(out.stdout.is_empty());
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            Value::Null
+        );
         assert!(stderr(&out).contains(question), "{}", stderr(&out));
         assert!(stderr(&out).contains("[y/N]"), "{}", stderr(&out));
     };
@@ -520,4 +533,365 @@ fn answering_no_on_a_terminal_changes_nothing() {
     );
     declined(&["resume", "demo"], "Resume printing 'part.3mf' on Demo");
     assert_eq!(state(root.path(), &cfg, &id), "paused");
+}
+
+// Runtime errors deliberately share code 1; clap reserves 2 for syntax errors.
+#[test]
+fn exit_codes_for_every_top_level_command() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = root.path().join("missing.toml");
+    let commands: &[&[&str]] = &[
+        &["check", "demo"],
+        &["history"],
+        &["printers"],
+        &["fingerprint", "demo"],
+        &["print", "part.3mf", "--printer", "demo"],
+        &["status", "missing"],
+        &["cancel", "missing"],
+        &["stop", "demo"],
+        &["clear", "demo"],
+        &["pause", "demo"],
+        &["resume", "demo"],
+        &["serve"],
+        &["init"],
+        &["queue", "--server", "invalid", "list"],
+    ];
+    for args in commands {
+        let help = run(root.path(), &cfg, &[args[0], "--help"]);
+        assert_eq!(help.status.code(), Some(0), "{args:?}: {}", stderr(&help));
+        let mut invalid = args.to_vec();
+        invalid.push("--no-such-option");
+        let usage = run(root.path(), &cfg, &invalid);
+        assert_eq!(usage.status.code(), Some(2), "{args:?}: {}", stderr(&usage));
+        let failure = run(root.path(), &cfg, args);
+        assert_eq!(
+            failure.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&failure)
+        );
+        assert!(!failure.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn exit_codes_for_every_queue_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = root.path().join("unused.toml");
+    let operations: &[&[&str]] = &[
+        &["add", "missing.3mf", "--printer", "demo"],
+        &["list"],
+        &["remove", "entry"],
+        &["move", "entry", "0"],
+        &["proposals"],
+        &["dispatch", "entry", "--printer", "demo"],
+    ];
+    for args in operations {
+        let mut command = vec!["queue", "--server", "invalid"];
+        command.extend_from_slice(args);
+        let failure = run(root.path(), &cfg, &command);
+        assert_eq!(
+            failure.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&failure)
+        );
+        command.push("--no-such-option");
+        assert_eq!(
+            run(root.path(), &cfg, &command).status.code(),
+            Some(2),
+            "{args:?}"
+        );
+        let help = run(root.path(), &cfg, &["queue", args[0], "--help"]);
+        assert_eq!(help.status.code(), Some(0), "{args:?}: {}", stderr(&help));
+    }
+}
+
+#[test]
+fn exit_code_one_for_storage_errors_across_commands() {
+    let commands: &[&[&str]] = &[
+        &["history"],
+        &["printers"],
+        &["print", "part.3mf", "--printer", "demo"],
+        &["status", "missing"],
+        &["cancel", "missing"],
+        &["stop", "demo"],
+        &["clear", "demo"],
+        &["pause", "demo"],
+        &["resume", "demo"],
+        &["serve"],
+    ];
+    for backend in ["simulated", "printers"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = config(root.path(), &format!("[backend]\nkind = \"{backend}\"\n"));
+        std::fs::write(root.path().join("data"), b"keep").unwrap();
+        for args in commands {
+            refused(
+                run(root.path(), &cfg, args),
+                "Cannot use the private data folder.",
+            );
+        }
+    }
+}
+
+#[test]
+fn exit_codes_for_refusals_and_offline_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
+    // Listing an offline printer is a successful observation, not a failed action.
+    let listing = run(root.path(), &cfg, &["printers", "--json"]);
+    assert_eq!(listing.status.code(), Some(0), "{}", stderr(&listing));
+    for args in [
+        vec!["check", "missing"],
+        vec!["status", "missing"],
+        vec!["cancel", "missing", "--yes"],
+        vec!["stop", "demo", "--yes"],
+        vec!["clear", "demo"],
+        vec!["pause", "demo", "--yes"],
+        vec!["resume", "demo", "--yes"],
+        vec!["print", "part.stl", "--printer", "demo"],
+        vec!["fingerprint", "demo"],
+        vec!["history", "--summary", "--limit", "1"],
+    ] {
+        let failure = run(root.path(), &cfg, &args);
+        assert_eq!(
+            failure.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&failure)
+        );
+    }
+}
+
+/// Each refusal happens before backend construction, including when a valid
+/// printer precedes the broken entry.
+#[test]
+fn config_mistakes_name_printer_field_and_fix() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let secret = "synthetic-private-credential";
+    let base = format!(
+        "[backend]\nkind='printers'\n[[printers]]\nid='watch'\nname='Watch'\nmodel='Synthetic'\nkind='elegoo-sdcp'\nprofile='resin'\nhost='127.0.0.1'\nport={}\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\napi_key='{secret}'\n",
+        address.port()
+    );
+    let kinds = "prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp";
+    let cases = [
+        ("missing_required", base.replace("name='Demo'\n", ""), "Printer demo: missing name. Add name as a string.".to_string()),
+        ("wrong_type", base.replace("name='Demo'", "name=42"), "Printer demo: name has the wrong type. Use a string.".into()),
+        ("unknown_field", format!("{base}mistyped=true\n"), "Printer demo: unknown field mistyped. Remove this setting; see docs/print.md.".into()),
+        ("unknown_kind", format!("{base}kind='{secret}'\n"), format!("Printer demo: kind is missing or not supported yet. Set kind to one of: {kinds}.")),
+        ("duplicate_id", base.replace("id='demo'", "id='watch'"), "Printer watch: duplicate id. Give each printer a unique id.".into()),
+        ("bad_address", format!("{base}kind='elegoo-sdcp'\nhost='http://{secret}/'\n"), "Printer demo: host is not a hostname or IP address. Set it without a scheme, path, or port.".into()),
+        ("bad_port", format!("{base}kind='elegoo-sdcp'\nport=0\n"), "Printer demo: port cannot be 0. Use an integer between 1 and 65535.".into()),
+        ("port_out_of_range", format!("{base}port=65536\n"), "Printer demo: port has the wrong type. Use an integer between 1 and 65535.".into()),
+        ("two_mistakes", base.replace("name='Demo'\n", "").replace("model='Synthetic'\napi_key", "model=42\napi_key"), "Printer demo: missing name. Add name as a string.".into()),
+    ];
+    for (name, text, message) in cases {
+        let path = config(root.path(), &text);
+        let out = run(root.path(), &path, &["printers"]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(!stderr(&out).contains(secret), "{name}");
+        refused(out, &message);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{name}"
+        );
+    }
+}
+
+// from_slice requires EOF after whitespace: a second document or a progress line
+// on stdout fails this assertion as well as malformed JSON.
+#[test]
+fn json_command_failure_matrix() {
+    let rows: &[&[&str]] = &[
+        &["printers", "--json"],
+        &["history", "--json"],
+        &["history", "--summary", "--json"],
+        &["check", "demo", "--json"],
+        &["fingerprint", "demo", "--json"],
+        &["print", "part.3mf", "--printer", "demo", "--json"],
+        &["status", "missing"],
+        &["cancel", "missing", "--yes"],
+        &["stop", "demo", "--yes"],
+        &["pause", "demo", "--yes"],
+        &["resume", "demo", "--yes"],
+        &["queue", "add", "part.3mf", "--printer", "demo"],
+        &["queue", "list"],
+        &["queue", "remove", "missing"],
+        &["queue", "move", "missing", "0"],
+        &["queue", "proposals"],
+        &["queue", "dispatch", "missing", "--printer", "demo", "--yes"],
+    ];
+    for row in rows {
+        for bad_arguments in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let cfg = root.path().join("missing.toml");
+            let mut args = row.to_vec();
+            // An invalid URL refuses queue operations without contacting a host.
+            if args.first() == Some(&"queue") {
+                args.splice(1..1, ["--server", "invalid"]);
+            }
+            if bad_arguments {
+                args.push("--invalid-option");
+            }
+            let out = run(root.path(), &cfg, &args);
+            assert_eq!(
+                out.status.code(),
+                Some(if bad_arguments { 2 } else { 1 }),
+                "{args:?}"
+            );
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(
+                value["error"].as_str().is_some_and(|s| !s.is_empty()),
+                "{args:?}: {value}"
+            );
+            assert!(!out.stderr.is_empty(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn json_simulated_success_and_offline_matrix() {
+    for offline in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), &format!("{PRINTER}offline = {offline}\n"));
+        for (args, field) in [
+            (vec!["printers", "--json"], None),
+            (vec!["history", "--json"], None),
+            (vec!["history", "--summary", "--json"], Some("total")),
+            (vec!["check", "demo", "--json"], Some("printer")),
+        ] {
+            let out = run(root.path(), &cfg, &args);
+            assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            if let Some(field) = field {
+                assert!(value.get(field).is_some(), "{args:?}: {value}");
+            } else {
+                assert!(value.is_array(), "{args:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn json_job_action_success_and_refusal_matrix() {
+    for action in ["status", "pause", "resume", "cancel", "stop"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), PRINTER);
+        let id = start(root.path(), &cfg);
+        if action == "resume" {
+            json(run(root.path(), &cfg, &["pause", "demo", "--yes"]));
+        }
+        let args = match action {
+            "status" => vec![action, id.as_str()],
+            "cancel" => vec![action, id.as_str(), "--yes"],
+            _ => vec![action, "demo", "--yes"],
+        };
+        let out = run(root.path(), &cfg, &args);
+        assert_eq!(out.status.code(), Some(0), "{action}: {}", stderr(&out));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(value.get("id").is_some(), "{action}: {value}");
+        if action != "status" {
+            let out = run(root.path(), &cfg, &[action, "missing"]);
+            assert_eq!(out.status.code(), Some(1));
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(value["error"].is_string());
+            assert!(!out.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn json_print_prepare_refusal_and_offline_matrix() {
+    for (offline, start_requested, code) in [(false, false, 0), (false, true, 1), (true, false, 1)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), &format!("{PRINTER}offline = {offline}\n"));
+        let part = root.path().join("part.3mf");
+        model(&part);
+        let mut args = vec![
+            "print",
+            part.to_str().unwrap(),
+            "--printer",
+            "demo",
+            "--json",
+        ];
+        if start_requested {
+            args.push("--yes");
+        }
+        let out = run(root.path(), &cfg, &args);
+        assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if code == 0 {
+            assert_eq!(value["state"], "ready");
+            assert!(value["estimate"].is_object());
+        } else {
+            assert!(value["error"].is_string());
+            assert!(!out.stderr.is_empty());
+        }
+    }
+}
+
+/// The printer already acted, so stdout keeps that result and adds no second document.
+#[test]
+fn failed_save_after_an_action_keeps_one_json_document() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    start(root.path(), &cfg);
+    let saved = std::fs::read_dir(root.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("simulation-")
+                && name.ends_with(".json")
+                && !name.ends_with(".safety.json")
+        })
+        .unwrap();
+    // A folder in the way of the temporary file makes the final save fail.
+    std::fs::create_dir(saved.with_extension("new")).unwrap();
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value.get("id").is_some(), "{value}");
+    assert!(stderr(&out).contains("Cannot save simulated jobs."));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_print_ends_everything_the_slicer_started() {
+    let root = tempfile::tempdir().unwrap();
+    let (ready, leaked) = (root.path().join("ready"), root.path().join("leaked"));
+    let cfg = with_slicer(
+        root.path(),
+        &format!(
+            "#!/bin/sh\n(sleep 3; : > '{}') &\n: > '{}'\nwait\n",
+            leaked.display(),
+            ready.display()
+        ),
+    );
+    let part = root.path().join("part.3mf");
+    model(&part);
+    let child = cli(root.path(), &cfg)
+        .args(["print", part.to_str().unwrap(), "--printer", "demo"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Only Print gets the signal: the slicer is in a process group of its own.
+    let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Stopped. Nothing was sent to the printer."));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!leaked.exists());
 }

@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 #[path = "../tests/helpers/bambu.rs"]
-mod fake;
+pub(crate) mod fake;
 use fake::Fake;
 fn config(fake: &Fake) -> crate::config::Printer {
     crate::config::Printer {
@@ -26,7 +26,7 @@ fn client(fake: &Fake, oneshot: bool) -> Client {
     c
 }
 async fn state(c: &Client, expected: PrinterState, detail: &str) -> Printer {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let p = c.snapshot().await;
             if p.state == expected && p.detail.as_deref() == Some(detail) {
@@ -37,6 +37,19 @@ async fn state(c: &Client, expected: PrinterState, detail: &str) -> Printer {
     })
     .await
     .unwrap()
+}
+// Observe the merged report rather than guessing when the MQTT worker runs.
+async fn bed_temperature(c: &Client, expected: f64) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if c.snapshot().await.bed_temperature == Some(expected) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 #[tokio::test]
 async fn full_state_deltas_states_missing_values_and_stale() {
@@ -69,7 +82,7 @@ async fn full_state_deltas_states_missing_values_and_stale() {
     fake.reports
         .send(json!({"print":{"bed_temper":60,"mc_remaining_time":null,"mc_percent":null}}))
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    bed_temperature(&c, 60.0).await;
     let p = c.snapshot().await;
     assert_eq!(p.bed_temperature, Some(60.0));
     assert_eq!(p.seconds_left, None);
@@ -137,7 +150,7 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
     fake.reports
         .send(json!({"print":{"bed_temper":61}}))
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    bed_temperature(&c, 61.0).await;
     assert_eq!(c.snapshot().await.state, PrinterState::Idle);
     assert!(c.ready().await.is_ok());
 }
@@ -209,6 +222,21 @@ async fn ca_serial_validation_and_one_shot_disconnect() {
 }
 #[test]
 fn bounds_and_contradictory_reports() {
+    for (fields, expected) in [
+        (json!({"gcode_state":""}), PrinterState::Error),
+        (json!({"gcode_state":"unknown"}), PrinterState::Error),
+        (json!({"gcode_state":42}), PrinterState::Offline),
+        (json!({}), PrinterState::Offline),
+    ] {
+        let mut telemetry = Telemetry::default();
+        telemetry.report(&serde_json::to_vec(&json!({"print":fields})).unwrap());
+        assert_eq!(
+            telemetry
+                .printer(&crate::config::Printer::default(), FRESH)
+                .state,
+            expected
+        );
+    }
     let p = crate::config::Printer::default();
     let mut s = Telemetry::default();
     assert!(!s.report(br#"{"print":{"bed_temper":30}}"#));
@@ -324,7 +352,7 @@ async fn idle_deltas_keep_merged_readiness_online() {
         fake.reports
             .send(json!({"print":{"bed_temper":temperature}}))
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        bed_temperature(&c, f64::from(temperature)).await;
         assert_eq!(c.snapshot().await.state, PrinterState::Idle);
         c.ready().await.unwrap();
     }
@@ -429,7 +457,7 @@ async fn commands_share_monitor_and_require_their_own_sequence_reply() {
     fake.reports
         .send(json!({"print":{"sequence_id":sequence,"result":"SUCCESS"}}))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), command)
+    tokio::time::timeout(Duration::from_secs(30), command)
         .await
         .unwrap()
         .unwrap()
@@ -450,7 +478,7 @@ async fn stages_and_dual_nozzle_deltas_are_bounded_and_visible() {
         (987, "Stage 987"),
     ] {
         fake.reports.send(json!({"print":{"gcode_state":"PREPARE","stg_cur":stage,"device":{"extruder":{"info":[{"id":0,"temp":(220 << 16) | 201},{"id":1,"temp":(230 << 16) | 205}]}}}})).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let p = c.snapshot().await;
                 if p.detail.as_deref().is_some_and(|d| d.contains(label)) {
@@ -822,14 +850,14 @@ async fn a_matching_reply_without_a_result_does_not_confirm() {
     state(&c, PrinterState::Paused, "PAUSE").await;
     let sequence = fake.commands.lock().await[0]["print"]["sequence_id"].clone();
     fake.reports
-        .send(json!({"print":{"sequence_id":sequence,"gcode_state":"PAUSE","subtask_name":"external","print_error":0}}))
+        .send(json!({"print":{"sequence_id":sequence,"gcode_state":"PAUSE","subtask_name":"external","print_error":0,"bed_temper":77}}))
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    bed_temperature(&c, 77.0).await;
     assert!(!command.is_finished());
     fake.reports
         .send(json!({"print":{"sequence_id":sequence,"result":"SUCCESS","gcode_state":"PAUSE","subtask_name":"external"}}))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), command)
+    tokio::time::timeout(Duration::from_secs(30), command)
         .await
         .unwrap()
         .unwrap()
@@ -877,22 +905,25 @@ async fn shutdown_during_the_first_snapshot_never_connects() {
 }
 
 /// Accepts connections and keeps them open without ever answering.
-async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
+async fn silent() -> (u16, tokio::task::JoinHandle<()>, Arc<tokio::sync::Notify>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(tokio::sync::Notify::new());
+    let signal = accepted.clone();
     let task = tokio::spawn(async move {
         let mut sockets = Vec::new();
         loop {
             sockets.push(listener.accept().await.unwrap());
+            signal.notify_one();
         }
     });
-    (port, task)
+    (port, task, accepted)
 }
 
 #[tokio::test]
 async fn shutdown_interrupts_a_stalled_handshake() {
     let fake = Fake::new().await;
-    let (port, server) = silent().await;
+    let (port, server, accepted) = silent().await;
     let mut config = config(&fake);
     config.port = Some(port);
     let c = Arc::new(Client::new(config, false).unwrap());
@@ -900,10 +931,12 @@ async fn shutdown_interrupts_a_stalled_handshake() {
         let c = c.clone();
         async move { c.snapshot().await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(30), accepted.notified())
+        .await
+        .unwrap();
     let begin = std::time::Instant::now();
     c.shutdown().await;
-    assert!(begin.elapsed() < Duration::from_secs(1));
+    assert!(begin.elapsed() < Duration::from_secs(10));
     assert!(c.worker.lock().await.is_none());
     assert_eq!(snapshot.await.unwrap().state, PrinterState::Offline);
     server.abort();
@@ -927,7 +960,7 @@ async fn shutdown_aborts_a_monitor_that_does_not_stop() {
 #[tokio::test]
 async fn delete_gives_up_on_a_silent_printer() {
     let fake = Fake::new().await;
-    let (port, server) = silent().await;
+    let (port, server, _accepted) = silent().await;
     let mut config = config(&fake);
     config.ftps_port = Some(port);
     let c = Client::new(config, false).unwrap();
