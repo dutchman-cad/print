@@ -87,6 +87,7 @@ struct App {
     initialized: Mutex<bool>,
     actions: Mutex<()>,
     expiring: Mutex<()>,
+    expiry_dirty: std::sync::atomic::AtomicBool,
     config: ServerConfig,
     confirmations: Confirmations,
     saved: Mutex<HashMap<String, Saved>>,
@@ -173,6 +174,7 @@ pub fn router_with_shutdown(
         initialized: Mutex::new(false),
         actions: Mutex::new(()),
         expiring: Mutex::new(()),
+        expiry_dirty: std::sync::atomic::AtomicBool::new(false),
         uploads: Semaphore::new(config.storage.uploads.clamp(1, Semaphore::MAX_PERMITS)),
         runs: Semaphore::new(config.storage.runs.clamp(1, Semaphore::MAX_PERMITS)),
         config,
@@ -188,8 +190,9 @@ pub fn router_with_shutdown(
             tokio::time::sleep(Duration::from_secs(300)).await;
             let Some(app) = weak.upgrade() else { break };
             let initialized = *app.initialized.lock().await;
-            if initialized && expire(&app).await.is_ok() {
-                let _ = checkpoint(&app).await;
+            if initialized {
+                let _ = expire(&app).await;
+                checkpoint_expiry(&app).await;
             }
         }
     });
@@ -396,6 +399,17 @@ async fn initialize(app: &App) -> Result<(), Problem> {
     }
     Ok(())
 }
+async fn checkpoint_expiry(app: &App) {
+    if app
+        .expiry_dirty
+        .swap(false, std::sync::atomic::Ordering::SeqCst)
+        && checkpoint(app).await.is_err()
+    {
+        app.expiry_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 async fn checkpoint(app: &App) -> Result<(), Problem> {
     let _write = app.actions.lock().await;
     app.raw
@@ -486,6 +500,9 @@ async fn expire(app: &App) -> Result<(), Problem> {
             Err(_) => continue,
             _ => {}
         }
+        // Set before mutation: even a partially failed forget must be retried.
+        app.expiry_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         app.backend.forget(&id).await.map_err(backend_error)?;
         let _ = tokio::fs::remove_dir_all(
             crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?,
@@ -1145,6 +1162,7 @@ mod coverage_tests {
             initialized: Mutex::new(true),
             actions: Mutex::new(()),
             expiring: Mutex::new(()),
+            expiry_dirty: std::sync::atomic::AtomicBool::new(false),
             config: ServerConfig {
                 storage: StorageConfig {
                     data_dir: dir.to_owned(),
@@ -1220,8 +1238,32 @@ mod coverage_tests {
             assert!(app.saved.lock().await.is_empty());
         }
     }
+    #[tokio::test]
+    async fn expiry_save_retries_after_failure_then_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        std::fs::write(&root, b"blocked").unwrap();
+        let app = app(&root);
+        app.expiry_dirty
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        checkpoint_expiry(&app).await;
+        assert!(app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst));
+        // Move the synthetic blocker aside without deleting it.
+        std::fs::rename(&root, dir.path().join("blocker")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        checkpoint_expiry(&app).await;
+        assert!(!app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst));
+        let before = crate::safety::state_write_count(&root.join("saved.json"));
+        assert_eq!(before, 1);
+        checkpoint_expiry(&app).await;
+        assert_eq!(
+            crate::safety::state_write_count(&root.join("saved.json")),
+            before
+        );
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn background_expiry_checkpoints_initialized_server() {
+    async fn idle_hour_does_not_write_state() {
         use tower::ServiceExt as _;
         let dir = tempfile::tempdir().unwrap();
         let router = router(
@@ -1246,22 +1288,27 @@ mod coverage_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let saved = dir.path().join("saved.json");
-        if saved.exists() {
-            tokio::fs::remove_file(&saved).await.unwrap();
+        for _ in 0..720 {
+            tokio::time::advance(Duration::from_secs(5)).await;
+            tokio::task::yield_now().await;
         }
-        tokio::time::advance(Duration::from_secs(301)).await;
-        tokio::time::resume();
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while !saved.exists() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(tokio::fs::read(&saved).await.unwrap(), b"{}");
-        drop(router);
+        for name in [
+            "jobs.json",
+            "saved.json",
+            "queue.json",
+            "safety.json",
+            "confirmations.json",
+            "history.jsonl",
+            "history-pending.json",
+        ] {
+            assert_eq!(
+                crate::safety::state_write_count(&dir.path().join(name)),
+                0,
+                "{name}"
+            );
+        }
     }
+
     #[test]
     fn invalid_job_text_is_rejected_without_insertion() {
         for (value, message) in [

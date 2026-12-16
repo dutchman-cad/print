@@ -45,6 +45,10 @@ GET routes also accept HEAD (without a response body). HEAD `/healthz` passes th
 authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
 return 405 with `Allow`; unknown paths return 404 after the same guards.
 
+The service expiry timer checkpoints only after expiry changes state, or retries a
+failed expiry checkpoint. Status polling alone does not save job state. Machine
+action durability and Stop/Cancel ordering are unchanged.
+
 ## Prepare a job
 
 SolidCraft's host sends the 3MF itself as the body, with `Content-Type: model/3mf` or

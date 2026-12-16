@@ -168,6 +168,22 @@ fn file_lock(path: &Path, purpose: FileUse) -> Arc<Mutex<()>> {
     locks.entry((path.to_owned(), purpose)).or_default().clone()
 }
 
+#[cfg(test)]
+fn state_write_counts() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, usize>> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, usize>>> =
+        std::sync::OnceLock::new();
+    COUNTS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn state_write_count(path: &Path) -> usize {
+    state_write_counts()
+        .lock()
+        .unwrap()
+        .get(path)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// Replace private state only after its bytes have reached the filesystem. A save that
 /// takes too long is refused, and then never replaces the file later.
 pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -202,6 +218,14 @@ async fn replace_file(
     use tokio::io::AsyncWriteExt as _;
     if claimed.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    #[cfg(test)]
+    {
+        *state_write_counts()
+            .lock()
+            .unwrap()
+            .entry(path.to_owned())
+            .or_default() += 1;
     }
     let temporary = path.with_extension("new");
     let mut options = tokio::fs::OpenOptions::new();
