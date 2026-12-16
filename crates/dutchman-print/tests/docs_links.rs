@@ -273,6 +273,49 @@ fn documentation_links_resolve() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn print_guide_anchors_resolve() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+    let guides = ["print.md", "print-api.md", "farm.md"];
+    let documents = guides
+        .iter()
+        .map(|name| Ok((*name, fs::read_to_string(root.join(name))?)))
+        .collect::<Result<HashMap<_, _>, std::io::Error>>()?;
+    let anchors: HashMap<_, _> = documents
+        .iter()
+        .map(|(name, text)| (*name, headings(text)))
+        .collect();
+    let mut broken = Vec::new();
+    for name in guides {
+        for (line, target) in links(&documents[name]) {
+            let Some((file, anchor)) = target.split_once('#') else {
+                continue;
+            };
+            let file = decode(file)?;
+            let destination = if file.is_empty() {
+                name
+            } else {
+                file.strip_prefix("./").unwrap_or(&file)
+            };
+            let Some(headings) = anchors.get(destination) else {
+                // Other guides and external URLs are covered by the broader check.
+                continue;
+            };
+            if !headings.contains(&decode(anchor)?) {
+                broken.push(format!(
+                    "docs/{name}:{line}: {target}: missing heading in docs/{destination}"
+                ));
+            }
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "Broken print guide anchors:\n{}",
+        broken.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
 fn markdown_examples() {
     let text = "# Hello, `Print`!\n# Hello, Print!\nTitle\n=====\n```md\n# Fake\n[ignored](missing)\n```\n[inline](file.md#title) [ref][guide] [guide][] [guide]\n[guide]: <other.md#hello-print>\n`[ignored](missing)`\n";
     assert_eq!(
