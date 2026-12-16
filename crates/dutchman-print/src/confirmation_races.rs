@@ -459,7 +459,7 @@ async fn wall_jumps_do_not_extend_header_replay_limit() {
         let (_dir, mock, app) = fixture();
         mock.clock.1.store(86400, Ordering::SeqCst);
         let first = challenge(&app).await;
-        let token = "synthetic-confirmation-header-value-1234567890";
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         assert_eq!(
             send(
                 &app,

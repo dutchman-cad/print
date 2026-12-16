@@ -1076,7 +1076,15 @@ async fn monitor(
                 job_received: old.job_received,
                 ..Telemetry::default()
             };
-            for key in ["gcode_state", "subtask_name", "gcode_start_time"] {
+            for key in [
+                "gcode_state",
+                "subtask_name",
+                "gcode_start_time",
+                "gcode_file",
+                "mc_percent",
+                "mc_remaining_time",
+                "stg_cur",
+            ] {
                 if let Some(value) = old.fields.get(key) {
                     fresh.fields.insert(key.into(), value.clone());
                 }

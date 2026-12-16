@@ -372,7 +372,7 @@ async fn multipart_text_body_limit_is_413() {
         "POST", "/api/v1/jobs", LOGIN,
         "multipart/form-data; boundary=synthetic",
         format!("--synthetic\r\nContent-Disposition: form-data; name=\"printer\"\r\n\r\n{}\r\n--synthetic--\r\n", "x".repeat((1 << 20) + 33)),
-        413, "Cannot read a job field.",
+        413, "Cannot read the multipart upload.",
     ).await;
 }
 

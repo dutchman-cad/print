@@ -609,7 +609,7 @@ fn remove_job_files(path: &Path, id: &str) {
 }
 
 #[cfg(test)]
-mod coverage_tests {
+pub(crate) mod coverage_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 

@@ -27,7 +27,7 @@ if case == 'prompt':
     text += 'external_job="synthetic.gcode"\n'
 marker = root / 'slicer-entered'
 if case == 'status':
-    text = ('[backend]\nkind="printers"\n[slicer]\nkind="prusaslicer"\n' + printer
+    text = ('[backend]\nkind="printers"\n[slicer]\nkind="prusaslicer"\npath=' + repr(str(pathlib.Path(binary).with_name('dutchman-fake-slicer'))) + '\n' + printer
             + 'printer_profile="Machine"\nprint_profile="Draft"\nfilament_profile="PLA"\n'
             + 'kind="moonraker"\nurl="' + url + '"\n')
 if case == 'prepare':

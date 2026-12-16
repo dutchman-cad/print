@@ -7,6 +7,7 @@ pub(super) async fn check(kind: &str) {
     check_action(kind, "stop").await;
 }
 
+#[allow(dead_code)]
 pub(super) async fn check_cancel(kind: &str) {
     check_action(kind, "cancel").await;
 }

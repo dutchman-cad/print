@@ -372,7 +372,9 @@ fn private_diagnostic(text: &str, mut message: String) -> String {
                             | "path"
                             | "datadir"
                     ) {
-                        if let Some(value) = value.as_str().filter(|value| !value.is_empty()) {
+                        if let Some(value) =
+                            value.as_str().filter(|value| value.chars().count() >= 6)
+                        {
                             secrets.push(value.to_owned());
                         }
                     }
@@ -411,7 +413,10 @@ impl Config {
 
     fn load_mode(path: &Path, enrollment: Option<&str>) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|err| {
-            format!("Cannot open config: {err}. Check --config and file permissions.")
+            format!(
+                "Cannot open config {}: {err}. Check --config and file permissions.",
+                crate::terminal_line(&path.display().to_string())
+            )
         })?;
         let metadata = file
             .metadata()
@@ -462,7 +467,10 @@ impl Config {
             return Err("Use at most 64 printers in the config.".into());
         }
         if !matches!(self.backend.kind.as_str(), "simulated" | "printers") {
-            return Err("Backend kind is not supported yet. Use simulated or printers.".into());
+            return Err(format!(
+                "Backend kind \"{}\" is not supported yet. Use simulated or printers.",
+                crate::terminal_line(&self.backend.kind)
+            ));
         }
         if self.slicer.is_some() && !self.slicers.is_empty() {
             return Err(
