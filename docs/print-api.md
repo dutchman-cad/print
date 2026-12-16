@@ -349,7 +349,9 @@ A job cancelled during its upload or before the printer reports it live is cance
 PrusaLink authentication and idle connection cache locks do not span network waits;
 a pending upload or status reply leaves another connection available for Stop or Cancel.
 Elegoo uses one WebSocket; writes are bounded to two seconds and command send receipts to five.
-A stalled write closes that connection, and expired queued commands are discarded.
+A stalled write closes that connection. An unsent queued Stop can use the replacement
+connection within its original receipt deadline after fresh status confirms the same
+mainboard, task and filename. Expired queued commands are discarded.
 An uncertain send is never retried; read fresh status before another action.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.

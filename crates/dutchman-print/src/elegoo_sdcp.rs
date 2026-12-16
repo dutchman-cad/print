@@ -368,11 +368,12 @@ enum Inbound {
         cmd: u64,
         ack: Option<i64>,
     },
-    Lost,
+    Disconnected(u64),
 }
 struct Outgoing {
     text: String,
     generation: u64,
+    stop_identity: Option<Value>,
     sent: oneshot::Sender<Result<(), Error>>,
 }
 struct Link {
@@ -684,6 +685,7 @@ impl Client {
             .try_send(Outgoing {
                 text,
                 generation: t.generation,
+                stop_identity: (cmd == STOP).then(|| execution(t)),
                 sent,
             })
             .map_err(|_| Error::Unavailable)?;
@@ -705,7 +707,12 @@ impl Client {
                         cmd: code,
                         ack,
                     }) if id == request && board == mainboard && code == cmd => return Ok(ack),
-                    Ok(Inbound::Lost) | Err(broadcast::error::RecvError::Closed) => {
+                    Ok(Inbound::Disconnected(generation))
+                        if generation != self.state.borrow().generation =>
+                    {
+                        continue
+                    }
+                    Ok(Inbound::Disconnected(_)) | Err(broadcast::error::RecvError::Closed) => {
                         return Err(lost())
                     }
                     _ => {}
@@ -726,7 +733,15 @@ impl Client {
 }
 
 /// One connection at a time; after any reconnect, status stays unavailable until a new report.
-async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
+async fn run(link: Link, commands: mpsc::Receiver<Outgoing>) {
+    run_pending(link, commands, std::collections::VecDeque::new()).await;
+}
+
+async fn run_pending(
+    link: Link,
+    mut commands: mpsc::Receiver<Outgoing>,
+    mut pending: std::collections::VecDeque<Outgoing>,
+) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
@@ -738,10 +753,12 @@ async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
         )
         .await;
         if let Ok(Ok((socket, _))) = attempt {
-            if serve(&link, socket, &mut commands).await {
+            if serve_pending(&link, socket, &mut commands, &mut pending).await {
                 backoff = link.timing.backoff;
             }
-            let _ = link.replies.send(Inbound::Lost);
+            let _ = link
+                .replies
+                .send(Inbound::Disconnected(link.state.borrow().generation));
             // A reconnect withdraws clearance and freshness even between status reads.
             link.state.send_modify(|t| {
                 t.connected = false;
@@ -758,14 +775,26 @@ async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
                 }
             });
         }
-        while let Ok(command) = commands.try_recv() {
-            let _ = command.sent.send(Err(refuse(
-                "The printer connection was lost before the command was sent. It was not sent; read fresh status.",
-            )));
-        }
+        retain_unsent_stops(&mut commands, &mut pending);
         tokio::time::sleep(backoff).await;
         backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
     }
+}
+
+fn retain_unsent_stops(
+    commands: &mut mpsc::Receiver<Outgoing>,
+    pending: &mut std::collections::VecDeque<Outgoing>,
+) {
+    while let Ok(command) = commands.try_recv() {
+        if command.stop_identity.is_some() && !command.sent.is_closed() && pending.len() < 4 {
+            pending.push_back(command);
+            continue;
+        }
+        let _ = command.sent.send(Err(refuse(
+        "The printer connection was lost before the command was sent. It was not sent; read fresh status.",
+        )));
+    }
+    pending.retain(|command| !command.sent.is_closed());
 }
 
 type Socket =
@@ -781,7 +810,35 @@ async fn send(socket: &mut Socket, message: Message) -> Result<(), Error> {
 }
 
 /// Returns whether the connection delivered a status report.
-async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Outgoing>) -> bool {
+fn execution(t: &Telemetry) -> Value {
+    json!([
+        t.mainboard,
+        t.status
+            .as_ref()
+            .and_then(|s| s.pointer("/PrintInfo/TaskId")),
+        t.status
+            .as_ref()
+            .and_then(|s| s.pointer("/PrintInfo/Filename"))
+    ])
+}
+
+#[cfg(test)]
+async fn serve(link: &Link, socket: Socket, commands: &mut mpsc::Receiver<Outgoing>) -> bool {
+    serve_pending(
+        link,
+        socket,
+        commands,
+        &mut std::collections::VecDeque::new(),
+    )
+    .await
+}
+
+async fn serve_pending(
+    link: &Link,
+    mut socket: Socket,
+    commands: &mut mpsc::Receiver<Outgoing>,
+    pending: &mut std::collections::VecDeque<Outgoing>,
+) -> bool {
     let mut generation = 0;
     link.state.send_modify(|t| {
         t.generation = t.generation.wrapping_add(1);
@@ -809,7 +866,15 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return reported,
                 Some(Ok(_)) => heard = Instant::now(),
             },
-            Some(command) = commands.recv() => {
+            Some(command) = async {
+                if !pending.is_empty() {
+                    let fresh = link.state.borrow().received.is_some_and(|r| r.elapsed() < link.timing.fresh);
+                    if fresh {
+                        return pending.pop_front();
+                    }
+                }
+                commands.recv().await
+            } => {
                 // A caller that timed out must not leave a command for a later connection.
                 if command.sent.is_closed() {
                     continue;
@@ -818,7 +883,8 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                     let t = link.state.borrow();
                     t.connected
                         && t.generation == generation
-                        && command.generation == generation
+                        && (command.generation == generation
+                            || command.stop_identity.as_ref().is_some_and(|id| *id == execution(&t)))
                         && t.received.is_some_and(|r| r.elapsed() < link.timing.fresh)
                 };
                 if !current {
@@ -1035,7 +1101,7 @@ mod state_mapping_coverage {
                     ("r", "board", 130, Some(7))
                 );
             }
-            Inbound::Lost => panic!("unexpected disconnect"),
+            Inbound::Disconnected(_) => panic!("unexpected disconnect"),
         }
         for (code, message) in [
             (1, "busy"),
@@ -1187,6 +1253,7 @@ mod command_delivery_tests {
             .send(Outgoing {
                 text: "must not be sent".into(),
                 generation: 0,
+                stop_identity: None,
                 sent,
             })
             .await
@@ -1388,6 +1455,137 @@ mod command_delivery_tests {
         .unwrap();
     }
 
+    // Prebuffer a synthetic frame to fill the loopback send buffer. The following
+    // keepalive uses the production write deadline, without relying on OS buffer sizes.
+    async fn stop_behind_keepalive(expire: bool, changed: bool) {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let report = json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":3}
+            }})
+            .to_string();
+            let peer_report = if changed { report.replace("task", "another-task") } else { report.clone() };
+            let (drain, held) = oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut first = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                held.await.unwrap();
+                // Drain the incomplete synthetic frame before accepting the replacement.
+                let mut bytes = Vec::new();
+                first.get_mut().read_to_end(&mut bytes).await.unwrap();
+                drop(first);
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.send(Message::text(peer_report)).await.unwrap();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let mut stops = 0;
+                while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await {
+                    if let Message::Text(text) = frame {
+                        if text == "ping" {
+                            continue;
+                        }
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        if value.pointer("/Data/Cmd") == Some(&json!(STOP)) {
+                            stops += 1;
+                            ws.send(Message::text(
+                                json!({"Data":{
+                                    "MainboardID":"board","Cmd":STOP,
+                                    "RequestID":value.pointer("/Data/RequestID").unwrap(),
+                                    "Data":{"Ack":0}
+                                }})
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                    }
+                }
+                assert_eq!(stops, usize::from(!expire && !changed));
+                ws.close(None).await.unwrap();
+            });
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            socket
+                .feed(Message::Binary(vec![0; 32 << 20].into()))
+                .await
+                .unwrap();
+            let c = std::sync::Arc::new(client());
+            let link = Link {
+                url: format!("ws://{address}"),
+                profile: Profile::Resin,
+                expected: None,
+                timing: Timing {
+                    backoff: Duration::from_millis(10),
+                    ..Timing::default()
+                },
+                state: c.state.clone(),
+                replies: c.replies.clone(),
+            };
+            c.state.send_modify(|t| {
+                t.connected = true;
+                t.generation = 1;
+            });
+            assert!(receive(&link, &report));
+            let t = c.state.borrow().clone();
+            let mut rx = c.command_rx.lock().await.take().unwrap();
+            let writing = tokio::spawn(async move {
+                assert!(send(&mut socket, Message::text("ping")).await.is_err());
+                drop(socket);
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!writing.is_finished(), "Keepalive must still be stalled");
+            let started = Instant::now();
+            let command = tokio::spawn({
+                let c = c.clone();
+                async move { c.command(STOP, "Stop", "board", &t).await }
+            });
+            writing.await.unwrap();
+            let mut command = Some(command);
+            if expire {
+                assert!(command.take().unwrap().await.unwrap().is_err());
+            }
+            let mut pending = std::collections::VecDeque::new();
+            retain_unsent_stops(&mut rx, &mut pending);
+            assert_eq!(pending.len(), usize::from(!expire));
+            drain.send(()).unwrap();
+            let _ = c.replies.send(Inbound::Disconnected(1));
+            let worker = tokio::spawn(run_pending(link, rx, pending));
+            if let Some(command) = command {
+                // Includes the stalled write and reconnect, not just the new socket send.
+                let result = tokio::time::timeout_at(started + RECEIPT, command)
+                    .await.unwrap().unwrap();
+                if changed {
+                    assert_eq!(result.unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+                } else {
+                    result.unwrap();
+                }
+            }
+            peer.await.unwrap();
+            worker.abort();
+            let _ = worker.await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_queued_behind_stalled_keepalive_reaches_replacement_once() {
+        stop_behind_keepalive(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn expired_stop_behind_stalled_keepalive_never_reaches_replacement() {
+        stop_behind_keepalive(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn retained_stop_refuses_a_changed_execution() {
+        stop_behind_keepalive(false, true).await;
+    }
+
     #[tokio::test]
     async fn queued_command_expires_without_a_send_receipt() {
         let c = client();
@@ -1442,6 +1640,7 @@ mod command_delivery_tests {
             .send(Outgoing {
                 text: "must not be sent".into(),
                 generation: u64::MAX,
+                stop_identity: None,
                 sent,
             })
             .await
@@ -1454,6 +1653,7 @@ mod command_delivery_tests {
             .send(Outgoing {
                 text: "also must not be sent".into(),
                 generation: u64::MAX,
+                stop_identity: None,
                 sent,
             })
             .await
