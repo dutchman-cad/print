@@ -404,6 +404,10 @@ fn executable_candidates(
                 .unwrap_or_default()
                 .join("Applications"),
         ] {
+            // CuraEngine has its own options, so never start another slicer in its place.
+            if config.kind == "cura" {
+                break;
+            }
             candidates.push(base.join(format!("{app}.app/Contents/MacOS/{app}")));
             candidates.push(base.join(format!(
                 "Original Prusa Drivers/{app}.app/Contents/MacOS/{app}"
@@ -812,6 +816,22 @@ mod tests {
                 dir.path().join("system").display()
             )
         );
+    }
+
+    #[test]
+    fn cura_never_falls_back_to_another_slicer() {
+        let config = Config {
+            kind: "cura".into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 10,
+        };
+        let folder = std::ffi::OsStr::new("tools");
+        for candidate in executable_candidates(&config, Some(folder), None).unwrap() {
+            assert_eq!(candidate.file_stem().unwrap(), "CuraEngine");
+        }
     }
 
     #[test]

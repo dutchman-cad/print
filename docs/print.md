@@ -159,7 +159,8 @@ in the private job folder. Files are loaded in order; later settings override ea
 ones. Paths resolve from Dutchman's working folder and must name existing files.
 At most 32 settings files are accepted. Do not set `datadir` or printer/print/filament
 profile names for Cura. Install any inherited definitions required by your files.
-Without `path`, Dutchman searches for `CuraEngine` on PATH.
+Without `path`, Dutchman searches for `CuraEngine` on PATH. It does not look inside the Cura
+app on macOS; set `path` to use that engine.
 The engine or wrapper must accept the submitted 3MF model through `-l`; engine
 builds that cannot load 3MF need a wrapper that converts it before invoking the engine.
 PrusaLink and Bambu retain their required slicer kinds.

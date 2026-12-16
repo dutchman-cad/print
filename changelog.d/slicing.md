@@ -6,3 +6,4 @@
   presets are supported.
 - On Linux and macOS, slicers launched through wrapper scripts are stopped when preparation
   times out or is cancelled.
+- On macOS, a missing CuraEngine is reported instead of starting OrcaSlicer in its place.
