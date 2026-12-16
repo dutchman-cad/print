@@ -68,9 +68,10 @@ pub struct Machine {
 }
 pub struct Shared {
     pub machine: Mutex<Machine>,
-    pub entered: Notify,
+    pub entered: Arc<Notify>,
     pub release: Notify,
     pub polled: Notify,
+    pub monitor_read: Notify,
     pub ws_messages: tokio::sync::broadcast::Sender<Value>,
     pub baseline_release: Notify,
 }
@@ -108,8 +109,8 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         .push((parts.method.to_string(), path.clone(), body.clone()));
     if m.concurrent && parts.method != axum::http::Method::GET {
         drop(m);
-        // Hold the first reply while the other future is polled, with a bounded wait.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        // Let the competing future run while this command is in flight.
+        tokio::task::yield_now().await;
         m = shared.machine.lock().await;
     }
 
@@ -165,6 +166,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             json!({"objects":objects})
         }
         ("GET", "/server/history/list") => {
+            if m.id.as_deref() == Some("external") {
+                shared.monitor_read.notify_one();
+            }
             json!({"jobs":if m.id.is_some(){vec![json!({"job_id":m.id,"start_time":m.history_time})]}else{vec![]}})
         }
         ("GET", "/printer/objects/query") => {
@@ -234,7 +238,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 m.history_state = "in_progress".into();
             }
             if let Some(partial) = m.stall_start {
-                return stalled_reply::response(partial);
+                return stalled_reply::response_signaled(partial, Some(shared.entered.clone()));
             }
             if m.lost {
                 return Response::new(Body::new(Broken));
@@ -469,9 +473,10 @@ impl Fake {
                 hold_baseline: false,
                 ws_eventtime: 1000.0,
             }),
-            entered: Notify::new(),
+            entered: Arc::new(Notify::new()),
             release: Notify::new(),
             polled: Notify::new(),
+            monitor_read: Notify::new(),
             ws_messages: tokio::sync::broadcast::channel(32).0,
             baseline_release: Notify::new(),
         });

@@ -4,6 +4,8 @@
 mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
+#[path = "helpers/frozen_time.rs"]
+mod frozen_time;
 #[path = "helpers/ipv6.rs"]
 mod ipv6;
 #[path = "helpers/slicer.rs"]
@@ -73,9 +75,10 @@ struct Machine {
 }
 struct Shared {
     machine: Mutex<Machine>,
-    entered: Notify,
+    entered: Arc<Notify>,
     release: Notify,
     polled: Notify,
+    monitor_read: Notify,
 }
 struct Fake {
     shared: Arc<Shared>,
@@ -113,8 +116,8 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
 
     if m.concurrent && parts.method != axum::http::Method::GET {
         drop(m);
-        // Hold the first reply while the other future is polled, with a bounded wait.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        // Let the competing future run while this command is in flight.
+        tokio::task::yield_now().await;
         m = shared.machine.lock().await;
     }
     if let Some(reply) = m.replies.get(&path) {
@@ -162,6 +165,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             axum::Json(controls::optional(json!({"state":m.state,"job":{"file":file(&m)},"progress":m.progress}), &m.optional)).into_response()
         },
         ("GET", "/api/files") => {
+            if m.state == "Printing" { shared.monitor_read.notify_one(); }
             let mut files = vec![json!({"name":"external.gcode","path":"folder/external.gcode","origin":"local","prints":{"last":m.external_history}})];
             if m.name.is_some() { files.push(file(&m)); }
             axum::Json(json!({"files":files})).into_response()
@@ -213,7 +217,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 return StatusCode::NO_CONTENT.into_response();
             }
             match value["command"].as_str().unwrap() {
-                "start" => {m.state = if m.hold_start { "Starting" } else { "Printing" }.into(); if let Some(partial) = m.stall_start { return stalled_reply::response(partial); }
+                "start" => {m.state = if m.hold_start { "Starting" } else { "Printing" }.into(); if let Some(partial) = m.stall_start { return stalled_reply::response_signaled(partial, Some(shared.entered.clone())); }
 if m.lost {return Response::new(Body::new(Broken));}},
                 "pause" => match value["action"].as_str().unwrap() {"pause" => m.state="Paused".into(), "resume" => m.state="Printing".into(), _ => unreachable!()},
                 "cancel" => {m.state="Operational".into(); m.history=json!({"date":1793059200.875,"success":false});},
@@ -275,9 +279,10 @@ impl Fake {
                 delete_fails: false,
                 malformed_upload: false,
             }),
-            entered: Notify::new(),
+            entered: Arc::new(Notify::new()),
             release: Notify::new(),
             polled: Notify::new(),
+            monitor_read: Notify::new(),
         });
         let url = format!("http://{}/proxy/", listener.local_addr().unwrap());
         let app = Router::new().fallback(handle).with_state(shared.clone());
@@ -1178,6 +1183,7 @@ async fn octoprint_nozzle_must_match_sliced_gcode_without_override() {
 
 #[tokio::test]
 async fn background_polling_remembers_activity_after_return_to_idle() {
+    let _clock = frozen_time::FrozenTime::new();
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let b = Arc::new(
@@ -1191,34 +1197,25 @@ async fn background_polling_remembers_activity_after_return_to_idle() {
         .await
         .unwrap();
     b.clear("test").await.unwrap();
-    let before = {
+    {
         let mut m = f.shared.machine.lock().await;
         m.state = "Printing".into();
-        m.records
-            .iter()
-            .filter(|(_, path, _)| path == "/api/files")
-            .count()
-    };
+    }
     b.monitor();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let seen = f
-                .shared
-                .machine
-                .lock()
-                .await
-                .records
-                .iter()
-                .filter(|(_, path, _)| path == "/api/files")
-                .count();
-            if seen > before {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        f.shared.monitor_read.notified(),
+    )
     .await
     .unwrap();
+    // Wait until fresh() has applied the observed activity before restoring idle.
+    let began = std::time::Instant::now();
+    while Arc::strong_count(&b) != 1 {
+        assert!(began.elapsed() < std::time::Duration::from_secs(30));
+        tokio::task::yield_now().await;
+    }
     f.shared.machine.lock().await.state = "Operational".into();
     assert_eq!(b.printer("test").await.unwrap().needs_clearing, Some(true));
     assert!(b.start("one").await.is_err());
@@ -1796,21 +1793,32 @@ async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
 
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    // Each case owns its loopback server and state; overlap the real deadlines.
-    let case = |partial| async move {
+    let _clock = frozen_time::FrozenTime::new();
+    for partial in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = f.backend(dir.path()).await;
         b.clear("test").await.unwrap();
         f.shared.machine.lock().await.stall_start = Some(partial);
-        let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
-            .await
-            .unwrap();
+        let request = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"));
+        tokio::pin!(request);
+        tokio::select! {
+            _ = f.shared.entered.notified() => {}
+            _ = &mut request => panic!("Start completed before the peer stalled"),
+        }
+        let result = tokio::select! {
+            result = &mut request => result.unwrap(),
+            _ = async {
+                loop {
+                    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("Clock driver unexpectedly completed"),
+        };
         assert_eq!(result.unwrap_err().to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
-    };
-    tokio::join!(case(false), case(true));
+    }
 }
 
 #[tokio::test]

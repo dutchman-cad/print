@@ -815,6 +815,7 @@ async fn missing_sliced_nozzle_is_refused() {
 }
 #[tokio::test]
 async fn background_polling_withdraws_clearance_after_external_history() {
+    let _clock = frozen_time::FrozenTime::new();
     let f = Fake::new().await;
     let b = Arc::new(
         Safety::new(Arc::new(Printers::new(f.config()).unwrap())).timing(
@@ -824,34 +825,25 @@ async fn background_polling_withdraws_clearance_after_external_history() {
         ),
     );
     b.clear("test").await.unwrap();
-    let before = {
+    {
         let mut m = f.shared.machine.lock().await;
         m.id = Some("external".into());
-        m.records
-            .iter()
-            .filter(|(_, path, _)| path == "/server/history/list")
-            .count()
-    };
+    }
     b.monitor();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            let count = f
-                .shared
-                .machine
-                .lock()
-                .await
-                .records
-                .iter()
-                .filter(|(_, path, _)| path == "/server/history/list")
-                .count();
-            if count > before {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        f.shared.monitor_read.notified(),
+    )
     .await
     .unwrap();
+    // Wait until fresh() has applied the observed activity before restoring idle.
+    let began = std::time::Instant::now();
+    while Arc::strong_count(&b) != 1 {
+        assert!(began.elapsed() < std::time::Duration::from_secs(30));
+        tokio::task::yield_now().await;
+    }
     assert_eq!(b.printer("test").await.unwrap().needs_clearing, Some(true));
 }
 
@@ -1959,21 +1951,32 @@ async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
 
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    // Each case owns its loopback server and state; overlap the real deadlines.
-    let case = |partial| async move {
+    let _clock = frozen_time::FrozenTime::new();
+    for partial in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = backend(&f, dir.path()).await;
         b.clear("test").await.unwrap();
         f.shared.machine.lock().await.stall_start = Some(partial);
-        let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
-            .await
-            .unwrap();
+        let request = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"));
+        tokio::pin!(request);
+        tokio::select! {
+            _ = f.shared.entered.notified() => {}
+            _ = &mut request => panic!("Start completed before the peer stalled"),
+        }
+        let result = tokio::select! {
+            result = &mut request => result.unwrap(),
+            _ = async {
+                loop {
+                    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("Clock driver unexpectedly completed"),
+        };
         assert_eq!(result.unwrap_err().to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
-    };
-    tokio::join!(case(false), case(true));
+    }
 }
 
 #[tokio::test]
@@ -2613,7 +2616,7 @@ async fn service_stop_beside_cli_slicing() {
     tokio::time::timeout(Duration::from_secs(30), async {
         while !entered.exists() {
             assert!(child.try_wait().unwrap().is_none());
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::task::yield_now().await;
         }
     })
     .await
@@ -2794,7 +2797,7 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
             began.elapsed() < Duration::from_secs(10),
             "serve did not listen within startup allowance"
         );
-        tokio::time::sleep(Duration::from_millis(25)).await;
+        tokio::task::yield_now().await;
     }
     let (code, printers) = request(address, "GET", "/api/v1/printers", Value::Null, None).await;
     assert_eq!(code, 200, "{printers}");
@@ -2844,6 +2847,7 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
 
 #[tokio::test]
 async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop() {
+    let _clock = frozen_time::FrozenTime::new();
     for kind in ["moonraker", "snapmaker-u1"] {
         let f = Fake::new().await;
         {
@@ -2876,7 +2880,8 @@ async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop(
                     assert_eq!(c.offline(&error).state, PrinterState::Offline);
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::time::advance(std::time::Duration::from_millis(20)).await;
+                tokio::task::yield_now().await;
             }
             loop {
                 let m = f.shared.machine.lock().await;
@@ -2884,7 +2889,8 @@ async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop(
                     break;
                 }
                 drop(m);
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::time::advance(std::time::Duration::from_millis(20)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
@@ -3187,7 +3193,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
                 began.elapsed() < Duration::from_secs(40),
                 "serve did not listen"
             );
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::task::yield_now().await;
         }
         (child, address)
     }
@@ -3291,7 +3297,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
                 break;
             }
             assert!(began.elapsed() < Duration::from_secs(40), "{phase}: {job}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::task::yield_now().await;
         }
         let began = Instant::now();
         loop {
@@ -3305,7 +3311,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
                 began.elapsed() < Duration::from_secs(40),
                 "{phase}: stopped history was not saved"
             );
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::task::yield_now().await;
         }
         drop(child);
         let (restarted, address) = launch(&config, &data).await;
