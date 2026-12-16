@@ -617,11 +617,16 @@ state" refusal. Stop and Cancel wait at most 250 milliseconds per confirmation s
 three seconds for the save after the action; a timeout there uses the existing 500 "was
 sent" error. Confirmations stay single use in memory.
 
-State reads are limited to three seconds too, and the requests Stop needs wait for them at
+State reads are limited to three seconds too, and the requests Stop and Cancel need wait for initialization at
 most about one second each, however many other requests are waiting. While a saved file cannot be read, requests
 get its 500 refusal, except the ones Stop needs: `GET /api/v1/printers` lists each printer
 with the problem in `detail` and at most `stop` in `controls`, and a `stop` confirmation and
-`POST /api/v1/printers/{id}/stop` work as usual. They write to none of the saved files.
+`POST /api/v1/printers/{id}/stop` work as usual. A `cancel` confirmation and
+`POST /api/v1/jobs/{id}/cancel` also bypass initialization after that bounded wait,
+provided the tracked job record is already available. They retain the ordinary fresh
+confirmation, live identity checks and single-use consumption; an unavailable job is
+refused, never inferred from the printer's current print. These fallback actions write
+to none of the saved files and add no history record.
 
 If Start, pause, resume, Cancel, or Stop succeeds but the following checkpoint fails,
 the response remains HTTP 500 with the same `error` string field. The message names the
