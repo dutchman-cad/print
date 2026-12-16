@@ -571,6 +571,26 @@ async fn missing_truncated_and_oversized_outputs_are_bounded() {
     }
 }
 
+/// Writes an executable script from a child process, so no other test thread can hold it open
+/// for writing when it is run.
+#[cfg(unix)]
+fn write_script(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn non_executable_and_signal_exit_name_the_next_step() {
@@ -579,7 +599,7 @@ async fn non_executable_and_signal_exit_name_the_next_step() {
     let dir = temp.path().canonicalize().unwrap();
     let input = input(&dir);
     let script = dir.join("fake-slicer");
-    std::fs::write(&script, "#!/bin/sh\nkill -TERM $$\n").unwrap();
+    write_script(&script, "#!/bin/sh\nkill -TERM $$\n");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut cfg = config(&dir, "prusaslicer");
     cfg.path = Some(script.clone());
@@ -670,7 +690,7 @@ async fn inherited_child_pipes_do_not_extend_the_time_limit() {
     let script = dir.join("fake-slicer");
     // A bounded descendant holds both diagnostic pipes after its parent exits.
     // It terminates itself so a failing test cannot leave an endless process.
-    std::fs::write(&script, "#!/bin/sh\nsleep 20 &\nexit 0\n").unwrap();
+    write_script(&script, "#!/bin/sh\nsleep 20 &\nexit 0\n");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut cfg = config(&dir, "prusaslicer");
     cfg.path = Some(script);

@@ -132,6 +132,8 @@ For other locations, including AppImages, set `slicer.path` to the executable fi
 A missing executable error tells you to set that field. Relative paths use the companion's
 working folder. `datadir` selects the slicer's data folder; otherwise the slicer uses its
 normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
+When the time runs out, or you press Ctrl-C while `print` is slicing, Linux and macOS also
+end the programs a wrapper script started. Windows ends only the program in `slicer.path`.
 
 For CuraEngine, configure the public command line directly (or a local wrapper):
 

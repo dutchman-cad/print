@@ -752,7 +752,18 @@ async fn prepare_cli(
     .await
     .map_err(|_| Error::Failed("Cannot check the 3MF file.".into()))?
     .map_err(Error::Refused)?;
-    backend.prepare(id, &input, printer, options).await
+    // The slicer runs in its own process group, so the terminal's Ctrl-C does not reach it.
+    // Dropping the preparation ends it.
+    let prepared = tokio::select! {
+        prepared = backend.prepare(id, &input, printer, options) => prepared,
+        () = stopped() => Err(Error::Refused("Stopped. Nothing was sent to the printer.".into())),
+    };
+    // Listening replaces the default action for the rest of the run, so restore it.
+    tokio::spawn(async {
+        stopped().await;
+        std::process::exit(130);
+    });
+    prepared
 }
 fn hardening_storage(
     dir: &Path,

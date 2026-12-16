@@ -316,10 +316,17 @@ fn job_storage_that_cannot_be_written_is_reported() {
 /// A stand-in PrusaSlicer writing only the given G-code comment.
 #[cfg(unix)]
 fn sliced(root: &Path, comment: &str) -> PathBuf {
+    with_slicer(
+        root,
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' > \"$out\"\n"
+        ),
+    )
+}
+
+#[cfg(unix)]
+fn with_slicer(root: &Path, text: &str) -> PathBuf {
     let script = root.join("slicer.sh");
-    let text = format!(
-        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' > \"$out\"\n"
-    );
     // Written by a child so no test thread holds the script open while it is run.
     let mut writer = Command::new("sh")
         .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
@@ -851,4 +858,40 @@ fn failed_save_after_an_action_keeps_one_json_document() {
     let value: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(value.get("id").is_some(), "{value}");
     assert!(stderr(&out).contains("Cannot save simulated jobs."));
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_print_ends_everything_the_slicer_started() {
+    let root = tempfile::tempdir().unwrap();
+    let (ready, leaked) = (root.path().join("ready"), root.path().join("leaked"));
+    let cfg = with_slicer(
+        root.path(),
+        &format!(
+            "#!/bin/sh\n(sleep 3; : > '{}') &\n: > '{}'\nwait\n",
+            leaked.display(),
+            ready.display()
+        ),
+    );
+    let part = root.path().join("part.3mf");
+    model(&part);
+    let child = cli(root.path(), &cfg)
+        .args(["print", part.to_str().unwrap(), "--printer", "demo"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let begun = std::time::Instant::now();
+    while !ready.exists() {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Only Print gets the signal: the slicer is in a process group of its own.
+    let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Stopped. Nothing was sent to the printer."));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!leaked.exists());
 }

@@ -13,6 +13,35 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::backend::{Estimate, Options};
 
+// process_group(0) makes the child's PID its group ID. Keep this independent
+// of Child::id(), which becomes None after wait reaps a wrapper that exited.
+#[cfg(unix)]
+struct SlicerGroup(Option<rustix::process::Pid>);
+
+#[cfg(unix)]
+impl SlicerGroup {
+    fn new(child: &tokio::process::Child) -> Self {
+        Self(child.id().filter(|id| *id > 1).and_then(|id| {
+            i32::try_from(id)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+        }))
+    }
+
+    fn kill(&mut self) {
+        if let Some(pid) = self.0.take() {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SlicerGroup {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -218,18 +247,25 @@ impl Slicer {
                 .args(["--slice=0", "--export-3mf=sliced.3mf"])
                 .arg(flag_value("--outputdir", folder));
         }
+        #[cfg(unix)]
+        command.process_group(0);
         command.arg(&input);
         let mut child = command
             .spawn()
             .map_err(|e| format!("Cannot run slicer: {e}. Set slicer.path to its executable."))?;
+        // Declared after the child, so it is dropped while the child still holds its ID.
+        #[cfg(unix)]
+        let mut group = SlicerGroup::new(&child);
         let stdout = child.stdout.take().ok_or("Cannot capture slicer stdout.")?;
         let stderr = child.stderr.take().ok_or("Cannot capture slicer stderr.")?;
         // Drain both pipes even after the retained tail is full.
         let mut out = Vec::new();
         let mut err = Vec::new();
         let run = async {
-            let (status, stdout, stderr) =
-                tokio::join!(child.wait(), tail(stdout, &mut out), tail(stderr, &mut err));
+            let (stdout, stderr) = tokio::join!(tail(stdout, &mut out), tail(stderr, &mut err));
+            // Wait last: until then the system cannot give the slicer's process ID, and so
+            // its group ID, to another program, and the cleanup below can only reach it.
+            let status = child.wait().await;
             stdout?;
             stderr?;
             status.map_err(|e| format!("Cannot wait for slicer: {e}"))
@@ -242,6 +278,8 @@ impl Slicer {
         {
             Ok(result) => result?,
             Err(_) => {
+                #[cfg(unix)]
+                group.kill();
                 let _ = child.kill().await;
                 return Err(format!(
                     "Slicer timed out after {} seconds. Check profiles or set slicer.timeout_seconds.\nstdout:\n{}\nstderr:\n{}",
@@ -251,6 +289,10 @@ impl Slicer {
                 ));
             }
         };
+        #[cfg(unix)]
+        {
+            group.0 = None;
+        }
         if !status.success() {
             return Err(format!(
                 "Slicer failed ({status}). Check its profiles.\nstdout:\n{}\nstderr:\n{}",
@@ -661,6 +703,97 @@ mod tests {
             "Cannot read slicer diagnostics."
         );
         assert_eq!(retained, b"earlier diagnostics");
+    }
+
+    /// Writes an executable script from a child process, so no other test thread can hold it open
+    /// for writing when it is run.
+    #[cfg(unix)]
+    fn write_script(path: &Path, text: &str) {
+        use std::io::Write as _;
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        assert!(writer.wait().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    fn wrapper_slicer(folder: &Path, timeout_seconds: u64) -> (Slicer, PathBuf) {
+        let script = folder.join("wrapper");
+        // The shell waits for its child without replacing itself with it.
+        write_script(
+            &script,
+            "#!/bin/sh\n(sleep 3; printf leaked > leaked) &\nprintf ready > ready\nwait\n",
+        );
+        let input = folder.join("input.3mf");
+        std::fs::write(&input, b"synthetic").unwrap();
+        (
+            Slicer {
+                config: Config {
+                    kind: "prusaslicer".into(),
+                    path: Some(script.clone()),
+                    datadir: None,
+                    definition: None,
+                    settings: vec![],
+                    timeout_seconds,
+                },
+                executable: script,
+            },
+            input,
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wrapper_descendant_is_killed_on_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let (slicer, input) = wrapper_slicer(dir.path(), 1);
+        let error = slicer
+            .prepare(
+                &input,
+                &crate::config::Printer::default(),
+                &Options::default(),
+                OutputKind::Gcode,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(error.starts_with("Slicer timed out after 1 seconds. Check profiles or set slicer.timeout_seconds.\nstdout:\n"), "{error}");
+        assert!(dir.path().join("ready").exists());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!dir.path().join("leaked").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wrapper_descendant_is_killed_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (slicer, input) = wrapper_slicer(dir.path(), 60);
+        let printer = crate::config::Printer::default();
+        let options = Options::default();
+        let mut request = Box::pin(slicer.prepare(&input, &printer, &options, OutputKind::Gcode));
+        let ready = tokio::select! {
+            _ = &mut request => false,
+            _ = async {
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    while !dir.path().join("ready").exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.unwrap();
+            } => true
+        };
+        assert!(ready, "Wrapper finished before cancellation");
+        drop(request);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(!dir.path().join("leaked").exists());
     }
 
     #[test]
