@@ -11,6 +11,9 @@ mod slicer_fixture;
 
 #[path = "helpers/stalled_reply.rs"]
 mod stalled_reply;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -88,17 +91,7 @@ impl Drop for Fake {
         self.task.abort();
     }
 }
-struct Broken;
-impl hyper::body::Body for Broken {
-    type Data = Bytes;
-    type Error = std::io::Error;
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
-        std::task::Poll::Ready(Some(Err(std::io::Error::other("lost reply"))))
-    }
-}
+use synthetic_server::Broken;
 async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts
@@ -239,7 +232,7 @@ if m.lost {return Response::new(Body::new(Broken));}},
 }
 impl Fake {
     async fn new() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         Self::with_listener(listener).await
     }
     async fn with_listener(listener: tokio::net::TcpListener) -> Self {
@@ -616,7 +609,7 @@ async fn untrusted_tls_identity_never_receives_credentials() {
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())),
         )
         .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         let url = format!(
             "https://127.0.0.1:{}",
             listener.local_addr().unwrap().port()
@@ -1772,7 +1765,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
@@ -2063,7 +2056,7 @@ async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let server = tokio::spawn({
