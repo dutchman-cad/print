@@ -435,7 +435,7 @@ Omit `--json` for one readable line per record. `--printer`, `--outcome`, and `-
 combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC offset.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the printer could not establish how it ended), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records.
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first.
 A ready job cancelled before Start has no start time or duration.
 
 ### Summary and CSV
