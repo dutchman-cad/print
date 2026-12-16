@@ -134,10 +134,10 @@ job, including external work; `cancel` acts on a tracked job. `clear` is listed 
 confirmation challenges to determine what is possible now. Unsupported actions return 409
 from both confirmations and action routes, before reading printer status.
 
-`POST /api/v1/printers/{id}/pause` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/printers/{id}/resume` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/printers/{id}/stop` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/printers/{id}/clear` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/pause` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/resume` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/stop` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/clear` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 
 Simulated, PrusaLink, OctoPrint, and Duet printers list all six. Moonraker and Snapmaker U1
 list all six with `resume_commissioned = true`, otherwise they omit `resume`. Bambu lists all
@@ -153,7 +153,7 @@ It is withdrawn on any non-idle or unknown state, failed read, observation gap l
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
 attempt consumes it when sending is possible, including uncertain failures. An explicit
-`sent: false` refusal preserves an otherwise fresh acknowledgement and adds no history start time. Bed-clear polling stops when no remote
+[`sent: false`](#how-the-service-knows-nothing-was-sent) refusal preserves an otherwise fresh acknowledgement and adds no history start time. Bed-clear polling stops when no remote
 acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
 change cannot be detected; clearance is not proof that no physical activity occurred.
 PrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`
@@ -171,11 +171,11 @@ readiness blocks movement. The shared refusal is `The printer is busy or its rea
 Prepared file changes return `Prepared file changed. Prepare and review the job again.`
 Backend-specific connection and readiness problems retain their own explanation.
 For PrusaLink, OctoPrint, Moonraker, Duet and Repetier controls, connection refusal,
-DNS failure or TLS handshake failure adds `sent: false` only when opening the control
+DNS failure or TLS handshake failure adds [`sent: false`](#how-the-service-knows-nothing-was-sent) only when opening the control
 request before any command in that action was written. Status and upload connection
 failures retain their existing classification; a failed follow-up read stays uncertain.
 The simulated `pause_uncertain = true` scenario exercises an uncertain pause error
-without `sent: false`; fresh status reports printing and confirmed Stop remains available.
+without [`sent: false`](#how-the-service-knows-nothing-was-sent); fresh status reports printing and confirmed Stop remains available.
 Commands with uncertain results require status reconciliation; clients must never repeat
 Start automatically. A cancellation requested while Start is pending remains pending until
 the same live job is cancelled and fresh telemetry confirms the outcome.
@@ -632,9 +632,9 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
-`POST /api/v1/confirmations` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/jobs/{id}/start` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/jobs/{id}/cancel` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/confirmations` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/jobs/{id}/start` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/jobs/{id}/cancel` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 
 ### Confirmation challenge fields
 
@@ -686,7 +686,7 @@ observation. The tracked job state must still match for job actions.
 For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
 live name, and optional live file path must still match.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
-and queue dispatch report `sent: false` in API and command line JSON errors: nothing
+and queue dispatch report [`sent: false`](#how-the-service-knows-nothing-was-sent) in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
 An unused challenge from before a service restart returns 409 with
 `The service restarted. Ask for a new confirmation.`
@@ -804,8 +804,8 @@ retain a UTF-8 prefix; the delivery marker is preserved. CLI plain-text errors a
 status messages share this budget, reserving 64 bytes for formatting; control
 characters become spaces, except newlines in multiline messages.
 
-All unsuccessful responses have a JSON object with a required `error` string and an optional
-`"sent": false` field, meaning no byte of this action's command reached the printer; see
+All unsuccessful responses have a JSON object with a required `error` string. Optional
+delivery information is defined in
 [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 For example:
 
@@ -815,8 +815,22 @@ For example:
 
 ### How the service knows nothing was sent
 
-An error reply includes `"sent": false` only when the service knows that no byte of the
-command reached the printer. The status code and `error` message are the same as without it.
+The optional `sent` field has JSON type boolean and is present only with the value
+`false`, when the service knows that none of this action's command reached the
+printer. Clients must treat its absence as “may have been sent”. It is never `true`
+or `null`. The following routes can return this field on errors:
+
+- `POST /api/v1/printers/{id}/pause`
+- `POST /api/v1/printers/{id}/resume`
+- `POST /api/v1/printers/{id}/stop`
+- `POST /api/v1/printers/{id}/clear`
+- `POST /api/v1/confirmations`
+- `POST /api/v1/jobs/{id}/start`
+- `POST /api/v1/jobs/{id}/cancel`
+- `POST /api/v1/queue/{id}/confirmations`
+- `POST /api/v1/queue/{id}/dispatch`
+
+The status code and `error` message are the same as without it.
 That covers a refusal or failed check before the command is written, such as a rejected
 login, a failed connection for the command itself, and the four seconds running out before
 writing begins. Bambu MQTT and Elegoo SDCP control connection failures (including DNS,
@@ -954,9 +968,9 @@ readiness and identity checks. For Pause and Resume this applies to PrusaLink,
 OctoPrint, Moonraker (including Snapmaker U1), Bambu and Duet (including DSF);
 unsupported controls remain unavailable. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
-Expiry returns HTTP 409 with `"sent": false` and
+Expiry returns HTTP 409 with [`"sent": false`](#how-the-service-knows-nothing-was-sent) and
 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
-Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also not sent, including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets `"sent": false`; a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
+Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also not sent, including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets [`"sent": false`](#how-the-service-knows-nothing-was-sent); a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
 the Stop itself must still start within the original budget. Its outcome reconciliation
@@ -1008,8 +1022,8 @@ without an explicit confirmed dispatch.
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
 
-`POST /api/v1/queue/{id}/confirmations` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/queue/{id}/dispatch` errors may carry `"sent": false`, meaning no byte of this action's command reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/queue/{id}/confirmations` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/queue/{id}/dispatch` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 
 ### Queue entry fields
 
@@ -1086,7 +1100,7 @@ the bound tracked job. The original prepared record remains available.
 
 Before calling backend Start, the entry is durably marked `attempted: true`. This
 marker is cleared only when backend Start explicitly reports that nothing was sent
-(`sent: false` in the API and queue CLI JSON error). The entry stays queued with its
+([`sent: false`](#how-the-service-knows-nothing-was-sent) in the API and queue CLI JSON error). The entry stays queued with its
 reason and releases its printer reservation; dispatch requires a fresh confirmation.
 If saving the cleared marker fails, restart conservatively retains the reservation.
 Otherwise the entry can never dispatch again, including after an uncertain result, storage failure,
