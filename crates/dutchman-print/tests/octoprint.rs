@@ -34,6 +34,7 @@ use std::{
 use tokio::sync::{Mutex, Notify};
 
 struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     replies: std::collections::HashMap<String, Value>,
     state: String,
     connection: Option<String>,
@@ -148,7 +149,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         ("GET", "/api/connection") => axum::Json(json!({"current":{"state":m.connection.as_ref().unwrap_or(&m.state),"port":"SYNTHETIC","baudrate":115200,"printerProfile":"test"}})).into_response(),
         ("GET", "/api/printer") => {
             let flags = m.flags.clone().unwrap_or_else(|| json!({"operational":!matches!(m.state.as_str(),"Offline"|"Offline after error"|"Opening serial connection"),"printing":matches!(m.state.as_str(),"Printing"|"Printing from SD"),"paused":m.state=="Paused","pausing":m.state=="Pausing","cancelling":m.state=="Cancelling","error":m.state=="Error","ready":m.state=="Operational","closedOrError":matches!(m.state.as_str(),"Offline"|"Offline after error")}));
-            axum::Json(json!({"state":{"text":m.state,"flags":flags},"temperature":{"tool0":{"actual":201.5},"bed":{"actual":59.0}}})).into_response()
+            axum::Json(controls::optional(json!({"state":{"text":m.state,"flags":flags},"temperature":{"tool0":{"actual":201.5},"bed":{"actual":59.0}}}), &m.optional)).into_response()
         }
         ("GET", "/api/job") => {
             if m.hold_start && m.state == "Starting" { shared.polled.notify_one(); }
@@ -158,7 +159,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                     if m.state == "Operational" { m.history = json!({"date":1793059200.875,"success":false}); }
                 } else { m.transition = Some((state, remaining - 1)); }
             }
-            axum::Json(json!({"state":m.state,"job":{"file":file(&m)},"progress":m.progress})).into_response()
+            axum::Json(controls::optional(json!({"state":m.state,"job":{"file":file(&m)},"progress":m.progress}), &m.optional)).into_response()
         },
         ("GET", "/api/files") => {
             let mut files = vec![json!({"name":"external.gcode","path":"folder/external.gcode","origin":"local","prints":{"last":m.external_history}})];
@@ -244,6 +245,7 @@ impl Fake {
                 name: None,
                 origin: "local".into(),
                 bytes: vec![],
+                optional: None,
                 records: vec![],
                 auth: false,
                 bad_size: false,
@@ -2124,4 +2126,27 @@ async fn lost_start_preserves_exact_message() {
         assert!(b.cancel("one").await.is_err());
     }
     assert_eq!(f.commands().await.len(), 1);
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "Printing".into();
+        m.name = Some("external.gcode".into());
+    }
+    for (pointer, field) in [
+        ("/temperature/tool0/actual", "nozzle_temperature"),
+        ("/temperature/bed/actual", "bed_temperature"),
+        ("/progress/completion", "progress"),
+        ("/progress/printTimeLeft", "seconds_left"),
+        ("/job/file/name", "job_name"),
+        ("/job/file/path", "job_path"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
 }

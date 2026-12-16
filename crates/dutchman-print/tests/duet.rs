@@ -1715,3 +1715,21 @@ async fn https_expired_certificate_detail() {
 async fn https_wrong_host_certificate_detail() {
     certificate_failure_detail("other.invalid", false, true).await;
 }
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external("processing").await;
+    for (pointer, field) in [
+        ("/result/heaters/1/current", "nozzle_temperature"),
+        ("/result/heaters/0/current", "bed_temperature"),
+        ("/result/timesLeft/file", "seconds_left"),
+        ("/result/filePosition", "progress"),
+        ("/result/file/fileName", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}

@@ -907,3 +907,21 @@ async fn lost_start_preserves_exact_message() {
     assert_eq!(f.commands().await, vec![start_command()]);
     api.ok("cancel").await;
 }
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external("processing").await;
+    for (pointer, field) in [
+        ("/heat/heaters/1/current", "nozzle_temperature"),
+        ("/heat/heaters/0/current", "bed_temperature"),
+        ("/job/timesLeft/file", "seconds_left"),
+        ("/job/filePosition", "progress"),
+        ("/job/file/fileName", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}
