@@ -56,6 +56,10 @@ printer's `controls` includes `stop`.
 | [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first and confirms the pause, then sends `M0` for the matching file. An already paused job gets only `M0`. |
 | [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. See the linked section for reconnect checks. |
 | [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuses printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
+| [PrusaLink](#prusalink), reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |
+| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), connection failure | A connection refusal, DNS failure or TLS failure before sending reports not sent; status remains offline. |
+| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), send budget expires first | Reports not sent and sends nothing later, including after reconnect, even while the reply receiver remains alive. |
+| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
 Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
