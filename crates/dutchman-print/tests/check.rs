@@ -140,3 +140,24 @@ fn simulated_check_json_and_saved_reads_are_complete_and_redacted() {
         );
     }
 }
+
+#[tokio::test]
+async fn device_printer_ids_get_portable_status_report_names() {
+    use dutchman_print::simulated::{Simulated, SystemClock};
+    use std::sync::Arc;
+    for id in ["CON", "NUL", "COM1", "LPT1"] {
+        let config = toml::from_str(&format!(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='{id}'\nname='Synthetic'\nmodel='Synthetic'\n"
+        )).unwrap();
+        let backend = Simulated::new(config, Arc::new(SystemClock::default())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        dutchman_print::check::read(&backend, id, Some(dir.path()))
+            .await
+            .unwrap();
+        for step in 1..=2 {
+            let bytes = std::fs::read(dir.path().join(format!("{id}-{step}.json"))).unwrap();
+            let report: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(report["id"], id);
+        }
+    }
+}

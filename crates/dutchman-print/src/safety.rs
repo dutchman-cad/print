@@ -2165,3 +2165,32 @@ mod state_parser_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod windows_replacement_tests {
+    use super::*;
+    use std::io::Read as _;
+
+    #[tokio::test]
+    async fn open_state_reader_sees_complete_old_snapshot_during_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let old = br#"{"generation":1}"#;
+        let new = br#"{"generation":2}"#;
+        write_state(&path, old).await.unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let result = write_state(&path, new).await;
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).unwrap();
+        assert_eq!(held, old);
+        if result.is_ok() {
+            assert_eq!(read_state(&path).await.unwrap(), new);
+        } else {
+            // A host may deny replacement of an open file. It must retain the old state.
+            assert_eq!(read_state(&path).await.unwrap(), old);
+        }
+        drop(reader);
+        write_state(&path, new).await.unwrap();
+        assert_eq!(read_state(&path).await.unwrap(), new);
+    }
+}
