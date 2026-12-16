@@ -66,7 +66,7 @@ impl Printers {
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?
             .clone();
-        let live = self.reconcile_repetier(target).await?;
+        let live = self.reconcile_repetier(target).await.map_err(before_send)?;
         let ours = live
             .job
             .as_deref()
@@ -110,6 +110,9 @@ impl Printers {
             let removed = client
                 .command("removeJob", serde_json::json!({"id":id}), true)
                 .await;
+            if let Err(Error::NotSent(message)) = &removed {
+                return Err(Error::NotSent(message.clone()));
+            }
             let after = self.reconcile_repetier(target).await?;
             self.publish(target).await?;
             if target.job.state == JobState::Cancelled {

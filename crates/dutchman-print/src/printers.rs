@@ -75,6 +75,13 @@ pub(crate) fn configured_controls(printer: &crate::config::Printer) -> Vec<&'sta
 fn not_sent(message: &str) -> Error {
     Error::NotSent(message.into())
 }
+// Only use at a read-only preflight boundary, never after dispatch.
+pub(crate) fn before_send(error: Error) -> Error {
+    match error {
+        Error::Refused(message) => Error::NotSent(message),
+        other => other,
+    }
+}
 fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
@@ -671,7 +678,7 @@ impl Printers {
         let mut guard = self.machine(printer).await?;
         let prusalink = self.client(printer).ok();
         let live_job = if let Some(client) = prusalink {
-            client.snapshot().await?.printer.job_id
+            client.snapshot().await.map_err(before_send)?.printer.job_id
         } else {
             None
         };
@@ -728,7 +735,7 @@ impl Printers {
         action: &str,
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
-        let snapshot = self.reconcile(target).await?;
+        let snapshot = self.reconcile(target).await.map_err(before_send)?;
         let id = snapshot
             .printer
             .job_id
@@ -913,7 +920,10 @@ impl Printers {
             .octoprint
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?;
-        let live = self.reconcile_octoprint(target).await?;
+        let live = self
+            .reconcile_octoprint(target)
+            .await
+            .map_err(before_send)?;
         if !live.control_ready
             || !target.attempted
             || target.remote.is_none()
@@ -1224,7 +1234,10 @@ impl Printers {
             .moonraker
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?;
-        let live = self.reconcile_moonraker(target).await?;
+        let live = self
+            .reconcile_moonraker(target)
+            .await
+            .map_err(before_send)?;
         if !target.attempted
             || !matches!(target.job.state, JobState::Printing | JobState::Paused)
             || target.remote.is_none()
@@ -1258,7 +1271,7 @@ impl Printers {
         }
         if action == "resume" {
             self.check_action(&target.job.printer, action)?;
-            if client.review(&live).await? != target.info {
+            if client.review(&live).await.map_err(before_send)? != target.info {
                 return Err(not_sent("Machine configuration or resume macros changed. Review the printer before resuming."));
             }
         }
@@ -1710,7 +1723,7 @@ impl Backend for Printers {
         printer: &'a str,
         job: Option<&'a str>,
     ) -> Reply<'a, ()> {
-        Box::pin(async move {
+        let review = async move {
             self.check_action(printer, action)?;
             if matches!(action, "clear" | "stop") {
                 return Ok(());
@@ -1954,6 +1967,14 @@ impl Backend for Printers {
                 }
             }
             Ok(())
+        };
+        Box::pin(async move {
+            let result = review.await;
+            if matches!(action, "stop" | "cancel" | "pause" | "resume") {
+                result.map_err(before_send)
+            } else {
+                result
+            }
         })
     }
     fn printer<'a>(&'a self, id: &'a str) -> Reply<'a, Printer> {

@@ -344,7 +344,7 @@ and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every 
 subcommand. Successful responses retain their command-specific fields. Failures return
 `{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
-to the printer. Other errors omit `sent`; its absence makes no delivery guarantee.
+to the printer for that action. Read-only protocol preflight failures and connection refusals before a control request is written use this distinction too. Other errors omit `sent`; its absence makes no delivery guarantee.
 Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
 Declining an interactive confirmation returns JSON `null` and status 0 without acting;
 `print` returns the prepared job instead. If saving fails after the command acted, stdout

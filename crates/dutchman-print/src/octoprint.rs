@@ -125,7 +125,15 @@ impl Client {
         let operation = async {
             let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
-            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+            let socket = crate::proxy::connect(&self.config, &self.uri)
+                .await
+                .map_err(|error| {
+                    if method != Method::GET {
+                        crate::printers::before_send(error)
+                    } else {
+                        error
+                    }
+                })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;

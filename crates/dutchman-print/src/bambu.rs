@@ -25,7 +25,7 @@ pub use control::StartProfile;
 pub mod ftps;
 
 pub fn unsupported() -> Error {
-    Error::Refused(
+    Error::NotSent(
         "Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control."
             .into(),
     )
@@ -801,7 +801,7 @@ impl Client {
             .get_mut("print")
             .and_then(Value::as_object_mut)
             .ok_or_else(|| {
-                Error::Refused("Cannot build the Bambu command. Review the start profile.".into())
+                Error::NotSent("Cannot build the Bambu command. Review the start profile.".into())
             })?;
         print.insert("sequence_id".into(), Value::String(sequence.clone()));
         let command = print

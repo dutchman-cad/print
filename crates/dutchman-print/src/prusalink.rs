@@ -37,6 +37,9 @@ pub struct Snapshot {
     pub status: Value,
     pub job: Option<Value>,
 }
+fn not_sent(message: &str) -> Error {
+    Error::NotSent(message.into())
+}
 fn refused(message: &str) -> Error {
     Error::Refused(message.into())
 }
@@ -221,13 +224,21 @@ impl Client {
             if active.is_none() {
                 let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
                 let https = self.uri.scheme_str() == Some("https");
-                let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+                let socket = crate::proxy::connect(&self.config, &self.uri)
+                    .await
+                    .map_err(|error| {
+                        if method != Method::GET {
+                            crate::printers::before_send(error)
+                        } else {
+                            error
+                        }
+                    })?;
                 let stream: Box<dyn Stream> = if https {
                     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-                        .map_err(|_| refused("Check the HTTPS hostname."))?;
+                        .map_err(|_| not_sent("Check the HTTPS hostname."))?;
                     Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket).await
-                        .map_err(|error| { crate::status_detail::certificate(&error); refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
+                        .map_err(|error| { crate::status_detail::certificate(&error); not_sent("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
                 } else {
                     Box::new(socket)
                 };
@@ -270,7 +281,7 @@ impl Client {
             }
             let request = request
                 .body(Full::new(body))
-                .map_err(|_| refused("Check printer credentials."))?;
+                .map_err(|_| not_sent("Check printer credentials."))?;
             if request.method() == Method::DELETE {
                 crate::stop_deadline::sending()?;
             }
@@ -819,7 +830,7 @@ mod tests {
             });
             assert!(
                 matches!(clients[0].request(Method::GET, "/invalid\npath", Bytes::new(), false).await,
-                Err(Error::Refused(message)) if message == "Check printer credentials.")
+                Err(Error::NotSent(message)) if message == "Check printer credentials.")
             );
             assert!(matches!(
                 clients[1].json("/api/v1/status").await,
@@ -1150,7 +1161,7 @@ mod tests {
             } else {
                 let error = client.json("/api/v1/status").await.unwrap_err();
                 assert!(
-                    matches!(error, Error::Refused(ref message) if message.contains("certificate trust and hostname"))
+                    matches!(error, Error::NotSent(ref message) if message.contains("certificate trust and hostname"))
                 );
             }
             server.await.unwrap();
