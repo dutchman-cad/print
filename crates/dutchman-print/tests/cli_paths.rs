@@ -1769,3 +1769,43 @@ fn snapmaker_plain_controls_report_not_sent_without_connecting() {
         }
     }
 }
+
+#[test]
+fn tracked_job_report_uses_glossary_labels_and_preserves_json_codes() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let id = prepared(root.path(), &cfg);
+    let saved = std::fs::read_dir(root.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("simulation-")
+                && path.extension().is_some_and(|ext| ext == "json")
+        })
+        .unwrap();
+    let original: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    for (code, label) in [
+        ("ready", "ready"),
+        ("printing", "printing"),
+        ("paused", "paused"),
+        ("done", "done"),
+        ("cancelled", "cancelled"),
+        ("failed", "failed"),
+        ("ended", "unresolved"),
+    ] {
+        let mut stored = original.clone();
+        stored[&id]["job"]["state"] = code.into();
+        stored[&id]["job"]["estimate"]["seconds"] = 86400.into();
+        stored[&id]["since"] = Value::Null;
+        private(&saved, &serde_json::to_string(&stored).unwrap());
+        let text = json(run(root.path(), &cfg, &["status", &id]));
+        let machine = json(run(root.path(), &cfg, &["status", &id, "--json"]));
+        assert_eq!(text["state"], label, "{code}");
+        assert_eq!(machine["state"], code, "{code}");
+        let persisted: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        assert_eq!(persisted[&id]["job"]["state"], code);
+    }
+}
