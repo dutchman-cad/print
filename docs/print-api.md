@@ -341,8 +341,9 @@ reply in the last 30 seconds. See
 [Snapmaker 2.0 and J1/Artisan](print.md#snapmaker-20-and-j1artisan).
 
 Stop, and Cancel of a job that started, invalidate bed clearance for the whole printer,
-including sensor-ready beds. Pending operations block proposals, Start and Clear; after completion or failure,
-read fresh status and acknowledge the bed again. Restored prepared jobs require a
+including sensor-ready beds. Pending operations block proposals, Start and Clear. After completion or failure,
+read fresh status and acknowledge the bed again, unless the action explicitly reports
+that nothing was sent. Restored prepared jobs require a
 new acknowledgement. Start checks the Stop generation again after checkpointing.
 Stop and Cancel dispatch before waiting for a pending Start safety checkpoint;
 pending history saves do not delay dispatch. If either control arrives during
@@ -383,7 +384,7 @@ The route takes no preparation file, so `estimate_present` and `estimate` are al
 | Field | Type | Meaning |
 |---|---|---|
 | `printer` | string | Printer ID that was checked |
-| `budget_ms` | integer | Time budget for each read, 4000 |
+| `budget_ms` | integer | Performance target for each read, 4000 ms; the timeout is 15 seconds |
 | `reads` | array | Two reads, in order |
 | `reads[].step` | integer | 1 or 2 |
 | `reads[].elapsed_ms` | integer | Time the read took |
@@ -698,7 +699,8 @@ setting names are redacted. Shorter nonempty private values are redacted only as
 whole tokens, bounded by characters other than letters, digits, or underscores.
 Unsupported backend and slicer kinds are named; simulator
 fault values are omitted. File-open errors identify the selected config file. Orca
-lookup errors name the profile, category and searched folders. Correct the first error and
+lookup errors ask you to check profile names, inheritance and `slicer.datadir` without
+printing configured profile values or searched local folders. Correct the first error and
 restart to check the remaining configuration.
 No API response schema changes are involved.
 
@@ -1036,8 +1038,8 @@ Their G-code TIME seconds and filament metres populate the existing estimate sec
 and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
 
 The standalone `check <printer>` command uses fresh backend printer reports twice and
-optional local preparation without any machine action or upload. It adds no HTTP route
-or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
+optional local preparation without any machine action or upload. The [HTTP checklist route](#read-only-checklist) returns the same status report,
+without local preparation. Its diagnostic JSON and saved normalized reads are documented in
 [the command guide](print.md#read-only-checklist-command).
 
 REST printer transports can use a configured HTTPS CONNECT proxy for HTTP or HTTPS

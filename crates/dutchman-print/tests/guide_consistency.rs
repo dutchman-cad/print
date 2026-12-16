@@ -1,0 +1,157 @@
+//! Documentation regressions from the farm-guide consistency review.
+
+#[test]
+fn guide_consistency_01() {
+    // Stop guidance contradicted the not-sent exception.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("Afterwards, inspect the bed and freshly acknowledge it before starting again, unless\nStop explicitly reports that nothing was sent."));
+    assert!(!doc.contains("Afterwards, even if Stop failed, inspect the bed\nand freshly acknowledge it before starting again."));
+}
+
+#[test]
+fn guide_consistency_02() {
+    // API bed-check rule omitted the not-sent exception.
+    let doc = include_str!("../../../docs/print-api.md");
+    assert!(doc.contains("Pending operations block proposals, Start and Clear. After completion or failure,\nread fresh status and acknowledge the bed again, unless the action explicitly reports\nthat nothing was sent."));
+    assert!(!doc.contains("Pending operations block proposals, Start and Clear; after completion or failure,\nread fresh status and acknowledge the bed again."));
+}
+
+#[test]
+fn guide_consistency_03() {
+    // Queue bed-check rule omitted the not-sent exception.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("finishes, even if it failed, unless the action explicitly reports that nothing was sent.\nRestored prepared jobs also need a new bed check."));
+    assert!(!doc.contains(
+        "finishes, even if it failed. Restored prepared jobs also need a new bed check."
+    ));
+}
+
+#[test]
+fn guide_consistency_04() {
+    // Moonraker clearance rule omitted the not-sent exception.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("A start attempt consumes bed clearance unless the backend explicitly reports that\nnothing was sent and the acknowledgement is still fresh. Terminal reports require a new check."));
+    assert!(!doc.contains(
+        "Any start attempt consumes bed clearance, and\nterminal reports require a new check."
+    ));
+}
+
+#[test]
+fn guide_consistency_05() {
+    // OctoPrint clearance rule omitted the not-sent exception.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("After a start attempt, finish, cancellation, or failure, check and acknowledge the bed\nagain. An explicit not-sent refusal preserves an otherwise fresh acknowledgement."));
+    assert!(!doc.contains("After every start attempt, finish, cancellation, or\nfailure, check and acknowledge the bed again."));
+}
+
+#[test]
+fn guide_consistency_06() {
+    // Duet terminal-status cleanup contradicted read-only status handling.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("Status reads retain its staged file. Explicit Cancel, Stop, or forgetting the job may\nremove it once fresh status shows it is no longer live; external files are never removed."));
+    assert!(!doc.contains("Its staged file is then deleted once the printer is idle; external files are\nnever removed."));
+}
+
+#[test]
+fn guide_consistency_07() {
+    // Repetier terminal-status cleanup contradicted read-only status handling.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("Status reads retain its staged model and any queued copy. Explicit Cancel, Stop, or\nforgetting the job may remove them with `removeModel` and `removeJob` once fresh status\nshows they are no longer live. Removal is confirmed through the lists; external files\nare never removed."));
+    assert!(!doc.contains("Its staged model, and any\nqueued copy, are then removed with `removeModel` and `removeJob` once the printer is idle and\nconfirmed gone through the lists; external files are never removed."));
+}
+
+#[test]
+fn guide_consistency_08() {
+    // Farm shutdown promised three seconds instead of the six-second request drain.
+    let doc = include_str!("../../../docs/farm.md");
+    assert!(doc.contains("On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes\n  printer connections within six seconds. Shutdown itself sends no machine action.\n  See [Service shutdown](print.md#service-shutdown) for service-manager settings."));
+    assert!(!doc.contains("On Ctrl-C or SIGTERM, `serve` closes printer connections within three\n  seconds. It sends no machine action, so running prints continue on the printers."));
+}
+
+#[test]
+fn guide_consistency_09() {
+    // Duet section incorrectly excluded the accepted PrusaLink nozzle fallback.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("Duet, Repetier-Server, and PrusaLink printers accept it; PrusaLink uses it only when\nthe printer omits its nozzle diameter."));
+    assert!(!doc.contains("Only Duet and\nRepetier-Server printers accept it."));
+}
+
+#[test]
+fn guide_consistency_10() {
+    // Checklist note denied the existing HTTP route.
+    let doc = include_str!("../../../docs/print-api.md");
+    assert!(doc.contains("The [HTTP checklist route](#read-only-checklist) returns the same status report,\nwithout local preparation."));
+    assert!(!doc.contains("It adds no HTTP route\nor v1 fields."));
+}
+
+#[test]
+fn guide_consistency_11() {
+    // Farm bed-clear introduction contradicted the READY exception below.
+    let doc = include_str!("../../../docs/farm.md");
+    assert!(doc.contains("Print requires a bed-clear signal before Start because it cannot see the bed.\nNormally a person checks and acknowledges it; PrusaLink `READY` can supply that signal\nunder the conditions below."));
+    assert!(!doc.contains("Print will not start a job until a person has acknowledged that the printer's bed is checked\nand clear, because it cannot see the bed."));
+}
+
+#[test]
+fn guide_consistency_12() {
+    // Stopping repeated the same safety-reference link twice.
+    let doc = include_str!("../../../docs/farm.md");
+    assert!(doc.contains("\n## History"));
+    assert!(!doc.contains("See [Stop: read this first](print.md#stop-read-this-first) for confirmation, timing and\nsafety checks.\n\n## History"));
+}
+
+#[test]
+fn guide_consistency_13() {
+    // Stop timing used unexplained reconciliation/dispatch/budget jargon.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("A send already underway and the status checks that establish its outcome are not cut off.\nDuet’s pause before Stop may finish, but Stop itself must begin within the original four seconds.\nAfter the backend action returns, saving and cleanup follow their own limits. This includes\ndeleting staged PrusaLink files after a refusal. Commands are never resent automatically."));
+    assert!(!doc.contains("A send already underway and its outcome reconciliation are not cut off. Duet’s pause\nbefore Stop may finish, but Stop itself must begin within the original budget.\nThe budget ends at dispatch completion; saving and cleanup afterwards, including\ndeleting staged PrusaLink files and after a refusal, always finish. Commands are never resent automatically."));
+}
+
+#[test]
+fn guide_consistency_14() {
+    // Long Stop sentence incorrectly implied all refusals give the deadline message; retry rule repeated.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("A Stop refused before sending is not recorded as stopped and adds no bed check.\nThis includes an expired deadline, changed live identity, or unsupported control.\nOn the command line it exits with status 1, like other refusals. A deadline refusal gives\nthe message below on standard error and in the JSON `error` field.\nAfter sending, Print waits up to 25 seconds for the printer to report that the job stopped."));
+    assert!(!doc.contains("A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,\nand gives the deadline message below on standard error and in the JSON `error` field. Stop never automatically resends, including\nafter reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped."));
+}
+
+#[test]
+fn guide_consistency_15() {
+    // Farm introduced reconciliation without explaining it.
+    let doc = include_str!("../../../docs/farm.md");
+    assert!(doc.contains("Bed acknowledgements do not. Before control, Print compares tracked jobs with live\n  printer status to establish what happened (reconciliation)."));
+    assert!(!doc.contains("Bed acknowledgements do not. Tracked jobs are reconciled with live printer status\n  before control."));
+}
+
+#[test]
+fn guide_consistency_16() {
+    // Checklist called its performance target a budget without explaining it.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("elapsed milliseconds against a\n4,000 ms target,"));
+    assert!(!doc.contains("elapsed milliseconds against a\n4,000 ms budget,"));
+}
+
+#[test]
+fn guide_consistency_17() {
+    // Checklist table confused the performance target with its timeout.
+    let doc = include_str!("../../../docs/print-api.md");
+    assert!(doc.contains("Performance target for each read, 4000 ms; the timeout is 15 seconds"));
+    assert!(!doc.contains("Time budget for each read, 4000"));
+}
+
+#[test]
+fn guide_consistency_18() {
+    // API diagnostics contradicted redacted Orca lookup errors in the guide.
+    let doc = include_str!("../../../docs/print-api.md");
+    assert!(doc.contains("Orca\nlookup errors ask you to check profile names, inheritance and `slicer.datadir` without\nprinting configured profile values or searched local folders."));
+    assert!(!doc.contains("Orca\nlookup errors name the profile, category and searched folders."));
+}
+
+#[test]
+fn guide_consistency_19() {
+    // PrusaLink repeated the complete clearance policy already specified in API Controls.
+    let doc = include_str!("../../../docs/print.md");
+    assert!(doc.contains("See [Controls and bed clearance](print-api.md#controls) for polling, expiry,\nnot-sent refusals, and PrusaLink `READY` rules."));
+    assert!(!doc.contains("A remote bed-clear acknowledgement exists only in the running process. While it is held,\nthe server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).\nIt is withdrawn on any non-idle or unknown state, failed read, observation gap longer than\ntwice that interval, reconnect following unavailable telemetry, job identity or finished-job\nsignal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start\nattempt consumes it when sending is possible, including uncertain failures. An explicit\n`sent: false` refusal preserves an otherwise fresh acknowledgement. Bed-clear polling stops when no remote\nacknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal\nchange cannot be detected; clearance is not proof that no physical activity occurred.\nPrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`\nstill requires one. After Stop, Cancel of a started job, or service restart, check and\nacknowledge the bed again even in `READY`. Restarting never restores remote clearance."));
+}

@@ -43,14 +43,16 @@ Stop takes priority over pending commands, uploads and saves; damaged history or
 unavailable private storage does not block Stop.
 This is a deadline, not a promise of delivery. Unsupported control, missing
 or changed live identity, unavailable status or an expired deadline can prevent sending.
-A send already underway and its outcome reconciliation are not cut off. Duet’s pause
-before Stop may finish, but Stop itself must begin within the original budget.
-The budget ends at dispatch completion; saving and cleanup afterwards, including
-deleting staged PrusaLink files and after a refusal, always finish. Commands are never resent automatically. Pause and
+A send already underway and the status checks that establish its outcome are not cut off.
+Duet’s pause before Stop may finish, but Stop itself must begin within the original four seconds.
+After the backend action returns, saving and cleanup follow their own limits. This includes
+deleting staged PrusaLink files after a refusal. Commands are never resent automatically. Pause and
 Resume follow this rule on PrusaLink, OctoPrint, Moonraker (including Snapmaker U1),
-Bambu and Duet (including DSF); unsupported controls remain unavailable. A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,
-and gives the deadline message below on standard error and in the JSON `error` field. Stop never automatically resends, including
-after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
+Bambu and Duet (including DSF); unsupported controls remain unavailable. A Stop refused before sending is not recorded as stopped and adds no bed check.
+This includes an expired deadline, changed live identity, or unsupported control.
+On the command line it exits with status 1, like other refusals. A deadline refusal gives
+the message below on standard error and in the JSON `error` field.
+After sending, Print waits up to 25 seconds for the printer to report that the job stopped.
 API error replies include `"sent": false` only when the backend reports that nothing
 was sent; an absent field leaves sending unknown. A Start refused with this guarantee
 preserves a still-fresh bed acknowledgement and adds no history start time. A concurrent
@@ -76,8 +78,8 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 
 Read fresh status after a refusal or uncertain outcome; never assume the printer stopped
 or repeat an uncertain command automatically. While Stop is pending, that printer cannot
-Start or accept a bed acknowledgement. Afterwards, even if Stop failed, inspect the bed
-and freshly acknowledge it before starting again. See [queue bed checks](farm.md#stopping)
+Start or accept a bed acknowledgement. Afterwards, inspect the bed and freshly acknowledge it before starting again, unless
+Stop explicitly reports that nothing was sent. See [queue bed checks](farm.md#stopping)
 and [staged file cleanup](#stop-a-printer-and-clean-staged-files).
 Stopping the service does not stop a print: see [service shutdown](#service-shutdown)
 for its bounded drain of requests already in flight.
@@ -1099,17 +1101,8 @@ If Start was already attempted or its reply was lost, check printer status to se
 whether the job started; do not repeat Start. A changed prepared file needs a new
 preparation and review.
 
-A remote bed-clear acknowledgement exists only in the running process. While it is held,
-the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).
-It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
-twice that interval, reconnect following unavailable telemetry, job identity or finished-job
-signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
-attempt consumes it even if the result is uncertain or fails. Bed-clear polling stops when no remote
-acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
-change cannot be detected; clearance is not proof that no physical activity occurred.
-PrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`
-still requires one. After Stop, Cancel of a started job, or service restart, check and
-acknowledge the bed again even in `READY`. Restarting never restores remote clearance.
+See [Controls and bed clearance](print-api.md#controls) for polling, expiry,
+not-sent refusals, and PrusaLink `READY` rules.
 
 Standalone CLI commands save tracked jobs and reviews separately from service jobs. Use
 the service API to control service jobs. The attempted Start is saved before sending it,
@@ -1213,8 +1206,8 @@ An idle machine alone does not prove completion. Dutchman requires a newer print
 record for that file after observing it active. History dates are finite floating-point Unix
 timestamps; fractions are retained when comparing against the pre-start history. A successful record means done; an unsuccessful
 record means failed, or cancelled when this companion requested cancellation. Without that
-evidence the outcome stays unresolved. After every start attempt, finish, cancellation, or
-failure, check and acknowledge the bed again. CLI state preserves attempted starts across
+evidence the outcome stays unresolved. After a start attempt, finish, cancellation, or failure, check and acknowledge the bed
+again. An explicit not-sent refusal preserves an otherwise fresh acknowledgement. CLI state preserves attempted starts across
 restarts; the service uses the same confirmation and safety policy described in
 [the job API](print-api.md).
 
@@ -1521,8 +1514,8 @@ Expiry leaves an unconfirmed outcome: read status before another action. Polling
 the command. Pause, resume, and cancel require the same live filename and
 execution ID started here. Moonraker's history component must be available for execution
 tracking and control. Completion, cancellation, and failure remain separate outcomes;
-idle alone cannot finish a tracked job. Any start attempt consumes bed clearance, and
-terminal reports require a new check. A stop requested during upload or pending start
+idle alone cannot finish a tracked job. A start attempt consumes bed clearance unless the backend explicitly reports that
+nothing was sent and the acknowledgement is still fresh. Terminal reports require a new check. A stop requested during upload or pending start
 cancels that same job once fresh status identifies it. See [print control](https://moonraker.readthedocs.io/en/latest/external_api/printer/)
 and [job history](https://moonraker.readthedocs.io/en/latest/external_api/history/).
 
@@ -1618,8 +1611,8 @@ reports that in `detail` as an offline state. Close other clients or wait for th
 sessions to expire. See [HTTP requests](https://github.com/Duet3D/RepRapFirmware/wiki/HTTP-requests).
 
 The object model does not report a nozzle diameter. Set `nozzle_diameter` to the installed
-nozzle after checking it, in millimetres, greater than 0 and at most 10. Only Duet and
-Repetier-Server printers accept it. Preparation, challenge review, and upload refuse a missing value, and the sliced
+nozzle after checking it, in millimetres, greater than 0 and at most 10. Duet, Repetier-Server, and PrusaLink printers accept it; PrusaLink uses it only when
+the printer omits its nozzle diameter. Preparation, challenge review, and upload refuse a missing value, and the sliced
 `nozzle_diameter` must match it; mismatches name both values, with no override. This checks
 configuration, not the physical nozzle. Commission the profiles for the actual model, build
 volume, tooling, material, and plate. Only one tool with one extruder and one heater is
@@ -1679,8 +1672,8 @@ Standalone firmware does not report whether a file completed or was cancelled. A
 job becomes `cancelled` when this companion cancelled it and the printer is idle again,
 `failed` when the printer halts, and otherwise `ended` (outcome unknown) once the printer
 is idle after the job was seen running, or reports the job's unique file as the last one
-processed. Its staged file is then deleted once the printer is idle; external files are
-never removed.
+processed. Status reads retain its staged file. Explicit Cancel, Stop, or forgetting the job may
+remove it once fresh status shows it is no longer live; external files are never removed.
 
 Testing uses synthetic responses on test-owned loopback servers. Session handling, path
 spelling in `job.file.fileName`, delete replies for missing files, and macro behaviour still
@@ -1844,9 +1837,10 @@ running one. Pause and resume jobs in Repetier-Server; `continueJob` is not sent
 
 Repetier-Server reports how a job ended only through websocket events, which Print does not
 receive. A tracked job becomes `cancelled` when this companion stopped it and `ended`
-(outcome unknown) when it no longer runs after being seen running. Its staged model, and any
-queued copy, are then removed with `removeModel` and `removeJob` once the printer is idle and
-confirmed gone through the lists; external files are never removed.
+(outcome unknown) when it no longer runs after being seen running. Status reads retain its staged model and any queued copy. Explicit Cancel, Stop, or
+forgetting the job may remove them with `removeModel` and `removeJob` once fresh status
+shows they are no longer live. Removal is confirmed through the lists; external files
+are never removed.
 
 ### What needs a real server
 
@@ -2262,7 +2256,8 @@ Without `--yes`, each summary is shown for terminal approval. `--yes` approves t
 same challenges. Fresh status, per-printer controls, reviewed bytes, and bed checks
 remain mandatory. Stop, or Cancel of a job that started, blocks matching and Start for
 the whole printer, including sensor-ready beds. Read fresh status and acknowledge the bed after it
-finishes, even if it failed. Restored prepared jobs also need a new bed check.
+finishes, even if it failed, unless the action explicitly reports that nothing was sent.
+Restored prepared jobs also need a new bed check.
 After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
@@ -2297,7 +2292,7 @@ envelopes. Repetier API-key reply validation is covered by its existing target. 
 
 The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
-4,000 ms budget, and whether state and detail match. A changed state can reflect real
+4,000 ms target, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
 This runs the automated read-only steps of the hardware checklist; manual checks remain.
 The companion's HTTP API returns the same report from
