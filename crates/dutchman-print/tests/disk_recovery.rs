@@ -56,6 +56,20 @@ async fn recover(fifo: bool) {
     let (code, printers) = request(&address, "GET", "/api/v1/printers", Value::Null).await;
     assert_eq!(code, 200, "{printers}");
     assert_eq!(printers[0]["controls"], json!(["stop"]));
+    // Cancel must answer even when the tracked job cannot yet be loaded. It
+    // must never turn an unknown job into printer-level Stop.
+    let (code, refused) = tokio::time::timeout(
+        Duration::from_secs(10),
+        request(
+            &address,
+            "POST",
+            "/api/v1/jobs/0123456789abcdef0123456789abcdef/cancel",
+            json!({"confirmation":"unknown"}),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!((400..500).contains(&code), "{code}: {refused}");
     let stop = json!({"action":"stop","printer":"demo"});
     let (code, challenge) = request(&address, "POST", "/api/v1/confirmations", stop).await;
     assert_eq!(code, 201, "{challenge}");

@@ -3469,3 +3469,9 @@ mod stop_then_load;
 async fn stopped_job_is_not_revived_when_saved_files_load_late() {
     stop_then_load::check("moonraker").await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_cancel_overtakes_startup_reads_without_replaying_commands() {
+    stop_then_load::check_cancel("moonraker").await;
+}

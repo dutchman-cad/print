@@ -4,7 +4,18 @@ use super::*;
 use std::time::Duration;
 
 pub(super) async fn check(kind: &str) {
+    check_action(kind, "stop").await;
+}
+
+pub(super) async fn check_cancel(kind: &str) {
+    check_action(kind, "cancel").await;
+}
+
+async fn check_action(kind: &str, action: &str) {
     for blocked in ["jobs.json", "safety.json", "saved.json"] {
+        if action == "cancel" && blocked == "jobs.json" {
+            continue; // No tracked identity is available until jobs.json has loaded.
+        }
         let f = Fake::new().await;
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
@@ -46,22 +57,40 @@ pub(super) async fn check(kind: &str) {
             service::request(&address, "GET", "/api/v1/printers", Value::Null).await;
         assert_eq!(code, 200, "{blocked}: {printers}");
         assert_eq!(printers[0]["state"], "printing");
+        let began = std::time::Instant::now();
         let (code, challenge) = service::request(
             &address,
             "POST",
             "/api/v1/confirmations",
-            json!({"action":"stop","printer":"test"}),
+            json!({"action":action,"printer":"test","job": if action == "cancel" { Some(JOB) } else { None }}),
         )
         .await;
         assert_eq!(code, 201, "{blocked}: {challenge}");
+        let action_path = if action == "cancel" {
+            format!("/api/v1/jobs/{JOB}/cancel")
+        } else {
+            "/api/v1/printers/test/stop".to_owned()
+        };
         let (code, stopped) = service::request(
             &address,
             "POST",
-            "/api/v1/printers/test/stop",
+            &action_path,
             json!({"confirmation":challenge["id"]}),
         )
         .await;
         assert_eq!(code, 200, "{blocked}: {stopped}");
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "{blocked}: {action}"
+        );
+        let (code, replay) = service::request(
+            &address,
+            "POST",
+            &action_path,
+            json!({"confirmation":challenge["id"]}),
+        )
+        .await;
+        assert!((400..500).contains(&code), "{blocked}: {replay}");
         let after_stop = f.commands().await;
         assert_eq!(after_stop.len(), before.len() + 1, "one Stop must go out");
         // Supply the original bytes to an already-open reader as well as restoring
@@ -100,7 +129,11 @@ pub(super) async fn check(kind: &str) {
                 assert!(rows.len() <= 1, "{blocked}: duplicate history");
                 if let Some(row) = rows.first() {
                     assert!(
-                        matches!(row.outcome.as_str(), "stopped" | "ended"),
+                        if action == "cancel" {
+                            matches!(row.outcome.as_str(), "cancelled" | "ended")
+                        } else {
+                            matches!(row.outcome.as_str(), "stopped" | "ended")
+                        },
                         "{blocked}: {}",
                         row.outcome
                     );

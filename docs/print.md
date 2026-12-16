@@ -411,7 +411,11 @@ Stop keeps working while one of these files cannot be read, because it identifie
 from the printer itself. The printer list then names the file to repair and offers only
 Stop. Stopping this way changes none of the saved files and adds no history record.
 If the disk does not answer at all, Stop waits about a second for each of its requests and
-then goes ahead. Once the files can be read again, the service loads them by itself.
+then goes ahead. Cancel uses the same bounded startup wait and can cancel a tracked job
+whose record has already loaded, with fresh confirmation and matching live identity.
+If its record is unavailable, Cancel refuses; use a freshly confirmed Stop for the live
+print instead. Cancel through this fallback also leaves saved files unchanged.
+Once the files can be read again, the service loads them by itself.
 Where Print can stop only jobs it started itself, as with Repetier-Server, it offers no
 Stop until the file is repaired: stop the print in Repetier-Server or at the printer.
 

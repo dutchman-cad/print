@@ -279,8 +279,8 @@ impl Unreadable {
             .is_some_and(|state| state.0.is_some())
     }
 }
-/// Requests that Stop needs. They work from the live printer, without saved files; the
-/// confirmation route then refuses every other action itself.
+/// Requests needed by Stop and Cancel. The confirmation route refuses other actions
+/// when initialization cannot finish; Cancel still requires a tracked job.
 fn stop_needs(request: &Request) -> bool {
     let path = request.uri().path();
     match *request.method() {
@@ -288,6 +288,7 @@ fn stop_needs(request: &Request) -> bool {
         Method::POST => {
             path == "/api/v1/confirmations"
                 || path.starts_with("/api/v1/printers/") && path.ends_with("/stop")
+                || path.starts_with("/api/v1/jobs/") && path.ends_with("/cancel")
         }
         _ => false,
     }
@@ -449,7 +450,7 @@ async fn challenge(
     Json(intent): Json<Intent>,
 ) -> Result<impl IntoResponse, Problem> {
     let backend = match unreadable {
-        Some(_) if intent.action == "stop" => &app.stateless,
+        Some(_) if matches!(intent.action.as_str(), "stop" | "cancel") => &app.stateless,
         Some(problem) => return Err(problem),
         None => &app.backend,
     };
@@ -985,7 +986,15 @@ async fn action(
     request: Request,
     action: &str,
 ) -> Result<Json<Job>, Problem> {
+    let unreadable = Unreadable::of(&request);
     confirm(app, &headers, request, action, id).await?;
+    if unreadable && action == "cancel" {
+        // As with Stop, preserve damaged or still-loading files. The shared raw
+        // backend retains job identity checks and command deduplication.
+        let job = app.stateless.cancel(id).await.map_err(backend_error)?;
+        crate::log_action(action, &job);
+        return Ok(Json(job));
+    }
     let result = match action {
         "start" => app.backend.start(id).await,
         "cancel" => app.backend.cancel(id).await,
