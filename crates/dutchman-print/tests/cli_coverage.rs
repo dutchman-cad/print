@@ -1,5 +1,10 @@
 //! CLI regression tests using private storage and empty fleets only.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 #[cfg(unix)]
