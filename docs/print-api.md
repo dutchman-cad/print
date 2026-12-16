@@ -592,7 +592,10 @@ they follow the same lookup or confirmation refusals as unknown ids.
 
 Configuration errors prevent service startup before printer connections are created.
 The command line reports the printer, field, and correction without echoing configured
-values. Correct the first error and restart to check the remaining configuration.
+values. Private values reused in labels or setting names are redacted; unsupported
+backend or slicer kinds and simulator fault values are omitted. Config file errors
+and Orca profile lookup failures omit local paths. Correct the first error and
+restart to check the remaining configuration.
 No API response schema changes are involved.
 
 ## Errors

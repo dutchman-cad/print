@@ -23,6 +23,10 @@ fn clean(text: &str) {
         "access_code",
         "session_key",
         "token",
+        "cert_sha256",
+        "proxy",
+        "host",
+        "local_path",
     ] {
         assert!(
             !text.contains(&secret(field)),
@@ -365,5 +369,114 @@ async fn decoded_http_telemetry_cannot_return_echoed_credentials() {
         let error = reply.unwrap_err();
         clean(&error.to_string());
         clean(&format!("{error:?}"));
+    }
+}
+
+#[test]
+fn configuration_diagnostics_do_not_echo_private_values() {
+    for field in [
+        "api_key",
+        "password",
+        "access_code",
+        "cert_sha256",
+        "proxy",
+        "url",
+        "host",
+        "ca_file",
+    ] {
+        let private = secret(field);
+        // Reuse a private value as an otherwise valid ID, with an error later in the entry.
+        let text = format!("[backend]\nkind='printers'\n[[printers]]\nid='{private}'\nname='Synthetic'\nmodel=''\n{field}='{private}'\nkind='unsupported'\n");
+        let error = Config::from_text(&text, None).err().unwrap();
+        assert!(!error.contains(&private), "{field}: {error}");
+        assert!(error.contains("[redacted]") || error.contains("Printer entry 1"));
+    }
+    for private in [
+        secret("api_key"),
+        "synthetic_private_password".into(),
+        "https://user:pass@private.invalid/key".into(),
+        "/private/user/config".into(),
+    ] {
+        for setting in [format!("[backend]\nkind='simulated'\n[slicer]\nkind='{private}'"), format!("[backend]\nkind='{private}'"), format!("[backend]\nkind='simulated'\n[[printers]]\nid='p'\nname='Synthetic'\nmodel=''\nfault='{private}'")] {
+            let error = Config::from_text(&setting, None).err().unwrap();
+            assert!(!error.contains(&private), "{error}");
+        }
+    }
+}
+
+#[test]
+fn config_file_errors_omit_the_local_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(secret("password"));
+    let error = Config::load(&path).err().unwrap();
+    clean(&error);
+    assert!(!error.contains(&dir.path().display().to_string()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&path, "[backend]\nkind='simulated'").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = Config::load(&path).err().unwrap();
+        clean(&error);
+        assert!(!error.contains(&dir.path().display().to_string()));
+        assert!(error.contains("chmod 600"));
+    }
+}
+
+#[tokio::test]
+async fn missing_orca_profile_omits_profile_and_search_paths() {
+    use dutchman_print::{
+        backend::Options,
+        slicer::{OutputKind, Slicer},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.3mf");
+    std::fs::write(&input, b"synthetic").unwrap();
+    let root = dir.path().join(secret("password"));
+    let settings = dutchman_print::slicer::Config {
+        kind: "orcaslicer".into(),
+        path: Some(env!("CARGO_BIN_EXE_dutchman-fake-slicer").into()),
+        datadir: Some(root.clone()),
+        definition: None,
+        settings: Vec::new(),
+        timeout_seconds: 30,
+    };
+    let slicer = Slicer::new(settings).unwrap();
+    let (config, _) = config("moonraker", "http://127.0.0.1:1");
+    let mut printer = config.printers.into_iter().next().unwrap();
+    printer.printer_profile = Some(secret("api_key"));
+    let error = slicer
+        .prepare(&input, &printer, &Options::default(), OutputKind::Gcode)
+        .await
+        .err()
+        .unwrap();
+    clean(&error);
+    assert!(!error.contains(&dir.path().display().to_string()));
+    assert!(
+        error.contains("Check its name, inheritance, and slicer.datadir"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn proxy_refusal_details_omit_credentials_and_private_addresses() {
+    for mode in ["401", "403", "407", "500", "malformed", "drop"] {
+        let fake = Fake::new(mode).await;
+        let (mut settings, _) = config("moonraker", "https://127.0.0.1:443/private-api");
+        let proxy = fake.url.replacen(
+            "http://",
+            &format!("http://{}:{}@", secret("username"), secret("password")),
+            1,
+        );
+        let printer = settings.printers.first_mut().unwrap();
+        printer.proxy = Some(proxy.clone());
+        let backend = Printers::one_shot(settings).unwrap();
+        let reports = backend.printers().await.unwrap();
+        let text = serde_json::to_string(&reports).unwrap();
+        clean(&text);
+        assert!(!text.contains(&fake.url), "{text}");
+        assert!(!text.contains("private-api"), "{text}");
+        assert!(!text.contains(&proxy), "{text}");
+        backend.shutdown().await.unwrap();
     }
 }
