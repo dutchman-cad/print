@@ -1526,3 +1526,25 @@ async fn two_failed_monitor_reconnects_do_not_replay_start_or_block_confirmed_st
         .collect();
     assert_eq!(names, ["project_file", "stop"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let c = Control::new().await;
+        c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":"External cube","gcode_start_time":123}})).await;
+        if let Some(file) = file {
+            std::fs::write(c.dir.path().join(file), controls::DAMAGED).unwrap();
+        }
+        let mut settings = dutchman_print::ServerConfig::default();
+        settings.storage.data_dir = c.dir.path().into();
+        settings.storage.min_free = 0;
+        let app = dutchman_print::router(c.backend.clone(), settings);
+        controls::confirmed_stop(&app, "bambu").await;
+        let commands = c.fake.commands.lock().await;
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["print"]["command"], "stop");
+        assert_eq!(commands[0]["print"]["param"], "");
+        assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+        controls::unchanged(c.dir.path(), file);
+    }
+}

@@ -380,6 +380,8 @@ by a newer version are ignored. Bed clearance must be acknowledged again after e
 Stop keeps working while one of these files cannot be read, because it identifies the print
 from the printer itself. The printer list then names the file to repair and offers only
 Stop. Stopping this way changes none of the saved files and adds no history record.
+Where Print can stop only jobs it started itself, as with Repetier-Server, it offers no
+Stop until the file is repaired: stop the print in Repetier-Server or at the printer.
 
 When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
 reply names the action sent before reporting that the job files could not be kept. Check

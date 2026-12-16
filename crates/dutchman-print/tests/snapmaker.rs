@@ -1210,3 +1210,20 @@ async fn j1_and_artisan_unknown_modules_and_impossible_temperature_bytes() {
         }
     }
 }
+
+#[tokio::test]
+async fn unreadable_saved_files_preserve_monitoring_only_stop_refusal() {
+    for &file in controls::STOP_FILES {
+        let f = Fake2::new(Approval::Immediate).await;
+        f.machine.lock().await.status = json!({"status":"RUNNING"});
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert!(f.machine.lock().await.requests.is_empty());
+        controls::unchanged(dir.path(), file);
+        let f = FakeJ1::new(&[0]).await;
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert!(f.machine.lock().await.requests.is_empty());
+        controls::unchanged(dir.path(), file);
+    }
+}

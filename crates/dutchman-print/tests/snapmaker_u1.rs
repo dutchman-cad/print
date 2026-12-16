@@ -673,3 +673,21 @@ async fn optional_progress_uses_the_documented_fallback() {
         assert!(printers[0].controls.iter().any(|c| c == "stop"));
     }
 }
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = u1().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "printing".into();
+            m.history_state = "in_progress".into();
+        }
+        let (dir, app) = controls::stop_app(config(&f), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+        controls::unchanged(dir.path(), file);
+    }
+}

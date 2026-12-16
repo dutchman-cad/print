@@ -972,3 +972,23 @@ async fn optional_status_leaves_never_hide_a_printing_printer() {
         }
     }
 }
+
+#[tokio::test]
+async fn unreadable_saved_files_preserve_external_stop_refusal() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new().await;
+        f.external().await;
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert!(f.actions().await.is_empty());
+        if matches!(file, Some("jobs.json" | "queue.json")) {
+            let detail = printer(&app).await["detail"].clone();
+            let detail = detail.as_str().unwrap();
+            assert!(
+                detail.ends_with("stop a print at the printer itself."),
+                "{detail}"
+            );
+        }
+        controls::unchanged(dir.path(), file);
+    }
+}

@@ -786,3 +786,26 @@ async fn two_failed_monitor_reconnects_leave_stop_available_once_fresh() {
     assert_eq!(f.commands(130).await.len(), 1);
     assert_eq!(f.controls().await, 1);
 }
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new(printing()).await;
+        let (dir, app) = controls::stop_app(f.config("resin"), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.controls().await, 1);
+        assert_eq!(f.commands(130).await.len(), 1);
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_preserve_centauri_stop_refusal() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new(centauri(3, "external", "part.gcode")).await;
+        let (dir, app) = controls::stop_app(f.config("centauri"), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert_eq!(f.controls().await, 0);
+        controls::unchanged(dir.path(), file);
+    }
+}

@@ -105,3 +105,101 @@ pub async fn optional_list(config: Config, field: &str) {
         assert!(printer.controls.iter().any(|c| c == "stop"));
     }
 }
+
+/// Include healthy storage as the command baseline, then damage each saved file independently.
+pub const STOP_FILES: &[Option<&str>] = &[
+    None,
+    Some("jobs.json"),
+    Some("queue.json"),
+    Some("confirmations.json"),
+];
+pub const DAMAGED: &[u8] = b"{damaged saved file\n";
+pub fn stop_app(config: Config, file: Option<&str>) -> (tempfile::TempDir, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    if let Some(file) = file {
+        std::fs::write(dir.path().join(file), DAMAGED).unwrap();
+    }
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let app = dutchman_print::router(Arc::new(Printers::new(config).unwrap()), settings);
+    (dir, app)
+}
+pub fn unchanged(dir: &std::path::Path, file: Option<&str>) {
+    if let Some(file) = file {
+        assert_eq!(std::fs::read(dir.join(file)).unwrap(), DAMAGED, "{file}");
+    }
+}
+pub async fn confirmed_stop(app: &Router, printer: &str) {
+    async fn send(app: &Router, request: Request<Body>, expected: u16) -> Value {
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            app.clone().oneshot(request),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(
+            status.as_u16(),
+            expected,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    let listed = send(
+        app,
+        Request::get("/api/v1/printers")
+            .body(Body::empty())
+            .unwrap(),
+        200,
+    )
+    .await;
+    assert_eq!(listed[0]["state"], "printing");
+    assert!(listed[0]["controls"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("stop")));
+    let route = format!("/api/v1/printers/{printer}/stop");
+    send(app, Request::post(&route).body(Body::empty()).unwrap(), 403).await;
+    let challenge = send(
+        app,
+        Request::post("/api/v1/confirmations")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"action":"stop","printer":printer}).to_string(),
+            ))
+            .unwrap(),
+        201,
+    )
+    .await;
+    let stopped = send(
+        app,
+        Request::post(&route)
+            .header("content-type", "application/json")
+            .header("Plugin-Confirmation", "a".repeat(64))
+            .body(Body::from(
+                json!({"confirmation":challenge["id"]}).to_string(),
+            ))
+            .unwrap(),
+        200,
+    )
+    .await;
+    assert_eq!(stopped["state"], "idle");
+    send(
+        app,
+        Request::post(&route)
+            .header("content-type", "application/json")
+            .header("Plugin-Confirmation", "b".repeat(64))
+            .body(Body::from(
+                json!({"confirmation":challenge["id"]}).to_string(),
+            ))
+            .unwrap(),
+        409,
+    )
+    .await;
+}

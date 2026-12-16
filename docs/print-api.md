@@ -597,7 +597,7 @@ sent" error. Confirmations stay single use in memory.
 
 State reads are limited to three seconds too. While a saved file cannot be read, requests
 get its 500 refusal, except the ones Stop needs: `GET /api/v1/printers` lists each printer
-with the problem in `detail` and only `stop` in `controls`, and a `stop` confirmation and
+with the problem in `detail` and at most `stop` in `controls`, and a `stop` confirmation and
 `POST /api/v1/printers/{id}/stop` work as usual. They write to none of the saved files.
 
 If Start, pause, resume, Cancel, or Stop succeeds but the following checkpoint fails,

@@ -471,7 +471,15 @@ async fn printers(
     let mut printers = app.stateless.printers().await.map_err(backend_error)?;
     for printer in &mut printers {
         printer.controls.retain(|control| control == "stop");
-        printer.detail = Some(format!("{problem} Until then only Stop works."));
+        let busy = matches!(
+            printer.state,
+            crate::backend::PrinterState::Printing | crate::backend::PrinterState::Paused
+        );
+        printer.detail = Some(if busy && printer.controls.is_empty() {
+            format!("{problem} Until then, stop a print at the printer itself.")
+        } else {
+            format!("{problem} Until then only Stop works.")
+        });
     }
     Ok(Json(printers))
 }

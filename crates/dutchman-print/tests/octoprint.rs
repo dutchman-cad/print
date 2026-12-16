@@ -2150,3 +2150,19 @@ async fn optional_status_leaves_never_hide_a_printing_printer() {
         }
     }
 }
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = Some("external.gcode".into());
+            m.state = "Printing".into();
+        }
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.commands().await, vec![json!({"command":"cancel"})]);
+        controls::unchanged(dir.path(), file);
+    }
+}
