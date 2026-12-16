@@ -5466,3 +5466,117 @@ async fn another_actions_stuck_save_does_not_block_stop() {
     assert_eq!(pause.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
     drop(stuck);
 }
+
+// Seed distinct, valid entries without preparing thousands of synthetic jobs.
+fn seed_full_queue(dir: &Path) -> String {
+    let entries: Vec<Value> = (0..5000)
+        .map(|n| {
+            let id = format!("{n:032x}");
+            json!({"id":id,"job":id,"target":"any","profile":null,"kind":null,
+                "reason":null,"prepared":null,"attempted":false})
+        })
+        .collect();
+    std::fs::write(
+        dir.join("queue.json"),
+        serde_json::to_vec(&entries).unwrap(),
+    )
+    .unwrap();
+    entries[0]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn queue_removal_reopens_one_place_for_concurrent_adds() {
+    let dir = tempfile::tempdir().unwrap();
+    let removed = seed_full_queue(dir.path());
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let first = upload_job(&app).await.unwrap();
+    let second = upload_job(&app).await.unwrap();
+    let request =
+        |job: &Value| queue_json("/api/v1/queue", json!({"job":job["id"],"target":"any"}));
+    exact_problem(
+        &app,
+        request(&first),
+        503,
+        "The queue is full. Remove entries first.",
+    )
+    .await;
+    let (status, _, _) = send(
+        &app,
+        Request::delete(format!("/api/v1/queue/{removed}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (a, b) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(send(&app, request(&first)), send(&app, request(&second)))
+    })
+    .await
+    .unwrap();
+    let mut statuses = [a.0.as_u16(), b.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [201, 503]);
+    let (winner, loser) = if a.0 == StatusCode::CREATED {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let added: Value = serde_json::from_slice(&winner.2).unwrap();
+    let problem: Value = serde_json::from_slice(&loser.2).unwrap();
+    assert_eq!(
+        problem["detail"],
+        "The queue is full. Remove entries first."
+    );
+    let entries = accepted(&app, get("/api/v1/queue"), 200).await;
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 5000);
+    assert!(!entries.iter().any(|e| e["id"] == removed));
+    assert_eq!(
+        entries.iter().filter(|e| e["job"] == added["job"]).count(),
+        1
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("queue.json")).unwrap()).unwrap();
+    assert_eq!(saved, json!(entries));
+}
+
+#[tokio::test]
+async fn queue_at_capacity_allows_stop_and_cancel() {
+    for action in ["stop", "cancel"] {
+        let dir = tempfile::tempdir().unwrap();
+        seed_full_queue(dir.path());
+        let clock = Arc::new(TestClock::default());
+        let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+        tokio::time::timeout(Duration::from_secs(60), async {
+            let job = ready(&app).await;
+            let id = job["id"].as_str().unwrap();
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            accepted(
+                &app,
+                confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                200,
+            )
+            .await;
+            let path = if action == "stop" {
+                "/api/v1/printers/demo/stop".to_owned()
+            } else {
+                format!("/api/v1/jobs/{id}/cancel")
+            };
+            accepted(&app, confirmed(&app, &path, &token()).await, 200).await;
+            let job = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+            assert_eq!(job["state"], "cancelled");
+            assert_eq!(demo_status(&app).await["state"], "idle");
+            assert_eq!(
+                accepted(&app, get("/api/v1/queue"), 200)
+                    .await
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                5000
+            );
+        })
+        .await
+        .unwrap();
+    }
+}
