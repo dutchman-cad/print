@@ -134,10 +134,10 @@ impl Simulated {
         file.take((16 << 20) + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "Cannot read simulated jobs. Check the private data folder and restore a valid backup.")?;
-        self.restore_bytes(&bytes, service)
+        self.restore_bytes(path, &bytes, service)
     }
 
-    fn restore_bytes(&self, bytes: &[u8], service: bool) -> Result<(), String> {
+    fn restore_bytes(&self, path: &Path, bytes: &[u8], service: bool) -> Result<(), String> {
         if bytes.len() > 16 << 20 {
             return Err("Simulated job storage is too big.".into());
         }
@@ -321,7 +321,7 @@ impl Backend for Simulated {
         Box::pin(async move {
             // Off the service's threads: a disk that stops answering must not hold up Stop.
             match crate::safety::read_state(path).await {
-                Ok(bytes) => self.restore_bytes(&bytes, true).map_err(Error::Failed),
+                Ok(bytes) => self.restore_bytes(path, &bytes, true).map_err(Error::Failed),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(_) => Err(Error::Failed("Cannot read simulated jobs. Check the private data folder and restore a valid backup.".into())),
             }
