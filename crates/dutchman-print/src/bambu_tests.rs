@@ -1180,6 +1180,7 @@ async fn stop_precedes_eight_queued_commands_and_continuous_reports() {
         let (sent, received) = oneshot::channel();
         c.commands
             .try_send(CommandRequest {
+                budget: crate::stop_deadline::current(),
                 payload: json!({"print":{"command":"pause"}}),
                 identity: None,
                 name: "Test cube".into(),
@@ -1191,6 +1192,7 @@ async fn stop_precedes_eight_queued_commands_and_continuous_reports() {
     let (sent, received) = oneshot::channel();
     c.stops
         .send(CommandRequest {
+            budget: crate::stop_deadline::current(),
             payload: json!({"print":{"command":"stop","sequence_id":"priority"}}),
             identity: None,
             name: "Test cube".into(),
@@ -1242,6 +1244,7 @@ async fn stop_interrupts_sixty_second_reconnect_backoff() {
     let (sent, received) = oneshot::channel();
     c.stops
         .send(CommandRequest {
+            budget: crate::stop_deadline::current(),
             payload: json!({"print":{"command":"stop"}}),
             identity: None,
             name: "Test cube".into(),

@@ -171,6 +171,9 @@ impl Client {
                 .header("Content-Length", body.len())
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            if request.method() == Method::POST && request.uri().path() == "/api/job" {
+                crate::stop_deadline::sending()?;
+            }
             let response = sender
                 .send_request(request)
                 .await

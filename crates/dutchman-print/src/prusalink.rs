@@ -271,6 +271,9 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| refused("Check printer credentials."))?;
+            if request.method() == Method::DELETE {
+                crate::stop_deadline::sending()?;
+            }
             let response = connection.sender.send_request(request).await.map_err(|_| {
                 stale.store(reused, std::sync::atomic::Ordering::Relaxed);
                 Error::Unavailable

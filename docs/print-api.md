@@ -857,6 +857,11 @@ Elegoo resin requires the same `TaskId` and `Filename`, sends
 command 130 once, waits up to 10 seconds for its `Ack`, and is confirmed by STOPPED for that
 task. OctoPrint cannot distinguish another execution of
 the same file. Stop waits up to 25 seconds, sends once, and returns 409 when unconfirmed.
+After a Stop is confirmed it has four seconds to go out, including waiting for another
+command to the same printer and any further identity checks. If it cannot go out in time,
+nothing is sent, even later after a reconnect; read fresh status and confirm Stop again.
+A command already being sent is never cut off.
+
 The same per-printer command locking and pending-wait preemption apply as for cancel.
 
 After done, cancelled, failed or ended, Dutchman deletes its recorded unique staged file

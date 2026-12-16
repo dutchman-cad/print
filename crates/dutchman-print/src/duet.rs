@@ -301,9 +301,20 @@ impl Http {
             if let Some(key) = key {
                 request = request.header("X-Session-Key", key);
             }
+            let stop = body.as_ref() == b"M0" || target.contains("gcode=M0");
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            let _in_flight = if !stop
+                && (target.starts_with("/machine/code") || target.starts_with("/rr_gcode"))
+            {
+                Some(crate::stop_deadline::intermediate()?)
+            } else {
+                None
+            };
+            if stop {
+                crate::stop_deadline::sending()?;
+            }
             let response = sender
                 .send_request(request)
                 .await

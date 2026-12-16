@@ -661,6 +661,7 @@ impl Telemetry {
 }
 
 struct CommandRequest {
+    budget: Option<crate::stop_deadline::Budget>,
     payload: Value,
     identity: Option<String>,
     name: String,
@@ -816,6 +817,7 @@ impl Client {
         }
         let (sent, received) = oneshot::channel();
         let request = CommandRequest {
+            budget: crate::stop_deadline::current(),
             payload,
             identity: identity.map(str::to_owned),
             name: name.into(),
@@ -1145,6 +1147,12 @@ async fn monitor(
                                 && !matches!(current.fields.get("gcode_state").and_then(Value::as_str), Some("IDLE" | "FINISH" | "FAILED"))
                         });
                     if !valid { let _ = command.sent.send(Err(Error::Refused("Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again.".into()))); continue; }
+                if let Some(budget) = &command.budget {
+                    if let Err(error) = budget.sending() {
+                        let _ = command.sent.send(Err(error));
+                        continue;
+                    }
+                }
                     if client.publish(&request, QoS::AtLeastOnce, false, command.payload.to_string()).await.is_err() {
                         let _ = command.sent.send(Err(Error::Unavailable)); break;
                     }
