@@ -1639,3 +1639,43 @@ async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
         );
     }
 }
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
+    for boundary in [
+        shutdown_matrix::Boundary::CommandLock,
+        shutdown_matrix::Boundary::LiveStatus,
+    ] {
+        for action in ["stop", "cancel"] {
+            let c = Control::new().await;
+            let raw = c.backend.clone();
+            let root = c.dir.path();
+            let (case, pending) =
+                shutdown_matrix::Case::pending(raw, root, "bambu", "control", action, boundary)
+                    .await;
+            let drain = case.drain(&pending.entered, &pending.release, "bambu", action);
+            // No protocol Stop has been sent before the boundary is released.
+            assert_eq!(
+                c.fake
+                    .commands
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|v| v["print"]["command"] == "stop")
+                    .count(),
+                0
+            );
+            drain.await;
+            assert_eq!(
+                c.fake
+                    .commands
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|v| v["print"]["command"] == "stop")
+                    .count(),
+                1
+            );
+        }
+    }
+}
