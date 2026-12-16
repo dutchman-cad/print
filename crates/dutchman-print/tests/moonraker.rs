@@ -2645,3 +2645,174 @@ async fn service_stop_beside_cli_slicing() {
     assert_eq!(f.shared.machine.lock().await.state, "cancelled");
     raw.shutdown().await.unwrap();
 }
+
+/// Exercise the installed command, rather than an in-process router, after a power loss.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop() {
+    const JOB: &str = "0123456789abcdef0123456789abcdef";
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    async fn request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: Value,
+        token: Option<&str>,
+    ) -> (u16, Value) {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let body = body.to_string();
+            let confirmation = token.map(|s| format!("Plugin-Confirmation: {s}\r\n")).unwrap_or_default();
+            stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n{confirmation}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.take(1 << 20).read_to_end(&mut bytes).await.unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            (status, serde_json::from_str(body).unwrap())
+        }).await.unwrap()
+    }
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let fake = Fake::new().await;
+    let backend = Printers::new(fake.config()).unwrap();
+    backend
+        .prepare(JOB, &input(root.path()), "test", Options::default())
+        .await
+        .unwrap();
+    backend.clear("test").await.unwrap();
+    assert_eq!(backend.start(JOB).await.unwrap().state, JobState::Printing);
+    backend.save(&data.join("jobs.json")).await.unwrap();
+    drop(backend);
+    fake.shared.machine.lock().await.reply = Some((StatusCode::SERVICE_UNAVAILABLE, "{}".into()));
+    fake.shared.machine.lock().await.records.clear();
+
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_address = silent.local_addr().unwrap();
+    let silent_task = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            let (mut stream, _) = silent.accept().await.unwrap();
+            connections.spawn(async move {
+                // Drain requests but never send headers; keep sockets open until teardown.
+                let mut buffer = [0; 4096];
+                while stream.read(&mut buffer).await.unwrap_or(0) != 0 {}
+            });
+        }
+    });
+    struct Task(tokio::task::JoinHandle<()>);
+    impl Drop for Task {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _silent = Task(silent_task);
+    let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused_address = refused.local_addr().unwrap();
+    drop(refused);
+    let mut config = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='test'\nname='Recovery'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nurl='{}'\napi_key='secret'\n", fake.url);
+    for (kind, address) in [
+        ("prusalink", refused_address),
+        ("octoprint", silent_address),
+        ("duet", refused_address),
+        ("duet-sbc", silent_address),
+        ("repetier", refused_address),
+    ] {
+        config.push_str(&format!("[[printers]]\nid='{kind}'\nname='{kind}'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='{kind}'\nurl='http://{address}/'\n"));
+        if matches!(kind, "duet" | "duet-sbc") {
+            config.push_str("password='secret'\n");
+        } else {
+            config.push_str("api_key='secret'\n");
+        }
+        if kind == "repetier" {
+            config.push_str("slug='synthetic'\n");
+        }
+    }
+    let cfg = root.path().join("config.toml");
+    std::fs::write(&cfg, config).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
+    command
+        .arg("--config")
+        .arg(cfg)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["serve", "--listen", &address.to_string()])
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = Child(command.spawn().unwrap());
+    let began = Instant::now();
+    loop {
+        if tokio::net::TcpStream::connect(address).await.is_ok() {
+            break;
+        }
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "serve exited during startup"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "serve did not listen within startup allowance"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (code, printers) = request(address, "GET", "/api/v1/printers", Value::Null, None).await;
+    assert_eq!(code, 200, "{printers}");
+    assert_eq!(printers.as_array().unwrap().len(), 6);
+    for printer in printers.as_array().unwrap() {
+        assert_eq!(printer["state"], "offline", "{printer}");
+        assert!(!printer["detail"].as_str().unwrap().is_empty(), "{printer}");
+    }
+    let (code, job) = request(
+        address,
+        "GET",
+        &format!("/api/v1/jobs/{JOB}"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(code, 200, "{job}");
+    assert_eq!(job["id"], JOB);
+    assert_eq!(job["printer"], "test");
+    assert!(
+        fake.commands().await.is_empty(),
+        "startup must not replay Start"
+    );
+    fake.shared.machine.lock().await.reply = None;
+    let (code, challenge) = request(
+        address,
+        "POST",
+        "/api/v1/confirmations",
+        json!({"action":"stop","printer":"test"}),
+        None,
+    )
+    .await;
+    assert_eq!(code, 201, "{challenge}");
+    let (code, result) = request(
+        address,
+        "POST",
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":challenge["id"]}),
+        Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    )
+    .await;
+    assert_eq!(code, 200, "{result}");
+    let commands = fake.commands().await;
+    assert_eq!(commands, vec!["/printer/print/cancel"]);
+}
