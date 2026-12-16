@@ -2219,6 +2219,9 @@ of printers sharing presets before confirming.
 Proposals walk entries in FIFO order and configured printers in order. They skip
 busy, offline, uncleared, incompatible, and monitoring-only printers, and propose each
 printer only once. An unmatched entry does not block later entries with other targets.
+Printer status reads for proposals, confirmation preparation, and dispatch run without
+holding the queue lock. Queue list and add do not wait for those reads; matching
+rechecks the queue before using its result. Stop and Cancel do not acquire the queue lock.
 Proposals themselves reserve nothing and never start anything. An attempted dispatch
 reserves its bound printer while the entry remains queued, even before telemetry reports
 printing and after an uncertain refusal. A failed or uncertain entry keeps that printer

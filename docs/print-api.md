@@ -952,7 +952,11 @@ without an explicit confirmed dispatch.
 | `reason` | string or null | Explanation when no printer is proposed |
 
 Reading queue proposals clears an unattempted entry's stored refusal reason when fresh
-matching selects a printer for it; the queue list itself only reads. Attempted entries retain their
+matching selects a printer for it; the queue list itself only reads. Printer status
+reads during queue matching run outside the queue lock, including confirmation and
+dispatch matching. The full queue is rechecked before applying results; concurrent
+changes trigger fresh matching. Queue list and add remain available during these
+reads, and Stop and Cancel do not acquire the queue lock. Attempted entries retain their
 reasons and reservations. Confirmed dispatch clears the old reason before backend
 Start; a new failure records its own reason. Old reasons do not affect matching.
 Stored refusal reasons are limited to 1 KiB. Add accepts a ready job from `POST /api/v1/jobs` once; profile
