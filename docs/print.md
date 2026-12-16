@@ -45,6 +45,8 @@ A send already underway is not cut off. Saving and cleanup after a refusal alway
 and gives "Nothing was sent because the printer could not take it within four seconds. Read
 fresh status and confirm again." on standard error and in the JSON `error` field. Stop never automatically resends, including
 after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
+API error replies include `"sent": false` only when the backend reports that nothing
+was sent; an absent field leaves sending unknown.
 See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup).
 
 | Printer kind | What Stop does; detailed checks |

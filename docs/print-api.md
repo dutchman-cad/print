@@ -744,6 +744,13 @@ All unsuccessful responses have a JSON object with a required `error` string, fo
 {"error":"Choose a printer."}
 ```
 
+Error replies include `"sent": false` only when nothing was sent to the printer, with the same HTTP 409 status and unchanged `error` message.
+For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.
+The field is omitted for all other errors, including refusals and uncertain
+outcomes. Absence does not establish that a command was sent or completed.
+Clients may use `sent: false` to recognize that nothing was sent without parsing
+the message; any retry still requires fresh status and confirmation.
+
 Origin rejection is 403 with `Use this server's origin or a configured public origin.`
 Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found
 errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with

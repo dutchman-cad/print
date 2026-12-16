@@ -2,6 +2,9 @@
 
 The job API field tables are maintained in [the API specification](print-api.md).
 Fields may be added within v1; clients ignore unknown response fields.
+Error replies require an `error` string and optionally include `sent: false` only
+when nothing was sent to the printer. Absence does not
+establish whether anything was sent; see [Errors](print-api.md#errors).
 
 | Report | Field tables |
 |---|---|
