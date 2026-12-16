@@ -515,6 +515,25 @@ fn job_field(
     Ok(())
 }
 
+/// The shared name cleanup cuts long names, which would drop the ending too. Shorten the
+/// name in front of the ending instead.
+fn upload_name(original: &str) -> String {
+    let name = upload::safe_name(original);
+    let original = original.trim();
+    let ending = original
+        .len()
+        .checked_sub(4)
+        .and_then(|at| original.split_at_checked(at))
+        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"));
+    match ending {
+        Some((stem, ending)) if original.chars().count() > 196 => {
+            let stem: String = upload::safe_name(stem).chars().take(196).collect();
+            format!("{stem}{ending}")
+        }
+        _ => name,
+    }
+}
+
 async fn create_in(
     app: &App,
     id: &str,
@@ -579,7 +598,7 @@ async fn create_in(
                 if filename.is_some() {
                     return Err(bad("Choose exactly one .3mf file."));
                 }
-                let name = upload::safe_name(
+                let name = upload_name(
                     field
                         .file_name()
                         .ok_or_else(|| bad("Choose one .3mf file."))?,

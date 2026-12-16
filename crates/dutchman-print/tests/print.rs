@@ -5623,21 +5623,22 @@ async fn upload_name_longer_than_native_component_is_only_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::default());
     let app = router(simulation(clock.clone()), settings(dir.path(), clock));
-    let filename = format!("{}.3mf", "x".repeat(1024));
-    let job = accepted(
-        &app,
-        upload(
-            &[(&filename, &model())],
-            &[("printer", "demo"), ("name", "Synthetic")],
-        ),
-        201,
-    )
-    .await;
-    let id = job["id"].as_str().unwrap();
-    assert_eq!(
-        std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
-        model()
-    );
+    for (length, kept) in [(196, 196), (197, 196), (251, 196), (1024, 196)] {
+        let filename = format!("{}.3mf", "x".repeat(length));
+        let job = accepted(
+            &app,
+            upload(&[(&filename, &model())], &[("printer", "demo")]),
+            201,
+        )
+        .await;
+        // The job takes its name from the file, shortened but still ending in .3mf.
+        assert_eq!(job["name"], format!("{}.3mf", "x".repeat(kept)));
+        let id = job["id"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            model()
+        );
+    }
 }
 
 // Written by hand, not by today's writer, which would hide a newly required field.
