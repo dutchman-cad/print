@@ -32,6 +32,7 @@ pub struct Machine {
     pub incomplete: bool,
     pub queued: bool,
     pub lost: bool,
+    pub lose_control_reply: bool,
     pub stall_start: Option<bool>,
     pub conflict: bool,
     pub missing: bool,
@@ -315,11 +316,21 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         let update = status(&mut m, &shared);
         let _ = shared.ws_messages.send(json!({"jsonrpc":"2.0","method":"notify_status_update","params":[update["status"],eventtime]}));
     }
+    let lose_control_reply = m.lose_control_reply;
     if m.hold_reply.as_deref() == Some(path.as_str()) {
         m.hold_reply = None;
         drop(m);
         shared.entered.notify_one();
         shared.release.notified().await;
+    }
+    if lose_control_reply
+        && parts.method == axum::http::Method::POST
+        && matches!(
+            path.as_str(),
+            "/printer/print/pause" | "/printer/print/resume" | "/printer/print/cancel"
+        )
+    {
+        return Response::new(Body::new(Broken));
     }
     axum::Json(json!({"result":value})).into_response()
 }
@@ -465,6 +476,7 @@ impl Fake {
                 incomplete: false,
                 queued: false,
                 lost: false,
+                lose_control_reply: false,
                 stall_start: None,
                 conflict: false,
                 missing: false,
