@@ -1761,3 +1761,31 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         controls::unchanged(dir.path(), file);
     }
 }
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        f.shared.machine.lock().await.hold_reply = true;
+
+        case.drain(&f.shared.entered, &f.shared.release, "test", action)
+            .await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|command| command.as_str() == "M0")
+                .count(),
+            1
+        );
+    }
+}

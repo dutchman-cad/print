@@ -1613,3 +1613,29 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         controls::unchanged(c.dir.path(), file);
     }
 }
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let c = Control::new().await;
+        let case =
+            shutdown_matrix::Case::new(c.backend.clone(), c.dir.path(), "bambu", "control", action)
+                .await;
+        c.fake.hold_reply.store(true, Ordering::SeqCst);
+        case.drain(&c.fake.entered, &c.fake.release, "bambu", action)
+            .await;
+        assert_eq!(
+            c.fake
+                .commands
+                .lock()
+                .await
+                .iter()
+                .filter(|v| v["print"]["command"] == "stop")
+                .count(),
+            1
+        );
+    }
+}

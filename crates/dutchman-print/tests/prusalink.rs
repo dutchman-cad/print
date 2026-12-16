@@ -2882,3 +2882,34 @@ async fn print_panel_read_endpoints_never_write_to_printer() {
         assert_api_read_has_no_printer_writes(uri).await;
     }
 }
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &slicer_input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        f.shared.machine.lock().await.hold_reply = true;
+
+        case.drain(&f.shared.entered, &f.shared.release, "test", action)
+            .await;
+        assert_eq!(
+            f.shared
+                .machine
+                .lock()
+                .await
+                .records
+                .iter()
+                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+                .count(),
+            1
+        );
+    }
+}

@@ -3637,3 +3637,31 @@ async fn cli_cancel_deadline_preserves_running_job_and_refusal_exit() {
     let saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
     assert_eq!(saved["one"]["job"]["state"], "printing");
 }
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        f.shared.machine.lock().await.hold_reply = Some("/printer/print/cancel".into());
+
+        case.drain(&f.shared.entered, &f.shared.release, "test", action)
+            .await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|command| command.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+    }
+}
