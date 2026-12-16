@@ -173,6 +173,12 @@ follows your own bed check. Once you review an entry for a printer it stays boun
 printer; to change it before any attempt, `queue remove` it and add the original job
 again.
 
+While Stop is pending, the printer gets no queue proposals and cannot start a queued job
+or accept a bed acknowledgement. After Stop finishes, even if it failed, read fresh status,
+check the bed, and confirm it is clear before dispatching again. Cancelling a started job
+also blocks other jobs on that printer until a fresh bed acknowledgement. The queue never
+starts the next job automatically.
+
 A successful dispatch removes the entry from the queue and returns the tracked job.
 
 ### 4. Monitor
@@ -207,14 +213,27 @@ separate from Start, and it is recorded in [history](#history).
   `clear <printer>` only explains this; use `queue dispatch --bed-clear` or the API route
   `POST /api/v1/printers/{id}/clear`.
 - Only idle printers can be acknowledged.
+- After Stop, Cancel of a started job, or a service restart, check the bed and confirm it is
+  clear again before the next Start, even on a printer with a bed sensor. An idle or
+  sensor-ready report cannot replace this check: Print cannot know whether parts or debris
+  were left behind. Cancelling a ready job before Start does not require this extra check.
+  Printer status includes `needs_clearing_reason` to explain the check; Start refusals give
+  the same reason. A fresh bed acknowledgement clears the reason.
 - While one is held, the server polls that printer every 5 seconds
   (`--clearance-interval-seconds`, 2 to 30). It is withdrawn when the printer leaves idle,
   a read fails, the job identity changes, after 15 minutes (`--clearance-expiry-minutes`,
   1 to 120), or on restart. Any start attempt consumes it, even a failed one.
 - Printers whose own firmware reports the bed state: a PrusaLink printer in `READY` state
-  counts as the operator's bed-clear signal and needs no remote acknowledgement; `IDLE`
-  still does. Print has no bed sensor of its own, and clearance is not proof that nothing
-  moved between polls.
+  normally counts as the operator's bed-clear signal; `IDLE` still needs a remote
+  acknowledgement. After Stop, Cancel of a started job, or restart, `READY` also needs the
+  fresh acknowledgement described above. Print has no bed sensor of its own, and clearance
+  is not proof that nothing moved between polls.
+
+For example, on a morning after the service restarts, yesterday's queue is still there,
+but yesterday's bed acknowledgements are gone. Before dispatching the next prepared job to
+the MINI, read its status, remove any overnight print and debris, and check the plate.
+Once it is idle, use `queue dispatch ENTRY_ID --printer mini --bed-clear` and approve Clear,
+then Start, even if the MINI reports `READY`.
 
 Details: [Controls and bed clearance in the API](print-api.md#controls) and each printer's section in
 [print.md](print.md).
