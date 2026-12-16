@@ -2625,3 +2625,47 @@ mod bed_rule_tests {
 #[cfg(test)]
 #[path = "printers_branch_tests.rs"]
 mod branch_tests;
+
+#[cfg(test)]
+mod saved_shape_tests {
+    use super::Prepared;
+
+    #[test]
+    fn saved_jobs_keep_identity_and_attempted_state() {
+        // Written by hand, not by Prepared's serializer, which would hide a newly
+        // required field. Keep this as it is: people have files in this shape.
+        let bytes = br#"{
+            "11111111111111111111111111111111": {
+                "job":{"id":"11111111111111111111111111111111","printer":"demo",
+                    "name":"Waiting","state":"ready","estimate":{},
+                    "progress":null,"seconds_left":null},
+                "path":"synthetic.gcode","digest":"synthetic-digest","info":{},
+                "remote":null,"attempted":false,"filename":"synthetic.gcode",
+                "staged":null,"profiles":{},"history":{},"cancelling":false
+            },
+            "22222222222222222222222222222222": {
+                "job":{"id":"22222222222222222222222222222222","printer":"demo",
+                    "name":"Printing","state":"printing","estimate":{},
+                    "progress":0.25,"seconds_left":90},
+                "path":"synthetic.gcode","digest":"synthetic-digest","info":{},
+                "remote":"synthetic.gcode","attempted":true,"filename":"synthetic.gcode",
+                "staged":null,"profiles":{},"history":{},"cancelling":false
+            }
+        }"#;
+        let jobs: std::collections::BTreeMap<String, Prepared> =
+            serde_json::from_slice(bytes).unwrap();
+        assert_eq!(jobs.len(), 2);
+        for (id, prepared) in &jobs {
+            assert_eq!(id, &prepared.job.id);
+            assert_eq!(
+                prepared.attempted,
+                prepared.job.state == crate::backend::JobState::Printing
+            );
+        }
+        let rewritten = serde_json::to_value(&jobs).unwrap();
+        assert_eq!(
+            rewritten,
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()
+        );
+    }
+}
