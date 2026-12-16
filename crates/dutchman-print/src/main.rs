@@ -1204,3 +1204,7 @@ mod tests {
 }
 
 mod queue_cli;
+
+#[cfg(test)]
+#[path = "../tests/helpers/docs_examples.rs"]
+mod docs_examples;
