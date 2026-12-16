@@ -1930,7 +1930,10 @@ tracked work and stop external jobs in Repetier-Server. See
 [Repetier-Server](#repetier-server).
 
 Bambu commands use the existing monitoring MQTT connection and match replies by sequence
-number. Reconnect never replays a command. Upload is refused when telemetry reports no SD
+number. Stop and Cancel have a separate bounded queue that waits for space instead of
+refusing a full queue. They take priority over telemetry events and other queued commands,
+and interrupt reconnect backoff while retaining fresh telemetry and execution identity
+checks. They use no additional MQTT connection. Reconnect never replays a sent command. Upload is refused when telemetry reports no SD
 card. Preparation and printing status show the current stage in `detail`; unknown stage
 codes remain visible as numbers. Dual-extruder reports without `nozzle_temper` use extruder
 0 (or 1 when 0 is absent) for the scalar temperature and list both available readings in

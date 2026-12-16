@@ -663,6 +663,8 @@ struct CommandRequest {
 pub struct Client {
     config: crate::config::Printer,
     options: MqttOptions,
+    stops: mpsc::Sender<CommandRequest>,
+    stop_rx: Mutex<Option<mpsc::Receiver<CommandRequest>>>,
     commands: mpsc::Sender<CommandRequest>,
     command_rx: Mutex<Option<mpsc::Receiver<CommandRequest>>>,
     reports: broadcast::Sender<Value>,
@@ -807,15 +809,25 @@ impl Client {
             telemetry.job_received = None;
         }
         let (sent, received) = oneshot::channel();
-        self.commands
-            .try_send(CommandRequest {
-                payload,
-                identity: identity.map(str::to_owned),
-                name: name.into(),
-                sent,
-            })
-            .map_err(|_| Error::Unavailable)?;
+        let request = CommandRequest {
+            payload,
+            identity: identity.map(str::to_owned),
+            name: name.into(),
+            sent,
+        };
+        // A bounded, independent queue applies backpressure rather than refusing Stop.
+        // Its wait is included in the command deadline, and cancelled callers are skipped.
         let operation = async {
+            if command == "stop" {
+                self.stops
+                    .send(request)
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+            } else {
+                self.commands
+                    .try_send(request)
+                    .map_err(|_| Error::Unavailable)?;
+            }
             received.await.map_err(|_| Error::Unavailable)??;
             if expected != "FAILED" {
                 guard.take();
@@ -898,10 +910,13 @@ impl Client {
         options.set_max_packet_size(1 << 20, 4096);
         let (state, _) = watch::channel(Telemetry::default());
         let (commands, command_rx) = mpsc::channel(8);
+        let (stops, stop_rx) = mpsc::channel(8);
         let (reports, _) = broadcast::channel(64);
         Ok(Self {
             config,
             options,
+            stops,
+            stop_rx: Mutex::new(Some(stop_rx)),
             commands,
             command_rx: Mutex::new(Some(command_rx)),
             reports,
@@ -940,6 +955,9 @@ impl Client {
             let Some(commands) = self.command_rx.lock().await.take() else {
                 return rx.borrow().printer(&self.config, self.fresh);
             };
+            let Some(stops) = self.stop_rx.lock().await.take() else {
+                return rx.borrow().printer(&self.config, self.fresh);
+            };
             let reports = self.reports.clone();
             let closed = self.closed.subscribe();
             *worker = Some(tokio::spawn(async move {
@@ -949,7 +967,7 @@ impl Client {
                     tx,
                     oneshot,
                     pacing,
-                    commands,
+                    (commands, stops),
                     (reports, closed),
                 )
                 .await;
@@ -999,16 +1017,41 @@ impl Client {
     }
 }
 
+// Wake a long backoff once for a newly requested Stop. Subsequent failed
+// connections still pause briefly, so an offline printer cannot cause a busy loop.
+async fn reconnect_wait(
+    closed: &mut watch::Receiver<bool>,
+    stops: &mut mpsc::Receiver<CommandRequest>,
+    pending: &mut Option<CommandRequest>,
+    backoff: u64,
+) {
+    // A Stop whose caller has given up no longer shortens the wait.
+    if pending.as_ref().is_some_and(|stop| stop.sent.is_closed()) {
+        *pending = None;
+    }
+    tokio::select! {
+        biased;
+        _ = closed.changed() => {},
+        Some(stop) = stops.recv(), if pending.is_none() => { *pending = Some(stop); },
+        () = tokio::time::sleep(Duration::from_secs(if pending.is_some() { 1 } else { backoff })) => {}
+    }
+}
+
 async fn monitor(
     options: MqttOptions,
     serial: String,
     tx: watch::Sender<Telemetry>,
     oneshot: bool,
     pacing: Duration,
-    mut commands: mpsc::Receiver<CommandRequest>,
+    queues: (
+        mpsc::Receiver<CommandRequest>,
+        mpsc::Receiver<CommandRequest>,
+    ),
     reporting: (broadcast::Sender<Value>, watch::Receiver<bool>),
 ) {
     let (reports, mut closed) = reporting;
+    let (mut commands, mut stops) = queues;
+    let mut pending_stop: Option<CommandRequest> = None;
     let report = format!("device/{serial}/report");
     let request = format!("device/{serial}/request");
     let mut last_request: Option<Instant> = None;
@@ -1044,8 +1087,17 @@ async fn monitor(
                     }
                     return;
                 },
-                event = events.poll() => event,
-                Some(command) = commands.recv(), if transmitting.is_none() => {
+                Some(stop) = stops.recv(), if pending_stop.is_none() => {
+                    pending_stop = Some(stop);
+                    continue;
+                },
+                Some(command) = async {
+                    if pending_stop.is_some() {
+                        pending_stop.take()
+                    } else {
+                        commands.recv().await
+                    }
+                }, if transmitting.is_none() && (pending_stop.is_none() || (subscribed && state.connected && state.received.is_some_and(|t| t.elapsed() < FRESH))) => {
                     if command.sent.is_closed() { continue; }
                     let current = tx.borrow().clone();
                     let valid = subscribed && current.connected && current.received.is_some_and(|t| t.elapsed() < FRESH)
@@ -1068,7 +1120,8 @@ async fn monitor(
                     last_request = Some(Instant::now());
                     due = None;
                     continue;
-                }
+                },
+                event = events.poll() => event,
             };
             match event {
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
@@ -1158,10 +1211,8 @@ async fn monitor(
         if oneshot {
             return;
         }
-        tokio::select! {
-            _ = closed.changed() => return,
-            () = tokio::time::sleep(Duration::from_secs(backoff)) => {}
-        }
+        reconnect_wait(&mut closed, &mut stops, &mut pending_stop, backoff).await;
+
         backoff = (backoff * 2).min(60);
     }
 }
