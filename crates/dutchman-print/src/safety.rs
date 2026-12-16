@@ -200,6 +200,7 @@ pub(crate) fn state_write_count(path: &Path) -> usize {
 /// Replace private state only after its bytes have reached the filesystem. A save that
 /// takes too long is refused, and then never replaces the file later.
 pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut observation = crate::save_health::WriteObservation::new(path);
     let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let claim = SaveClaim(claimed.clone());
     let (path, bytes) = (path.to_owned(), bytes.to_vec());
@@ -219,11 +220,13 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     };
     let saved = tokio::time::timeout(SAVE_LIMIT, writer).await;
     drop(claim);
-    match saved {
+    let result = match saved {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(std::io::Error::other("State save stopped")),
         Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
-    }
+    };
+    observation.succeeded = result.is_ok();
+    result
 }
 
 fn replace_file(
@@ -283,15 +286,19 @@ mod save_tests {
     #[tokio::test]
     async fn a_save_that_took_too_long_never_replaces_a_newer_one() {
         let dir = tempfile::tempdir().unwrap();
+        let health = crate::save_health::SaveHealth::register(dir.path());
         let path = dir.path().join("state.json");
+        assert!(health.failed_at().is_none());
         write_state(&path, b"first").await.unwrap();
         let lock = file_lock(&path, FileUse::Save);
         let stalled = lock.lock().await;
         let error = write_state(&path, b"too late").await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(health.failed_at().is_some());
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         drop(stalled);
         write_state(&path, b"newer").await.unwrap();
+        assert!(health.failed_at().is_none());
         // The lock is fair, so the refused save has already had its turn.
         assert_eq!(std::fs::read(&path).unwrap(), b"newer");
         assert!(!path.with_extension("new").exists());

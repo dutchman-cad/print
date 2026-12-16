@@ -37,6 +37,7 @@ mod proxy;
 pub mod prusalink;
 pub mod repetier;
 pub mod safety;
+mod save_health;
 mod server;
 pub mod simulated;
 pub mod slicer;
