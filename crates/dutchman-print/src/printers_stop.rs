@@ -90,7 +90,7 @@ impl Printers {
             return self.printer(printer).await;
         }
         if self.repetier.contains_key(printer) {
-            return Err(refuse(crate::repetier::STOP));
+            return Err(not_sent(crate::repetier::STOP));
         }
         if let Some(client) = self.sdcp.get(printer) {
             client.stop(identity, name).await?;

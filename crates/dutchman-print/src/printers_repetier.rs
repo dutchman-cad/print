@@ -131,7 +131,7 @@ impl Printers {
             target.job.seconds_left = None;
             return Ok(target.job.clone());
         }
-        Err(refuse(
+        Err(not_sent(
             "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.",
         ))
     }
@@ -327,7 +327,7 @@ impl Printers {
                 })
             })
             .ok_or_else(|| {
-                refuse("No matching tracked job. Read status to reconcile the printer.")
+                not_sent("No matching tracked job. Read status to reconcile the printer.")
             })?
             .clone();
         drop(jobs);
@@ -365,7 +365,7 @@ impl Printers {
                     .and_then(Value::as_u64)
                     .is_some_and(|id| live.jobs.iter().any(|j| j.id == id));
             if !running && !queued {
-                return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
             }
         }
         Ok(())

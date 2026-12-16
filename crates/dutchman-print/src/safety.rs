@@ -1296,7 +1296,7 @@ impl Backend for Safety {
             self.inner.check_action(printer, "pause")?;
             let p = self.fresh(printer).await?;
             if p.state != PrinterState::Printing {
-                return Err(Error::Refused(
+                return Err(Error::NotSent(
                     "Printer is not printing. Read fresh status.".into(),
                 ));
             }
@@ -1315,7 +1315,7 @@ impl Backend for Safety {
                     )
                 })
             {
-                return Err(Error::Refused("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
+                return Err(Error::NotSent("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
             }
             self.inner.resume(printer).await
         })
@@ -3036,11 +3036,11 @@ mod tests {
     async fn idle_pause_and_resume_and_busy_clear_are_refused_without_actions() {
         let (_dir, safety, backend) = prepared(&["one"]).await;
         assert!(
-            matches!(safety.pause("one").await, Err(Error::Refused(message))
+            matches!(safety.pause("one").await, Err(Error::NotSent(message))
             if message == "Printer is not printing. Read fresh status.")
         );
         assert!(
-            matches!(safety.resume("one").await, Err(Error::Refused(message))
+            matches!(safety.resume("one").await, Err(Error::NotSent(message))
             if message == "Printer readiness is unknown or attention is required. Read fresh status before resuming.")
         );
         backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
@@ -3049,7 +3049,7 @@ mod tests {
             if message == "one is not idle. Wait before acknowledging its bed.")
         );
         assert!(
-            matches!(safety.resume("one").await, Err(Error::Refused(message))
+            matches!(safety.resume("one").await, Err(Error::NotSent(message))
             if message == "Printer readiness is unknown or attention is required. Read fresh status before resuming.")
         );
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);

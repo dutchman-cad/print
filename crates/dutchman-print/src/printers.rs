@@ -72,6 +72,9 @@ pub(crate) fn configured_controls(printer: &crate::config::Printer) -> Vec<&'sta
         _ => crate::backend::ALL_CONTROLS.to_vec(),
     }
 }
+fn not_sent(message: &str) -> Error {
+    Error::NotSent(message.into())
+}
 fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
@@ -569,7 +572,7 @@ impl Printers {
                     ("pause", Some("RUNNING")) | ("resume", Some("PAUSE"))
                 ))
         {
-            return Err(refuse(
+            return Err(not_sent(
                 "No matching live job for this command. Read status to reconcile the printer.",
             ));
         }
@@ -685,7 +688,7 @@ impl Printers {
             })
             .cloned()
             .ok_or_else(|| {
-                refuse("No matching tracked job. Read status to reconcile the printer.")
+                not_sent("No matching tracked job. Read status to reconcile the printer.")
             })?;
         let result = self.dispatch_control(&mut target, action, &mut guard).await;
         self.publish(&mut target).await?;
@@ -730,7 +733,7 @@ impl Printers {
             .printer
             .job_id
             .as_deref()
-            .ok_or_else(|| refuse("No live job is reported. Read status to reconcile it."))?;
+            .ok_or_else(|| not_sent("No live job is reported. Read status to reconcile it."))?;
         if target.remote.as_deref() != Some(id)
             || snapshot
                 .job
@@ -754,7 +757,7 @@ impl Printers {
         if snapshot.printer.detail.as_deref() != Some(expected)
             || !matches!(expected, "PRINTING" | "PAUSED" | "ATTENTION" | "BUSY")
         {
-            return Err(refuse("Printer readiness is unknown or this transition is unavailable. Read fresh status."));
+            return Err(not_sent("Printer readiness is unknown or this transition is unavailable. Read fresh status."));
         }
         let path = if action == "cancel" {
             format!("/api/v1/job/{id}")
@@ -948,7 +951,7 @@ impl Printers {
                 )
             )
         {
-            return Err(refuse("No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer."));
+            return Err(not_sent("No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer."));
         }
         let payload = if action == "cancel" {
             serde_json::json!({"command":"cancel"})
@@ -1251,16 +1254,16 @@ impl Printers {
                 )
             )
         {
-            return Err(refuse("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
+            return Err(not_sent("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
         }
         if action == "resume" {
             self.check_action(&target.job.printer, action)?;
             if client.review(&live).await? != target.info {
-                return Err(refuse("Machine configuration or resume macros changed. Review the printer before resuming."));
+                return Err(not_sent("Machine configuration or resume macros changed. Review the printer before resuming."));
             }
         }
         if live.objects.get("pause_resume").is_none() {
-            return Err(refuse("Printer control capability is missing. Review the installed pause and cancel macros."));
+            return Err(not_sent("Printer control capability is missing. Review the installed pause and cancel macros."));
         }
         self.validate_control(target).await?;
         if let Err(error) = client.command(&format!("/printer/print/{action}")).await {
@@ -1725,7 +1728,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1765,7 +1768,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1793,10 +1796,10 @@ impl Backend for Printers {
                         || live.printer.job_name.as_deref() != Some(target.filename.as_str())
                         || !matches!(live.printer.detail.as_deref(), Some("printing" | "paused"))
                     {
-                        return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                        return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                     }
                     if action == "resume" && client.review(&live).await? != target.info {
-                        return Err(refuse("Review the printer configuration and commission resume before resuming."));
+                        return Err(not_sent("Review the printer configuration and commission resume before resuming."));
                     }
                 }
                 return Ok(());
@@ -1812,7 +1815,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1842,7 +1845,7 @@ impl Backend for Printers {
                             Some("processing" | "paused" | "pausing")
                         ))
                 {
-                    return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                    return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                 }
                 return Ok(());
             }
@@ -1862,7 +1865,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1894,7 +1897,7 @@ impl Backend for Printers {
                             .and_then(Value::as_str)
                             .is_some_and(|p| p != target.filename))
                 {
-                    return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                    return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                 }
                 return Ok(());
             }
@@ -1910,7 +1913,7 @@ impl Backend for Printers {
                 })
             }
             .ok_or_else(|| {
-                refuse("No matching tracked job. Read status to reconcile the printer.")
+                not_sent("No matching tracked job. Read status to reconcile the printer.")
             })?
             .clone();
             drop(jobs);

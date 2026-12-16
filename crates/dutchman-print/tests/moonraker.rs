@@ -1850,6 +1850,11 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
     let path = input(dir.path());
     let b = Printers::new(f.config()).unwrap();
     let check = |result: Result<(), Error>, expected: &str| match result {
+        Err(Error::NotSent(message))
+            if expected == "No matching tracked job. Read status to reconcile the printer." =>
+        {
+            assert_eq!(message, expected)
+        }
         Err(Error::Refused(message)) => assert_eq!(message, expected),
         other => panic!("Expected {expected}, got {other:?}"),
     };
