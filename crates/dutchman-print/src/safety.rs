@@ -58,7 +58,7 @@ enum HistoryTask {
 pub struct Safety {
     inner: Arc<dyn Backend>,
     state: Arc<Mutex<State>>,
-    stops: Arc<Mutex<HashMap<String, bool>>>,
+    stops: Arc<Mutex<HashMap<String, usize>>>,
     checkpoint_reviews: Arc<std::sync::Mutex<Option<HashMap<String, Review>>>>,
     barriers: Arc<std::sync::Mutex<HashMap<String, (u64, u64)>>>,
     // Only Start takes these locks. Stop, cancel, pause, resume, clear, status,
@@ -468,6 +468,19 @@ impl Safety {
             .as_ref()
             .map(|root| root.join(format!("stop-{}.json", hash(printer.as_bytes()))))
     }
+    // Withdraw only this invocation's mark. Concurrent sent or pending Cancels
+    // retain their own marks, including when they finish before this refusal.
+    async fn withdraw_cancel(&self, id: &str) {
+        let mut stops = self.stops.lock().await;
+        if let Some(count) = stops.get_mut(id) {
+            if *count > 1 {
+                *count -= 1;
+            } else {
+                stops.remove(id);
+            }
+        }
+    }
+
     async fn stopped_elsewhere(&self, record: &crate::history::Record) -> bool {
         let Some(path) = self.stop_receipt_path(&record.printer) else {
             return false;
@@ -1121,7 +1134,7 @@ impl Backend for Safety {
                     "Prepared job changed. Prepare and review the job again.".into(),
                 ));
             }
-            if self.stops.lock().await.get(id).copied().unwrap_or(false) {
+            if self.stops.lock().await.contains_key(id) {
                 return Err(Error::Refused(
                     "Start was cancelled. Prepare a new job.".into(),
                 ));
@@ -1146,9 +1159,7 @@ impl Backend for Safety {
                 ));
             }
             let result = self.inner.start(id).await;
-            if self.stops.lock().await.get(id).copied().unwrap_or(false)
-                || self.barrier(&job.printer) != epoch
-            {
+            if self.stops.lock().await.contains_key(id) || self.barrier(&job.printer) != epoch {
                 // Backends reconcile uncertain starts and verify the live job before cancelling.
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
@@ -1175,11 +1186,18 @@ impl Backend for Safety {
                 if stops.len() >= 5000 && !stops.contains_key(id) {
                     return Err(Error::Unavailable);
                 }
-                stops.insert(id.into(), true);
+                let count = stops.entry(id.into()).or_default();
+                *count = count.checked_add(1).ok_or(Error::Unavailable)?;
             }
             // Other Starts on this printer wait while the Cancel is out.
             let pending = self.block_printer(&printer);
-            let before = self.inner.job(id).await?;
+            let before = match self.inner.job(id).await {
+                Ok(job) => job,
+                Err(error) => {
+                    self.withdraw_cancel(id).await;
+                    return Err(error);
+                }
+            };
             if before.state == JobState::Cancelled {
                 self.record_job_best_effort(&before);
                 return Ok(before);
@@ -1191,6 +1209,7 @@ impl Backend for Safety {
                 .err()
                 .is_some_and(|error| matches!(error, Error::NotSent(_)))
             {
+                self.withdraw_cancel(id).await;
                 return result;
             }
             // A job that never left Ready did not touch the bed, so its
@@ -1334,7 +1353,7 @@ impl Backend for Safety {
         Box::pin(async move {
             let job = self.inner.job(id).await?;
             if matches!(job.state, JobState::Printing | JobState::Paused)
-                && self.stops.lock().await.get(id).copied().unwrap_or(false)
+                && self.stops.lock().await.contains_key(id)
             {
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
@@ -2058,6 +2077,9 @@ mod tests {
         stop_loses_status: std::sync::atomic::AtomicBool,
         history_metadata: std::sync::atomic::AtomicBool,
         delayed_job: std::sync::atomic::AtomicBool,
+        refuse_cancel: std::sync::atomic::AtomicBool,
+        cancel_entered: Semaphore,
+        cancel_release: Semaphore,
     }
 
     impl BlockingStart {
@@ -2081,6 +2103,9 @@ mod tests {
                 stop_loses_status: std::sync::atomic::AtomicBool::new(false),
                 history_metadata: std::sync::atomic::AtomicBool::new(false),
                 delayed_job: std::sync::atomic::AtomicBool::new(false),
+                refuse_cancel: std::sync::atomic::AtomicBool::new(false),
+                cancel_entered: Semaphore::new(0),
+                cancel_release: Semaphore::new(0),
             }
         }
 
@@ -2219,6 +2244,15 @@ mod tests {
 
         fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
+                if self.refuse_cancel.swap(false, Ordering::SeqCst) {
+                    self.cancel_entered.add_permits(1);
+                    timeout(Duration::from_secs(30), self.cancel_release.acquire())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .forget();
+                    return Err(Error::NotSent("Cancel was not sent. Confirm again.".into()));
+                }
                 self.command_guard().await?;
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
@@ -2578,6 +2612,85 @@ mod tests {
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
+    #[tokio::test]
+    async fn unsent_cancel_allows_fresh_confirmed_start() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        backend.reword_unsent.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            safety.cancel("job0").await,
+            Err(Error::NotSent(_))
+        ));
+        backend.reword_unsent.store(false, Ordering::SeqCst);
+        let confirmations = crate::confirmation::Confirmations::new(None);
+        let intent = crate::confirmation::Intent {
+            action: "start".into(),
+            printer: "one".into(),
+            job: Some("job0".into()),
+        };
+        let challenge = confirmations
+            .issue(
+                &safety,
+                intent.clone(),
+                Duration::ZERO,
+                Duration::from_secs(3600),
+            )
+            .await
+            .unwrap();
+        confirmations
+            .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+            .await
+            .unwrap();
+        backend.release.add_permits(1);
+        assert_eq!(
+            safety.start("job0").await.unwrap().state,
+            JobState::Printing
+        );
+        assert!(backend.controls.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsent_cancel_withdraws_only_its_own_mark() {
+        for concurrent in [false, true] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+            backend.refuse_cancel.store(true, Ordering::SeqCst);
+            let refused = async {
+                assert!(matches!(
+                    safety.cancel("job0").await,
+                    Err(Error::NotSent(_))
+                ));
+            };
+            let other = async {
+                timeout(Duration::from_secs(30), backend.cancel_entered.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                if concurrent {
+                    assert_eq!(
+                        safety.cancel("job0").await.unwrap().state,
+                        JobState::Cancelled
+                    );
+                }
+                backend.cancel_release.add_permits(1);
+            };
+            tokio::join!(refused, other);
+            if concurrent {
+                assert!(safety.stops.lock().await.contains_key("job0"));
+                assert_eq!(safety.job("job0").await.unwrap().state, JobState::Cancelled);
+            } else {
+                assert!(!safety.stops.lock().await.contains_key("job0"));
+                assert_eq!(safety.job("job0").await.unwrap().state, JobState::Printing);
+                assert!(backend.controls.lock().await.is_empty());
+                assert_eq!(
+                    safety.cancel("job0").await.unwrap().state,
+                    JobState::Cancelled
+                );
+            }
+            assert_eq!(backend.controls.lock().await.len(), 1);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn unsent_stop_and_cancel_preserve_history_and_bed_check() {
         check_unsent_bookkeeping(false).await;
@@ -2864,11 +2977,7 @@ mod tests {
         ));
         safety.starts.lock().await.clear();
         for index in 0..5000 {
-            safety
-                .stops
-                .lock()
-                .await
-                .insert(format!("other{index}"), true);
+            safety.stops.lock().await.insert(format!("other{index}"), 1);
         }
         assert!(matches!(
             safety.cancel("job0").await,
@@ -2877,7 +2986,7 @@ mod tests {
         assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);
         // An existing id remains cancellable at capacity.
         safety.stops.lock().await.remove("other0");
-        safety.stops.lock().await.insert("job0".into(), true);
+        safety.stops.lock().await.insert("job0".into(), 1);
         assert_eq!(
             safety.cancel("job0").await.unwrap().state,
             JobState::Cancelled
@@ -3532,7 +3641,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_start_and_failed_checkpoint_send_nothing() {
         let (dir, safety, backend) = prepared(&["one"]).await;
-        safety.stops.lock().await.insert("job0".into(), true);
+        safety.stops.lock().await.insert("job0".into(), 1);
         assert!(
             matches!(safety.start("job0").await, Err(Error::Refused(message)) if message == "Start was cancelled. Prepare a new job.")
         );
@@ -3584,7 +3693,7 @@ mod tests {
         let records = safety.history_pending.records.lock().await;
         let start = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
-        safety.stops.lock().await.insert("job0".into(), true);
+        safety.stops.lock().await.insert("job0".into(), 1);
         backend.release.add_permits(1);
         let result = start.await.unwrap().unwrap();
         assert_eq!(result.state, JobState::Cancelled);

@@ -356,7 +356,10 @@ and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every 
 subcommand. Successful responses retain their command-specific fields. Failures return
 `{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
-to the printer. For example, an unsupported Stop returns:
+to the printer. A Cancel that was not sent leaves no cancellation mark of its own;
+later status reads do not send Cancel because of that refusal, and a fresh confirmed
+Start or Cancel remains available. Concurrent Cancels retain their own marks.
+For example, an unsupported Stop returns:
 
 ```json
 {"error":"This printer does not support stop. Choose a supported control.","sent":false}

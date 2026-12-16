@@ -765,7 +765,10 @@ An unsupported Stop also returns HTTP 409 before dispatch:
 The field is omitted for all other errors, including other refusals and uncertain
 outcomes. Absence does not establish that a command was sent or completed.
 Clients may use `sent: false` to recognize that nothing was sent without parsing
-the message; any retry still requires fresh status and confirmation.
+the message; any retry still requires fresh status and confirmation. A Cancel with
+`sent: false` leaves no cancellation mark of its own: subsequent job reads do not
+cancel the job because of that refusal, and a fresh confirmed Start or Cancel
+remains available. Concurrent sent or pending Cancels retain their marks.
 
 Origin rejection is 403 with `Use this server's origin or a configured public origin.`
 Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found

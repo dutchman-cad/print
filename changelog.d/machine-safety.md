@@ -27,3 +27,5 @@
 - Remove staged files when jobs end.
 - PrusaLink deletes its staged print file after Stop, Cancel, Pause or Resume even when the
   four seconds ran out after the command went out.
+- A Cancel that was not sent no longer leaves the job marked for cancelling, so a later status
+  read cannot cancel it without a confirmation.
