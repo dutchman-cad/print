@@ -2097,3 +2097,31 @@ async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
         assert!(saved.as_object().unwrap().contains_key("one"), "{moment}");
     }
 }
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = f.backend(dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    assert_eq!(b
+        .start("one")
+        .await
+        .unwrap_err()
+        .to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
+    assert!(b.start("one").await.is_err());
+    for origin in ["sdcard", "local"] {
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.origin = origin.into();
+            if origin == "local" {
+                m.name = Some("external.gcode".into());
+            }
+        }
+        assert!(b.pause("test").await.is_err());
+        assert!(b.cancel("one").await.is_err());
+    }
+    assert_eq!(f.commands().await.len(), 1);
+}

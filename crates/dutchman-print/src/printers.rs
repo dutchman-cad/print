@@ -1946,28 +1946,36 @@ impl Backend for Printers {
                 return Ok(client.snapshot().await);
             }
             if let Some(client) = self.moonraker.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             if let Some(client) = self.duet.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             if let Some(client) = self.repetier.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             if let Some(client) = self.octoprint.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             let client = self.client(id)?;
             let targets: Vec<_> = self
@@ -1978,10 +1986,9 @@ impl Backend for Printers {
                 .filter(|p| p.job.printer == id)
                 .cloned()
                 .collect();
-            let live = match client.snapshot().await {
-                Ok(snapshot) => snapshot.printer,
-                Err(e) => client.offline(&e),
-            };
+            let live =
+                crate::status_detail::read(client.snapshot(), |s| s.printer, |e| client.offline(e))
+                    .await;
             for mut target in targets {
                 self.observe_prusalink(&mut target, &live);
                 // A forgotten job does not make a printer status read fail.
@@ -2060,30 +2067,36 @@ impl Backend for Printers {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.duet.get(&config.id).cloned() {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.repetier.get(&config.id).cloned() {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.bambu.get(&config.id).cloned() {
@@ -2096,20 +2109,24 @@ impl Backend for Printers {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.clients.get(index).and_then(Clone::clone) {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 }

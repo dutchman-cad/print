@@ -817,3 +817,8 @@ a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause,
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history is written within the same three seconds, and a history problem never blocks shutdown.
+
+Offline HTTP printer `detail` may explain a refused connection, failed hostname lookup,
+reply timeout, invalid JSON or missing required telemetry. These fixed messages contain
+no backend address, credentials or reply content. No fields or error variants change;
+uncertain machine commands retain their existing errors and HTTP status codes.

@@ -248,7 +248,7 @@ async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
     assert_eq!(live["state"], "offline");
     assert_eq!(
         live["detail"],
-        "Fresh Repetier-Server telemetry unavailable."
+        "Printer connection was refused. Check its port and enable the printer API."
     );
     assert!(!live.to_string().contains(KEY));
 }
@@ -940,4 +940,20 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         );
         assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
     }
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = api(&f, dir.path()).await;
+    ok(&app, "clear", None).await;
+    f.shared.machine.lock().await.start_lost = true;
+    let (code, body) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(error(&body), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(job(&app).await["state"], "printing");
+    let (code, _) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
 }

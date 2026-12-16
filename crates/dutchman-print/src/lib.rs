@@ -41,6 +41,7 @@ mod server;
 pub mod simulated;
 pub mod slicer;
 pub mod snapmaker;
+mod status_detail;
 pub mod upload;
 
 pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};

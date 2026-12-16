@@ -2137,3 +2137,9 @@ a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause,
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history is written within the same three seconds, and a history problem never blocks shutdown.
+
+Offline HTTP printer status includes a redacted cause when available: connection refused,
+hostname lookup failed, reply timed out, invalid JSON, or missing required telemetry.
+Check the configured API URL, printer kind and connectivity as directed by the detail.
+These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
+machine command errors and uncertain Start handling remain unchanged.

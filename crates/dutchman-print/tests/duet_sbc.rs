@@ -892,3 +892,18 @@ async fn stop_precedes_held_duet_sbc_start_pause_and_resume_replies() {
         );
     }
 }
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let api = Api::new(&f).await;
+    api.ok("clear").await;
+    f.shared.machine.lock().await.lost = true;
+    let (status, value) = api.action("start").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["error"].as_str(), Some("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated."));
+    assert_eq!(api.job().await["state"], "printing");
+    assert_eq!(api.action("start").await.0, StatusCode::CONFLICT);
+    assert_eq!(f.commands().await, vec![start_command()]);
+    api.ok("cancel").await;
+}
