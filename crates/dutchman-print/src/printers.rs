@@ -56,8 +56,9 @@ pub struct Printers {
     jobs: Mutex<BTreeMap<String, Prepared>>,
     store: Option<PathBuf>,
     machines: BTreeMap<String, Arc<Mutex<()>>>,
+    stop_commands: BTreeMap<String, Arc<Mutex<()>>>,
     // Non-cancel operations remain ordered through their outcome waits. Stop bypasses
-    // this gate and takes only the command mutex, which polls release.
+    // this gate. Printer Stop has its own command mutex so held replies cannot block it.
     transitions: BTreeMap<String, Mutex<()>>,
 }
 /// The same configuration support used by reports and action guards.
@@ -178,6 +179,11 @@ impl Printers {
             .iter()
             .map(|p| (p.id.clone(), Arc::new(Mutex::new(()))))
             .collect();
+        let stop_commands = config
+            .printers
+            .iter()
+            .map(|p| (p.id.clone(), Arc::new(Mutex::new(()))))
+            .collect();
         let transitions = config
             .printers
             .iter()
@@ -185,6 +191,7 @@ impl Printers {
             .collect();
         Ok(Self {
             machines,
+            stop_commands,
             transitions,
             configs: config.printers,
             clients,
@@ -244,6 +251,49 @@ impl Printers {
                 .lock_owned()
                 .await,
         ))
+    }
+    async fn stop_machine(&self, printer: &str) -> Result<MachineGuard, Error> {
+        Ok(Some(
+            self.stop_commands
+                .get(printer)
+                .ok_or(Error::NotFound)?
+                .clone()
+                .lock_owned()
+                .await,
+        ))
+    }
+    /// Waits until a cancellation can act, and returns the lock it must hold. A live job is
+    /// cancelled even while a command reply is held. Before that, nothing can be cancelled on
+    /// the printer, so the request waits for the upload or Start to end instead of being refused.
+    async fn cancel_turn(
+        &self,
+        id: &str,
+        printer: &str,
+    ) -> Result<(MachineGuard, Prepared), Error> {
+        let machine = self.machines.get(printer).ok_or(Error::NotFound)?;
+        loop {
+            let stop = self.stop_machine(printer).await?;
+            // Try the lock before reading the record: once it is free, no Start is in flight.
+            let free = machine.clone().try_lock_owned().ok();
+            let mut target = self.tracked(id).await?;
+            if target.job.state != JobState::Ready {
+                return Ok((stop, target));
+            }
+            if let Some(free) = free {
+                // An unattempted job must stay unstarted until its cancellation is saved.
+                let guard = if target.attempted { stop } else { Some(free) };
+                return Ok((guard, target));
+            }
+            // A waiting cancellation must not hold back Stop for another live job.
+            drop(stop);
+            if target.attempted {
+                // An unreachable printer is reported by the cancellation itself.
+                let _ = self.reconcile_job(&mut target).await;
+            }
+            if target.job.state == JobState::Ready {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
     }
     async fn tracked(&self, id: &str) -> Result<Prepared, Error> {
         self.jobs
@@ -365,7 +415,14 @@ impl Printers {
             JobState::Ready | JobState::Printing | JobState::Paused
         ) && target.staged.is_some()
         {
-            let _guard = self.machine(&target.job.printer).await?;
+            // Cleanup is optional. A status read used to confirm Cancel must not
+            // queue behind an upload or an unresolved Start just to remove a file.
+            let Some(machine) = self.machines.get(&target.job.printer) else {
+                return Ok(());
+            };
+            let Ok(_guard) = machine.clone().try_lock_owned() else {
+                return Ok(());
+            };
             *target = self.tracked(&target.job.id).await?;
             self.cleanup_staged(target).await;
             self.publish(target).await?;
@@ -1896,28 +1953,36 @@ impl Backend for Printers {
                 return Ok(client.snapshot().await);
             }
             if let Some(client) = self.moonraker.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             if let Some(client) = self.duet.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             if let Some(client) = self.repetier.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             if let Some(client) = self.octoprint.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
             }
             let client = self.client(id)?;
             let targets: Vec<_> = self
@@ -1928,10 +1993,9 @@ impl Backend for Printers {
                 .filter(|p| p.job.printer == id)
                 .cloned()
                 .collect();
-            let live = match client.snapshot().await {
-                Ok(snapshot) => snapshot.printer,
-                Err(e) => client.offline(&e),
-            };
+            let live =
+                crate::status_detail::read(client.snapshot(), |s| s.printer, |e| client.offline(e))
+                    .await;
             for mut target in targets {
                 self.observe_prusalink(&mut target, &live);
                 // A forgotten job does not make a printer status read fail.
@@ -2010,30 +2074,36 @@ impl Backend for Printers {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.duet.get(&config.id).cloned() {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.repetier.get(&config.id).cloned() {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.bambu.get(&config.id).cloned() {
@@ -2046,20 +2116,24 @@ impl Backend for Printers {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.clients.get(index).and_then(Clone::clone) {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 }
@@ -2303,9 +2377,8 @@ impl Backend for Printers {
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let printer = self.tracked(id).await?.job.printer;
-            let mut guard = self.machine(&printer).await?;
-            let mut target = self.tracked(id).await?;
             self.check_action(&printer, "cancel")?;
+            let (mut guard, mut target) = self.cancel_turn(id, &printer).await?;
             if target.job.state == JobState::Cancelled {
                 return Ok(target.job);
             }
@@ -2318,7 +2391,7 @@ impl Backend for Printers {
             };
             self.publish(&mut target).await?;
             if guard.is_none() {
-                guard = self.machine(&printer).await?;
+                guard = self.stop_machine(&printer).await?;
                 target = self.tracked(id).await?;
             }
             self.cleanup_staged(&mut target).await;
@@ -2559,3 +2632,47 @@ mod bed_rule_tests {
 #[cfg(test)]
 #[path = "printers_branch_tests.rs"]
 mod branch_tests;
+
+#[cfg(test)]
+mod saved_shape_tests {
+    use super::Prepared;
+
+    #[test]
+    fn saved_jobs_keep_identity_and_attempted_state() {
+        // Written by hand, not by Prepared's serializer, which would hide a newly
+        // required field. Keep this as it is: people have files in this shape.
+        let bytes = br#"{
+            "11111111111111111111111111111111": {
+                "job":{"id":"11111111111111111111111111111111","printer":"demo",
+                    "name":"Waiting","state":"ready","estimate":{},
+                    "progress":null,"seconds_left":null},
+                "path":"synthetic.gcode","digest":"synthetic-digest","info":{},
+                "remote":null,"attempted":false,"filename":"synthetic.gcode",
+                "staged":null,"profiles":{},"history":{},"cancelling":false
+            },
+            "22222222222222222222222222222222": {
+                "job":{"id":"22222222222222222222222222222222","printer":"demo",
+                    "name":"Printing","state":"printing","estimate":{},
+                    "progress":0.25,"seconds_left":90},
+                "path":"synthetic.gcode","digest":"synthetic-digest","info":{},
+                "remote":"synthetic.gcode","attempted":true,"filename":"synthetic.gcode",
+                "staged":null,"profiles":{},"history":{},"cancelling":false
+            }
+        }"#;
+        let jobs: std::collections::BTreeMap<String, Prepared> =
+            serde_json::from_slice(bytes).unwrap();
+        assert_eq!(jobs.len(), 2);
+        for (id, prepared) in &jobs {
+            assert_eq!(id, &prepared.job.id);
+            assert_eq!(
+                prepared.attempted,
+                prepared.job.state == crate::backend::JobState::Printing
+            );
+        }
+        let rewritten = serde_json::to_value(&jobs).unwrap();
+        assert_eq!(
+            rewritten,
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()
+        );
+    }
+}

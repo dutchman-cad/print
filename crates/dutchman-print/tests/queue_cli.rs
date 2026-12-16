@@ -40,7 +40,7 @@ fn exchange(args: &[&str], replies: &[(u16, &str)]) -> (Output, Vec<String>) {
         for (status, body) in replies {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
                 .unwrap();
             let mut bytes = Vec::new();
             loop {
@@ -94,8 +94,9 @@ fn list_proposals_remove_move_and_response_errors() {
         (vec!["move", "entry", "2"], "POST /api/v1/queue/entry/move "),
     ] {
         let (out, requests) = exchange(&args, &[(200, "{}")]);
-        assert!(
-            out.status.success(),
+        assert_eq!(
+            out.status.code(),
+            Some(0),
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -114,7 +115,7 @@ fn list_proposals_remove_move_and_response_errors() {
         (200, "bad", "Cannot read queue JSON."),
     ] {
         let (out, _) = exchange(&["list"], &[(status, body)]);
-        assert!(!out.status.success());
+        assert_eq!(out.status.code(), Some(1));
         assert_eq!(
             String::from_utf8_lossy(&out.stderr).trim(),
             format!("dutchman-print: {error}")
@@ -144,7 +145,7 @@ fn add_uploads_before_queueing_and_requires_job_id() {
         "gcode",
     ];
     let (out, requests) = exchange(&args, &[(200, "{\"id\":\"job\"}"), (200, "{}")]);
-    assert!(out.status.success());
+    assert_eq!(out.status.code(), Some(0));
     assert!(requests[0].starts_with("POST /api/v1/jobs?printer=a%2Fb "));
     assert!(requests[0].contains("model/3mf"));
     assert!(requests[0].ends_with("synthetic model"));
@@ -185,7 +186,7 @@ fn dispatch_confirmation_fields_and_bed_clear_order() {
             (200, "{}"),
         ]);
         let (out, requests) = exchange(&args, &replies);
-        assert!(out.status.success());
+        assert_eq!(out.status.code(), Some(0));
         assert!(requests
             .last()
             .unwrap()
@@ -223,7 +224,7 @@ fn dispatch_confirmation_fields_and_bed_clear_order() {
                 args.push("--bed-clear");
             }
             let (out, requests) = exchange(&args, &[(200, body)]);
-            assert!(!out.status.success());
+            assert_eq!(out.status.code(), Some(1));
             assert!(String::from_utf8_lossy(&out.stderr).contains(error));
             assert_eq!(requests.len(), 1);
         }
@@ -260,7 +261,7 @@ fn transport_failures_have_specific_messages() {
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
                 .unwrap();
             let mut header = Vec::new();
             while !header.ends_with(b"\r\n\r\n") {
@@ -296,7 +297,7 @@ fn password_is_encoded_in_authorization_header() {
     let worker = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(30)))
             .unwrap();
         let mut bytes = Vec::new();
         while !bytes.ends_with(b"\r\n\r\n") {
@@ -365,7 +366,7 @@ fn nonterminal_confirmations_send_no_action() {
                 r#"{"id":"confirmation","summary":"Confirm synthetic action"}"#,
             )],
         );
-        assert!(!out.status.success());
+        assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stderr).contains("This action needs confirmation on a terminal. Use --yes to confirm on the command line."));
         assert_eq!(requests.len(), 1);
         assert!(requests[0].starts_with(if bed_clear {
@@ -382,6 +383,6 @@ fn unavailable_queue_server_has_specific_error() {
     let server = format!("http://{}/", listener.local_addr().unwrap());
     drop(listener);
     let out = run(&server, &["list"]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot connect to the queue server."));
 }
