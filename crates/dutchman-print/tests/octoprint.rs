@@ -2166,3 +2166,13 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         controls::unchanged(dir.path(), file);
     }
 }
+
+#[cfg(unix)]
+#[path = "helpers/stop_then_load.rs"]
+mod stop_then_load;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopped_job_is_not_revived_when_saved_files_load_late() {
+    stop_then_load::check("octoprint").await;
+}
