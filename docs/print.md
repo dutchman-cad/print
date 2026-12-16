@@ -72,8 +72,12 @@ Config mistakes are refused before printer connections are created. Diagnostics 
 the printer ID (or its numbered entry when the ID is absent or malformed), the field,
 and a correction. Fix the first reported mistake and run the command again to find the
 next one. Field type and unknown-setting errors never quote configured values.
-For network printers, ports must be integers from 1 to 65535; host settings take a hostname or IP address,
-without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
+For Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers, the connection
+port must be an integer from 1 to 65535; Bambu also checks its FTPS port. HTTP
+printers use the port in `url` and ignore separate `port` and `ftps_port` settings.
+Host settings for Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers take
+a hostname or IP address, without a URL or port. Missing `kind` settings
+and malformed `start_profile` tables receive printer-specific correction advice. Bambu `ca_file` problems are reported when Print sets up that
 printer's connection.
 
 ## Slicer

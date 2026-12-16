@@ -1344,3 +1344,162 @@ kind="unknown\\kind""###,
         r###"Slicer kind "unknown\kind" is not supported yet. Use prusaslicer, orcaslicer or cura."###
     );
 }
+
+// This is the loader path before the diagnostic pass was enabled.
+fn typed_load(text: &str) -> Result<Config, String> {
+    let config: Config = toml::from_str(text).map_err(|_| "TOML".to_string())?;
+    config.validate_mode(None)?;
+    Ok(config)
+}
+
+#[test]
+fn diagnostics_preserve_loader_acceptance_for_every_kind() {
+    for kind in super::PRINTER_KINDS {
+        let settings = match *kind {
+            "bambu" => format!(
+                "host='127.0.0.1'\nserial='Synthetic'\naccess_code='synthetic'\ncert_sha256='{}'\n",
+                "a".repeat(64)
+            ),
+            "elegoo-sdcp" => "host='127.0.0.1'\nprofile='resin'\n".into(),
+            "snapmaker-2" | "snapmaker-j1" => "host='127.0.0.1'\n".into(),
+            "repetier" => "url='http://127.0.0.1'\napi_key='synthetic'\nslug='demo'\n".into(),
+            "prusalink" | "octoprint" => "url='http://127.0.0.1'\napi_key='synthetic'\n".into(),
+            _ => "url='http://127.0.0.1'\n".into(),
+        };
+        let monitoring = matches!(*kind, "elegoo-sdcp" | "snapmaker-2" | "snapmaker-j1");
+        let profiles = if monitoring {
+            String::new()
+        } else {
+            format!(
+                "[slicer]\nkind='{}'\n",
+                if *kind == "bambu" {
+                    "orcaslicer"
+                } else {
+                    "prusaslicer"
+                }
+            )
+        };
+        let printer = if monitoring {
+            String::new()
+        } else {
+            "printer_profile='Printer'\nprint_profile='Print'\nfilament_profile='Filament'\n".into()
+        };
+        let base = format!(
+            "[backend]\nkind='printers'\n{profiles}[[printers]]\nid='demo'\nname='Demo'\nmodel=''\nkind='{kind}'\n{settings}{printer}"
+        );
+        assert!(typed_load(&base).is_ok(), "{kind}");
+        for field in ["port", "ftps_port"] {
+            for number in [0, 1, 65535] {
+                let text = format!("{base}{field}={number}\n");
+                let before = typed_load(&text).is_ok();
+                assert_eq!(
+                    Config::from_text(&text, None).is_ok(),
+                    before,
+                    "{kind} {field}={number}"
+                );
+            }
+        }
+        for host in [
+            "127.0.0.1",
+            "::1",
+            "printer.local",
+            "-bad",
+            "http://private/",
+        ] {
+            let mut value: toml::Table = base.parse().unwrap();
+            let entries = value.get_mut("printers").unwrap().as_array_mut().unwrap();
+            entries
+                .first_mut()
+                .unwrap()
+                .as_table_mut()
+                .unwrap()
+                .insert("host".into(), toml::Value::String(host.into()));
+            let text = toml::to_string(&value).unwrap();
+            assert_eq!(
+                Config::from_text(&text, None).is_ok(),
+                typed_load(&text).is_ok(),
+                "{kind} {host}"
+            );
+        }
+    }
+}
+
+#[test]
+fn diagnostic_document_shapes_match_typed_loading() {
+    for text in [
+        "",
+        "backend.kind='simulated'",
+        "backend={kind='simulated'}",
+        "backend={kind='simulated'}\nprinters=[]",
+        "backend={kind='simulated'}\nprinters=[{id='p',name='P',model=''}]",
+        "backend={kind='simulated'}\n[[printers]]\nid='p'\nname='P'\nmodel=''\nstart_profile.bed_leveling=true\nams_mapping.1=0",
+        "backend={kind='simulated'}\n[printers]\nid='p'\nname='P'\nmodel=''",
+        "backend={kind='simulated'}\n[extra]",
+        "backend={kind='simulated',extra=true}",
+        "backend={kind='simulated'}\nprinters=[1]",
+        "backend={kind='simulated'}\nprinters=[{id='p',name='P',model=''}, {id='p',name='P',model=''}]",
+        "backend={kind='simulated'}\nprinters=[{id='p',name='P'}]",
+        "backend={kind='simulated'}\nprinters=[{id='p',name='P',model='',unknown=true}]",
+    ] {
+        assert_eq!(Config::from_text(text, None).is_ok(), typed_load(text).is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn diagnostic_missing_kind_and_nested_profile_have_actionable_messages() {
+    let base = "[backend]\nkind='printers'\n[[printers]]\nid='p'\nname='P'\nmodel=''\n";
+    assert_eq!(
+        super::diagnose_printers(base).unwrap_err(),
+        format!(
+            "Printer p: kind is missing or not supported yet. Set kind to one of: {}.",
+            super::PRINTER_KINDS.join(", ")
+        )
+    );
+    for setting in [
+        "start_profile=42",
+        "start_profile={bed_leveling='synthetic-secret'}",
+        "start_profile={unknown='synthetic-secret'}",
+    ] {
+        assert_eq!(super::diagnose_printers(&format!("{base}{setting}")).unwrap_err(),
+            "Printer p: start_profile has the wrong type. Use a table with the documented start_profile fields and types in docs/print.md.");
+    }
+}
+
+#[test]
+fn diagnostic_size_and_count_boundaries() {
+    let base = "backend={kind='simulated'}\n";
+    let mut text = base.to_string();
+    text.extend(std::iter::repeat_n(
+        ' ',
+        super::MAX_CONFIG_BYTES as usize - base.len(),
+    ));
+    assert!(Config::from_text(&text, None).is_ok());
+    text.push(' ');
+    assert_eq!(
+        super::diagnose_printers(&text).unwrap_err(),
+        "Config exceeds 1 MiB. Use at most 64 printers."
+    );
+    let mut text = base.to_string();
+    for index in 0..super::MAX_PRINTERS {
+        text.push_str(&format!(
+            "[[printers]]\nid='p{index}'\nname='P'\nmodel=''\n"
+        ));
+    }
+    assert!(Config::from_text(&text, None).is_ok());
+    text.push_str("[[printers]]\nid='overflow'\nname='P'\nmodel=''\n");
+    assert_eq!(
+        super::diagnose_printers(&text).unwrap_err(),
+        "Use at most 64 printers in the config."
+    );
+}
+
+#[test]
+fn diagnostic_label_does_not_repeat_private_values() {
+    for field in ["api_key", "password", "access_code", "proxy", "url", "host"] {
+        let text = format!("backend={{kind='simulated'}}\n[[printers]]\nid='synthetic-private'\nmodel=''\n{field}='synthetic-private'");
+        assert_eq!(
+            super::diagnose_printers(&text).unwrap_err(),
+            "Printer entry 1: missing name. Add name as a string."
+        );
+    }
+}
