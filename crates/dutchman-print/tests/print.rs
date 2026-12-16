@@ -1868,6 +1868,86 @@ fn queue_dispatch(id: &str, confirmation: &Value) -> Request<Body> {
     );
     Request::from_parts(parts, body)
 }
+// Rebuild both the router and backend: no in-memory queue or jobs survive.
+#[tokio::test]
+async fn farm_queue_restart_after_add_move_confirm_and_refusal() {
+    for point in ["add", "move", "confirm", "refusal"] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        let first = queue_add(&app, "any").await;
+        let second = queue_add(&app, "demo").await;
+        let id = second["id"].as_str().unwrap();
+        if point != "add" {
+            accepted(
+                &app,
+                queue_json(&format!("/api/v1/queue/{id}/move"), json!({"position":0})),
+                200,
+            )
+            .await;
+        }
+        if matches!(point, "confirm" | "refusal") {
+            queue_clear(&app, "demo").await;
+            let c = accepted(
+                &app,
+                queue_json(
+                    &format!("/api/v1/queue/{id}/confirmations"),
+                    json!({"printer":"demo"}),
+                ),
+                201,
+            )
+            .await;
+            if point == "refusal" {
+                // Missing machine acknowledgement refuses dispatch before Start.
+                assert_eq!(
+                    send(
+                        &app,
+                        queue_json(
+                            &format!("/api/v1/queue/{id}/dispatch"),
+                            json!({"confirmation":c["id"]})
+                        )
+                    )
+                    .await
+                    .0,
+                    StatusCode::FORBIDDEN
+                );
+            }
+        }
+        let before = accepted(&app, get("/api/v1/queue"), 200).await;
+        let expected = if point == "add" {
+            vec![first["id"].clone(), second["id"].clone()]
+        } else {
+            vec![second["id"].clone(), first["id"].clone()]
+        };
+        assert_eq!(
+            before
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        drop(app);
+        let backend = simulation(clock.clone());
+        let app = router(backend.clone(), settings(dir.path(), clock));
+        let after = accepted(&app, get("/api/v1/queue"), 200).await;
+        assert_eq!(after, before, "restart after {point}");
+        assert!(after
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["attempted"] == false));
+        assert_eq!(
+            backend.printer("demo").await.unwrap().state,
+            PrinterState::Idle
+        );
+    }
+}
+
 #[tokio::test]
 async fn farm_queue_fifo_moves_remove_and_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -2120,6 +2200,8 @@ impl Backend for QueueBackend {
                 }
             }
             if self.fail {
+                // The simulated printer accepts Start, but its reply is lost.
+                self.inner.start(id).await?;
                 Err(Error::Refused(
                     "Start outcome is uncertain. Read job status.".into(),
                 ))
@@ -2180,6 +2262,7 @@ async fn farm_queue_uncertain_dispatch_is_never_retried_even_after_restart() {
     });
     let app = router(backend.clone(), settings(dir.path(), clock.clone()));
     let entry = queue_add(&app, "demo").await;
+    let tail = queue_add(&app, "any").await;
     let id = entry["id"].as_str().unwrap();
     queue_clear(&app, "demo").await;
     let c = accepted(
@@ -2197,6 +2280,9 @@ async fn farm_queue_uncertain_dispatch_is_never_retried_even_after_restart() {
     );
     assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
     let list = accepted(&app, get("/api/v1/queue"), 200).await;
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["id"], entry["id"]);
+    assert_eq!(list[1]["id"], tail["id"]);
     assert_eq!(list[0]["attempted"], true);
     assert!(list[0]["reason"].as_str().unwrap().contains("uncertain"));
     assert_eq!(
@@ -2204,13 +2290,34 @@ async fn farm_queue_uncertain_dispatch_is_never_retried_even_after_restart() {
         StatusCode::CONFLICT
     );
     assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+    let list = accepted(&app, get("/api/v1/queue"), 200).await;
     drop(app);
-    let app = router(backend.clone(), settings(dir.path(), clock));
-    assert_eq!(
-        send(&app, queue_dispatch(id, &c)).await.0,
-        StatusCode::CONFLICT
-    );
+    let restored = Arc::new(QueueBackend {
+        inner: Simulated::new(toml::from_str(CONFIG).unwrap(), clock.clone()).unwrap(),
+        starts: AtomicU64::new(0),
+        fail: false,
+        start_gate: None,
+    });
+    let app = router(restored.clone(), settings(dir.path(), clock));
+    assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, list);
+    exact_problem(&app, queue_dispatch(id, &c), 409,
+        "Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.").await;
+    assert_eq!(restored.starts.load(Ordering::SeqCst), 0);
     assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+    let stopped = accepted(
+        &app,
+        confirmed(
+            &app,
+            "/api/v1/printers/demo/stop",
+            &dutchman_print::new_job_id().unwrap().repeat(2),
+        )
+        .await,
+        200,
+    )
+    .await;
+    assert_eq!(stopped["state"], "idle");
+    assert_eq!(stopped["needs_clearing"], true);
+    assert_eq!(restored.starts.load(Ordering::SeqCst), 0);
 }
 #[tokio::test]
 async fn farm_queue_skips_monitoring_busy_and_filter_mismatches() {
@@ -4421,7 +4528,7 @@ async fn queue_start_names_the_sent_action_when_saving_fails() {
             fault: fault.clone(),
             armed: AtomicBool::new(false),
         });
-        let app = router(backend.clone(), settings(dir.path(), clock));
+        let app = router(backend.clone(), settings(dir.path(), clock.clone()));
         let entry = queue_add(&app, "any").await;
         let id = entry["id"].as_str().unwrap();
         queue_clear(&app, "demo").await;
@@ -4452,6 +4559,38 @@ async fn queue_start_names_the_sent_action_when_saving_fails() {
             send(&app, queue_dispatch(id, &c)).await.0,
             StatusCode::NOT_FOUND
         );
+        drop(app);
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        let queue = accepted(&app, get("/api/v1/queue"), 200).await;
+        if file == "queue.new" {
+            assert_eq!(queue.as_array().unwrap().len(), 1);
+            assert_eq!(queue[0]["id"], entry["id"]);
+            assert_eq!(queue[0]["attempted"], true);
+            exact_problem(&app, queue_dispatch(id, &c), 409,
+                "Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.").await;
+        } else {
+            assert_eq!(queue, json!([]));
+            assert_eq!(
+                send(&app, queue_dispatch(id, &c)).await.0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let stopped = accepted(
+            &app,
+            confirmed(
+                &app,
+                "/api/v1/printers/demo/stop",
+                &dutchman_print::new_job_id().unwrap().repeat(2),
+            )
+            .await,
+            200,
+        )
+        .await;
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(stopped["needs_clearing"], true);
     }
 }
 
