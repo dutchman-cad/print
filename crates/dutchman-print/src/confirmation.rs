@@ -78,6 +78,12 @@ pub struct Confirmations {
     ledger: Mutex<Option<Ledger>>,
     path: Option<PathBuf>,
 }
+fn storage_error() -> Error {
+    Error::Failed(
+        "Cannot read confirmations.json. Check the private data folder and restore a valid backup."
+            .into(),
+    )
+}
 fn refused() -> Error {
     Error::Refused("Confirmation is invalid, used, or expired. Confirm again.".into())
 }
@@ -92,9 +98,9 @@ impl Confirmations {
         if ledger.is_none() {
             *ledger = Some(if let Some(path) = &self.path {
                 match crate::safety::read_state(path).await {
-                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?,
+                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| storage_error())?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
-                    Err(_) => return Err(Error::Unavailable),
+                    Err(_) => return Err(storage_error()),
                 }
             } else {
                 Ledger::default()
@@ -657,7 +663,10 @@ mod coverage_tests {
     async fn ledger_refuses_unreadable_oversized_and_unwritable_state() {
         let dir = tempfile::tempdir().unwrap();
         let c = Confirmations::new(Some(dir.path().to_owned()));
-        assert!(matches!(c.load(&mut None).await, Err(Error::Unavailable)));
+        assert_eq!(
+            c.load(&mut None).await.unwrap_err().to_string(),
+            storage_error().to_string()
+        );
         let c = Confirmations::new(None);
         let mut ledger = Ledger::default();
         for n in 0..10001 {
@@ -1136,5 +1145,57 @@ mod coverage_tests {
         let mut printer = crate::backend::coverage_tests::printer();
         printer.needs_clearing = Some(true);
         printer
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_confirmation_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(serde_json::from_slice::<Ledger>(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(Ledger::default()).unwrap();
+            assert!(serde_json::from_value::<Ledger>(value.clone()).is_ok());
+            if wrong_type {
+                value["headers"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            // A field from a newer version is ignored.
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Ledger>(&bytes).is_err(),
+                wrong_type
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_ledger_disk_tests {
+    use super::*;
+    #[tokio::test]
+    async fn damaged_ledger_is_not_reset_or_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("confirmations.json");
+        for bytes in [
+            b"".as_slice(),
+            b"{",
+            b"{\"challenges\":false,\"headers\":{}}",
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let c = Confirmations::new(Some(path.clone()));
+            let mut ledger = None;
+            assert_eq!(
+                c.load(&mut ledger).await.unwrap_err().to_string(),
+                storage_error().to_string()
+            );
+            assert!(ledger.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert!(c.load(&mut ledger).await.is_err());
+        }
     }
 }

@@ -428,6 +428,8 @@ Startup reloads the pending file and migrates a legacy `history` map from older 
 state. The legacy payload remains recoverable until the new file is synced, then the next
 safety checkpoint omits it. An existing pending file is authoritative, including an empty
 one, so old safety snapshots cannot resurrect finished jobs.
+A damaged pending file is copied to `history-pending.damaged.json` and the service starts
+without it, so damaged history never blocks printer actions.
 
 The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
@@ -2097,3 +2099,10 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+### Damaged private state
+
+A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
+or `confirmations.json` is refused with the file's name and left unchanged. Restore a valid
+backup of that file instead of deleting it, so used confirmations stay used. Fields written
+by a newer version are ignored. Bed clearance must be acknowledged again after every restart.

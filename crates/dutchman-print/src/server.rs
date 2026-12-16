@@ -97,6 +97,12 @@ type Problem = (StatusCode, String);
 fn bad(message: impl Into<String>) -> Problem {
     (StatusCode::BAD_REQUEST, message.into())
 }
+fn saved_state_error() -> Problem {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Cannot read saved.json. Check the private data folder and restore a valid backup.".into(),
+    )
+}
 fn internal(_: impl std::fmt::Display) -> Problem {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -284,14 +290,14 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         match crate::safety::read_state(&app.config.storage.data_dir.join("saved.json")).await {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
-                    serde_json::from_slice(&bytes).map_err(internal)?;
+                    serde_json::from_slice(&bytes).map_err(|_| saved_state_error())?;
                 for id in saved.keys() {
                     crate::validate_job_id(id).map_err(internal)?;
                 }
                 *app.saved.lock().await = saved;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(internal(e)),
+            Err(_) => return Err(saved_state_error()),
         }
         *app.queue.lock().await = queue::load(app).await?;
         app.backend.poll_history_best_effort(true).await;
@@ -1148,3 +1154,106 @@ mod coverage_tests {
 #[cfg(test)]
 #[path = "server_refusals.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+mod damaged_saved_tests {
+    use super::*;
+    #[test]
+    fn damaged_saved_options_fail_closed() {
+        for bytes in [b"".as_slice(), b"{", b"{\"one\":false}"] {
+            assert!(serde_json::from_slice::<HashMap<String, Saved>>(bytes).is_err());
+        }
+        let valid = serde_json::json!({"one":{"created":{"secs":0,"nanos":0}}});
+        assert!(serde_json::from_value::<HashMap<String, Saved>>(valid.clone()).is_ok());
+        for wrong_type in [false, true] {
+            let mut value = valid.clone();
+            if wrong_type {
+                value["one"]["created"] = serde_json::json!(false);
+            } else {
+                value["one"]["future"] = serde_json::json!(true);
+            }
+            assert_eq!(
+                serde_json::from_value::<HashMap<String, Saved>>(value).is_err(),
+                wrong_type
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_service_state_tests {
+    use super::*;
+    use tower::ServiceExt as _;
+
+    fn service(root: &std::path::Path) -> Router {
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+        )
+        .unwrap();
+        let backend = crate::simulated::Simulated::new(
+            config,
+            Arc::new(crate::simulated::SystemClock::default()),
+        )
+        .unwrap();
+        router(
+            Arc::new(backend),
+            ServerConfig {
+                storage: StorageConfig {
+                    data_dir: root.to_owned(),
+                    min_free: 0,
+                    ..StorageConfig::default()
+                },
+                ..ServerConfig::default()
+            },
+        )
+    }
+
+    async fn printers(root: &std::path::Path) -> (StatusCode, String) {
+        let request = Request::builder()
+            .uri("/api/v1/printers")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = service(root).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn damaged_service_snapshots_fail_closed_without_replacing_files() {
+        for name in ["jobs.json", "saved.json", "queue.json", "safety.json"] {
+            for bytes in [b"".as_slice(), b"{", b"false"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(name);
+                std::fs::write(&path, bytes).unwrap();
+                let (status, message) = printers(dir.path()).await;
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+                assert!(
+                    message.contains("Check") || message.contains("Remove"),
+                    "{name}: {message}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let (status, _) = printers(dir.path()).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+            assert!(path.is_dir());
+        }
+    }
+
+    #[tokio::test]
+    async fn damaged_pending_history_never_blocks_the_service() {
+        for bytes in [b"".as_slice(), b"{", b"false"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("history-pending.json"), bytes).unwrap();
+            let (status, message) = printers(dir.path()).await;
+            assert_eq!(status, StatusCode::OK, "{message}");
+            let copy = dir.path().join("history-pending.damaged.json");
+            assert_eq!(std::fs::read(copy).unwrap(), bytes);
+        }
+    }
+}

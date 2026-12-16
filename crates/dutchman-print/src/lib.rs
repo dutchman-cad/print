@@ -250,3 +250,6 @@ mod ipv6_tests {
         assert_eq!(super::http_host(&uri), Some("printer.example"));
     }
 }
+
+#[cfg(test)]
+mod damaged_state_tests;

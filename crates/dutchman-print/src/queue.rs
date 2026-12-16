@@ -960,3 +960,25 @@ mod cross_printer_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_queue_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_queue(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::json!([{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","job":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","target":"any","attempted":false}]);
+            assert!(parse_queue(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value[0]["attempted"] = serde_json::json!("no");
+            } else {
+                value[0]["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(parse_queue(&bytes).is_err(), wrong_type);
+        }
+    }
+}

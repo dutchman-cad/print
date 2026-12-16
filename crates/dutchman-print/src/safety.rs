@@ -2165,3 +2165,25 @@ mod state_parser_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_clearance_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_safety(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(State::default()).unwrap();
+            assert!(parse_safety(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value["reviews"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(parse_safety(&bytes).is_err(), wrong_type);
+        }
+    }
+}

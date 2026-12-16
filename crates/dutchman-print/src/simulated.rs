@@ -128,12 +128,12 @@ impl Simulated {
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err("Cannot read simulated jobs.".into()),
+            Err(_) => return Err("Cannot read simulated jobs. Check the private data folder and restore a valid backup.".into()),
         };
         let mut bytes = Vec::new();
         file.take((16 << 20) + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read simulated jobs.")?;
+            .map_err(|_| "Cannot read simulated jobs. Check the private data folder and restore a valid backup.")?;
         if bytes.len() > 16 << 20 {
             return Err("Simulated job storage is too big.".into());
         }
@@ -776,7 +776,7 @@ mod listed_controls {
             std::fs::write(&file, b"synthetic").unwrap();
             assert_eq!(
                 b.restore(&file.join("state.json")).unwrap_err(),
-                "Cannot read simulated jobs."
+                "Cannot read simulated jobs. Check the private data folder and restore a valid backup."
             );
         }
         b.history_finish("absent", JobState::Done);
@@ -829,7 +829,7 @@ mod listed_controls {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             b.restore(dir.path()).unwrap_err(),
-            "Cannot read simulated jobs."
+            "Cannot read simulated jobs. Check the private data folder and restore a valid backup."
         );
     }
     #[tokio::test]
@@ -882,5 +882,56 @@ mod listed_controls {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_jobs_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(serde_json::from_slice::<BTreeMap<String, Running>>(&bytes).is_err());
+        }
+        let valid = serde_json::json!({"one":{"job":{"id":"one","printer":"one","name":"job","state":"ready","estimate":{}},"created":{"secs":0,"nanos":0},"elapsed":{"secs":0,"nanos":0},"since":null}});
+        assert!(serde_json::from_value::<BTreeMap<String, Running>>(valid).is_ok());
+        for wrong_type in [false, true] {
+            let mut value = serde_json::json!({"job":{"job":{"id":"one","printer":"one","name":"job","state":"ready","estimate":{}},"created":{"secs":0,"nanos":0},"elapsed":{"secs":0,"nanos":0},"since":null}});
+            assert!(serde_json::from_value::<BTreeMap<String, Running>>(value.clone()).is_ok());
+            if wrong_type {
+                value["job"]["created"] = serde_json::json!(false);
+            } else {
+                value["job"]["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<BTreeMap<String, Running>>(&bytes).is_err(),
+                wrong_type
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_jobs_disk_tests {
+    use super::*;
+    #[test]
+    fn damaged_jobs_restore_preserves_file() {
+        let backend = coverage_tests::backend();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        for bytes in [b"".as_slice(), b"{", b"{\"job\":false}"] {
+            std::fs::write(&path, bytes).unwrap();
+            let message = backend.restore_for_history(&path).unwrap_err();
+            assert!(message.contains("state file"));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let folder = dir.path().join("directory");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(backend
+            .restore_for_history(&folder)
+            .unwrap_err()
+            .contains("restore a valid backup"));
+        assert!(folder.is_dir());
     }
 }

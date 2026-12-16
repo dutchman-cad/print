@@ -86,6 +86,12 @@ impl Pending {
                 }
                 _ => {
                     eprintln!("{READ_ERROR}");
+                    // The next history write replaces this file, so keep what it held.
+                    // Damaged history must never stop printer actions.
+                    let copy = path.with_extension("damaged.json");
+                    if crate::safety::write_state(&copy, &bytes).await.is_err() {
+                        crate::history::log_error();
+                    }
                     None
                 }
             },

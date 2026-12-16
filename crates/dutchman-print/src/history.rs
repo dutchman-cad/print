@@ -1479,3 +1479,28 @@ mod boundary_tests {
         refused(parse_history(&bytes));
     }
 }
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_history_complete_lines_fail_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec()] {
+            let mut bytes = bytes;
+            bytes.push(b'\n');
+            assert!(parse_history(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::json!({"printer":"one","printer_kind":"simulated","outcome":"done","ended_at":"now"});
+            assert!(serde_json::from_value::<Record>(value.clone()).is_ok());
+            if wrong_type {
+                value["printer"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let mut bytes = serde_json::to_vec(&value).unwrap();
+            bytes.push(b'\n');
+            assert_eq!(parse_history(&bytes).is_err(), wrong_type);
+        }
+    }
+}
