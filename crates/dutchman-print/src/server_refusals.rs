@@ -365,3 +365,59 @@ async fn ids(id: &str) {
         .await;
     }
 }
+
+#[tokio::test]
+async fn multipart_text_body_limit_is_413() {
+    check(
+        "POST", "/api/v1/jobs", LOGIN,
+        "multipart/form-data; boundary=synthetic",
+        format!("--synthetic\r\nContent-Disposition: form-data; name=\"printer\"\r\n\r\n{}\r\n--synthetic--\r\n", "x".repeat((1 << 20) + 33)),
+        413, "Cannot read a job field.",
+    ).await;
+}
+
+#[test]
+fn validation_storage_errors_are_500_and_bad_archives_are_400() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.3mf");
+    let scratch = dir.path().join("check");
+    let limits = StorageConfig::default().zip;
+    let error = crate::upload::check_3mf_for_service(&path, &scratch, limits)
+        .err()
+        .unwrap();
+    assert_eq!(
+        validation_error(error),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot read the 3MF file.".into()
+        )
+    );
+    std::fs::write(&path, b"not a zip").unwrap();
+    let error = crate::upload::check_3mf_for_service(&path, &scratch, limits)
+        .err()
+        .unwrap();
+    assert_eq!(
+        validation_error(error),
+        (StatusCode::BAD_REQUEST, "Choose a 3MF zip file.".into())
+    );
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file(
+        "3D/synthetic.model",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"synthetic").unwrap();
+    zip.finish().unwrap();
+    std::fs::write(&scratch, b"occupied").unwrap();
+    let error = crate::upload::check_3mf_for_service(&path, &scratch, limits)
+        .err()
+        .unwrap();
+    assert_eq!(
+        validation_error(error),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot create the 3MF check folder.".into()
+        )
+    );
+}

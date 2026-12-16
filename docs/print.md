@@ -2185,3 +2185,8 @@ a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause,
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history is written within the same three seconds, and a history problem never blocks shutdown.
+
+Upload validation distinguishes invalid 3MF contents (HTTP 400) from local file-open,
+check-folder creation, and staging-copy failures (500). Multipart text reads that exceed
+the request body limit return 413; interrupted uploads return 400. See the
+[API error table](print-api.md#errors).

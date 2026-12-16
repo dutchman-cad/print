@@ -629,17 +629,20 @@ backend addresses. Clients branch on status codes rather than matching message t
 
 | Status | Meaning |
 |---|---|
-| 400 | Missing or malformed fields, unreadable multipart body, or failed 3MF validation |
+| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF contents |
 | 401 | Authentication required or credentials refused |
 | 403 | Browser origin refused or machine confirmation header missing, malformed, or duplicated; missing challenge id |
 | 404 | Printer, job, preview, or route not found |
 | 405 | Method not allowed; `Allow` names permitted methods |
 | 409 | Printer busy, incompatible job state, or backend refusal |
-| 413 | Upload or JSON body size limit exceeded (machine actions return 400) |
+| 413 | Upload (including multipart text reads) or JSON body size limit exceeded (machine actions return 400) |
 | 415 | Unsupported upload content type, or a JSON request without `application/json` (not checked for machine actions) |
 | 422 | JSON has the wrong field types, missing required fields, or unknown fields (machine actions return 400) |
 | 500 | Storage, preparation, or backend failure |
 | 503 | Backend unavailable/offline, insufficient storage, or upload/job/confirmation capacity exhausted |
+
+Local file-open, check-folder creation, and staging-copy failures during 3MF validation
+return 500, with the existing validation message. Invalid archive contents return 400.
 
 Capacity and storage limits may vary between implementations. Retry transient failures
 later; a machine action retry requires another confirmation and a fresh header value.
