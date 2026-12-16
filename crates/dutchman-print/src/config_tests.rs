@@ -1298,3 +1298,49 @@ fn diagnostics_keep_accepting_working_configs() {
         assert_eq!(Config::from_text(&text, None).err(), None, "{text}");
     }
 }
+
+#[test]
+fn backend_kind_uses_plain_text() {
+    let config: Config = toml::from_str(
+        r###"[backend]
+kind="unknown\\kind""###,
+    )
+    .unwrap();
+    assert_eq!(
+        config.validate().unwrap_err(),
+        r###"Backend kind "unknown\kind" is not supported yet. Use simulated or printers."###
+    );
+}
+
+#[test]
+fn simulator_fault_uses_plain_text() {
+    let config: Config = toml::from_str(
+        r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+fault="unknown\\fault""###,
+    )
+    .unwrap();
+    assert_eq!(
+        config.validate().unwrap_err(),
+        r###"Printer p sets fault to "unknown\fault". Use "error" or "attention"."###
+    );
+}
+
+#[test]
+fn slicer_kind_uses_plain_text() {
+    let config: Config = toml::from_str(
+        r###"[backend]
+kind="simulated"
+[slicer]
+kind="unknown\\kind""###,
+    )
+    .unwrap();
+    assert_eq!(
+        config.validate().unwrap_err(),
+        r###"Slicer kind "unknown\kind" is not supported yet. Use prusaslicer, orcaslicer or cura."###
+    );
+}

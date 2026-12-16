@@ -1,4 +1,5 @@
 //! Keep the farm's troubleshooting quotes tied to production source literals.
+#![allow(clippy::unwrap_used)]
 use std::path::Path;
 
 fn template(text: &str, open: char, close: char) -> String {

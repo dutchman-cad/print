@@ -135,3 +135,48 @@ pub async fn read(
         estimate: None,
     })
 }
+
+#[cfg(test)]
+mod summary_text_tests {
+    use super::*;
+
+    #[test]
+    fn summary_uses_plain_temperatures_and_optional_detail() {
+        let mut report = Report {
+            printer: "synthetic".into(),
+            budget_ms: 4000,
+            reads: Vec::new(),
+            stable_state: true,
+            estimate_present: None,
+            estimate: None,
+        };
+        for (step, detail, nozzle, bed) in [
+            (1, Some("Ready"), Some(201.5), Some(60.0)),
+            (2, None, None, None),
+        ] {
+            let status: Printer = serde_json::from_value(serde_json::json!({
+                "id": "synthetic", "name": "Synthetic", "model": "Synthetic",
+                "state": "idle", "controls": [], "detail": detail,
+                "nozzle_temperature": nozzle, "bed_temperature": bed
+            }))
+            .unwrap();
+            report.reads.push(Read {
+                step,
+                elapsed_ms: 12,
+                within_budget: true,
+                status,
+            });
+        }
+        assert_eq!(
+            report.summary(),
+            [
+                "Read-only check: synthetic",
+                "Read 1: idle (Ready); nozzle 201.5 C, bed 60 C; 12 ms / 4000 ms: within budget",
+                "Read 2: idle; nozzle not reported, bed not reported; 12 ms / 4000 ms: within budget",
+                "Stable state mapping: true",
+                "",
+            ]
+            .join("\n")
+        );
+    }
+}

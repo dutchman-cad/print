@@ -2938,10 +2938,7 @@ async fn basic_http_pages_and_second_browser_remain_bounded_while_four_printers_
                     // to subsequent readers. EOF closes only this client's socket.
                     let mut bytes = [0; 4096];
                     let mut announced = false;
-                    loop {
-                        let Ok(count) = socket.read(&mut bytes).await else {
-                            break;
-                        };
+                    while let Ok(count) = socket.read(&mut bytes).await {
                         if count == 0 {
                             break;
                         }

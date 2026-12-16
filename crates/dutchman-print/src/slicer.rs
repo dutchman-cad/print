@@ -63,7 +63,7 @@ impl Config {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if !matches!(self.kind.as_str(), "prusaslicer" | "orcaslicer" | "cura") {
             return Err(format!(
-                "Slicer kind {:?} is not supported yet. Use prusaslicer, orcaslicer or cura.",
+                "Slicer kind \"{}\" is not supported yet. Use prusaslicer, orcaslicer or cura.",
                 self.kind
             ));
         }
@@ -507,6 +507,10 @@ fn data_folder(app: &str) -> Option<PathBuf> {
     base.map(|p| p.join(app))
 }
 
+/// Profile names can come from downloaded files, so control characters are blanked.
+fn printable(name: &str) -> String {
+    name.replace(char::is_control, " ")
+}
 fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
     let roots = [root.join("user"), root.join("system")];
     let searched = format!(
@@ -572,7 +576,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
     }
     let missing = |name: &str| {
         format!(
-            "Orca profile {name:?} was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder."
+            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder.", printable(name)
         )
     };
     let choose = |name: &str, vendor: Option<&Path>| -> Result<usize, String> {
@@ -592,7 +596,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         };
         if indices.len() > 1 {
             return Err(format!(
-                "Orca profile {name:?} is ambiguous. Searched {searched}. Choose a unique preset name."
+                "Orca profile \"{}\" is ambiguous. Searched {searched}. Choose a unique preset name.", printable(name)
             ));
         }
         indices.first().copied().ok_or_else(|| missing(name))
@@ -602,7 +606,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
     loop {
         if chain.len() >= 32 || chain.contains(&index) {
             return Err(format!(
-                "Orca profile {name:?} has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings."
+                "Orca profile \"{}\" has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings.", printable(name)
             ));
         }
         chain.push(index);
@@ -1305,6 +1309,71 @@ mod exact_limit_tests {
         assert_eq!(
             read_preset(&path, &mut ((64 << 20) - 1)).unwrap_err(),
             "Orca preset data exceeds 64 MiB. Choose a smaller preset data folder."
+        );
+    }
+}
+
+#[cfg(test)]
+mod plain_profile_text_tests {
+    use super::*;
+
+    fn profile_error(mode: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = dir.path().join("system/Vendor/machine");
+        std::fs::create_dir_all(&machine).unwrap();
+        let value = serde_json::json!({"name": "A\\B", "inherits": "A\\B"});
+        if mode != "missing" {
+            std::fs::write(machine.join("a.json"), value.to_string()).unwrap();
+        }
+        if mode == "ambiguous" {
+            std::fs::write(machine.join("b.json"), value.to_string()).unwrap();
+        }
+        let error = preset(dir.path(), "machine", "A\\B", dir.path()).unwrap_err();
+        (dir, error)
+    }
+
+    #[test]
+    fn control_characters_in_a_profile_name_are_not_printed() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = preset(dir.path(), "machine", "A\u{1b}[2J\n", dir.path()).unwrap_err();
+        assert!(
+            error.starts_with("Orca profile \"A [2J \" was not found."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn missing_profile_uses_plain_text() {
+        let (dir, error) = profile_error("missing");
+        assert_eq!(
+            error,
+            format!(
+                r#"Orca profile "A\B" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder."#,
+                dir.path().join("user").display(),
+                dir.path().join("system").display()
+            )
+        );
+    }
+
+    #[test]
+    fn ambiguous_profile_uses_plain_text() {
+        let (dir, error) = profile_error("ambiguous");
+        assert_eq!(
+            error,
+            format!(
+                r#"Orca profile "A\B" is ambiguous. Searched {} and {} (category machine). Choose a unique preset name."#,
+                dir.path().join("user").display(),
+                dir.path().join("system").display()
+            )
+        );
+    }
+
+    #[test]
+    fn cyclic_profile_uses_plain_text() {
+        let (_dir, error) = profile_error("cyclic");
+        assert_eq!(
+            error,
+            r#"Orca profile "A\B" has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings."#
         );
     }
 }

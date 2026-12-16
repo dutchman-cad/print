@@ -166,7 +166,7 @@ impl Printer {
         if let Some(fault) = &self.fault {
             if !matches!(fault.as_str(), "error" | "attention") {
                 return Err(format!(
-                    "Printer {} sets fault to {fault:?}. Use \"error\" or \"attention\".",
+                    "Printer {} sets fault to \"{fault}\". Use \"error\" or \"attention\".",
                     self.id
                 ));
             }
@@ -408,7 +408,7 @@ impl Config {
         }
         if !matches!(self.backend.kind.as_str(), "simulated" | "printers") {
             return Err(format!(
-                "Backend kind {:?} is not supported yet. Use simulated or printers.",
+                "Backend kind \"{}\" is not supported yet. Use simulated or printers.",
                 self.backend.kind
             ));
         }
