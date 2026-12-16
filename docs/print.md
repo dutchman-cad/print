@@ -1996,9 +1996,10 @@ other printers' uploads and waits do not block it. Stop and Cancel can
 still check the live job while Print is saving a Start; the prepared input must still
 match its saved review.
 
-After a Stop is confirmed it has four seconds to go out, including waiting for another
+After a Stop or Cancel of a running job is confirmed it has four seconds to go out, including waiting for another
 command to the same printer and any further identity checks. If it cannot go out in time,
-nothing is sent, even later after a reconnect; read fresh status and confirm Stop again.
+nothing is sent, even later after a reconnect; read fresh status and confirm again.
+Cancel uses the same deadline refusal as Stop.
 A command already being sent is never cut off.
 
 Requesting and using a Stop or Cancel confirmation each allow at most four seconds

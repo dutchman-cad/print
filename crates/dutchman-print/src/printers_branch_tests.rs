@@ -5727,3 +5727,54 @@ async fn duet_stop_sent_before_deadline_keeps_reply_and_terminal_identity() {
     server.abort();
     clock.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_cancel_lock_deadline_precedes_io_for_each_cancel_backend() {
+    for kind in [
+        "prusalink",
+        "octoprint",
+        "moonraker",
+        "snapmaker-u1",
+        "duet",
+        "duet-sbc",
+        "repetier",
+        "bambu",
+    ] {
+        for state in [JobState::Printing, JobState::Paused] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut backend = empty();
+            backend.configs.push(crate::config::Printer {
+                id: "test".into(),
+                kind: Some(kind.into()),
+                lan_control: true,
+                url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                ..Default::default()
+            });
+            let lock = Arc::new(Mutex::new(()));
+            backend.stop_commands.insert("test".into(), lock.clone());
+            backend
+                .machines
+                .insert("test".into(), Arc::new(Mutex::new(())));
+            let mut job = target();
+            job.attempted = true;
+            job.job.state = state;
+            backend.jobs.lock().await.insert("one".into(), job);
+            let held = lock.lock().await;
+            let began = tokio::time::Instant::now();
+            refused(
+                backend.cancel("one").await,
+                "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+            );
+            assert_eq!(began.elapsed(), std::time::Duration::from_secs(4), "{kind}");
+            assert!(lock.try_lock().is_err(), "{kind}");
+            drop(held);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(1), listener.accept())
+                    .await
+                    .is_err(),
+                "{kind}"
+            );
+            assert!(!backend.tracked("one").await.unwrap().cancelling);
+        }
+    }
+}
