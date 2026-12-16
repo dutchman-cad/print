@@ -43,7 +43,7 @@ pub mod slicer;
 pub mod snapmaker;
 pub mod upload;
 
-pub use server::{router, ServerConfig, StorageConfig};
+pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};
 
 use backend::Printer;
 
@@ -250,3 +250,5 @@ mod ipv6_tests {
         assert_eq!(super::http_host(&uri), Some("printer.example"));
     }
 }
+
+pub mod service;

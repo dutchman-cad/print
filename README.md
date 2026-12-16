@@ -117,3 +117,7 @@ The SolidCraft plugin lives in [dutchman-cad/plugins](https://github.com/dutchma
 ## Licence
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+| Service behavior | Guarantee |
+|---|---|
+| Shutdown | Cancels pending HTTP handlers, preserves saved jobs, and sends no pause, cancel, or replacement Start; see [the guide](docs/print.md#service-shutdown) |

@@ -703,6 +703,61 @@ url = "http://127.0.0.1/?token=private-token"
         assert_eq!(pending, serde_json::json!({}));
     }
     #[tokio::test]
+    async fn service_shutdown_drains_history_and_restart_records_finished_job_once() {
+        let root = tempfile::tempdir().unwrap();
+        let inner = backend(Arc::new(TestClock::default()));
+        let safety = safety(inner.clone(), root.path());
+        prepare(&safety, root.path(), "finished").await;
+        safety.clear("bench").await.unwrap();
+        safety.start("finished").await.unwrap();
+        safety.flush_history().await;
+        let hook = safety.history_write_hook();
+        hook.block.store(true, Ordering::Release);
+        inner.history_finish("finished", JobState::Done);
+        safety.poll_history(false).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), hook.entered.notified())
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shutdown =
+            crate::service::serve_until(listener, axum::Router::new(), &safety, async {});
+        tokio::pin!(shutdown);
+        // Cleanup waits for the held audit write, without acquiring machine locks.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        hook.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), &mut shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        let jobs = root.path().join("jobs.json");
+        inner.save(&jobs).unwrap();
+        safety.save(&root.path().join("safety.json")).await.unwrap();
+        let restored_inner = backend(Arc::new(TestClock::default()));
+        restored_inner.restore_for_history(&jobs).unwrap();
+        let restored = Safety::new(restored_inner)
+            .with_history(root.path().into())
+            .with_store(root.path().join("safety.json"));
+        restored
+            .restore(&root.path().join("safety.json"))
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            restored.poll_history(true).await.unwrap();
+            restored.flush_history().await;
+            let rows = query(root.path(), &Filter::default()).await.unwrap();
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.job_id.as_deref() == Some("finished") && r.outcome == "done")
+                    .count(),
+                1
+            );
+        }
+    }
+    #[tokio::test]
     async fn pending_history_restart_reloads_its_own_file_without_safety_history() {
         let root = tempfile::tempdir().unwrap();
         let clock = Arc::new(TestClock::default());

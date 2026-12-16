@@ -2057,3 +2057,12 @@ The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+## Service shutdown
+
+Stopping the service cancels pending HTTP handlers before disconnecting backends.
+Shutdown sends no pause, cancel, or replacement Start. A Start already sent can still
+have reached the printer; restart reconciliation determines its outcome without
+retrying it. Saved jobs remain available on restart. History writes drain alongside
+backend cleanup within the shared three-second shutdown budget; damaged history
+must not block shutdown or machine Stop.

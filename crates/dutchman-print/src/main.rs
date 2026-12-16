@@ -360,13 +360,8 @@ async fn run(args: Args) -> Result<(), String> {
         };
         settings.storage.data_dir = data_dir.clone();
         eprintln!("dutchman-print: listening on http://{address}");
-        let result = serve_until(
-            listener,
-            dutchman_print::router(backend.clone(), settings),
-            backend.as_ref(),
-            stopped(),
-        )
-        .await;
+        let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
+        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
         return result.map_err(|err| err.to_string());
     }
     let state = state_path(&data_dir, &path)?;
@@ -783,37 +778,7 @@ async fn shutdown_backend(backend: &dyn Backend) {
     let _ = tokio::time::timeout(Duration::from_secs(3), backend.shutdown()).await;
 }
 
-async fn serve_until(
-    listener: tokio::net::TcpListener,
-    app: axum::Router,
-    backend: &dyn Backend,
-    stop: impl std::future::Future<Output = ()>,
-) -> Result<(), std::io::Error> {
-    use std::future::IntoFuture as _;
-    let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
-    tokio::pin!(server);
-    let result = tokio::select! {
-        result = &mut server => Some(result),
-        () = stop => None,
-    };
-    let _ = signal.send(());
-    // Durable start attempts and existing job/safety checkpoints remain intact.
-    // Drain HTTP requests alongside disconnects, sharing one overall deadline.
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(shutdown_backend(backend), async {
-            if result.is_none() {
-                let _ = (&mut server).await;
-            }
-        });
-    })
-    .await;
-    result.unwrap_or(Ok(()))
-}
+use dutchman_print::service::serve_until;
 
 async fn real_command(
     cmd: Command,
@@ -889,13 +854,8 @@ async fn real_command(
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
-        let result = serve_until(
-            listener,
-            dutchman_print::router(backend.clone(), settings),
-            backend.as_ref(),
-            stopped(),
-        )
-        .await;
+        let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
+        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
     }
     backend.restore(state).await?;

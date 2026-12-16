@@ -728,3 +728,12 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+## Service shutdown
+
+Stopping the service cancels pending HTTP handlers before disconnecting backends.
+Shutdown sends no pause, cancel, or replacement Start. A Start already sent can still
+have reached the printer; restart reconciliation determines its outcome without
+retrying it. Saved jobs remain available on restart. History writes drain alongside
+backend cleanup within the shared three-second shutdown budget; damaged history
+must not block shutdown or machine Stop.
