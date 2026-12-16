@@ -39,6 +39,13 @@ if case == 'prepare':
         + '    time.sleep(0.05)\n')
     slicer.chmod(0o700)
     text = '[backend]\nkind="simulated"\nslice=true\n[slicer]\nkind="prusaslicer"\npath="' + str(slicer) + '"\n' + printer
+if case == 'prepared-prompt':
+    slicer = root / 'slicer.sh'
+    slicer.write_text(
+        '#!/bin/sh\nfor a in "$@"; do case "$a" in --output=*) out=${a#--output=};; esac; done\n'
+        + 'printf "%s\\n" "; synthetic" "G1 X0" > "$out"\n')
+    slicer.chmod(0o700)
+    text = '[backend]\nkind="simulated"\nslice=true\n[slicer]\nkind="prusaslicer"\npath="' + str(slicer) + '"\n' + printer
 config.write_text(text)
 config.chmod(0o600)
 part = root / 'part.3mf'
@@ -46,7 +53,8 @@ with zipfile.ZipFile(part, 'w') as archive:
     archive.writestr('3D/test.model', '<model/>')
 args = {'prepare': ['check', 'demo', '--prepare', str(part)],
         'prompt': ['stop', 'demo'], 'status': ['status', 'demo'],
-        'queue': ['queue', '--server', url, 'list']}[case]
+        'queue': ['queue', '--server', url, 'list'],
+        'prepared-prompt': ['print', str(part), '--printer', 'demo']}[case]
 master, slave = pty.openpty()
 env = os.environ.copy()
 env.pop('DUTCHMAN_PRINT_PASSWORD', None)
@@ -88,8 +96,11 @@ try:
     # Signal only the CLI PID, never its process group.
     os.kill(child.pid, sig)
     code = child.wait(timeout=15)
+    if case == 'prepared-prompt':
+        assert code == 130, ('post-preparation interruption', code, transcript)
     assert code != 0, ('interruption reported success', code)
-    assert code in (-sig, 1, 128 + sig), code
+    if case != 'prepared-prompt':
+        assert code in (-sig, 1, 128 + sig), code
     if connection is not None:
         # Drain the request socket before closing and reject additional requests.
         connection.settimeout(5)

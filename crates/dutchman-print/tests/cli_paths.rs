@@ -1895,3 +1895,21 @@ fn farm_stop_script_command_and_json_match_binary() {
         }
     }
 }
+
+#[test]
+fn argument_errors_exit_two_before_loading_config() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = root.path().join("missing.toml");
+    let cases: &[&[&str]] = &[
+        &["no-such-command"],
+        &["--no-such-option"],
+        &["print"],
+        &["serve", "--confirmation-seconds", "not-a-number"],
+    ];
+    for args in cases {
+        let out = run(root.path(), &cfg, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+        assert!(!out.stderr.is_empty(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
+}

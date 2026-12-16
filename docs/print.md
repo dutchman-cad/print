@@ -2501,7 +2501,13 @@ Every subcommand (including each `queue` operation) follows this table:
 | 1 | Printer unavailable: a requested operation could not reach or use the printer. |
 | 2 | Usage error: unknown command or option, missing required argument, invalid argument value, or conflicting flags detected by the argument parser. |
 | 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
-| 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
+| 1 | Internal or operational error: storage, preparation, serialization, server binding, or connection to the service failed. |
+| 130 | Interrupted after local preparation installed its signal handler (Ctrl-C, or SIGTERM on Unix). |
+
+Code 130 applies after local preparation, including while waiting for confirmation
+to start a prepared job. An interruption during preparation returns 1; other signal
+interruptions may use the operating system’s signal exit status. Do not infer whether
+a machine action was sent from an interruption status; read fresh status before acting.
 
 Runtime error classes intentionally share code 1. Read stderr for the reason and
 next step; scripts should not infer a class by matching error text. Plain-text errors
