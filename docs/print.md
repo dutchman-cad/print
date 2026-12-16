@@ -75,7 +75,10 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
 Read fresh status after a refusal or uncertain outcome; never assume the printer stopped
-or repeat an uncertain command automatically. While Stop is pending, that printer cannot
+or repeat an uncertain command automatically. A failed status read after sending a control
+command does not mean that command was not sent. A Duet preliminary pause also makes
+a later Stop failure uncertain, even when the final Stop could not be sent.
+While Stop is pending, that printer cannot
 Start or accept a bed acknowledgement. Afterwards, even if Stop failed, inspect the bed
 and freshly acknowledge it before starting again. See [queue bed checks](farm.md#stopping)
 and [staged file cleanup](#stop-a-printer-and-clean-staged-files).

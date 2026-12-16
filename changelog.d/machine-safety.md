@@ -34,3 +34,5 @@
   history.
 - During service shutdown, a confirmed Stop or Cancel keeps its full four seconds to go out;
   shutdown now takes up to six seconds.
+- A Duet Stop whose pause already went out is no longer reported as "nothing was sent" when
+  its four seconds run out, and PrusaLink no longer says so after a failed follow-up read.
