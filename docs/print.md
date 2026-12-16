@@ -2123,7 +2123,9 @@ backup of that file instead of deleting it, so used confirmations stay used. Fie
 by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
 
 When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
-reply can then say that the job files could not be kept, so check the printer's status. Other
+reply names the action sent before reporting that the job files could not be kept. Check
+the private data folder and the printer's status. If the action itself failed, its error
+takes precedence over a save failure. Other
 confirmed actions are refused until Print can save again.
 
 Config mistakes are refused before printer connections are created. Diagnostics name

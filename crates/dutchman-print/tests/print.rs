@@ -4100,7 +4100,14 @@ async fn blocked_temporary_files_preserve_controls_and_recover_without_restart()
                 &app,
                 request,
                 500,
-                "Cannot keep the job files. Check the private data folder.",
+                match operation {
+                    "start" => "Start was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "pause" => "Pause was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "resume" => "Resume was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "cancel" => "Cancel was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    "stop" => "Stop was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+                    _ => "Cannot keep the job files. Check the private data folder.",
+                },
             )
             .await;
             // Check the machine independently of the failed HTTP checkpoint.
@@ -4120,7 +4127,7 @@ async fn blocked_temporary_files_preserve_controls_and_recover_without_restart()
                     &app,
                     confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
                     500,
-                    "Cannot keep the job files. Check the private data folder.",
+                    "Stop was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
                 )
                 .await;
                 assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
@@ -4157,12 +4164,12 @@ async fn blocked_start_attempt_is_refused_before_backend_and_stop_remains_availa
     let token = || dutchman_print::new_job_id().unwrap().repeat(2);
     let fault = dir.path().join("safety.new");
     std::fs::create_dir(&fault).unwrap();
-    // The post-action checkpoint reports its own exact error, but Start never ran.
+    // The backend error wins over the failed checkpoint; Start never ran.
     exact_problem(
         &app,
         confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
-        500,
-        "Cannot keep the job files. Check the private data folder.",
+        503,
+        "The backend is unavailable or offline. Try again later.",
     )
     .await;
     assert_eq!(inner.job(id).await.unwrap().state, JobState::Ready);
@@ -4170,7 +4177,7 @@ async fn blocked_start_attempt_is_refused_before_backend_and_stop_remains_availa
         &app,
         confirmed(&app, &format!("/api/v1/jobs/{id}/cancel"), &token()).await,
         500,
-        "Cannot keep the job files. Check the private data folder.",
+        "Cancel was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
     )
     .await;
     assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);

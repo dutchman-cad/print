@@ -545,6 +545,12 @@ addition, move, or queue challenge respectively. Optional `profile`, `kind`, and
 
 ## Errors
 
+If Start, pause, resume, Cancel, or Stop succeeds but the following checkpoint fails,
+the response remains HTTP 500 with the same `error` string field. The message names the
+action first, for example: "Stop was sent. Cannot keep the job files. Check the private
+data folder and the printer's status." This confirms sending, not completion. If the
+backend action fails too, its error and status take precedence over the checkpoint error.
+
 All unsuccessful responses have a JSON object with a required `error` string, for example:
 
 ```json

@@ -109,6 +109,19 @@ fn internal(_: impl std::fmt::Display) -> Problem {
         "Cannot keep the job files. Check the private data folder.".into(),
     )
 }
+fn sent_action_save_error(action: &str) -> Problem {
+    let name = match action {
+        "start" => "Start",
+        "pause" => "Pause",
+        "resume" => "Resume",
+        "cancel" => "Cancel",
+        _ => "Stop",
+    };
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("{name} was sent. Cannot keep the job files. Check the private data folder and the printer's status."),
+    )
+}
 fn backend_error(error: Error) -> Problem {
     let status = match &error {
         Error::NotFound => StatusCode::NOT_FOUND,
@@ -811,8 +824,9 @@ async fn action(
         "pause" => app.backend.pause(id).await,
         _ => app.backend.resume(id).await,
     };
-    checkpoint(app).await?;
+    let saved = checkpoint(app).await;
     let job = result.map_err(backend_error)?;
+    saved.map_err(|_| sent_action_save_error(action))?;
     crate::log_action(action, &job);
     Ok(Json(job))
 }
@@ -891,8 +905,10 @@ async fn stop(
         .backend
         .stop(&id, identity, name, observed.job_path.as_deref())
         .await;
-    checkpoint(&app).await?;
-    Ok(Json(result.map_err(backend_error)?))
+    let saved = checkpoint(&app).await;
+    let printer = result.map_err(backend_error)?;
+    saved.map_err(|_| sent_action_save_error("stop"))?;
+    Ok(Json(printer))
 }
 
 #[derive(serde::Deserialize)]
