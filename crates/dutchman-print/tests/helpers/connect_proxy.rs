@@ -12,7 +12,7 @@ pub async fn spawn(target: Option<String>, status: u16, stall: bool) -> String {
         }
         assert!(header.starts_with(b"CONNECT "));
         if stall {
-            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            std::future::pending::<()>().await;
             return;
         }
         socket

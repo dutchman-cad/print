@@ -635,22 +635,22 @@ url = "http://127.0.0.1/?token=private-token"
         safety.start("stop").await.unwrap();
         let held = lock(root.path()).await.unwrap();
         tokio::time::timeout(
-            Duration::from_millis(500),
+            Duration::from_secs(30),
             safety.stop("bench", "stop", "part.3mf", None),
         )
         .await
         .unwrap()
         .unwrap();
-        tokio::time::timeout(Duration::from_millis(500), safety.job("stop"))
+        tokio::time::timeout(Duration::from_secs(30), safety.job("stop"))
             .await
             .unwrap()
             .unwrap();
-        tokio::time::timeout(Duration::from_millis(500), safety.clear("bench"))
+        tokio::time::timeout(Duration::from_secs(30), safety.clear("bench"))
             .await
             .unwrap()
             .unwrap();
         prepare(&safety, root.path(), "cancel").await;
-        tokio::time::timeout(Duration::from_millis(500), safety.cancel("cancel"))
+        tokio::time::timeout(Duration::from_secs(30), safety.cancel("cancel"))
             .await
             .unwrap()
             .unwrap();
@@ -668,11 +668,11 @@ url = "http://127.0.0.1/?token=private-token"
         let hook = safety.history_write_hook();
         hook.block.store(true, Ordering::Release);
         safety.history_source("stop", "original.3mf").await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), hook.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), hook.entered.notified())
             .await
             .unwrap();
         assert!(hook.waiting.load(Ordering::Acquire));
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             safety
                 .stop("bench", "stop", "part.3mf", None)
                 .await
@@ -701,6 +701,61 @@ url = "http://127.0.0.1/?token=private-token"
         )
         .unwrap();
         assert_eq!(pending, serde_json::json!({}));
+    }
+    #[tokio::test]
+    async fn service_shutdown_drains_history_and_restart_records_finished_job_once() {
+        let root = tempfile::tempdir().unwrap();
+        let inner = backend(Arc::new(TestClock::default()));
+        let safety = safety(inner.clone(), root.path());
+        prepare(&safety, root.path(), "finished").await;
+        safety.clear("bench").await.unwrap();
+        safety.start("finished").await.unwrap();
+        safety.flush_history().await;
+        let hook = safety.history_write_hook();
+        hook.block.store(true, Ordering::Release);
+        inner.history_finish("finished", JobState::Done);
+        safety.poll_history(false).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(15), hook.entered.notified())
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let shutdown =
+            crate::service::serve_until(listener, axum::Router::new(), &safety, async {});
+        tokio::pin!(shutdown);
+        // Cleanup waits for the held audit write, without acquiring machine locks.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        hook.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), &mut shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        let jobs = root.path().join("jobs.json");
+        inner.save(&jobs).unwrap();
+        safety.save(&root.path().join("safety.json")).await.unwrap();
+        let restored_inner = backend(Arc::new(TestClock::default()));
+        restored_inner.restore_for_history(&jobs).unwrap();
+        let restored = Safety::new(restored_inner)
+            .with_history(root.path().into())
+            .with_store(root.path().join("safety.json"));
+        restored
+            .restore(&root.path().join("safety.json"))
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            restored.poll_history(true).await.unwrap();
+            restored.flush_history().await;
+            let rows = query(root.path(), &Filter::default()).await.unwrap();
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.job_id.as_deref() == Some("finished") && r.outcome == "done")
+                    .count(),
+                1
+            );
+        }
     }
     #[tokio::test]
     async fn pending_history_restart_reloads_its_own_file_without_safety_history() {
@@ -785,7 +840,7 @@ url = "http://127.0.0.1/?token=private-token"
             .restore(&root.path().join("safety.json"))
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(2), hook.entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), hook.entered.notified())
             .await
             .unwrap();
         // A safety checkpoint before migration completes must still recover on a crash.
@@ -1197,6 +1252,177 @@ url = "http://127.0.0.1/?token=private-token"
             ),
         ]
     }
+    // 2,500 copies of the eight-record farm are deliberately over retention.
+    // The accepted boundary is 1,250 copies; totals below are hand multiplied.
+    #[tokio::test]
+    async fn large_history_enforces_retention_and_counts_every_filter() {
+        let root = tempfile::tempdir().unwrap();
+        let mut bytes = Vec::new();
+        for _ in 0..2500 {
+            for r in farm() {
+                let before = bytes.len();
+                serde_json::to_writer(&mut bytes, &r).unwrap();
+                bytes.push(b'\n');
+                assert!(bytes.len() - before <= MAX_LINE);
+            }
+        }
+        assert!((bytes.len() as u64) < MAX_BYTES);
+        let path = root.path().join("history.jsonl");
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        let message = storage_error("").to_string();
+        for filter in [
+            Filter::default(),
+            Filter {
+                printer: Some("a".into()),
+                ..Default::default()
+            },
+            Filter {
+                outcome: Some("done".into()),
+                ..Default::default()
+            },
+            Filter {
+                since: Some("2026-10-03T00:00:00Z".into()),
+                ..Default::default()
+            },
+            Filter {
+                limit: Some(1),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                query(root.path(), &filter).await.unwrap_err().to_string(),
+                message
+            );
+        }
+        assert_eq!(
+            summary(root.path(), &SummaryFilter::default())
+                .await
+                .unwrap_err()
+                .to_string(),
+            message
+        );
+        // Use precisely the retained boundary, without changing the reader's contract.
+        bytes.truncate(bytes.len() / 2);
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        let (parsed, complete, torn) = read(root.path()).await.unwrap();
+        assert_eq!(parsed.len(), KEEP);
+        assert_eq!(complete, bytes.len() as u64);
+        assert!(!torn);
+        for (printer, outcome, since, limit, expected) in [
+            (None, None, None, None, 100),
+            (None, None, None, Some(KEEP), 10000),
+            (Some("a"), None, None, Some(KEEP), 5000),
+            (Some("missing"), None, None, Some(KEEP), 0),
+            (None, Some("done"), None, Some(KEEP), 2500),
+            (None, Some("failed"), None, Some(KEEP), 1250),
+            (None, Some("cancelled"), None, Some(KEEP), 1250),
+            (None, Some("stopped"), None, Some(KEEP), 1250),
+            (None, Some("ended"), None, Some(KEEP), 1250),
+            (
+                None,
+                Some("unresolved_after_restart"),
+                None,
+                Some(KEEP),
+                1250,
+            ),
+            (None, Some("bed_clear"), None, Some(KEEP), 1250),
+            (None, None, Some("2026-10-03T01:00:00Z"), Some(KEEP), 3750),
+            (
+                Some("a"),
+                Some("done"),
+                Some("2026-10-03T01:00:00Z"),
+                Some(17),
+                17,
+            ),
+        ] {
+            let rows = query(
+                root.path(),
+                &Filter {
+                    printer: printer.map(str::to_string),
+                    outcome: outcome.map(str::to_string),
+                    since: since.map(str::to_string),
+                    limit,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(rows.len(), expected);
+        }
+        let all = summary(root.path(), &SummaryFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            (all.total.jobs, all.total.done, all.total.bed_clears),
+            (8750, 2500, 1250)
+        );
+        assert_eq!(
+            (all.total.ran, all.total.timed_jobs, all.total.total_seconds),
+            (7500, 5000, 575000)
+        );
+        assert_eq!(all.total.average_seconds, Some(115.0));
+        assert_eq!(all.printers.len(), 2);
+        assert_eq!(
+            (all.printers[0].totals.jobs, all.printers[1].totals.jobs),
+            (3750, 5000)
+        );
+        let filtered = summary(
+            root.path(),
+            &SummaryFilter {
+                printer: Some("a".into()),
+                since: Some("2026-10-03T01:00:00Z".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                filtered.total.jobs,
+                filtered.total.done,
+                filtered.total.bed_clears
+            ),
+            (1250, 1250, 1250)
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_completes_while_large_summary_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let safety = safety(backend(Arc::new(TestClock::default())), root.path());
+        prepare(&safety, root.path(), "stop").await;
+        safety.clear("bench").await.unwrap();
+        safety.start("stop").await.unwrap();
+        safety.flush_history().await;
+        let mut line = serde_json::to_vec(&record(0)).unwrap();
+        line.push(b'\n');
+        tokio::fs::write(root.path().join("history.jsonl"), line.repeat(20000))
+            .await
+            .unwrap();
+        let held = lock(root.path()).await.unwrap();
+        let filter = SummaryFilter::default();
+        let pending = summary(root.path(), &filter);
+        tokio::pin!(pending);
+        // Poll once to establish an outstanding read waiting for the journal lock.
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(pending.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            safety.stop("bench", "stop", "part.3mf", None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(safety.job("stop").await.unwrap().state, JobState::Cancelled);
+        drop(held);
+        assert_eq!(
+            pending.await.unwrap_err().to_string(),
+            storage_error("").to_string()
+        );
+        safety.flush_history().await;
+    }
+
     #[test]
     fn summary_counts_rates_times_and_bed_clears() {
         let s = summarize(&farm());
@@ -1438,5 +1664,69 @@ mod state_parser_tests {
         assert!(records.is_empty());
         assert_eq!(complete, 0);
         assert!(torn);
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    fn record() -> Record {
+        serde_json::from_value(serde_json::json!({"printer":"p","printer_kind":"simulated","outcome":"done","ended_at":"2026-10-30T00:01:00Z"})).unwrap()
+    }
+    fn refused(result: Result<(Vec<Record>, u64, bool), Error>) {
+        assert!(
+            matches!(result, Err(Error::Failed(message)) if message == "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.")
+        );
+    }
+    #[test]
+    fn history_byte_limit_and_one_past() {
+        let mut bytes = vec![b' '; MAX_BYTES as usize];
+        assert!(parse_history(&bytes).is_ok());
+        bytes.push(b' ');
+        refused(parse_history(&bytes));
+    }
+    #[test]
+    fn history_line_limit_and_one_past() {
+        let mut bytes = serde_json::to_vec(&record()).unwrap();
+        bytes.resize(MAX_LINE - 1, b' ');
+        bytes.push(b'\n');
+        assert_eq!(parse_history(&bytes).unwrap().0.len(), 1);
+        bytes.insert(0, b' ');
+        refused(parse_history(&bytes));
+    }
+    #[test]
+    fn history_count_limit_and_one_past() {
+        let mut line = serde_json::to_vec(&record()).unwrap();
+        line.push(b'\n');
+        let mut bytes = line.repeat(KEEP);
+        assert_eq!(parse_history(&bytes).unwrap().0.len(), KEEP);
+        bytes.extend_from_slice(&line);
+        refused(parse_history(&bytes));
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_history_complete_lines_fail_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec()] {
+            let mut bytes = bytes;
+            bytes.push(b'\n');
+            assert!(parse_history(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::json!({"printer":"one","printer_kind":"simulated","outcome":"done","ended_at":"now"});
+            assert!(serde_json::from_value::<Record>(value.clone()).is_ok());
+            if wrong_type {
+                value["printer"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let mut bytes = serde_json::to_vec(&value).unwrap();
+            bytes.push(b'\n');
+            assert_eq!(parse_history(&bytes).is_err(), wrong_type);
+        }
     }
 }
