@@ -1063,4 +1063,5 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 ## Service shutdown
 
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
-pending requests, history writes, and reconciliation after restart.
+pending requests, history writes, reconciliation after restart, and service-manager
+settings that allow at least ten seconds before forced termination.

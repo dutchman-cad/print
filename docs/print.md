@@ -687,7 +687,9 @@ Back up the data folder if longer retention is needed.
 dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir private-jobs
 ```
 
-On Ctrl-C or SIGTERM, `serve` follows [Service shutdown](#service-shutdown).
+On Ctrl-C or SIGTERM, `serve` follows [Service shutdown](#service-shutdown): allow
+up to six seconds to exit and configure any service manager to wait at least ten seconds
+before forcibly killing it.
 CLI commands also close their connections after saving state.
 
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
@@ -809,6 +811,22 @@ Start. A Start already sent can still have reached the printer; the next start o
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
+
+When installing `serve` under a service manager or container runtime, give it at least
+**ten seconds** after the graceful stop signal before a forced kill. Keep any longer
+existing timeout. The repository does not ship service units, container definitions, or
+Windows service wrappers; apply these settings to your own deployment:
+
+| Deployment | Stop settings |
+|---|---|
+| systemd | In `[Service]`, set `TimeoutStopSec=10s` (or longer) and `KillSignal=SIGTERM`. Remove any `ExecStop` command that forcibly kills the process before that timeout. |
+| launchd | Set `<key>ExitTimeOut</key><integer>10</integer>` (or longer) in the plist; let launchd send SIGTERM before its forced kill. |
+| Docker / Compose | Use `STOPSIGNAL SIGTERM` in a Dockerfile and `docker stop --time 10` (or longer); in Compose set `stop_signal: SIGTERM` and `stop_grace_period: 10s` (or longer). Run `serve` as the container's main process, or use an entrypoint that forwards SIGTERM. |
+| Windows service wrapper | Configure the wrapper to deliver Ctrl-C to `serve`, then wait at least ten seconds before terminating it. `serve` is a console program, not a native Windows service; the wrapper must relay the stop request. |
+
+Use the manager's normal stop command and wait for process exit before restarting.
+Avoid immediate forced termination such as SIGKILL or `docker kill`: it skips the
+six-second shutdown and can interrupt a confirmed Stop or Cancel already in flight.
 
 ## Server settings and hardening
 
