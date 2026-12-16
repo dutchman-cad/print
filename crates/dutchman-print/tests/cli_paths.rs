@@ -538,13 +538,13 @@ fn config_mistakes_name_printer_field_and_fix() {
     let kinds = "prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp";
     let cases = [
         ("missing_required", base.replace("name='Demo'\n", ""), "Printer demo: missing name. Add name as a string.".to_string()),
-        ("wrong_type", base.replace("name='Demo'", "name=42"), "Printer demo: invalid type for name. Use a string.".into()),
+        ("wrong_type", base.replace("name='Demo'", "name=42"), "Printer demo: name has the wrong type. Use a string.".into()),
         ("unknown_field", format!("{base}mistyped=true\n"), "Printer demo: unknown field mistyped. Remove this setting; see docs/print.md.".into()),
         ("unknown_kind", format!("{base}kind='{secret}'\n"), format!("Printer demo: kind is missing or not supported yet. Set kind to one of: {kinds}.")),
         ("duplicate_id", base.replace("id='demo'", "id='watch'"), "Printer watch: duplicate id. Give each printer a unique id.".into()),
-        ("bad_address", format!("{base}host='http://{secret}/'\n"), "Printer demo: invalid host. Set a hostname or IP address without a scheme, path, or port.".into()),
-        ("bad_port", format!("{base}port=0\n"), "Printer demo: invalid port. Use an integer between 1 and 65535.".into()),
-        ("port_out_of_range", format!("{base}port=65536\n"), "Printer demo: invalid type for port. Use an integer between 1 and 65535.".into()),
+        ("bad_address", format!("{base}kind='elegoo-sdcp'\nhost='http://{secret}/'\n"), "Printer demo: host is not a hostname or IP address. Set it without a scheme, path, or port.".into()),
+        ("bad_port", format!("{base}kind='elegoo-sdcp'\nport=0\n"), "Printer demo: port cannot be 0. Use an integer between 1 and 65535.".into()),
+        ("port_out_of_range", format!("{base}port=65536\n"), "Printer demo: port has the wrong type. Use an integer between 1 and 65535.".into()),
         ("two_mistakes", base.replace("name='Demo'\n", "").replace("model='Synthetic'\napi_key", "model=42\napi_key"), "Printer demo: missing name. Add name as a string.".into()),
     ];
     for (name, text, message) in cases {
@@ -558,38 +558,5 @@ fn config_mistakes_name_printer_field_and_fix() {
             std::io::ErrorKind::WouldBlock,
             "{name}"
         );
-    }
-}
-
-#[test]
-fn config_certificate_file_mistakes_are_private_and_offline() {
-    let root = tempfile::tempdir().unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let key = root.path().join("private-certificate.pem");
-    let base = format!("[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\nhost='127.0.0.1'\nport={}\nca_file={}\n",
-        listener.local_addr().unwrap().port(),
-        toml::Value::String(key.to_string_lossy().into_owned()));
-    let check = |message: &str| {
-        let path = config(root.path(), &base);
-        let out = run(root.path(), &path, &["printers"]);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(!stderr(&out).contains("synthetic-key-content"));
-        assert!(!stderr(&out).contains("private-certificate.pem"));
-        refused(out, message);
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    };
-    check("Printer demo: cannot open ca_file. Choose an existing readable certificate file.");
-    private(&key, "");
-    check("Printer demo: ca_file is empty or not a regular file. Add a PEM CA certificate.");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        private(&key, "synthetic-key-content");
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
-        check("Printer demo: ca_file is accessible to group or others. Run chmod 600 on the certificate file.");
     }
 }

@@ -2062,7 +2062,6 @@ Config mistakes are refused before printer connections are created. Diagnostics 
 the printer ID (or its numbered entry when the ID is absent or malformed), the field,
 and a correction. Fix the first reported mistake and run the command again to find the
 next one. Field type and unknown-setting errors never quote configured values.
-Ports must be integers from 1 to 65535; host fields take a hostname or IP address,
-without a URL or port. A selected `ca_file` must exist and contain a PEM CA certificate;
-empty or nonregular files are refused. On Unix it must have private permissions
-(`chmod 600`). Certificate paths and contents are omitted from these diagnostics.
+Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
+without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
+printer's connection.

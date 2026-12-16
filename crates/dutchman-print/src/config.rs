@@ -216,6 +216,12 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     if printers.len() > MAX_PRINTERS {
         return Err("Use at most 64 printers in the config.".into());
     }
+    // Simulated printers ignore kind, host and port, so only real ones are checked for them.
+    let connects = value
+        .get("backend")
+        .and_then(|backend| backend.get("kind"))
+        .and_then(toml::Value::as_str)
+        == Some("printers");
     let mut ids = HashSet::new();
     for (index, value) in printers.iter().enumerate() {
         let label = value
@@ -276,7 +282,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         _ => "Use a string.",
                     }
                 };
-                return Err(format!("{label}: invalid type for {field}. {fix}"));
+                return Err(format!("{label}: {field} has the wrong type. {fix}"));
             }
         }
         if let Some(id) = table.get("id").and_then(toml::Value::as_str) {
@@ -286,10 +292,13 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                 ));
             }
         }
+        if !connects {
+            continue;
+        }
         for field in ["port", "ftps_port"] {
             if table.get(field).and_then(toml::Value::as_integer) == Some(0) {
                 return Err(format!(
-                    "{label}: invalid {field}. Use an integer between 1 and 65535."
+                    "{label}: {field} cannot be 0. Use an integer between 1 and 65535."
                 ));
             }
         }
@@ -303,39 +312,33 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                 PRINTER_KINDS.join(", ")
             ));
         }
+        let kind = table.get("kind").and_then(toml::Value::as_str);
         if let Some(host) = table.get("host").and_then(toml::Value::as_str) {
-            let hostname = !host.is_empty()
-                && host.len() <= 253
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-                && !host.starts_with(['-', '.']);
-            if !hostname && host.parse::<std::net::Ipv6Addr>().is_err() {
-                return Err(format!("{label}: invalid host. Set a hostname or IP address without a scheme, path, or port."));
-            }
-        }
-        if let Some(path) = table.get("ca_file").and_then(toml::Value::as_str) {
-            let file = std::fs::File::open(path).map_err(|_| {
-                format!(
-                    "{label}: cannot open ca_file. Choose an existing readable certificate file."
-                )
-            })?;
-            let metadata = file.metadata().map_err(|_| {
-                format!(
-                    "{label}: cannot check ca_file. Choose a readable regular certificate file."
-                )
-            })?;
-            if !metadata.is_file() || metadata.len() == 0 {
-                return Err(format!(
-                    "{label}: ca_file is empty or not a regular file. Add a PEM CA certificate."
-                ));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                if metadata.permissions().mode() & 0o077 != 0 {
-                    return Err(format!("{label}: ca_file is accessible to group or others. Run chmod 600 on the certificate file."));
+            // Accept exactly what each kind's own check accepts.
+            let accepted = match kind {
+                Some("bambu") => {
+                    !host.is_empty()
+                        && host.len() <= 253
+                        && !host.chars().any(|c| {
+                            c.is_control()
+                                || c.is_whitespace()
+                                || matches!(c, '/' | '@' | '#' | '?')
+                        })
+                        && (!host.contains(':') || host.parse::<std::net::IpAddr>().is_ok())
                 }
+                Some("elegoo-sdcp" | "snapmaker-2" | "snapmaker-j1") => {
+                    !host.is_empty()
+                        && host.len() <= 253
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+                        && !host.starts_with(['-', '.'])
+                        || host.parse::<std::net::Ipv6Addr>().is_ok()
+                }
+                _ => true,
+            };
+            if !accepted {
+                return Err(format!("{label}: host is not a hostname or IP address. Set it without a scheme, path, or port."));
             }
         }
     }
