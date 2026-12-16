@@ -2589,6 +2589,9 @@ async fn octoprint_stop_requires_new_failed_history_and_idle() {
     .unwrap();
 }
 async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
+    // Real-time exception: reconciliation interleaves repeated loopback HTTP reads
+    // with the 25-second observation window. Auto-advancing paused time can expire
+    // an HTTP read before the mock responds; retain the full safety assertion.
     for (state, date, success, confirmed) in [
         ("Operational", 11, false, true),
         ("Operational", 10, false, false),
