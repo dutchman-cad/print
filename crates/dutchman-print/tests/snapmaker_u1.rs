@@ -435,3 +435,241 @@ async fn ipv6_literal_status_read() {
     c.snapshot().await.unwrap();
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn stop_overtakes_u1_pause_and_resume_polls() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for resume in [false, true] {
+        let f = u1().await;
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(Safety::new(Arc::new(Printers::new(config(&f)).unwrap())));
+        backend
+            .prepare(
+                "one",
+                &input(dir.path(), SECOND_TOOL),
+                "test",
+                Options::default(),
+            )
+            .await
+            .unwrap();
+        backend.clear("test").await.unwrap();
+        backend.start("one").await.unwrap();
+        if resume {
+            backend.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_controls = true;
+        let command = tokio::spawn({
+            let backend = backend.clone();
+            async move {
+                if resume {
+                    backend.resume("test").await
+                } else {
+                    backend.pause("test").await
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.polled.notified())
+            .await
+            .unwrap();
+        assert!(!command.is_finished());
+        let live = backend.printer("test").await.unwrap();
+        assert_eq!(
+            timeout(
+                Duration::from_secs(30),
+                backend.stop(
+                    "test",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+            PrinterState::Idle
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(30), command)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        let commands = f.commands().await;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/start")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/pause")
+                .count(),
+            1 + usize::from(resume)
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/resume")
+                .count(),
+            usize::from(resume)
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_precedes_held_u1_start_pause_and_resume_replies() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = u1().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = Arc::new(Safety::new(Arc::new(Printers::new(config(&f)).unwrap())));
+        b.prepare(
+            "one",
+            &input(dir.path(), SECOND_TOOL),
+            "test",
+            Options::default(),
+        )
+        .await
+        .unwrap();
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = Some(format!("/printer/print/{operation}"));
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let commands = f.commands().await;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/start")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/pause")
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/resume")
+                .count(),
+            usize::from(operation == "resume")
+        );
+    }
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = u1().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+    }
+    for (pointer, field) in [
+        ("/status/extruder/temperature", "nozzle_temperature"),
+        ("/status/heater_bed/temperature", "bed_temperature"),
+        ("/status/print_stats/filename", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(config(&f), field).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn optional_progress_uses_the_documented_fallback() {
+    let f = u1().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+    }
+    for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+        f.shared.machine.lock().await.optional =
+            Some(("/status/display_status/progress".into(), replacement));
+        let backend = Printers::new(config(&f)).unwrap();
+        let printers = backend.printers().await.unwrap();
+        assert_eq!(printers.len(), 1);
+        assert_eq!(printers[0].state, PrinterState::Printing);
+        assert_eq!(printers[0].progress, Some(0.25));
+        assert!(printers[0].controls.iter().any(|c| c == "stop"));
+    }
+}

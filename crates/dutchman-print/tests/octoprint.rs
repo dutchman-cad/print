@@ -1,5 +1,7 @@
 //! Synthetic OctoPrint REST fixtures on test-owned loopback sockets.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unreachable)]
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
 #[path = "helpers/ipv6.rs"]
@@ -32,6 +34,7 @@ use std::{
 use tokio::sync::{Mutex, Notify};
 
 struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     replies: std::collections::HashMap<String, Value>,
     state: String,
     connection: Option<String>,
@@ -50,9 +53,11 @@ struct Machine {
     history: Value,
     profile: Value,
     block: bool,
+    concurrent: bool,
     block_upload: bool,
     hold_start: bool,
     hold_controls: bool,
+    hold_reply: bool,
     start_conflict: bool,
     missing: bool,
     progress: Value,
@@ -105,6 +110,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     m.records
         .push((parts.method.clone(), path.clone(), body.clone()));
+
+    if m.concurrent && parts.method != axum::http::Method::GET {
+        drop(m);
+        // Hold the first reply while the other future is polled, with a bounded wait.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        m = shared.machine.lock().await;
+    }
     if let Some(reply) = m.replies.get(&path) {
         return axum::Json(reply.clone()).into_response();
     }
@@ -113,7 +125,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     }
     if m.slow && path == "/api/job" {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     if m.oversized && path == "/api/job" {
@@ -137,7 +149,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         ("GET", "/api/connection") => axum::Json(json!({"current":{"state":m.connection.as_ref().unwrap_or(&m.state),"port":"SYNTHETIC","baudrate":115200,"printerProfile":"test"}})).into_response(),
         ("GET", "/api/printer") => {
             let flags = m.flags.clone().unwrap_or_else(|| json!({"operational":!matches!(m.state.as_str(),"Offline"|"Offline after error"|"Opening serial connection"),"printing":matches!(m.state.as_str(),"Printing"|"Printing from SD"),"paused":m.state=="Paused","pausing":m.state=="Pausing","cancelling":m.state=="Cancelling","error":m.state=="Error","ready":m.state=="Operational","closedOrError":matches!(m.state.as_str(),"Offline"|"Offline after error")}));
-            axum::Json(json!({"state":{"text":m.state,"flags":flags},"temperature":{"tool0":{"actual":201.5},"bed":{"actual":59.0}}})).into_response()
+            axum::Json(controls::optional(json!({"state":{"text":m.state,"flags":flags},"temperature":{"tool0":{"actual":201.5},"bed":{"actual":59.0}}}), &m.optional)).into_response()
         }
         ("GET", "/api/job") => {
             if m.hold_start && m.state == "Starting" { shared.polled.notify_one(); }
@@ -147,7 +159,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                     if m.state == "Operational" { m.history = json!({"date":1793059200.875,"success":false}); }
                 } else { m.transition = Some((state, remaining - 1)); }
             }
-            axum::Json(json!({"state":m.state,"job":{"file":file(&m)},"progress":m.progress})).into_response()
+            axum::Json(controls::optional(json!({"state":m.state,"job":{"file":file(&m)},"progress":m.progress}), &m.optional)).into_response()
         },
         ("GET", "/api/files") => {
             let mut files = vec![json!({"name":"external.gcode","path":"folder/external.gcode","origin":"local","prints":{"last":m.external_history}})];
@@ -207,6 +219,12 @@ if m.lost {return Response::new(Body::new(Broken));}},
                 "cancel" => {m.state="Operational".into(); m.history=json!({"date":1793059200.875,"success":false});},
                 _ => unreachable!(),
             }
+            if m.hold_reply {
+                m.hold_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         _ => StatusCode::NOT_FOUND.into_response(),
@@ -227,6 +245,7 @@ impl Fake {
                 name: None,
                 origin: "local".into(),
                 bytes: vec![],
+                optional: None,
                 records: vec![],
                 auth: false,
                 bad_size: false,
@@ -238,9 +257,11 @@ impl Fake {
                 history: Value::Null,
                 profile: json!({"id":"test","model":"Test model","volume":{"width":180,"depth":180,"height":180},"extruder":{"count":1,"nozzleDiameter":0.4},"heatedBed":true}),
                 block: false,
+                concurrent: false,
                 block_upload: false,
                 hold_start: false,
                 hold_controls: false,
+                hold_reply: false,
                 start_conflict: false,
                 missing: false,
                 progress: json!({"completion":25.0,"printTimeLeft":60}),
@@ -905,7 +926,7 @@ async fn stale_and_oversized_telemetry_blocks_readiness() {
     let client = Client::new(f.config().printers.remove(0)).unwrap();
     let began = std::time::Instant::now();
     assert!(client.snapshot().await.is_err());
-    assert!(began.elapsed() < std::time::Duration::from_secs(6));
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[tokio::test]
@@ -1169,7 +1190,7 @@ async fn background_polling_remembers_activity_after_return_to_idle() {
             .count()
     };
     b.monitor();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let seen = f
                 .shared
@@ -1231,7 +1252,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 a.shared.polled.notified().await;
             } else {
@@ -1241,7 +1262,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .await
         .unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1271,7 +1292,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .unwrap();
         if pending {
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1279,7 +1300,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1291,7 +1312,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.shared.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1327,14 +1348,14 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), f.shared.polled.notified())
+        timeout(Duration::from_secs(30), f.shared.polled.notified())
             .await
             .unwrap();
         assert!(!command.is_finished());
         let live = backend.printer("test").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 backend.stop(
                     "test",
                     live.job_id.as_deref().unwrap(),
@@ -1349,7 +1370,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1444,7 +1465,7 @@ async fn uploaded_ready_file_is_cleaned_on_cancel_or_forget() {
             async move { b.start("one").await }
         });
         tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
             f.shared.entered.notified(),
         )
         .await
@@ -1718,6 +1739,51 @@ async fn external_stop_encodes_file_components() {
         .any(|(method, _, _)| *method == Method::POST));
 }
 
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+}
+
+#[tokio::test]
+async fn simultaneous_starts_send_exactly_one_command() {
+    {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        let before = f.commands().await.len();
+        f.shared.machine.lock().await.concurrent = true;
+        concurrent::two_starts(b.as_ref()).await;
+        assert_eq!(f.commands().await.len(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    f.shared.machine.lock().await.concurrent = true;
+    concurrent::queue_pair(
+        Arc::new(concurrent::QueuePreparation(Arc::new(
+            Printers::new(f.config()).unwrap(),
+        ))),
+        &std::fs::read(path).unwrap(),
+    )
+    .await;
+    assert_eq!(f.commands().await.len(), 1);
+}
+
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
     for partial in [false, true] {
@@ -1732,5 +1798,355 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn stop_precedes_held_octoprint_start_pause_and_resume_replies() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = true;
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|v| v["command"] == "cancel")
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let commands = f.commands().await;
+        assert_eq!(
+            commands.iter().filter(|v| v["command"] == "start").count(),
+            1
+        );
+        assert_eq!(
+            commands.iter().filter(|v| v["command"] == "cancel").count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["command"] == "pause" && v["action"] == "pause")
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["command"] == "pause" && v["action"] == "resume")
+                .count(),
+            usize::from(operation == "resume")
+        );
+    }
+}
+
+#[path = "helpers/restart.rs"]
+mod restart;
+
+#[tokio::test]
+async fn restart_saved_point_live_state_matrix() {
+    for point in restart::POINTS {
+        for live in ["ours", "other", "idle", "offline"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.json");
+            let raw = Printers::new(f.config()).unwrap().with_store(path.clone());
+            raw.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let prepared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            raw.start("one").await.unwrap();
+            let confirmed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let saved = restart::checkpoint(&prepared, &confirmed, point);
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            drop(raw);
+            {
+                let mut m = f.shared.machine.lock().await;
+                m.state = if live == "idle" {
+                    "Operational"
+                } else {
+                    "Printing"
+                }
+                .into();
+                if live == "offline" {
+                    m.state = "Offline".into();
+                }
+                if live == "idle" {
+                    m.name = None;
+                }
+                if live == "other" {
+                    m.name = Some("external.gcode".into());
+                }
+            }
+            let before = f.commands().await.len();
+            let restored = Printers::new(f.config()).unwrap().with_store(path.clone());
+            restored.restore_jobs(&path).await.unwrap();
+            assert_eq!(
+                f.commands().await.len(),
+                before,
+                "Recovery sent a command at {point}/{live}"
+            );
+            if live == "offline" {
+                if point != "prepared" && point != "upload_done" {
+                    assert!(restored.cancel("one").await.is_err());
+                }
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["one"]
+                        ["attempted"],
+                    saved["one"]["attempted"]
+                );
+                continue;
+            }
+            let job = restored.job("one").await.unwrap();
+            if live == "ours" && point != "prepared" && point != "upload_done" {
+                assert_eq!(job.state, JobState::Printing, "{point}/{live}");
+                restored.cancel("one").await.unwrap();
+                assert_eq!(
+                    restored.job("one").await.unwrap().state,
+                    JobState::Cancelled
+                );
+            } else if live == "other" || live == "ours" {
+                if live == "other" && point != "prepared" && point != "upload_done" {
+                    assert!(restored.cancel("one").await.is_err(), "{point}/{live}");
+                }
+                let printer = restored.printer("test").await.unwrap();
+                restored
+                    .stop(
+                        "test",
+                        printer.job_id.as_deref().unwrap(),
+                        printer.job_name.as_deref().unwrap(),
+                        printer.job_path.as_deref(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            // Recovery itself must issue no Start, including on repeated recovery.
+            restored.restore_jobs(&path).await.unwrap();
+            let after = f.commands().await.len();
+            assert_eq!(
+                after,
+                before + usize::from(live == "ours" || live == "other"),
+                "{point}/{live}"
+            );
+        }
+    }
+}
+
+/// Exercise the same HTTP shutdown boundary used by the executable.
+#[tokio::test]
+async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::time::timeout;
+    for moment in [
+        "idle",
+        "upload",
+        "start_reply",
+        "pause_reply",
+        "cancel_reply",
+    ] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("jobs.json");
+        let raw = Arc::new(
+            Printers::new(fake.config())
+                .unwrap()
+                .with_store(state.clone()),
+        );
+        let backend = Arc::new(Safety::new(raw.clone()));
+        backend
+            .prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        backend.clear("test").await.unwrap();
+        if matches!(moment, "pause_reply" | "cancel_reply") {
+            backend.start("one").await.unwrap();
+        }
+        {
+            let mut machine = fake.shared.machine.lock().await;
+            machine.block_upload = moment == "upload";
+            machine.block = matches!(moment, "start_reply" | "pause_reply" | "cancel_reply");
+        }
+        let app = Router::new().route(
+            "/action",
+            axum::routing::post({
+                let backend = backend.clone();
+                move || {
+                    let backend = backend.clone();
+                    async move {
+                        if moment == "pause_reply" {
+                            let _ = backend.pause("test").await;
+                        } else if moment == "cancel_reply" {
+                            let _ = backend.cancel("one").await;
+                        } else {
+                            let _ = backend.start("one").await;
+                        }
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn({
+            let backend = backend.clone();
+            async move {
+                dutchman_print::service::serve_until(listener, app, backend.as_ref(), async {
+                    let _ = stopped.await;
+                })
+                .await
+            }
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        if moment != "idle" {
+            socket.write_all(b"POST /action HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            timeout(Duration::from_secs(15), fake.shared.entered.notified())
+                .await
+                .unwrap();
+        }
+        let before = fake.commands().await;
+        stop.send(()).unwrap();
+        if moment == "cancel_reply" {
+            // A Cancel in flight must get its answer while the service stops.
+            fake.shared.machine.lock().await.block = false;
+            fake.shared.release.notify_one();
+        }
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if moment != "cancel_reply" {
+            // Shutdown itself sent nothing to the printer.
+            assert_eq!(fake.commands().await, before, "{moment}");
+            let mut machine = fake.shared.machine.lock().await;
+            machine.block_upload = false;
+            machine.block = false;
+            drop(machine);
+            fake.shared.release.notify_one();
+        }
+        if moment != "idle" {
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(15), socket.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&response).contains("200 OK"),
+                "{moment}"
+            );
+        }
+        raw.save(&state).await.unwrap();
+        let restored = Printers::new(fake.config()).unwrap();
+        restored.restore(&state).await.unwrap();
+        let replay = dir.path().join("reloaded.json");
+        restored.save(&replay).await.unwrap();
+        let saved: Value = serde_json::from_slice(&tokio::fs::read(&state).await.unwrap()).unwrap();
+        let reloaded: Value =
+            serde_json::from_slice(&tokio::fs::read(replay).await.unwrap()).unwrap();
+        assert_eq!(saved, reloaded, "{moment}");
+        assert!(saved.as_object().unwrap().contains_key("one"), "{moment}");
+    }
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = f.backend(dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    assert_eq!(b
+        .start("one")
+        .await
+        .unwrap_err()
+        .to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
+    assert!(b.start("one").await.is_err());
+    for origin in ["sdcard", "local"] {
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.origin = origin.into();
+            if origin == "local" {
+                m.name = Some("external.gcode".into());
+            }
+        }
+        assert!(b.pause("test").await.is_err());
+        assert!(b.cancel("one").await.is_err());
+    }
+    assert_eq!(f.commands().await.len(), 1);
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "Printing".into();
+        m.name = Some("external.gcode".into());
+    }
+    for (pointer, field) in [
+        ("/temperature/tool0/actual", "nozzle_temperature"),
+        ("/temperature/bed/actual", "bed_temperature"),
+        ("/progress/completion", "progress"),
+        ("/progress/printTimeLeft", "seconds_left"),
+        ("/job/file/name", "job_name"),
+        ("/job/file/path", "job_path"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
     }
 }

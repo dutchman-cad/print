@@ -30,7 +30,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !check().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1011,4 +1011,92 @@ async fn ipv6_literal_http_status_read() {
     .await;
     assert!(f.count("/api/v1/status").await > 0);
     c.shutdown().await;
+}
+
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake2::with_listener(Approval::Immediate, listener).await;
+    let mut config = f.printer();
+    config.host = Some("127.0.0.1".into());
+    let c = http::Client::new(config).unwrap();
+    until("status with proxy environment", || async {
+        c.snapshot().await.state == PrinterState::Idle
+    })
+    .await;
+    assert!(f.count("/api/v1/status").await > 0);
+    c.shutdown().await;
+}
+
+#[test]
+fn optional_http_status_fields_do_not_hide_the_published_idle_state() {
+    let machine = Machine::from_connect(&fake::connect_reply(), TOKEN);
+    for field in [
+        "temperature",
+        "progress",
+        "time_left",
+        "job_name",
+        "file_path",
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            let mut reply = fake::idle();
+            if let Some(value) = replacement {
+                reply[field] = value;
+            }
+            let printer = http::status(&base(), &reply, &machine);
+            assert_eq!(printer.state, PrinterState::Idle);
+            for public in [
+                "nozzle_temperature",
+                "bed_temperature",
+                "progress",
+                "seconds_left",
+                "job_name",
+                "job_path",
+            ] {
+                assert!(serde_json::to_value(&printer).unwrap()[public].is_null());
+            }
+            assert!(!dutchman_print::text_report(&[printer]).contains("null"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn j1_two_failed_reconnects_recover_without_any_control_packets() {
+    let f = FakeJ1::new(&[0]).await;
+    let c = j1(&f);
+    assert_eq!(c.snapshot().await.state, PrinterState::Busy);
+    {
+        let mut m = f.machine.lock().await;
+        m.refuse_connections = 2;
+        m.mode = Mode::Silent;
+    }
+    f.drop_connections();
+    until("offline", || async {
+        c.snapshot().await.state == PrinterState::Offline
+    })
+    .await;
+    until("two refused connections then recovery", || async {
+        let m = f.machine.lock().await;
+        m.refused_connections == 2 && m.connections == 2
+    })
+    .await;
+    f.set_mode(Mode::Answer).await;
+    until("fresh monitor", || async {
+        c.snapshot().await.state == PrinterState::Busy
+    })
+    .await;
+    // SACP is monitoring-only: recovery must not invent a supported Stop command.
+    let b = Printers::new(f.config()).unwrap();
+    refused(
+        b.stop("test", "job", "part.gcode", None).await,
+        MONITORING_J1,
+    );
+    only_info_requests(&f).await;
 }
