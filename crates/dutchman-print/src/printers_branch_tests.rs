@@ -3791,6 +3791,16 @@ async fn moonraker_control_requires_each_execution_and_readiness_component() {
             .await
             .unwrap();
         });
+        // A refusal must exercise the selected execution defect, not an
+        // unavailable printer caused by an incomplete synthetic reply.
+        let live = backend.moonraker["test"].snapshot().await.unwrap();
+        assert_eq!(live.printer.state, PrinterState::Printing, "{defect}");
+        assert_eq!(live.printer.job_id.as_deref(), Some("A"), "{defect}");
+        assert_eq!(live.history["exists"], json!(defect != "exists"));
+        assert_eq!(
+            live.history["metadata"]["size"],
+            json!(if defect == "size" { 999 } else { 30 })
+        );
         let mut p = target();
         p.attempted = defect != "attempt";
         p.job.state = if defect == "state" {
@@ -4254,6 +4264,7 @@ async fn moonraker_review_checks_each_identity_and_content_component() {
     assert!(backend.latches_terminal_reports("test"));
     let client = &backend.moonraker["test"];
     let live = client.snapshot().await.unwrap();
+    assert_eq!(live.printer.state, PrinterState::Idle);
     let mut base = target();
     let dir = dispatch_scratch();
     base.path = dir.path().join("job.gcode");
@@ -4939,4 +4950,55 @@ async fn terminal_status_defers_cleanup_while_start_holds_machine() {
         .unwrap()
         .staged
         .is_some());
+}
+
+// Exercise the default replies through the production parsers before any
+// scenario-specific mutations. Missing telemetry must fail this contract.
+#[tokio::test]
+async fn branch_printer_defaults_are_live_and_idle() {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let (backend, _, task) = mock().await;
+        assert_eq!(
+            backend.repetier["test"]
+                .snapshot()
+                .await
+                .unwrap()
+                .printer
+                .state,
+            PrinterState::Idle
+        );
+        task.abort();
+        let (backend, _, task) = prusa_mock().await;
+        assert_eq!(
+            backend
+                .client("test")
+                .unwrap()
+                .snapshot()
+                .await
+                .unwrap()
+                .printer
+                .state,
+            PrinterState::Idle
+        );
+        task.abort();
+        let (backend, _, task) = octo_mock().await;
+        assert_eq!(
+            backend.octoprint["test"]
+                .snapshot()
+                .await
+                .unwrap()
+                .printer
+                .state,
+            PrinterState::Idle
+        );
+        task.abort();
+        let (backend, _, task) = duet_dispatch_mock().await;
+        assert_eq!(
+            backend.duet["test"].snapshot().await.unwrap().printer.state,
+            PrinterState::Idle
+        );
+        task.abort();
+    })
+    .await
+    .unwrap();
 }
