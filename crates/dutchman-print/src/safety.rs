@@ -19,6 +19,8 @@ struct State {
     clearance: HashMap<String, (std::time::Duration, std::time::Duration)>,
     reviews: HashMap<String, Review>,
     #[serde(default)]
+    stop_required: std::collections::HashSet<String>,
+    #[serde(default)]
     job_names: HashMap<String, Option<String>>,
     #[serde(default)]
     terminal_seen: HashMap<String, bool>,
@@ -47,6 +49,7 @@ pub struct Safety {
     inner: Arc<dyn Backend>,
     state: Arc<Mutex<State>>,
     stops: Arc<Mutex<HashMap<String, bool>>>,
+    barriers: Arc<std::sync::Mutex<HashMap<String, (u64, u64)>>>,
     // Only Start takes these locks. Stop, cancel, pause, resume, clear, status,
     // and history must never wait on a pending Start.
     starts: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -59,6 +62,23 @@ pub struct Safety {
     clock: Arc<dyn crate::simulated::Clock>,
     interval: std::time::Duration,
     expiry: std::time::Duration,
+}
+struct StopGuard {
+    safety: Safety,
+    printer: String,
+}
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        if let Some(barrier) = self
+            .safety
+            .barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.printer)
+        {
+            barrier.1 = barrier.1.saturating_sub(1);
+        }
+    }
 }
 pub async fn file_bytes(path: &Path) -> Result<Bytes, Error> {
     let mut bytes = Vec::new();
@@ -241,6 +261,7 @@ impl Safety {
             inner,
             state: Arc::new(Mutex::new(State::default())),
             stops: Arc::new(Mutex::new(HashMap::new())),
+            barriers: Arc::default(),
             starts: Arc::new(Mutex::new(HashMap::new())),
             history_pending: Arc::new(crate::history_pending::Pending::default()),
             history_poll: Arc::new(Mutex::new(())),
@@ -565,6 +586,25 @@ impl Safety {
             }
         });
     }
+    // This guard never spans an await or waits for a Start/backend operation.
+    fn barrier(&self, printer: &str) -> (u64, u64) {
+        self.barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(printer)
+            .copied()
+            .unwrap_or_default()
+    }
+    fn block_printer(&self, printer: &str) -> StopGuard {
+        let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+        let barrier = barriers.entry(printer.into()).or_default();
+        barrier.0 = barrier.0.saturating_add(1);
+        barrier.1 = barrier.1.saturating_add(1);
+        StopGuard {
+            safety: self.clone(),
+            printer: printer.into(),
+        }
+    }
     pub async fn review_digest(&self, id: Option<&str>) -> Result<Option<String>, Error> {
         let state = self.state.lock().await;
         let Some(id) = id else { return Ok(None) };
@@ -599,7 +639,10 @@ impl Safety {
     pub async fn restore(&self, path: &Path) -> Result<(), String> {
         match read_state(path).await {
             Ok(bytes) if bytes.len() <= 16 << 20 => {
-                let state = parse_safety(&bytes)?;
+                let mut state = parse_safety(&bytes)?;
+                // A process may have died while Stop was in flight, before its
+                // checkpoint. Restored jobs always require a new bed check.
+                state.stop_required.extend(state.reviews.values().map(|r| r.printer.clone()));
                 *self.state.lock().await = state;
                 if let Some(pending) = self.history_pending_path() {
                     self.history_pending.restore(&pending, Some(&bytes)).await;
@@ -668,8 +711,11 @@ impl Safety {
                     *last = now;
                 }
             }
-            printer.needs_clearing =
-                Some(!*cleared && !self.inner.bed_ready(&printer.id, printer.detail.as_deref()));
+            printer.needs_clearing = Some(
+                self.barrier(&printer.id).1 != 0
+                    || state.stop_required.contains(&printer.id)
+                    || (!*cleared && !self.inner.bed_ready(&printer.id, printer.detail.as_deref())),
+            );
         }
     }
     async fn fresh(&self, id: &str) -> Result<Printer, Error> {
@@ -742,6 +788,7 @@ impl Backend for Safety {
     fn clear<'a>(&'a self, id: &'a str) -> Reply<'a, ()> {
         Box::pin(async move {
             self.inner.check_action(id, "clear")?;
+            let epoch = self.barrier(id);
             let printer = self.fresh(id).await?;
             let mut state = self.state.lock().await;
             if state.observed.get(id) != Some(&(printer.job_id.clone(), printer.detail.clone())) {
@@ -759,6 +806,18 @@ impl Backend for Safety {
             if self.inner.latches_terminal_reports(id) {
                 state.terminal_seen.insert(id.into(), false);
             }
+            // Only a fresh post-Stop acknowledgement releases the barrier.
+            {
+                let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+                if barriers.get(id).copied().unwrap_or_default() != epoch || epoch.1 != 0 {
+                    return Err(Error::Refused(
+                        "Stop is pending. Read fresh status and acknowledge the bed again.".into(),
+                    ));
+                }
+                // Retain the generation so an older Start cannot become valid again.
+                barriers.entry(id.into()).or_default().1 = 0;
+            }
+            state.stop_required.remove(id);
             state.cleared.insert(id.into(), true);
             state
                 .clearance
@@ -859,6 +918,7 @@ impl Backend for Safety {
     fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let printer = self.inner.job_printer(id).await?;
+            let epoch = self.barrier(&printer);
             let start = {
                 let mut starts = self.starts.lock().await;
                 if starts.len() >= 64 && !starts.contains_key(&printer) {
@@ -903,6 +963,14 @@ impl Backend for Safety {
             if printer.state != PrinterState::Idle {
                 return Err(Error::Refused("Printer readiness is unknown or the printer is busy. Read fresh status before starting.".into()));
             }
+            if self.barrier(&job.printer) != epoch
+                || epoch.1 != 0
+                || state.stop_required.contains(&job.printer)
+            {
+                return Err(Error::Refused(
+                    "Stop requires a fresh bed check. Read status and acknowledge the bed.".into(),
+                ));
+            }
             if !state.cleared.get(&job.printer).copied().unwrap_or(false)
                 && !self
                     .inner
@@ -940,8 +1008,15 @@ impl Backend for Safety {
             } else {
                 self.queue_history(HistoryTask::Started(id.into(), time));
             }
+            if self.barrier(&job.printer) != epoch {
+                return Err(Error::Refused(
+                    "Stop requires a fresh bed check. Read status and acknowledge the bed.".into(),
+                ));
+            }
             let result = self.inner.start(id).await;
-            if self.stops.lock().await.get(id).copied().unwrap_or(false) {
+            if self.stops.lock().await.get(id).copied().unwrap_or(false)
+                || self.barrier(&job.printer) != epoch
+            {
                 // Backends reconcile uncertain starts and verify the live job before cancelling.
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
@@ -970,6 +1045,11 @@ impl Backend for Safety {
                 }
                 stops.insert(id.into(), true);
             }
+            let pending = self.block_printer(&printer);
+            {
+                let mut state = self.state.lock().await;
+                state.stop_required.insert(printer.clone());
+            }
             let before = self.inner.job(id).await?;
             if before.state == JobState::Cancelled {
                 self.record_job_best_effort(&before);
@@ -982,7 +1062,13 @@ impl Backend for Safety {
                     .cleared
                     .insert(before.printer, false);
             }
-            let job = self.inner.cancel(id).await?;
+            let result = self.inner.cancel(id).await;
+            {
+                let state = self.state.lock().await;
+                let _ = self.checkpoint(&state).await;
+            }
+            drop(pending);
+            let job = result?;
             self.record_job_best_effort(&job);
             Ok(job)
         })
@@ -996,7 +1082,19 @@ impl Backend for Safety {
     ) -> Reply<'a, Printer> {
         Box::pin(async move {
             self.inner.check_action(printer, "stop")?;
+            let pending = self.block_printer(printer);
             let result = self.inner.stop(printer, identity, name, path).await;
+            {
+                let mut state = self.state.lock().await;
+                state.stop_required.insert(printer.into());
+                state.cleared.insert(printer.into(), false);
+            }
+            drop(pending);
+            // Persistence errors cannot prevent sending Stop.
+            {
+                let state = self.state.lock().await;
+                let _ = self.checkpoint(&state).await;
+            }
             self.state
                 .lock()
                 .await
@@ -2148,6 +2246,54 @@ mod tests {
             .await
             .contains_key("extra"));
         safety.flush_history().await;
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stop_blocks_sensor_ready_jobs_until_fresh_clear() {
+        let (_dir, safety, backend) = prepared(&["one", "one"]).await;
+        safety.stop("one", "", "", None).await.unwrap();
+        assert_eq!(
+            safety.printer("one").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert!(safety.start("job1").await.is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        safety.clear("one").await.unwrap();
+        assert!(!safety.state.lock().await.stop_required.contains("one"));
+    }
+
+    #[tokio::test]
+    async fn cancel_ready_job_blocks_other_jobs_on_printer() {
+        let (_dir, safety, backend) = prepared(&["one", "one"]).await;
+        safety.cancel("job0").await.unwrap();
+        assert!(safety.start("job1").await.is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn pending_and_overlapping_stops_block_clear_and_proposals() {
+        let (_dir, safety, _backend) = prepared(&["one"]).await;
+        let first = safety.block_printer("one");
+        let second = safety.block_printer("one");
+        drop(first);
+        assert_eq!(
+            safety.printer("one").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert!(safety.clear("one").await.is_err());
+        assert!(safety.start("job0").await.is_err());
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn restored_sensor_ready_jobs_need_fresh_bed_check() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let path = dir.path().join("safety.json");
+        safety.save(&path).await.unwrap();
+        let restored = Safety::new(backend.clone());
+        restored.restore(&path).await.unwrap();
+        assert!(restored.start("job0").await.is_err());
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 

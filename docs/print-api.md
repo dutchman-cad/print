@@ -327,6 +327,11 @@ nonzero result, or one that cannot be read, is `error`. Both kinds are `offline`
 reply in the last 30 seconds. See
 [Snapmaker 2.0 and J1/Artisan](print.md#snapmaker-20-and-j1artisan).
 
+Stop and Cancel invalidate bed clearance for the whole printer, including sensor-ready
+beds. Pending operations block proposals, Start and Clear; after completion or failure,
+read fresh status and acknowledge the bed again. Restored prepared jobs require a
+new acknowledgement. Start checks the Stop generation again after checkpointing.
+
 Direct Start and queue dispatch share one Start lock per printer, held through outcome
 reconciliation; waiting starts repeat readiness, review, and bed-clear checks against fresh
 status. Stop and Cancel never wait on this lock.
