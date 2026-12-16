@@ -444,7 +444,10 @@ async fn restart_requires_fresh_review_after_wall_jump() {
         let restarted = app(dir.path(), mock.clone());
         assert_eq!(
             stop(&restarted, &id, "/api/v1/printers/p/stop").await,
-            (409, INVALID.into())
+            (
+                409,
+                "The service restarted. Ask for a new confirmation.".into()
+            )
         );
         fresh_stop(&restarted, &mock, 0).await;
     }

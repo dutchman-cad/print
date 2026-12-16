@@ -1027,6 +1027,51 @@ mod ipv6;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn restarted_confirmation_keeps_its_message_in_cli_output() {
+        use dutchman_print::confirmation::{Confirmations, Intent};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("confirmations.json");
+        let safety = dutchman_print::safety::Safety::new(std::sync::Arc::new(
+            dutchman_print::simulated::Simulated::new(
+                toml::from_str("[backend]\nkind = \"simulated\"\n[[printers]]\nid = \"demo\"\nname = \"Demo\"\nmodel = \"Synthetic\"\n").unwrap(),
+                std::sync::Arc::new(WallClock),
+            ).unwrap(),
+        ));
+        let intent = Intent {
+            action: "clear".into(),
+            printer: "demo".into(),
+            job: None,
+        };
+        let first = Confirmations::new(Some(path.clone()));
+        let challenge = first
+            .issue(
+                &safety,
+                intent.clone(),
+                Duration::from_secs(1),
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        drop(first);
+        let error = Confirmations::new(Some(path))
+            .consume(
+                &safety,
+                &challenge.id,
+                &intent,
+                None,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "The service restarted. Ask for a new confirmation.");
+        assert_eq!(terminal_text(&error), error);
+        assert_eq!(
+            serde_json::json!({"error": error})["error"],
+            "The service restarted. Ask for a new confirmation."
+        );
+    }
 
     #[tokio::test]
     async fn listing_refuses_existing_cli_locks_without_removing_them() {

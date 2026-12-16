@@ -544,6 +544,8 @@ printer, job, and reviewed input digest. Current state, vendor detail, job ident
 percent progress, bed clearance, and tracked job state must still match the observation.
 For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
 live name, and optional live file path must still match.
+An unused challenge from before a service restart returns 409 with
+`The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with
 "The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
 challenges and reused header values also return 409 with

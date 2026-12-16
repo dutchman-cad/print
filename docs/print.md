@@ -639,6 +639,8 @@ Every machine route still requires exactly one `Plugin-Confirmation` header cont
 challenge ids return 403. A challenge must be unused, unexpired, and match the action,
 printer, job, and reviewed input digest. Current state, vendor detail, job identity, whole
 percent progress, bed clearance, and tracked job state must still match the observation.
+An unused challenge from before a service restart returns 409 with
+`The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with
 "The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
 challenges and reused header values also return 409. Obtain a new challenge and confirmation;

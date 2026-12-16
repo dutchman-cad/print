@@ -67,6 +67,8 @@ struct Entry {
     challenge: Challenge,
     digest: Option<String>,
     used: bool,
+    #[serde(skip)]
+    restarted: bool,
     job_state: Option<JobState>,
 }
 #[derive(Default, Deserialize, Serialize)]
@@ -114,6 +116,7 @@ impl Confirmations {
                         // Deadlines belong to the issuing process's monotonic timeline.
                         // A restart requires fresh review; old challenges never revive.
                         for entry in loaded.challenges.values_mut() {
+                            entry.restarted |= !entry.used;
                             entry.used = true;
                         }
                         let now =
@@ -350,6 +353,7 @@ impl Confirmations {
                 challenge: challenge.clone(),
                 digest,
                 used: false,
+                restarted: false,
                 job_state: job.as_ref().map(|j| j.state),
             },
         );
@@ -381,6 +385,11 @@ impl Confirmations {
         let (guard, _) = self.open(&intent.action, Some(id)).await?;
         let ledger = guard.as_ref().ok_or(Error::Unavailable)?;
         let entry = ledger.challenges.get(id).ok_or_else(refused)?.clone();
+        if entry.restarted {
+            return Err(Error::Refused(
+                "The service restarted. Ask for a new confirmation.".into(),
+            ));
+        }
         if entry.used
             || entry.challenge.expires_at <= now.as_secs()
             || entry.challenge.intent.action != intent.action
@@ -490,6 +499,7 @@ mod coverage_tests {
             },
             digest: None,
             used: false,
+            restarted: false,
             job_state: None,
         }
     }
