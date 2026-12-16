@@ -5005,3 +5005,131 @@ async fn branch_printer_defaults_are_live_and_idle() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn snapmaker_u1_stop_bypasses_pending_machine_command() {
+    for scenario in ["confirmed"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m = Arc::new(StopMoon {
+            phase: Mutex::new(0),
+            scenario,
+            commands: Mutex::new(0),
+        });
+        let mut backend = empty();
+        let p = crate::config::Printer {
+            id: "test".into(),
+            name: "Test".into(),
+            model: "Test".into(),
+            kind: Some("snapmaker-u1".into()),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        backend.moonraker.insert(
+            "test".into(),
+            Arc::new(crate::moonraker::Client::new(p.clone()).unwrap()),
+        );
+        backend.configs.push(p);
+        backend
+            .machines
+            .insert("test".into(), Arc::new(Mutex::new(())));
+        backend
+            .stop_commands
+            .insert("test".into(), Arc::new(Mutex::new(())));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let app = Router::new()
+            .fallback(any({
+                let entered = entered.clone();
+                let release = release.clone();
+                move |state: State<Arc<StopMoon>>, request: axum::extract::Request| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    let first = first.clone();
+                    async move {
+                        if request.uri().path() == "/server/files/metadata"
+                            && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+                        {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        stop_moon_reply(state, request).await
+                    }
+                }
+            }))
+            .with_state(m.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let polling = backend.moonraker.get("test").unwrap().clone();
+        let poll = tokio::spawn(async move { polling.snapshot().await });
+        tokio::time::timeout(std::time::Duration::from_secs(15), entered.notified())
+            .await
+            .unwrap();
+        let machine = backend.machines.get("test").unwrap().clone();
+        let _held = machine.lock().await;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            backend.stop_live("test", "A", "external.gcode", None),
+        )
+        .await
+        .unwrap();
+        if matches!(scenario, "identity" | "name" | "fresh_history") {
+            refused(result, "The live job changed. Confirm Stop again.");
+            assert_eq!(*m.commands.lock().await, 0);
+        } else if scenario == "confirmed" {
+            assert_eq!(result.unwrap().state, PrinterState::Idle);
+            assert_eq!(*m.commands.lock().await, 1);
+        } else {
+            refused(result, "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.");
+            assert_eq!(*m.commands.lock().await, 1);
+        }
+        release.notify_one();
+        let _ = poll.await.unwrap();
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn snapmaker_monitoring_stop_refuses_before_shared_locks_or_network() {
+    for kind in ["snapmaker-2", "snapmaker-j1"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut backend = empty();
+        let config = crate::config::Printer {
+            id: "test".into(),
+            kind: Some(kind.into()),
+            host: Some("127.0.0.1".into()),
+            port: Some(listener.local_addr().unwrap().port()),
+            ..Default::default()
+        };
+        let client = Arc::new(crate::snapmaker::Client::new(config.clone()).unwrap());
+        let message = if kind == "snapmaker-2" {
+            crate::snapmaker::MONITORING_2
+        } else {
+            crate::snapmaker::MONITORING_J1
+        };
+        backend.snapmaker.insert("test".into(), client);
+        backend.configs.push(config);
+        let machine = Arc::new(Mutex::new(()));
+        let stop = Arc::new(Mutex::new(()));
+        backend.machines.insert("test".into(), machine.clone());
+        backend.stop_commands.insert("test".into(), stop.clone());
+        let _machine = machine.lock().await;
+        let _stop = stop.lock().await;
+        let _jobs = backend.jobs.lock().await;
+        refused(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                backend.stop_live("test", "A", "external.gcode", None),
+            )
+            .await
+            .unwrap(),
+            message,
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+}
