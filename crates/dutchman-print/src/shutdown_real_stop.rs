@@ -171,7 +171,7 @@ async fn check_at_boundary(release_reply: bool, boundary: Option<&str>) {
         .unwrap()
         .unwrap();
     // Shutdown drains for at most five seconds and finishes within six.
-    assert!(began.elapsed() < Duration::from_secs(7));
+    assert!(began.elapsed() < Duration::from_secs(6));
     assert_eq!(
         *printer.events.lock().await,
         if release_reply {
