@@ -948,6 +948,11 @@ without an explicit confirmed dispatch.
 | `printer` | string or null | Proposed compatible printer id |
 | `reason` | string or null | Explanation when no printer is proposed |
 
+Queue list and proposal reads clear an unattempted entry's stored refusal reason
+when fresh matching selects a printer for it. A status-read failure leaves stored
+reasons unchanged and queue listing remains available. Attempted entries retain their
+reasons and reservations. Confirmed dispatch clears the old reason before backend
+Start; a new failure records its own reason. Old reasons do not affect matching.
 Stored refusal reasons are limited to 1 KiB. Add accepts a ready job from `POST /api/v1/jobs` once; profile
 and kind are optional filters. Filters and fields are plain text of at most 256 bytes.
 Add, move, and queue challenge bodies are limited to 4 KiB. Capacity is 5,000 entries.

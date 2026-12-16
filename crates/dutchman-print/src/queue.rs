@@ -81,7 +81,12 @@ async fn save(app: &App, entries: &[Entry]) -> Result<(), Problem> {
         .map_err(internal)
 }
 pub(super) async fn list(State(app): State<Shared>) -> Json<Vec<Entry>> {
-    Json(app.queue.lock().await.clone())
+    let mut entries = app.queue.lock().await;
+    // Listing remains available even if fresh printer status cannot be read.
+    if let Ok(proposals) = propose(&app, &entries).await {
+        clear_ready_reasons(&app, &mut entries, &proposals).await;
+    }
+    Json(entries.clone())
 }
 pub(super) async fn add(
     State(app): State<Shared>,
@@ -299,9 +304,29 @@ async fn propose_for_printers(
     }
     Ok(proposals)
 }
+async fn clear_ready_reasons(app: &App, entries: &mut [Entry], proposals: &[Proposal]) {
+    let mut changed = false;
+    for entry in entries.iter_mut() {
+        if !entry.attempted
+            && entry.reason.is_some()
+            && proposals
+                .iter()
+                .any(|p| p.id == entry.id && p.printer.is_some())
+        {
+            entry.reason = None;
+            changed = true;
+        }
+    }
+    if changed {
+        // A diagnostic write must not turn a status read into a refusal.
+        let _ = save(app, entries).await;
+    }
+}
 pub(super) async fn proposals(State(app): State<Shared>) -> Result<Json<Vec<Proposal>>, Problem> {
-    let entries = app.queue.lock().await;
-    Ok(Json(propose(&app, &entries).await?))
+    let mut entries = app.queue.lock().await;
+    let proposals = propose(&app, &entries).await?;
+    clear_ready_reasons(&app, &mut entries, &proposals).await;
+    Ok(Json(proposals))
 }
 pub(super) async fn challenge(
     State(app): State<Shared>,
@@ -457,7 +482,10 @@ pub(super) async fn dispatch(
             saved.created = app.config.clock.now();
         }
         checkpoint(&app).await?;
-        if let Some(current) = entries.get_mut(index) { current.attempted = true; }
+        if let Some(current) = entries.get_mut(index) {
+            current.attempted = true;
+            current.reason = None;
+        }
         // Fail closed before any backend attempt, including across process loss.
         save(&app, &entries).await?;
         Ok(bound.to_string())
@@ -907,6 +935,50 @@ mod cross_printer_tests {
         );
         assert!(app.queue.lock().await.is_empty());
     }
+    #[tokio::test]
+    async fn ready_listing_clears_persisted_refusal_and_proposals_keep_fifo() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), false);
+        saved(&app).await;
+        let mut refused = entry();
+        refused.reason = Some("Nothing was sent. Review again.".into());
+        let mut later = entry();
+        later.id = "b".repeat(32);
+        *app.queue.lock().await = vec![refused, later];
+        let Json(rows) = list(State(app.clone())).await;
+        assert!(rows[0].reason.is_none());
+        let stored = tokio::fs::read(dir.path().join("queue.json"))
+            .await
+            .unwrap();
+        assert!(parse_queue(&stored).unwrap()[0].reason.is_none());
+        app.queue.lock().await[0].reason = Some("Previous refusal.".into());
+        let Json(proposed) = proposals(State(app.clone())).await.unwrap();
+        assert!(app.queue.lock().await[0].reason.is_none());
+        assert_eq!(proposed[0].printer.as_deref(), Some("profiled"));
+        assert!(proposed[0].reason.is_none());
+        assert!(proposed[1].printer.is_none());
+    }
+
+    #[tokio::test]
+    async fn ready_reason_refresh_preserves_uncertain_attempt_and_waiting_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), false);
+        saved(&app).await;
+        for attempted in [false, true] {
+            let mut refused = entry();
+            refused.reason = Some("Read the tracked job.".into());
+            refused.attempted = attempted;
+            refused.prepared = Some("profiled".into());
+            if !attempted {
+                refused.target = "another".into();
+            }
+            *app.queue.lock().await = vec![refused];
+            let Json(rows) = list(State(app.clone())).await;
+            assert_eq!(rows[0].reason.as_deref(), Some("Read the tracked job."));
+            assert_eq!(rows[0].attempted, attempted);
+        }
+    }
+
     #[tokio::test]
     async fn attempted_entry_reserves_printer() {
         let dir = tempfile::tempdir().unwrap();

@@ -2237,7 +2237,11 @@ After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
 Successful dispatch removes the entry and returns the tracked job. A refusal leaves
-it queued with a reason. An explicit backend refusal before sending reports
+it queued with a reason, visible in queue list JSON. Listing the queue or requesting
+proposals clears a previous refusal when that entry has a compatible ready printer
+available in FIFO order. Old reasons never prevent matching. A confirmed dispatch
+also clears the old reason before attempting Start; a new refusal replaces it.
+An explicit backend refusal before sending reports
 `sent: false` in API and queue CLI JSON errors and clears the attempt marker,
 releasing the printer reservation. Read fresh status and request a new confirmation
 before dispatching again. If the cleared marker cannot be saved, restart retains the
