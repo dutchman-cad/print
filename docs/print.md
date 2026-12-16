@@ -45,8 +45,8 @@ This is a deadline, not a promise of delivery. Unsupported control, missing
 or changed live identity, unavailable status or an expired deadline can prevent sending.
 A send already underway and its outcome reconciliation are not cut off. Duet’s pause
 before Stop may finish, but Stop itself must begin within the original budget.
-The budget ends at dispatch completion; subsequent saving and cleanup, including
-after a refusal, always finish. Commands are never resent automatically. Pause and
+The budget ends at dispatch completion; saving and cleanup afterwards, including
+deleting staged PrusaLink files and after a refusal, always finish. Commands are never resent automatically. Pause and
 Resume follow this rule on PrusaLink, OctoPrint, Moonraker (including Snapmaker U1),
 Bambu and Duet (including DSF); unsupported controls remain unavailable. A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,
 and gives the deadline message below on standard error and in the JSON `error` field. Stop never automatically resends, including

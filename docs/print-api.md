@@ -883,7 +883,7 @@ bed-check requirement remains. A command already being sent is never cut off: Du
 the Stop itself must still start within the original budget. Its outcome reconciliation
 is allowed to finish. Once dispatch
 returns, including a refusal before sending, saving the job state and cleaning up finish
-outside the send deadline.
+outside the four-second limit. PrusaLink staged-file DELETE requests are cleanup, so they remain allowed after dispatch returns.
 
 Requesting and using a Stop or Cancel confirmation each allow at most four seconds
 to read the live printer identity, regardless of the bed-clearance polling interval.

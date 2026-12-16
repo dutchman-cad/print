@@ -282,9 +282,8 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| not_sent("Check printer credentials."))?;
-            if request.method() == Method::DELETE
-                || (request.method() == Method::PUT
-                    && request.uri().path().starts_with("/api/v1/job/"))
+            if matches!(*request.method(), Method::DELETE | Method::PUT)
+                && request.uri().path().starts_with("/api/v1/job/")
             {
                 crate::stop_deadline::sending()?;
             }
@@ -1182,6 +1181,62 @@ mod tests {
                 return true;
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staged_file_cleanup_survives_completed_dispatch_and_expired_budget() {
+        // Keep virtual time under explicit control while loopback I/O is pending.
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("synthetic".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                line,
+                "DELETE /api/v1/files/usb/dutchman-synthetic.gcode HTTP/1.1\r\n"
+            );
+            assert!(head(&mut socket).await);
+            socket
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            crate::stop_deadline::run(async {
+                crate::stop_deadline::dispatched();
+                tokio::time::advance(Duration::from_secs(5)).await;
+                client
+                    .request(
+                        Method::DELETE,
+                        "/api/v1/files/usb/dutchman-synthetic.gcode",
+                        Bytes::new(),
+                        false,
+                    )
+                    .await
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap().0, StatusCode::NO_CONTENT);
+        server.await.unwrap();
+        client.shutdown().await;
+        clock.abort();
     }
 
     #[tokio::test]

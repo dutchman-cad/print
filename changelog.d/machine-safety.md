@@ -25,3 +25,5 @@
 - Stop and Cancel confirmations read printer status for at most four seconds.
 - Add confirmed Stop, including for jobs started elsewhere where supported.
 - Remove staged files when jobs end.
+- PrusaLink deletes its staged print file after Stop, Cancel, Pause or Resume even when the
+  four seconds ran out after the command went out.
