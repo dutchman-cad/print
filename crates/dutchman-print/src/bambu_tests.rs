@@ -1178,6 +1178,7 @@ async fn stop_precedes_eight_queued_commands_and_continuous_reports() {
         let (sent, received) = oneshot::channel();
         c.commands
             .try_send(CommandRequest {
+                writing: Default::default(),
                 budget: crate::stop_deadline::current(),
                 payload: json!({"print":{"command":"pause"}}),
                 identity: None,
@@ -1190,6 +1191,7 @@ async fn stop_precedes_eight_queued_commands_and_continuous_reports() {
     let (sent, received) = oneshot::channel();
     c.stops
         .send(CommandRequest {
+            writing: Default::default(),
             budget: crate::stop_deadline::current(),
             payload: json!({"print":{"command":"stop","sequence_id":"priority"}}),
             identity: None,
@@ -1242,6 +1244,7 @@ async fn stop_interrupts_sixty_second_reconnect_backoff() {
     let (sent, received) = oneshot::channel();
     c.stops
         .send(CommandRequest {
+            writing: Default::default(),
             budget: crate::stop_deadline::current(),
             payload: json!({"print":{"command":"stop"}}),
             identity: None,
@@ -1319,6 +1322,7 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
         }
         c.stops
             .send(CommandRequest {
+                writing: Default::default(),
                 budget,
                 payload: json!({"print":{"command":"stop"}}),
                 identity: None,
@@ -1685,5 +1689,44 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
             assert!(fake.commands.lock().await.is_empty(), "{fault}/{action}");
             c.shutdown().await;
         }
+    }
+}
+
+// No real printer or DNS resolver is used: an invalid name fails locally.
+#[tokio::test]
+async fn control_connection_failures_are_not_sent_and_status_is_offline() {
+    for failure in ["refused", "dns", "tls"] {
+        let fake = Fake::new().await;
+        let mut cfg = config(&fake);
+        cfg.lan_control = true;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if failure == "refused" {
+            cfg.port = Some(listener.local_addr().unwrap().port());
+        } else if failure == "tls" {
+            cfg.cert_sha256 = Some("00".repeat(32));
+        }
+        drop(listener);
+        let mut c = Client::new(cfg, false).unwrap();
+        if failure == "dns" {
+            c.options = MqttOptions::new("synthetic-dns", "invalid\0name", 8883);
+        }
+        assert_eq!(c.snapshot().await.state, PrinterState::Offline);
+        for command in ["stop", "pause", "resume"] {
+            let result = c
+                .command(
+                    json!({"print":{"command":command}}),
+                    "Test cube",
+                    "FAILED",
+                    None,
+                    &mut None,
+                )
+                .await;
+            assert!(
+                matches!(result, Err(Error::NotSent(_))),
+                "{failure}: {command}: {result:?}"
+            );
+        }
+        assert!(fake.commands.lock().await.is_empty());
+        c.shutdown().await;
     }
 }
