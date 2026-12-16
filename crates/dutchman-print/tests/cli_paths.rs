@@ -55,12 +55,12 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 fn refused(out: Output, message: &str) {
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
     assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
 }
 fn json(out: Output) -> Value {
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
@@ -148,7 +148,7 @@ fn serving_on_a_taken_port_is_refused_without_keeping_the_server_lock() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), PRINTER);
     let out = run(root.path(), &cfg, &["serve", "--listen", &address]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).starts_with(&format!("dutchman-print: Cannot listen on {address}: ")),
         "{}",
@@ -162,7 +162,7 @@ fn serving_on_a_taken_port_is_refused_without_keeping_the_server_lock() {
     let address = format!("0.0.0.0:{}", taken.local_addr().unwrap().port());
     let cfg = config(root.path(), "[backend]\nkind = \"printers\"\n");
     let out = run(root.path(), &cfg, &["serve", "--listen", &address]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert_eq!(
         stderr(&out).lines().collect::<Vec<_>>(),
         [
@@ -388,7 +388,7 @@ fn print_says_which_estimates_are_unavailable() {
             "--yes",
         ],
     );
-    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stderr(&out).contains(
         "Estimate: unavailable seconds, unavailable mm filament, unavailable g, unavailable layers."
     ));
@@ -504,7 +504,7 @@ fn answering_no_on_a_terminal_changes_nothing() {
     let cfg = simulated(root.path(), PRINTER);
     let declined = |args: &[&str], question: &str| {
         let out = answer(root.path(), &cfg, "n", args);
-        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
         assert!(out.stdout.is_empty());
         assert!(stderr(&out).contains(question), "{}", stderr(&out));
         assert!(stderr(&out).contains("[y/N]"), "{}", stderr(&out));
@@ -520,4 +520,132 @@ fn answering_no_on_a_terminal_changes_nothing() {
     );
     declined(&["resume", "demo"], "Resume printing 'part.3mf' on Demo");
     assert_eq!(state(root.path(), &cfg, &id), "paused");
+}
+
+// Runtime errors deliberately share code 1; clap reserves 2 for syntax errors.
+#[test]
+fn exit_codes_for_every_top_level_command() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = root.path().join("missing.toml");
+    let commands: &[&[&str]] = &[
+        &["check", "demo"],
+        &["history"],
+        &["printers"],
+        &["fingerprint", "demo"],
+        &["print", "part.3mf", "--printer", "demo"],
+        &["status", "missing"],
+        &["cancel", "missing"],
+        &["stop", "demo"],
+        &["clear", "demo"],
+        &["pause", "demo"],
+        &["resume", "demo"],
+        &["serve"],
+        &["init"],
+        &["queue", "--server", "invalid", "list"],
+    ];
+    for args in commands {
+        let help = run(root.path(), &cfg, &[args[0], "--help"]);
+        assert_eq!(help.status.code(), Some(0), "{args:?}: {}", stderr(&help));
+        let mut invalid = args.to_vec();
+        invalid.push("--no-such-option");
+        let usage = run(root.path(), &cfg, &invalid);
+        assert_eq!(usage.status.code(), Some(2), "{args:?}: {}", stderr(&usage));
+        let failure = run(root.path(), &cfg, args);
+        assert_eq!(
+            failure.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&failure)
+        );
+        assert!(!failure.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn exit_codes_for_every_queue_operation() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = root.path().join("unused.toml");
+    let operations: &[&[&str]] = &[
+        &["add", "missing.3mf", "--printer", "demo"],
+        &["list"],
+        &["remove", "entry"],
+        &["move", "entry", "0"],
+        &["proposals"],
+        &["dispatch", "entry", "--printer", "demo"],
+    ];
+    for args in operations {
+        let mut command = vec!["queue", "--server", "invalid"];
+        command.extend_from_slice(args);
+        let failure = run(root.path(), &cfg, &command);
+        assert_eq!(
+            failure.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&failure)
+        );
+        command.push("--no-such-option");
+        assert_eq!(
+            run(root.path(), &cfg, &command).status.code(),
+            Some(2),
+            "{args:?}"
+        );
+        let help = run(root.path(), &cfg, &["queue", args[0], "--help"]);
+        assert_eq!(help.status.code(), Some(0), "{args:?}: {}", stderr(&help));
+    }
+}
+
+#[test]
+fn exit_code_one_for_storage_errors_across_commands() {
+    let commands: &[&[&str]] = &[
+        &["history"],
+        &["printers"],
+        &["print", "part.3mf", "--printer", "demo"],
+        &["status", "missing"],
+        &["cancel", "missing"],
+        &["stop", "demo"],
+        &["clear", "demo"],
+        &["pause", "demo"],
+        &["resume", "demo"],
+        &["serve"],
+    ];
+    for backend in ["simulated", "printers"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = config(root.path(), &format!("[backend]\nkind = \"{backend}\"\n"));
+        std::fs::write(root.path().join("data"), b"keep").unwrap();
+        for args in commands {
+            refused(
+                run(root.path(), &cfg, args),
+                "Cannot use the private data folder.",
+            );
+        }
+    }
+}
+
+#[test]
+fn exit_codes_for_refusals_and_offline_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
+    // Listing an offline printer is a successful observation, not a failed action.
+    let listing = run(root.path(), &cfg, &["printers", "--json"]);
+    assert_eq!(listing.status.code(), Some(0), "{}", stderr(&listing));
+    for args in [
+        vec!["check", "missing"],
+        vec!["status", "missing"],
+        vec!["cancel", "missing", "--yes"],
+        vec!["stop", "demo", "--yes"],
+        vec!["clear", "demo"],
+        vec!["pause", "demo", "--yes"],
+        vec!["resume", "demo", "--yes"],
+        vec!["print", "part.stl", "--printer", "demo"],
+        vec!["fingerprint", "demo"],
+        vec!["history", "--summary", "--limit", "1"],
+    ] {
+        let failure = run(root.path(), &cfg, &args);
+        assert_eq!(
+            failure.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stderr(&failure)
+        );
+    }
 }
