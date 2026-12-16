@@ -1,3 +1,4 @@
 ### Command line and install
 
-- A change of the computer clock can no longer make a used or expired confirmation work again. After the service restarts, ask for a new confirmation.
+- Keep used or expired confirmations invalid when the computer clock changes.
+- After service restart, explain that old confirmations need to be requested again.

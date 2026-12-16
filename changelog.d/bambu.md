@@ -1,8 +1,10 @@
 ### Command line and install
 
-- Add Bambu Lab LAN monitoring over verified MQTT/TLS with certificate fingerprint enrollment,
-  print stages, and dual-extruder temperatures.
-- Add experimental Bambu LAN control, enabled only with `lan_control = true` and a configured
-  start profile, with verified FTPS uploads, AMS mappings, pause, resume, and Stop. Check
-  printer alerts, nozzle size, filament, and SD-card availability before upload; bed leveling
-  is enabled by default.
+- Add Bambu LAN monitoring with verified MQTT/TLS, fingerprint enrollment, print stages, and
+  dual-extruder temperatures.
+- Enable experimental Bambu uploads and controls with `lan_control = true` and a configured
+  start profile.
+- Check Bambu alerts, nozzle size, filament, and SD-card availability before verified FTPS
+  uploads with AMS mappings.
+- Enable Bambu bed leveling by default.
+- After reconnecting, Bambu Start waits for a fresh ready status from the printer.

@@ -1,12 +1,17 @@
 ### Command line and install
 
-- Require fresh, single-use confirmations and bed-clear acknowledgement before Start,
-  including on simulated printers. Bed clearance expires; command line clearance and Start
-  must happen in the same run. PrusaLink READY counts as printer-side clearance.
-- Check sliced and installed nozzle sizes and reconcile saved jobs after restart. Serialize
-  Start attempts per printer, repeat safety checks after waiting, and never resend an
-  uncertain Start.
-- Keep status, confirmation review, and Stop available while uploads and command outcomes are
-  pending. Stop and Cancel can overtake a pending Start, pause, or resume.
-- Add confirmed printer Stop for supported printers, including jobs started elsewhere where
-  supported, and remove staged files after a job ends.
+- Require fresh, single-use confirmation and a recently cleared bed before Start, including
+  on simulated printers.
+- Command line bed clearance and Start must happen in the same run; PrusaLink READY counts as
+  clearance.
+- Check nozzle sizes and saved jobs before Start, repeat checks after waiting, and never
+  resend an uncertain Start.
+- Keep status and confirmation review available while uploads and commands are pending.
+- Keep Stop and Cancel available during startup, pending Start, pause, resume, and slow Start
+  saves.
+- Bambu, Duet, Elegoo, and PrusaLink Stop and Cancel bypass busy queues, slow requests, and
+  stalled connections.
+- Send a waiting Elegoo Stop once after reconnecting if the same print is still running.
+- Finish answering Stop and Cancel before disconnecting printers during service shutdown.
+- Add confirmed Stop, including for jobs started elsewhere where supported, and remove staged
+  files when jobs end.
