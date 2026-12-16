@@ -174,10 +174,11 @@ printer; to change it before any attempt, `queue remove` it and add the original
 again.
 
 While Stop is pending, the printer gets no queue proposals and cannot start a queued job
-or accept a bed acknowledgement. After Stop finishes, even if it failed, read fresh status,
-check the bed, and confirm it is clear before dispatching again. Cancelling a started job
-also blocks other jobs on that printer until a fresh bed acknowledgement. The queue never
-starts the next job automatically.
+or accept a bed acknowledgement. After Stop finishes, read fresh status. Unless Stop
+explicitly reports that nothing was sent, check the bed and confirm it is clear before
+dispatching again. Cancelling a started job also blocks other jobs on that printer until
+a fresh bed acknowledgement, unless Cancel explicitly reports that nothing was sent.
+The queue never starts the next job automatically.
 
 A successful dispatch removes the entry from the queue and returns the tracked job.
 
@@ -195,13 +196,37 @@ pause and resume each action needs a fresh confirmation challenge
 ### 5. When something fails
 
 - **A refusal leaves the entry queued** with a `reason`. Fix the cause and try again.
-- **After a start attempt begins**, the entry is marked `attempted` and can never be
-  dispatched again, even after a failure, an uncertain result, or a restart. Its printer stays
-  reserved, so it gets no proposals, until you remove the entry.
+- **After a start attempt begins**, the entry is marked `attempted`. Only an explicit
+  “nothing was sent” refusal clears that mark and releases the printer reservation.
+  Otherwise it cannot dispatch again, even after a failure, an uncertain result, or a
+  restart; its printer gets no proposals until you remove the entry.
 - **Reconcile first.** Read the entry's `prepared` job (`GET /api/v1/jobs/{id}`) and look at
   the printer. Then run `dutchman-print queue remove ENTRY_ID`. Removing an entry never
   cancels or retries anything and keeps the job records.
-- **There is no automatic retry.** To print the part again, add it to the queue again.
+- **There is no automatic retry.** After reconciling an attempted entry whose sending
+  is uncertain, remove it; to print the part again, add it to the queue again.
+
+### When nothing was sent
+
+“Nothing was sent” or `"sent": false` in an error means this action sent no command to
+change the printer. It does not mean the printer is idle or stopped: work already
+running may continue. The refusal adds no action result to history and does not change
+other queue entries. Read fresh status and look at the printer before deciding what to
+do next; another attempt needs a new confirmation.
+
+| Action refused as not sent | What stays the same and what to do next |
+|---|---|
+| Start | The job has not started from this request; no history start time is added. A still-fresh bed acknowledgement is kept. Fix the refusal's cause, then review a new Start confirmation. |
+| Stop | The refusal records no stop and adds no bed check. Do not assume the printer stopped. Confirm again from fresh status; if Stop still cannot go out, use the printer's own control. |
+| Cancel | The job is not cancelled by this request; no new bed check or cancellation mark remains from it. Later status reads do not send Cancel because of this refusal. Review a new Cancel confirmation if still needed. |
+| Pause | The printer has not paused from this request. Bed clearance, history and queue membership are unchanged by the refusal. If still printing, review a new Pause confirmation. |
+| Resume | The printer has not resumed from this request. Bed clearance, history and queue membership are unchanged by the refusal. If still paused and ready, review a new Resume confirmation. |
+| Queue dispatch | The entry stays queued with the refusal as its reason. Its attempt mark is cleared and its printer reservation released; a still-fresh bed acknowledgement is kept and no history start time is added. Fix the cause, read proposals, then confirm dispatch again. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
+
+Existing bed checks still apply; a concurrent Stop or Cancel can require a new one, and
+acknowledgements can expire. A missing `sent` field leaves sending unknown: reconcile
+with the printer and tracked job, and never repeat an uncertain Start. See
+[Stop: read this first](print.md#stop-read-this-first) for control timing and safety checks.
 
 ## Bed clearance
 
@@ -216,17 +241,20 @@ separate from Start, and it is recorded in [history](#history).
 - After Stop, Cancel of a started job, or a service restart, check the bed and confirm it is
   clear again before the next Start, even on a printer with a bed sensor. An idle or
   sensor-ready report cannot replace this check: Print cannot know whether parts or debris
-  were left behind. Cancelling a ready job before Start does not require this extra check.
+  were left behind. A Stop or Cancel explicitly refused as not sent adds no bed check.
+  Cancelling a ready job before Start does not require this extra check.
   Printer status includes `needs_clearing_reason` to explain the check; Start refusals give
   the same reason. A fresh bed acknowledgement clears the reason.
 - While one is held, the server polls that printer every 5 seconds
   (`--clearance-interval-seconds`, 2 to 30). It is withdrawn when the printer leaves idle,
   a read fails, the job identity changes, after 15 minutes (`--clearance-expiry-minutes`,
-  1 to 120), or on restart. Any start attempt consumes it, even a failed one.
+  1 to 120), or on restart. A Start attempt consumes it unless the backend explicitly
+  reports that nothing was sent and the acknowledgement is still fresh. A concurrent
+  Stop still requires a new bed check.
 - Printers whose own firmware reports the bed state: a PrusaLink printer in `READY` state
   normally counts as the operator's bed-clear signal; `IDLE` still needs a remote
-  acknowledgement. After Stop, Cancel of a started job, or restart, `READY` also needs the
-  fresh acknowledgement described above. Print has no bed sensor of its own, and clearance
+  acknowledgement. When Stop, Cancel of a started job, or restart requires a bed check,
+  `READY` also needs the fresh acknowledgement described above. Print has no bed sensor of its own, and clearance
   is not proof that nothing moved between polls.
 
 For example, on a morning after the service restarts, yesterday's queue is still there,
@@ -254,12 +282,10 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   timing, supported printers and the bed check afterwards. The `controls` list in
   `GET /api/v1/printers` says what each printer accepts.
 
-If confirmed Stop or Cancel replies “Nothing was sent because the printer could not
-take it within four seconds. Read fresh status and confirm again.”, read fresh status
-and look at the printer before requesting a new confirmation and confirming again.
-If the printer still will not take Stop, use the printer’s own control. Do not assume
-it has stopped. See [Stop: read this first](print.md#stop-read-this-first) for the
-confirmation, timing and safety checks.
+If Stop or Cancel explicitly reports that nothing was sent, follow
+[When nothing was sent](#when-nothing-was-sent). Do not assume the printer has stopped.
+See [Stop: read this first](print.md#stop-read-this-first) for confirmation, timing and
+safety checks.
 
 ## History
 
