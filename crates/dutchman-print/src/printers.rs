@@ -688,6 +688,7 @@ impl Printers {
                 refuse("No matching tracked job. Read status to reconcile the printer.")
             })?;
         let result = self.dispatch_control(&mut target, action, &mut guard).await;
+        crate::stop_deadline::dispatched();
         self.publish(&mut target).await?;
         if target.job.state == JobState::Cancelled {
             Ok(target.job)
@@ -2410,13 +2411,13 @@ impl Backend for Printers {
     fn pause<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             self.check_action(printer, "pause")?;
-            self.control(printer, "pause", JobState::Printing).await
+            crate::stop_deadline::control(self.control(printer, "pause", JobState::Printing)).await
         })
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             self.check_action(printer, "resume")?;
-            self.control(printer, "resume", JobState::Paused).await
+            crate::stop_deadline::control(self.control(printer, "resume", JobState::Paused)).await
         })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {

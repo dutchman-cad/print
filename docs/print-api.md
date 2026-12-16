@@ -437,6 +437,16 @@ telemetry without an observed terminal result; observed FINISHED and STOPPED rem
 cancellation or a halt, since standalone firmware does not report the outcome.
 Repetier-Server uses it for every ending not caused by this companion's cancellation. BUSY cannot revive a terminal job.
 Incompatible actions return 409. Printer pause and resume target that printer's active job.
+After confirmation, Pause and Resume have four seconds to begin sending, including
+readiness and identity checks and waits for command locks. If that budget expires,
+nothing is sent: read fresh status and confirm again. A send already in progress and
+its outcome reconciliation are allowed to finish; commands are never resent automatically.
+This applies to PrusaLink, OctoPrint, Moonraker (including Snapmaker U1), Bambu,
+and Duet (including DSF). Unsupported Pause/Resume controls remain unavailable.
+Expiry returns `Error::NotSent` (HTTP 409) with
+"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+The budget ends at dispatch completion; subsequent saving is allowed to finish.
+
 Jobs may expire; subsequent reads return 404. Dutchman Print retains finished jobs for one hour and
 persists service jobs in its private data folder. Startup reloads tracked jobs and reconciles
 attempted jobs with live status before control; unavailable printers stay tracked and controls

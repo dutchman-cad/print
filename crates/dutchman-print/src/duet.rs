@@ -301,7 +301,10 @@ impl Http {
             if let Some(key) = key {
                 request = request.header("X-Session-Key", key);
             }
-            let stop = body.as_ref() == b"M0" || target.contains("gcode=M0");
+            let stop = body.as_ref() == b"M0"
+                || target.contains("gcode=M0")
+                || (crate::stop_deadline::final_control()
+                    && (target.starts_with("/machine/code") || target.starts_with("/rr_gcode")));
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
