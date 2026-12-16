@@ -52,7 +52,9 @@ Bambu and Duet (including DSF); unsupported controls remain unavailable. A Stop 
 and gives the deadline message below on standard error and in the JSON `error` field. Stop never automatically resends, including
 after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
 API error replies include `"sent": false` only when the backend reports that nothing
-was sent; an absent field leaves sending unknown.
+was sent; an absent field leaves sending unknown. A Start refused with this guarantee
+preserves a still-fresh bed acknowledgement and adds no history start time. A concurrent
+Stop still requires a new bed check.
 See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup).
 
 | Message | What to do |

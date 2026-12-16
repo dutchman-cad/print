@@ -1140,10 +1140,41 @@ impl Backend for Safety {
                 ));
             }
             // A failed or uncertain start can still have moved the machine.
-            state.cleared.insert(job.printer.clone(), false);
+            let cleared = state.cleared.insert(job.printer.clone(), false);
+            let clearance = state.clearance.get(&job.printer).copied();
             self.checkpoint(&state).await?;
             drop(state);
+            if self.barrier(&job.printer) != epoch {
+                return Err(Error::Refused(
+                    "Stop requires another bed check. Check the bed, then confirm it is clear."
+                        .into(),
+                ));
+            }
             let time = crate::history::now();
+            let result = self.inner.start(id).await;
+            if matches!(&result, Err(Error::NotSent(_))) {
+                let mut state = self.state.lock().await;
+                // Never restore over a concurrent Stop, a new acknowledgement,
+                // or a freshness check that expired the original acknowledgement.
+                if self.barrier(&job.printer) == epoch
+                    && state.clearance.get(&job.printer).copied() == clearance
+                    && clearance.is_some_and(|(created, last)| {
+                        let now = self.clock.now();
+                        now.saturating_sub(created) < self.expiry
+                            && now.saturating_sub(last) <= self.interval * 2
+                    })
+                    && state.observed.get(&job.printer)
+                        == Some(&(printer.job_id.clone(), printer.detail.clone()))
+                    && !state.stop_required.contains(&job.printer)
+                {
+                    if let Some(cleared) = cleared {
+                        state.cleared.insert(job.printer.clone(), cleared);
+                    } else {
+                        state.cleared.remove(&job.printer);
+                    }
+                }
+                return result;
+            }
             if let Ok(mut records) = self.history_pending.records.try_lock() {
                 if let Some(record) = records.get_mut(id) {
                     record.started_at = Some(time);
@@ -1152,13 +1183,7 @@ impl Backend for Safety {
             } else {
                 self.queue_history(HistoryTask::Started(id.into(), time));
             }
-            if self.barrier(&job.printer) != epoch {
-                return Err(Error::Refused(
-                    "Stop requires another bed check. Check the bed, then confirm it is clear."
-                        .into(),
-                ));
-            }
-            let result = self.inner.start(id).await;
+
             if self.stops.lock().await.contains_key(id) || self.barrier(&job.printer) != epoch {
                 // Backends reconcile uncertain starts and verify the live job before cancelling.
                 if let Ok(job) = self.inner.job(id).await {
@@ -2069,6 +2094,7 @@ mod tests {
         entered: Semaphore,
         release: Semaphore,
         controls_sent: Semaphore,
+        start_error: AtomicUsize,
         calls: AtomicUsize,
         actions: AtomicUsize,
         fail_status: std::sync::atomic::AtomicBool,
@@ -2095,6 +2121,7 @@ mod tests {
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
                 controls_sent: Semaphore::new(0),
+                start_error: AtomicUsize::new(0),
                 calls: AtomicUsize::new(0),
                 actions: AtomicUsize::new(0),
                 fail_status: std::sync::atomic::AtomicBool::new(false),
@@ -2226,6 +2253,7 @@ mod tests {
 
         fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
+                self.command_guard().await?;
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.entered.add_permits(1);
                 timeout(Duration::from_secs(30), self.release.acquire())
@@ -2233,6 +2261,11 @@ mod tests {
                     .unwrap()
                     .unwrap()
                     .forget();
+                match self.start_error.load(Ordering::SeqCst) {
+                    1 => return Err(Error::NotSent("Nothing was sent.".into())),
+                    2 => return Err(Error::Failed("Start outcome is unknown.".into())),
+                    _ => {}
+                }
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 if job.state == JobState::Ready {
@@ -2610,6 +2643,86 @@ mod tests {
             .contains_key("extra"));
         safety.flush_history().await;
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn start_failure_preserves_uncertainty_and_concurrent_stop() {
+        for (failure, stop) in [(1, false), (1, true), (2, false)] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let safety = safety.with_history(dir.path().to_path_buf());
+            safety
+                .prepare(
+                    "job0",
+                    &dir.path().join("reviewed.3mf"),
+                    "one",
+                    Options::default(),
+                )
+                .await
+                .unwrap();
+            safety.clear("one").await.unwrap();
+            backend.start_error.store(failure, Ordering::SeqCst);
+            let start = safety.start("job0");
+            let other = async {
+                backend.wait_for_start().await;
+                if stop {
+                    safety.stop("one", "job0", "job0", None).await.unwrap();
+                }
+                backend.release.add_permits(1);
+            };
+            let (result, ()) = tokio::join!(start, other);
+            assert!(result.is_err());
+            assert_eq!(
+                safety.state.lock().await.cleared.get("one"),
+                Some(&(!stop && failure == 1))
+            );
+            assert_eq!(
+                safety
+                    .history_pending
+                    .records
+                    .lock()
+                    .await
+                    .get("job0")
+                    .unwrap()
+                    .started_at
+                    .is_some(),
+                failure == 2
+            );
+            assert_eq!(
+                safety.state.lock().await.stop_required.contains("one"),
+                stop
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsent_start_preserves_bed_acknowledgement_and_history() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        safety
+            .prepare(
+                "job0",
+                &dir.path().join("reviewed.3mf"),
+                "one",
+                Options::default(),
+            )
+            .await
+            .unwrap();
+        safety.clear("one").await.unwrap();
+        let before = serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap();
+        backend.reword_unsent.store(true, Ordering::SeqCst);
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSent(_))));
+        assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&true));
+        assert_eq!(
+            serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap(),
+            before
+        );
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        backend.reword_unsent.store(false, Ordering::SeqCst);
+        backend.release.add_permits(1);
+        assert_eq!(
+            safety.start("job0").await.unwrap().state,
+            JobState::Printing
+        );
     }
 
     #[tokio::test]
