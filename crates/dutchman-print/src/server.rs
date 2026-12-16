@@ -289,7 +289,7 @@ fn stop_needs(request: &Request) -> bool {
         _ => false,
     }
 }
-async fn guard_in(app: &App, mut request: Request, next: Next) -> Response {
+async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
     if request.uri().path() == "/healthz" && request.method() == Method::GET {
         return next.run(request).await;
     }
@@ -318,20 +318,54 @@ async fn guard_in(app: &App, mut request: Request, next: Next) -> Response {
                 .into_response();
         }
     }
-    let unreadable = match initialize(app).await {
-        Ok(()) => expire(app).await.err().map(|problem| (problem, true)),
-        Err(problem) => Some((problem, false)),
-    };
-    let unreadable = match unreadable {
-        Some((problem, _)) if !stop_needs(&request) => return problem.into_response(),
-        // The files were read; only removing an old job failed.
-        Some((_, true)) | None => None,
-        Some((problem, false)) => Some(problem),
+    let unreadable = if stop_needs(&request) {
+        prepare_for_stop(app).await.err()
+    } else {
+        if let Err(problem) = initialize(app).await {
+            return problem.into_response();
+        }
+        if let Err(problem) = expire(app).await {
+            return problem.into_response();
+        }
+        None
     };
     request.extensions_mut().insert(Unreadable(unreadable));
     next.run(request).await
 }
 
+/// Loads the saved files, but gives up waiting soon enough that a slow or stuck disk, or
+/// other requests waiting for it, cannot hold up Stop.
+async fn prepare_for_stop(app: &Shared) -> Result<(), Problem> {
+    const WAIT: Duration = Duration::from_secs(1);
+    let late = || {
+        Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Reading the saved jobs takes too long. Check the disk with the private data folder."
+                .to_owned(),
+        ))
+    };
+    if app.initialized.try_lock().is_err() {
+        // Another request is loading them.
+        return tokio::time::timeout(WAIT, initialize(app))
+            .await
+            .unwrap_or_else(|_| late());
+    }
+    // This runs on after the wait ends, so a disk that is only slow still loads.
+    let shared = app.clone();
+    let loading = tokio::spawn(async move {
+        initialize(&shared).await?;
+        // Removing old jobs can wait for a later request if it fails.
+        let _ = expire(&shared).await;
+        Ok(())
+    });
+    if let Ok(Ok(loaded)) = tokio::time::timeout(WAIT, loading).await {
+        return loaded;
+    }
+    match app.initialized.try_lock() {
+        Ok(initialized) if *initialized => Ok(()),
+        _ => late(),
+    }
+}
 async fn initialize(app: &App) -> Result<(), Problem> {
     let mut initialized = app.initialized.lock().await;
     if !*initialized {

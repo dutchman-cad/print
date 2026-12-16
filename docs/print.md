@@ -374,12 +374,14 @@ Preview reads use the job folder's `preview.png`, never a path supplied in store
 
 A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
 or `confirmations.json` is refused with the file's name and left unchanged. Stop Print, check
-the folder's permissions and free space, then restore a valid backup of that file instead of deleting it, so used confirmations stay used. Fields written
-by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
+the folder's permissions and free space, then restore a valid backup of that file instead of
+deleting it, so used confirmations stay used. Fields written by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
 
 Stop keeps working while one of these files cannot be read, because it identifies the print
 from the printer itself. The printer list then names the file to repair and offers only
 Stop. Stopping this way changes none of the saved files and adds no history record.
+If the disk does not answer at all, Stop waits about a second for each of its requests and
+then goes ahead. Once the files can be read again, the service loads them by itself.
 Where Print can stop only jobs it started itself, as with Repetier-Server, it offers no
 Stop until the file is repaired: stop the print in Repetier-Server or at the printer.
 

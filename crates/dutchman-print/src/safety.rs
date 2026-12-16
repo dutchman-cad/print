@@ -85,16 +85,25 @@ pub(crate) async fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
     // Lazy confirmation reads hold the ledger mutex also needed by Stop.
     // Include opening the file: a FIFO or stuck filesystem can stall there too.
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        let mut bytes = Vec::new();
-        tokio::fs::File::open(path)
-            .await?
-            .take((16 << 20) + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        if bytes.len() > 16 << 20 {
-            return Err(std::io::Error::other("State exceeds 16 MiB"));
-        }
-        Ok(bytes)
+        // A stuck read keeps its worker thread until the disk answers, so it also keeps
+        // this file's lock: retries must not use up the threads other work needs.
+        let reading = file_lock(path, FileUse::Read).lock_owned().await;
+        let path = path.to_owned();
+        tokio::spawn(async move {
+            let _reading = reading;
+            let mut bytes = Vec::new();
+            tokio::fs::File::open(path)
+                .await?
+                .take((16 << 20) + 1)
+                .read_to_end(&mut bytes)
+                .await?;
+            if bytes.len() > 16 << 20 {
+                return Err(std::io::Error::other("State exceeds 16 MiB"));
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| std::io::Error::other("State read stopped"))?
     })
     .await
     .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "State read timed out"))?
@@ -117,18 +126,23 @@ impl Drop for SaveClaim {
     }
 }
 
-/// One writer per file: a stalled save keeps its temporary file to itself, even after its
-/// caller stopped waiting.
-fn save_lock(path: &Path) -> Arc<Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>,
-    > = std::sync::OnceLock::new();
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FileUse {
+    Read,
+    Save,
+}
+type FileLocks = HashMap<(std::path::PathBuf, FileUse), Arc<Mutex<()>>>;
+
+/// One reader and one writer per file: a stalled save keeps its temporary file to itself,
+/// even after its caller stopped waiting.
+fn file_lock(path: &Path, purpose: FileUse) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<std::sync::Mutex<FileLocks>> = std::sync::OnceLock::new();
     let mut locks = LOCKS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     locks.retain(|_, lock| Arc::strong_count(lock) > 1);
-    locks.entry(path.to_owned()).or_default().clone()
+    locks.entry((path.to_owned(), purpose)).or_default().clone()
 }
 
 /// Replace private state only after its bytes have reached the filesystem. A save that
@@ -139,7 +153,7 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     let (path, bytes) = (path.to_owned(), bytes.to_vec());
     // The writer runs on its own, so it holds the file's lock until the disk answers.
     let writer = tokio::spawn(async move {
-        let lock = save_lock(&path);
+        let lock = file_lock(&path, FileUse::Save);
         let _writing = lock.lock().await;
         replace_file(&path, &bytes, &claimed).await
     });
@@ -191,7 +205,7 @@ mod save_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         write_state(&path, b"first").await.unwrap();
-        let lock = save_lock(&path);
+        let lock = file_lock(&path, FileUse::Save);
         let stalled = lock.lock().await;
         let error = write_state(&path, b"too late").await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);

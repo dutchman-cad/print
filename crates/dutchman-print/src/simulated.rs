@@ -134,10 +134,14 @@ impl Simulated {
         file.take((16 << 20) + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "Cannot read simulated jobs. Check the private data folder and restore a valid backup.")?;
+        self.restore_bytes(&bytes, service)
+    }
+
+    fn restore_bytes(&self, bytes: &[u8], service: bool) -> Result<(), String> {
         if bytes.len() > 16 << 20 {
             return Err("Simulated job storage is too big.".into());
         }
-        let mut jobs: BTreeMap<String, Running> = serde_json::from_slice(&bytes).map_err(|_| {
+        let mut jobs: BTreeMap<String, Running> = serde_json::from_slice(bytes).map_err(|_| {
             "Cannot read simulated jobs. Remove the simulation state file to reset it."
         })?;
         if jobs.len() > 5000 {
@@ -315,8 +319,12 @@ impl Backend for Simulated {
 
     fn restore_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
         Box::pin(async move {
-            self.restore_inner(path, true).map_err(Error::Failed)?;
-            Ok(())
+            // Off the service's threads: a disk that stops answering must not hold up Stop.
+            match crate::safety::read_state(path).await {
+                Ok(bytes) => self.restore_bytes(&bytes, true).map_err(Error::Failed),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(Error::Failed("Cannot read simulated jobs. Check the private data folder and restore a valid backup.".into())),
+            }
         })
     }
     fn persist_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {

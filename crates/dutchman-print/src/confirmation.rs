@@ -139,11 +139,21 @@ impl Confirmations {
                 return Ok((unsaved, false));
             }
         }
-        let mut saved = self.ledger.lock().await;
-        match self.load(&mut saved).await {
-            Ok(()) => Ok((saved, true)),
+        let loading = async {
+            let mut saved = self.ledger.lock().await;
+            self.load(&mut saved).await.map(|()| saved)
+        };
+        let loaded = if id.is_none() && works_without_saving(action) {
+            // A new Stop or Cancel confirmation need not wait for the disk.
+            tokio::time::timeout(std::time::Duration::from_secs(1), loading)
+                .await
+                .unwrap_or(Err(Error::Unavailable))
+        } else {
+            loading.await
+        };
+        match loaded {
+            Ok(saved) => Ok((saved, true)),
             Err(_) if works_without_saving(action) => {
-                drop(saved);
                 let mut unsaved = self.unsaved.lock().await;
                 unsaved.get_or_insert_default();
                 Ok((unsaved, false))
