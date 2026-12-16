@@ -2962,3 +2962,89 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
         }
     }
 }
+
+// Hand-written snapshots, not serialized by today's writer. The newest available
+// tagged source is backup/ci-combined-1215 (not a release tag).
+#[tokio::test]
+async fn tagged_saved_shapes_open_without_dispatch_and_allow_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let ids = [
+        "11111111111111111111111111111111",
+        "22222222222222222222222222222222",
+    ];
+    let duration = json!({"secs":0,"nanos":0});
+    let mut jobs = json!({});
+    let mut saved = json!({});
+    for (id, state) in ids.iter().zip(["ready", "printing"]) {
+        jobs[*id] = json!({
+            "job":{"id":id,"printer":"demo","name":state,"state":state,
+                "estimate":{"seconds":120},"progress":null,"seconds_left":null},
+            "created":duration,"elapsed":duration,
+            "since":if state == "printing" { duration.clone() } else { Value::Null }
+        });
+        saved[*id] = json!({"options":{"name":state},"created":duration,"preview":null});
+    }
+    let queue = json!([{"id":"33333333333333333333333333333333","job":ids[0],
+        "target":"demo","profile":null,"kind":null,"reason":null,
+        "prepared":null,"attempted":false}]);
+    for (name, value) in [
+        ("jobs.json", jobs),
+        ("saved.json", saved),
+        (
+            "safety.json",
+            json!({"reviews":{},"job_names":{},"terminal_seen":{},"observed":{}}),
+        ),
+        ("queue.json", queue.clone()),
+        (
+            "confirmations.json",
+            json!({"challenges":{},"headers":{"old-used-header":60}}),
+        ),
+    ] {
+        std::fs::write(dir.path().join(name), value.to_string()).unwrap();
+    }
+    let rows = ["done", "cancelled"].map(|outcome| {
+        json!({
+            "printer":"demo","printer_kind":"simulated","job_id":null,"job_name":"Old job",
+            "file_name":"old.3mf","file_size":42,"source":"old.3mf","outcome":outcome,
+            "started_at":null,"ended_at":"2026-01-01T00:00:00Z",
+            "duration_seconds":null,"estimate":null
+        })
+    });
+    std::fs::write(
+        dir.path().join("history.jsonl"),
+        rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
+    )
+    .unwrap();
+
+    // Open twice to check that loading itself preserves the saved records.
+    for _ in 0..2 {
+        let app = router(
+            simulation(clock.clone()),
+            settings(dir.path(), clock.clone()),
+        );
+        for (id, state) in ids.iter().zip(["ready", "printing"]) {
+            let job = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+            assert_eq!(job["id"], *id);
+            assert_eq!(job["state"], state);
+        }
+        assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, queue);
+        let history = accepted(&app, get("/api/v1/history"), 200).await;
+        for row in &rows {
+            assert!(history.as_array().unwrap().contains(row));
+        }
+        assert_eq!(history.as_array().unwrap().len(), rows.len());
+    }
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let stop = "/api/v1/printers/demo/stop";
+    assert_eq!(
+        send(&app, action(stop, None)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let request = confirmed(&app, stop, &dutchman_print::new_job_id().unwrap().repeat(2)).await;
+    accepted(&app, request, 200).await;
+    let stopped = accepted(&app, get(&format!("/api/v1/jobs/{}", ids[1])), 200).await;
+    assert_eq!(stopped["state"], "cancelled");
+    let waiting = accepted(&app, get(&format!("/api/v1/jobs/{}", ids[0])), 200).await;
+    assert_eq!(waiting["state"], "ready");
+}
