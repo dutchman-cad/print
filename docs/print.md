@@ -1727,7 +1727,10 @@ report arrives on the new connection; the reconnect also withdraws bed clearance
 are limited to 1 MiB. Socket writes have a two-second deadline and command send
 receipts a five-second one, so a stalled status poll or keepalive cannot hold Stop indefinitely. A stalled
 write closes the existing connection; Print never opens a second concurrent connection or
-resends a command. A full command queue fails immediately. After an uncertain send, read
+resends a command. An unsent Stop queued behind that write can use the replacement
+connection within its original receipt deadline, after fresh status confirms the same
+mainboard, task and filename. A Stop whose caller has given up is discarded.
+A full command queue fails immediately. After an uncertain send, read
 fresh status before another action.
 
 Requests use the specification's envelope (`Id`, `Data` with `Cmd`, `Data`, `RequestID`,
