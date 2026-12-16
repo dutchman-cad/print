@@ -762,7 +762,14 @@ All unsuccessful responses have a JSON object with a required `error` string, fo
 {"error":"Choose a printer."}
 ```
 
-Error replies include `"sent": false` only when nothing was sent to the printer, with the same HTTP 409 status and unchanged `error` message.
+### How the service knows nothing was sent
+
+An error reply includes `"sent": false` only when the service knows that no byte of the
+command reached the printer. The status code and `error` message are the same as without it.
+That covers a refusal or failed check before the command is written, such as a rejected
+login, and the four seconds running out before writing begins. Once writing starts, a
+failure is uncertain, including a lost reply, and the reply has no `sent` field. On Duet,
+the pause sent before Stop counts as writing, even if Stop itself never went out.
 For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.
 An unsupported Stop also returns HTTP 409 before dispatch:
 
