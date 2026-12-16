@@ -2039,7 +2039,10 @@ Dispatch requests a fresh server-issued Start challenge. The person must still c
 the bed; `--bed-clear` requests its own separate Clear challenge and approval first.
 Without `--yes`, each summary is shown for terminal approval. `--yes` approves those
 same challenges. Fresh status, per-printer controls, reviewed bytes, and bed checks
-remain mandatory. After challenge preparation, an entry stays bound to that printer;
+remain mandatory. Stop, or Cancel of a job that started, blocks matching and Start for
+the whole printer, including sensor-ready beds. Read fresh status and acknowledge the bed after it
+finishes, even if it failed. Restored prepared jobs also need a new bed check.
+After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
 Successful dispatch removes the entry and returns the tracked job. A refusal leaves
