@@ -201,7 +201,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
     pub async fn json(&self, path: &str) -> Result<Value, Error> {
@@ -309,7 +309,7 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let cached = self.monitor.read(self).await?;
@@ -415,7 +415,7 @@ impl Client {
             .get("jobs")
             .and_then(Value::as_array)
             .filter(|j| j.len() <= 1)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let latest = jobs
             .first()
             .map(|job| {
@@ -445,7 +445,7 @@ impl Client {
                 !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric())
             }) {
                 let record = self.json(&format!("/server/history/job?uid={id}")).await?;
-                history = record.get("job").cloned().ok_or(Error::Unavailable)?;
+                history = record.get("job").cloned().ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
                 if history.get("job_id").and_then(Value::as_str) != Some(id)
                     || history.get("filename").and_then(Value::as_str) != Some(name.as_str())
                 {
@@ -467,7 +467,7 @@ impl Client {
         let available = available
             .get("objects")
             .and_then(Value::as_array)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         if available.len() > 1024 {
             return Err(Error::Unavailable);
         }
@@ -751,7 +751,7 @@ pub fn check_tools(bytes: &[u8], tools: &[Value]) -> Result<(), Error> {
     Ok(())
 }
 fn result(bytes: &[u8]) -> Result<Value, Error> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)?;
+    let value: Value = crate::status_detail::json(bytes)?;
     value.get("result").cloned().ok_or(Error::Unavailable)
 }
 fn safe_filename(name: &str) -> bool {

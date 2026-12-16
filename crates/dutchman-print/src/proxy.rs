@@ -123,10 +123,17 @@ async fn connect_with_trust(
             80
         });
     let Some(value) = &config.proxy else {
-        return tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+        let host = host.trim_matches(['[', ']']);
+        let addresses = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| crate::status_detail::host_not_found())?;
+        return tokio::net::TcpStream::connect(addresses.take(64).collect::<Vec<_>>().as_slice())
             .await
             .map(|stream| Box::new(stream) as Tunnel)
-            .map_err(|_| Error::Unavailable);
+            .map_err(|error| {
+                crate::status_detail::connection(&error);
+                Error::Unavailable
+            });
     };
     let proxy = parse(value).map_err(|_| refused(&invalid()))?;
     let operation = async {

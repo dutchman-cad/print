@@ -2057,3 +2057,9 @@ The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+Offline HTTP printer status includes a redacted cause when available: connection refused,
+hostname lookup failed, reply timed out, invalid JSON, or missing required telemetry.
+Check the configured API URL, printer kind and connectivity as directed by the detail.
+These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
+machine command errors and uncertain Start handling remain unchanged.

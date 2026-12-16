@@ -1910,3 +1910,31 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.commands().await.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(&f, dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    assert_eq!(b
+        .start("one")
+        .await
+        .unwrap_err()
+        .to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
+    assert!(b.start("one").await.is_err());
+    b.pause("test").await.unwrap();
+    f.shared.machine.lock().await.id = Some("000002".into());
+    assert!(b.resume("test").await.is_err());
+    f.shared.machine.lock().await.state = "complete".into();
+    f.shared.machine.lock().await.history_state = "completed".into();
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Paused);
+    assert!(b.cancel("one").await.is_err());
+    assert!(b.job("one").await.is_err());
+    assert_eq!(
+        f.commands().await,
+        vec!["/printer/print/start", "/printer/print/pause"]
+    );
+}

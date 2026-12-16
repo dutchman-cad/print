@@ -290,7 +290,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)
+                .map_err(|_| crate::status_detail::timed_out())
         };
         let result = match result {
             Ok(Ok(value)) => {
@@ -439,7 +439,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?)
+            .private_reply(crate::status_detail::json(&body)?)
     }
     pub(crate) fn terminal(&self, id: &str, name: &str) -> Option<JobState> {
         self.terminal
@@ -452,14 +452,14 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let status = self.json("/api/v1/status").await?;
         let detail = status
             .pointer("/printer/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let state = parse_state(detail);
         let job = if status.get("job").is_some_and(|j| !j.is_null()) {
             let value = self.json("/api/v1/job").await?;

@@ -191,7 +191,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
     pub async fn json(&self, path: &str) -> Result<Value, Error> {
@@ -202,7 +202,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?)
+            .private_reply(crate::status_detail::json(&bytes)?)
     }
     pub async fn command(&self, path: &str, value: Value) -> Result<(), Error> {
         let body = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;
@@ -348,15 +348,15 @@ impl Client {
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let connection = self.json("/api/connection").await?;
-        let job = self.json("/api/job").await?;
         let connection_state = connection
             .pointer("/current/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
+        let job = self.json("/api/job").await?;
         let job_state = job
             .get("state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let mut printer = self.offline(&Error::Unavailable);
         printer.detail = Some(
             state_text(connection_state)

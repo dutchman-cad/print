@@ -728,3 +728,8 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+Offline HTTP printer `detail` may explain a refused connection, failed hostname lookup,
+reply timeout, invalid JSON or missing required telemetry. These fixed messages contain
+no backend address, credentials or reply content. No fields or error variants change;
+uncertain machine commands retain their existing errors and HTTP status codes.

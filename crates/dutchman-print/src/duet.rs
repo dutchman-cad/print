@@ -327,7 +327,7 @@ impl Http {
         } else {
             tokio::time::timeout(STATUS_TIMEOUT, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
 }
@@ -365,7 +365,7 @@ impl Client {
         if code != StatusCode::OK {
             return Err(Error::Unavailable);
         }
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let reply: Value = crate::status_detail::json(&bytes)?;
         let (key, timeout) = login_reply(self.transport, &reply)?;
         session.timeout = timeout;
         session.key = key;
@@ -441,7 +441,7 @@ impl Client {
         let bytes = self
             .call(Method::GET, target, Bytes::new(), false, true)
             .await?;
-        let reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let reply = crate::status_detail::json(&bytes)?;
         let session = self.session.lock().await;
         self.config
             .private_reply_with(reply, session.key.as_deref())
@@ -508,7 +508,7 @@ impl Client {
                 false,
             )
             .await?;
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let reply: Value = crate::status_detail::json(&bytes)?;
         if reply.get("buff").and_then(Value::as_u64).is_none() {
             return Err(Error::Unavailable);
         }
@@ -598,7 +598,7 @@ impl Client {
                 true,
             )
             .await?;
-        let reply: Value = serde_json::from_slice(&reply).map_err(|_| Error::Unavailable)?;
+        let reply: Value = crate::status_detail::json(&reply)?;
         if reply.get("err").and_then(Value::as_u64) != Some(0) {
             return Err(refuse(
                 "Duet reported a failed upload. Inspect storage before preparing again.",
@@ -638,7 +638,7 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let [state, job, heat, tools] = self.models(["state", "job", "heat", "tools"]).await?;
@@ -719,7 +719,7 @@ impl Client {
             .models(["boards", "network", "move.axes", "tools"])
             .await?;
         let board = boards.as_array().and_then(|b| b.first());
-        let tools = tools.as_array().ok_or(Error::Unavailable)?;
+        let tools = tools.as_array().ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let [tool] = tools.as_slice() else {
             return Err(refuse(
                 "Material slot assignments are unresolved. Use a reviewed single-tool Duet printer.",
