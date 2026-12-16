@@ -1,4 +1,4 @@
-//! A Stop budget ends at the send boundary, never during a send or reconciliation.
+//! A Stop budget ends at the send boundary or dispatch completion, never during saving.
 use crate::backend::Error;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -30,9 +30,18 @@ impl Budget {
             .state
             .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
         {
+            // 4: the dispatch already returned, so a command still waiting in a
+            // queue must never go out after the person was told the result.
             Ok(_) | Err(1) => Ok(()),
             _ => Err(expired()),
         }
+    }
+}
+/// Dispatch has returned, including a refusal before sending. Saving and cleanup
+/// must finish even if the original send deadline passes while they are pending.
+pub(crate) fn dispatched() {
+    if let Some(budget) = current() {
+        budget.state.store(4, Ordering::SeqCst);
     }
 }
 pub(crate) struct InFlight(Option<Budget>);
@@ -76,7 +85,7 @@ pub(crate) async fn run<T>(
                     match budget.state.load(Ordering::SeqCst) {
                         0 => { if budget.state.compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() { break Err(expired()); } }
                         2 => break Err(expired()),
-                        1 => break future.await,
+                        1 | 4 => break future.await,
                         _ => tokio::select! {
                             result = &mut future => break result,
                             _ = tokio::time::sleep(Duration::from_millis(1)) => {}

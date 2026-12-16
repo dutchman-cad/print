@@ -66,6 +66,7 @@ impl Printers {
             let result = self
                 .dispatch_control(&mut target, "cancel", &mut guard)
                 .await;
+            crate::stop_deadline::dispatched();
             self.publish(&mut target).await?;
             self.cleanup_staged(&mut target).await;
             self.publish(&mut target).await?;

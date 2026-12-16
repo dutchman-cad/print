@@ -539,6 +539,7 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
 
 // A small public-API fixture for status, review, and Stop. Every mutation is recorded.
 struct PrusaMock {
+    after_status: Mutex<Option<String>>,
     nozzle: Mutex<Value>,
     stage_upload: Mutex<bool>,
     dispatch: Mutex<bool>,
@@ -620,6 +621,13 @@ async fn prusa_reply(
     if path.starts_with("/other/") {
         return Json(json!({"printer":{"state":"FINISHED"}})).into_response();
     }
+    if path == "/api/v1/status" {
+        let detail = m.detail.lock().await.clone();
+        if let Some(next) = m.after_status.lock().await.take() {
+            *m.detail.lock().await = next;
+        }
+        return Json(json!({"printer":{"state":detail},"job":m.identity.lock().await.map(|id|json!({"id":id}))})).into_response();
+    }
     Json(match path.as_str() {
         "/api/v1/status" => json!({"printer":{"state":m.detail.lock().await.clone()},"job":m.identity.lock().await.map(|id|json!({"id":id}))}),
         "/api/v1/job" => json!({"id":*m.identity.lock().await,"file":{"display_name":m.name}}),
@@ -632,6 +640,7 @@ async fn prusa_reply(
 async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Arc::new(PrusaMock {
+        after_status: Mutex::new(None),
         nozzle: Mutex::new(json!(0.4)),
         stage_upload: Mutex::new(false),
         dispatch: Mutex::new(false),
@@ -5773,4 +5782,79 @@ async fn confirmed_cancel_lock_deadline_precedes_io_for_each_cancel_backend() {
             assert!(!backend.tracked("one").await.unwrap().cancelling);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_cancel_finishes_slow_save_after_deadline() {
+    refused_dispatch_finishes_slow_save(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_stop_finishes_slow_save_after_deadline() {
+    refused_dispatch_finishes_slow_save(true).await;
+}
+
+async fn refused_dispatch_finishes_slow_save(stop: bool) {
+    let clock = stop_clock_driver();
+    let (mut backend, m, server) = prusa_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    backend.store = Some(path.clone());
+    *m.identity.lock().await = Some(7);
+    *m.detail.lock().await = if stop { "PAUSED" } else { "IDLE" }.into();
+    if stop {
+        *m.after_status.lock().await = Some("IDLE".into());
+    }
+    let mut job = target();
+    job.attempted = true;
+    job.remote = Some("7".into());
+    job.job.state = JobState::Printing;
+    backend.jobs.lock().await.insert("one".into(), job);
+    let began = tokio::time::Instant::now();
+    let backend = Arc::new(backend);
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let worker_backend = backend.clone();
+    let name = m.name.clone();
+    let worker_entered = entered.clone();
+    let worker = tokio::spawn(async move {
+        let backend = worker_backend;
+        TEST_PUBLISH_DELAY
+            .scope((std::time::Duration::from_secs(8), worker_entered), async {
+                if stop {
+                    backend
+                        .stop_live("test", "7", &name, None)
+                        .await
+                        .map(|_| ())
+                } else {
+                    backend.cancel("one").await.map(|_| ())
+                }
+            })
+            .await
+    });
+    entered.notified().await;
+    tokio::time::advance(std::time::Duration::from_secs(8)).await;
+    stop_pump_until(|| worker.is_finished()).await;
+    let result = worker.await.unwrap();
+    refused(
+        result,
+        "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
+    );
+    assert!(began.elapsed() >= std::time::Duration::from_secs(8));
+    let saved: BTreeMap<String, Prepared> =
+        serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+    let job = saved.get("one").unwrap();
+    assert_eq!(job.job.state, JobState::Printing);
+    assert_eq!(job.job.seconds_left, None);
+    assert_eq!(job.remote.as_deref(), Some("7"));
+    assert!(!job.cancelling);
+    assert!(backend.stop_commands["test"].try_lock().is_ok());
+    assert!(backend.machines["test"].try_lock().is_ok());
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|(method, _)| *method == Method::GET));
+    server.abort();
+    clock.abort();
 }

@@ -14,7 +14,8 @@
 - A Moonraker or Snapmaker U1 status poll no longer holds back a Stop while it reads the
   printer's job history.
 - A confirmed Stop, or Cancel of a running job, goes out within four seconds or not at all,
-  and says so, instead of waiting without limit behind another command.
+  and says so, instead of waiting without limit behind another command; saving and cleanup
+  afterwards always finish.
 - Send a waiting Elegoo Stop once after reconnecting at once if the same print is still
   running.
 - Finish answering Stop and Cancel before disconnecting printers during service shutdown.

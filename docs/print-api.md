@@ -850,7 +850,8 @@ After a Stop or Cancel of a running job is confirmed it has four seconds to go o
 command to the same printer and any further identity checks. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
 Cancel uses the same deadline refusal as Stop.
-A command already being sent is never cut off.
+A command already being sent is never cut off. Once dispatch returns, including a refusal
+before sending, saving the job state and cleaning up finish outside the send deadline.
 
 Requesting and using a Stop or Cancel confirmation each allow at most four seconds
 to read the live printer identity, regardless of the bed-clearance polling interval.
