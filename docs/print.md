@@ -2251,7 +2251,9 @@ also clears the old reason before attempting Start; a new refusal replaces it.
 An explicit backend refusal before sending reports
 `sent: false` in API and queue CLI JSON errors and clears the attempt marker,
 releasing the printer reservation. Read fresh status and request a new confirmation
-before dispatching again. If the cleared marker cannot be saved, restart retains the
+before dispatching again. The [API not-sent inventory](print-api.md#not-sent-message-inventory)
+lists the service wording and marks messages that repeat the Print panel’s
+“Nothing happened at the printer.” line. If the cleared marker cannot be saved, restart retains the
 reservation. Otherwise, once a backend Start attempt begins, dispatch is durably
 blocked from retrying that entry, even after failure or restart. Read its `prepared`
 job's status and reconcile any uncertain result before deciding what to do next.
