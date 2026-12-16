@@ -745,6 +745,7 @@ fn json_command_failure_matrix() {
                 "{args:?}"
             );
             let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(value.get("sent").is_none(), "{args:?}: {value}");
             assert!(
                 value["error"].as_str().is_some_and(|s| !s.is_empty()),
                 "{args:?}: {value}"
@@ -1396,4 +1397,51 @@ async fn binary_stop_sends_once_when_the_other_process_releases_within_the_budge
             .count(),
         1
     );
+}
+
+// Unsupported Stop is refused before telemetry; no listener or printer is needed.
+#[test]
+fn json_not_sent_is_typed_and_keeps_message_and_exit_code() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(
+        root.path(),
+        "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\nkind='snapmaker-j1'\nhost='127.0.0.1'\n",
+    );
+    let message = "This printer does not support stop. Choose a supported control.";
+    // Exercise both normal persistence and Stop's bypass of unusable storage.
+    for blocked_storage in [false, true] {
+        let data = root
+            .path()
+            .join(if blocked_storage { "blocked" } else { "normal" });
+        if blocked_storage {
+            std::fs::write(&data, b"keep").unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&cfg)
+            .env_remove("DUTCHMAN_PRINT_PASSWORD")
+            .stdin(Stdio::null())
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["stop", "demo", "--yes"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            serde_json::json!({"error": message, "sent": false}),
+        );
+        assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
+    }
+}
+
+#[test]
+fn ordinary_backend_refusal_does_not_claim_nothing_was_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value["error"].is_string());
+    assert!(value.get("sent").is_none());
 }

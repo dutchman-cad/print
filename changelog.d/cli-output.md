@@ -3,7 +3,8 @@
 - JSON commands return one document on failure, including invalid options.
 - Return JSON `null` when confirmation is declined.
 - Remove terminal control codes from displayed names and messages; keep text escaped in JSON.
-- API errors include `"sent": false` when nothing was sent to the printer.
+- API errors and command-line JSON errors include `"sent": false` when nothing was sent to the
+  printer.
 - Configuration and Orca profile errors name the setting and next step without exposing
   credentials or private addresses, including short passwords.
 - Refuse profile names starting with a hyphen.
