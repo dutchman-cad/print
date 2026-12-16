@@ -2106,3 +2106,11 @@ A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `sa
 or `confirmations.json` is refused with the file's name and left unchanged. Restore a valid
 backup of that file instead of deleting it, so used confirmations stay used. Fields written
 by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
+
+Config mistakes are refused before printer connections are created. Diagnostics name
+the printer ID (or its numbered entry when the ID is absent or malformed), the field,
+and a correction. Fix the first reported mistake and run the command again to find the
+next one. Field type and unknown-setting errors never quote configured values.
+Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
+without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
+printer's connection.

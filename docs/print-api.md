@@ -791,3 +791,8 @@ configured limit return 413. JSON syntax checks do not apply to uploads.
 Unknown job/printer ids return 404 on read routes; a missing preview returns 404
 with `This job has no preview.` Encoded traversal ids cannot select private files;
 they follow the same lookup or confirmation refusals as unknown ids.
+
+Configuration errors prevent service startup before printer connections are created.
+The command line reports the printer, field, and correction without echoing configured
+values. Correct the first error and restart to check the remaining configuration.
+No API response schema changes are involved.

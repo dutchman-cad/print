@@ -649,3 +649,42 @@ fn exit_codes_for_refusals_and_offline_reports() {
         );
     }
 }
+
+/// Each refusal happens before backend construction, including when a valid
+/// printer precedes the broken entry.
+#[test]
+fn config_mistakes_name_printer_field_and_fix() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let secret = "synthetic-private-credential";
+    let base = format!(
+        "[backend]\nkind='printers'\n[[printers]]\nid='watch'\nname='Watch'\nmodel='Synthetic'\nkind='elegoo-sdcp'\nprofile='resin'\nhost='127.0.0.1'\nport={}\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\napi_key='{secret}'\n",
+        address.port()
+    );
+    let kinds = "prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp";
+    let cases = [
+        ("missing_required", base.replace("name='Demo'\n", ""), "Printer demo: missing name. Add name as a string.".to_string()),
+        ("wrong_type", base.replace("name='Demo'", "name=42"), "Printer demo: name has the wrong type. Use a string.".into()),
+        ("unknown_field", format!("{base}mistyped=true\n"), "Printer demo: unknown field mistyped. Remove this setting; see docs/print.md.".into()),
+        ("unknown_kind", format!("{base}kind='{secret}'\n"), format!("Printer demo: kind is missing or not supported yet. Set kind to one of: {kinds}.")),
+        ("duplicate_id", base.replace("id='demo'", "id='watch'"), "Printer watch: duplicate id. Give each printer a unique id.".into()),
+        ("bad_address", format!("{base}kind='elegoo-sdcp'\nhost='http://{secret}/'\n"), "Printer demo: host is not a hostname or IP address. Set it without a scheme, path, or port.".into()),
+        ("bad_port", format!("{base}kind='elegoo-sdcp'\nport=0\n"), "Printer demo: port cannot be 0. Use an integer between 1 and 65535.".into()),
+        ("port_out_of_range", format!("{base}port=65536\n"), "Printer demo: port has the wrong type. Use an integer between 1 and 65535.".into()),
+        ("two_mistakes", base.replace("name='Demo'\n", "").replace("model='Synthetic'\napi_key", "model=42\napi_key"), "Printer demo: missing name. Add name as a string.".into()),
+    ];
+    for (name, text, message) in cases {
+        let path = config(root.path(), &text);
+        let out = run(root.path(), &path, &["printers"]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(!stderr(&out).contains(secret), "{name}");
+        refused(out, &message);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{name}"
+        );
+    }
+}

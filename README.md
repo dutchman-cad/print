@@ -103,6 +103,9 @@ name = "Workbench demo"
 model = "Example printer"
 ```
 
+Config mistakes report the printer, field, and correction before any printer connection.
+The [guide](docs/print.md) explains each setting.
+
 On Unix, make it private with `chmod 600 config.toml`. List the simulated printer or
 start the local job API:
 
