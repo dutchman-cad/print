@@ -10,3 +10,4 @@
 - A queued Start refused before anything was sent stays queued and frees its printer; confirm
   again to send it.
 - A queued entry's old refusal reason clears once a printer is ready for it or it is dispatched.
+- Listing and adding to the queue no longer wait while a slow printer is being checked.

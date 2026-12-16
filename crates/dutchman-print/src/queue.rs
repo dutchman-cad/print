@@ -4,7 +4,7 @@ use crate::backend::{JobState, Printer, PrinterState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 pub(super) struct Entry {
     pub id: String,
     pub job: String,
@@ -234,9 +234,29 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
         && entry.profile.as_ref().is_none_or(|p| Some(p) == profile)
         && entry.kind.as_ref().is_none_or(|k| k == &kind)
 }
-/// Callers hold the queue lock throughout matching, serializing queue requests while
-/// status reads wait for their timeouts (within the overall matching deadline).
-/// Stop and other printer routes never wait on this lock; expiry uses `try_lock`.
+// Match a snapshot without holding the queue mutex, then validate the entire FIFO
+// before using the result. A concurrent add, move, removal or dispatch requires a
+// fresh match, including attempted printer reservations and prepared bindings.
+async fn matched_queue(
+    app: &App,
+) -> (
+    tokio::sync::MutexGuard<'_, Vec<Entry>>,
+    Result<Vec<Proposal>, Problem>,
+) {
+    // A queue that keeps changing must not make matching retry forever: after a few
+    // tries, match while holding the lock, as before.
+    for _ in 0..3 {
+        let snapshot = app.queue.lock().await.clone();
+        let result = propose(app, &snapshot).await;
+        let entries = app.queue.lock().await;
+        if *entries == snapshot {
+            return (entries, result);
+        }
+    }
+    let entries = app.queue.lock().await;
+    let result = propose(app, &entries).await;
+    (entries, result)
+}
 async fn propose(app: &App, entries: &[Entry]) -> Result<Vec<Proposal>, Problem> {
     tokio::time::timeout(Duration::from_secs(30), propose_in(app, entries))
         .await
@@ -318,8 +338,8 @@ async fn clear_ready_reasons(app: &App, entries: &mut [Entry], proposals: &[Prop
     }
 }
 pub(super) async fn proposals(State(app): State<Shared>) -> Result<Json<Vec<Proposal>>, Problem> {
-    let mut entries = app.queue.lock().await;
-    let proposals = propose(&app, &entries).await?;
+    let (mut entries, proposals) = matched_queue(&app).await;
+    let proposals = proposals?;
     clear_ready_reasons(&app, &mut entries, &proposals).await;
     Ok(Json(proposals))
 }
@@ -328,9 +348,8 @@ pub(super) async fn challenge(
     Path(id): Path<String>,
     Json(input): Json<Selection>,
 ) -> Result<impl IntoResponse, Problem> {
-    let mut entries = app.queue.lock().await;
-    if !propose(&app, &entries)
-        .await?
+    let (mut entries, proposals) = matched_queue(&app).await;
+    if !proposals?
         .iter()
         .any(|p| p.id == id && p.printer.as_ref() == Some(&input.printer))
     {
@@ -456,7 +475,7 @@ pub(super) async fn dispatch(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<Job>, Problem> {
-    let mut entries = app.queue.lock().await;
+    let (mut entries, proposals) = matched_queue(&app).await;
     let index = entries
         .iter()
         .position(|e| e.id == id)
@@ -469,7 +488,7 @@ pub(super) async fn dispatch(
         }
         let bound = entry.prepared.as_deref().ok_or_else(|| refused("Request a queue confirmation before dispatch."))?;
         let printer = app.backend.job_printer(bound).await.map_err(backend_error)?;
-        if !propose(&app, &entries).await?.iter().any(|p| p.id == id && p.printer.as_ref() == Some(&printer)) {
+        if !proposals?.iter().any(|p| p.id == id && p.printer.as_ref() == Some(&printer)) {
             return Err(refused("The proposed printer changed. Ask for a new queue confirmation."));
         }
         confirm(&app, &headers, request, "start", bound).await?;
@@ -930,6 +949,170 @@ mod cross_printer_tests {
         );
         assert!(app.queue.lock().await.is_empty());
     }
+    #[tokio::test(start_paused = true)]
+    async fn stalled_matching_does_not_serialize_queue_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), true);
+        let mut queued = entry();
+        queued.job = "b".repeat(32);
+        queued.prepared = Some(queued.job.clone());
+        app.queue.lock().await.push(queued.clone());
+        let started = tokio::time::Instant::now();
+        let read = tokio::spawn(proposals(State(app.clone())));
+        tokio::task::yield_now().await;
+        let Json(rows) = tokio::time::timeout(Duration::from_secs(1), list(State(app.clone())))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        // Duplicate validation must remain available even while status never replies.
+        let added = tokio::time::timeout(
+            Duration::from_secs(1),
+            add(
+                State(app.clone()),
+                Json(Add {
+                    job: queued.job.clone(),
+                    target: "any".into(),
+                    profile: None,
+                    kind: None,
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(added, Err(error) if error == refused("This job is already queued.")));
+        let other = app.clone();
+        let job = "c".repeat(32);
+        other.saved.lock().await.insert(
+            job.clone(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        let added = tokio::time::timeout(
+            Duration::from_secs(1),
+            add(
+                State(other),
+                Json(Add {
+                    job,
+                    target: "any".into(),
+                    profile: None,
+                    kind: None,
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(added.is_ok());
+        // Restore the snapshot before the stalled read completes, so its deadline
+        // can be compared directly with a dispatch's independent status deadline.
+        app.queue.lock().await.truncate(1);
+        let mut headers = HeaderMap::new();
+        headers.insert("Plugin-Confirmation", "a".repeat(64).parse().unwrap());
+        let dispatched = tokio::spawn(dispatch(
+            State(app.clone()),
+            Path(queued.id),
+            headers,
+            Request::new(axum::body::Body::empty()),
+        ));
+        tokio::task::yield_now().await;
+        // Both reads get their own deadline rather than waiting 30 seconds for
+        // the other's queue lock before starting their status request.
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(read.await.unwrap().is_err());
+        assert!(dispatched.await.unwrap().is_err());
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn confirmed_stop_and_cancel_ignore_held_queue_lock() {
+        for action in ["stop", "cancel"] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = toml::from_str(
+                "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\nexternal_job='Synthetic part'\n",
+            ).unwrap();
+            let raw = Arc::new(
+                crate::simulated::Simulated::new(
+                    config,
+                    Arc::new(crate::simulated::SystemClock::default()),
+                )
+                .unwrap(),
+            );
+            let app = super::super::coverage_tests::app_with(dir.path(), raw.clone());
+            let id = "a".repeat(32);
+            if action == "cancel" {
+                let input = dir.path().join("synthetic.3mf");
+                std::fs::write(&input, b"synthetic input").unwrap();
+                raw.prepare(&id, &input, "demo", Options::default())
+                    .await
+                    .unwrap();
+            }
+            let challenge = app
+                .confirmations
+                .issue_with_clock(
+                    &app.backend,
+                    Intent {
+                        action: action.into(),
+                        printer: "demo".into(),
+                        job: (action == "cancel").then(|| id.clone()),
+                    },
+                    app.config.clock.as_ref(),
+                    app.config.confirmation_ttl,
+                )
+                .await
+                .unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("Plugin-Confirmation", "b".repeat(64).parse().unwrap());
+            let request = Request::builder()
+                .uri(format!("/?confirmation={}", challenge.id))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let _queue = app.queue.lock().await;
+            // Confirmed commands must reach the synthetic backend and return
+            // successfully without acquiring the queue mutex at any stage.
+            tokio::time::timeout(Duration::from_secs(1), async {
+                if action == "stop" {
+                    super::super::stop(State(app.clone()), Path("demo".into()), headers, request)
+                        .await
+                        .unwrap();
+                } else {
+                    super::super::cancel(State(app.clone()), Path(id), headers, request)
+                        .await
+                        .unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changed_fifo_is_rematched_before_returning_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), true);
+        app.queue.lock().await.push(entry());
+        let matching = tokio::spawn({
+            let app = app.clone();
+            async move {
+                let (entries, result) = matched_queue(&app).await;
+                (entries.clone(), result.is_err())
+            }
+        });
+        tokio::task::yield_now().await;
+        app.queue.lock().await.clear();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !matching.is_finished(),
+            "Changed FIFO must be matched again"
+        );
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let (entries, failed) = matching.await.unwrap();
+        assert!(entries.is_empty());
+        assert!(failed);
+    }
+
     #[tokio::test]
     async fn proposals_clear_persisted_refusal_and_keep_fifo() {
         let dir = tempfile::tempdir().unwrap();
