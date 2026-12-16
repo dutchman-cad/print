@@ -334,3 +334,6 @@ pub mod service;
 mod api_field_docs;
 
 mod stop_deadline;
+
+#[cfg(test)]
+extern crate self as dutchman_print;
