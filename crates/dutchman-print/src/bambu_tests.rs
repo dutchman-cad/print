@@ -1322,7 +1322,7 @@ async fn expired_stop_budget_reaches_mqtt_worker_without_publishing() {
     }
     assert_eq!(
         outcome.unwrap().unwrap_err().to_string(),
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
     );
     assert!(fake.commands.lock().await.is_empty());
     c.shutdown().await;
@@ -1348,7 +1348,7 @@ async fn stop_budget_expires_during_bambu_identity_read_without_sending() {
     .await;
     assert_eq!(
         result.unwrap_err().to_string(),
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
     );
     assert!(fake.commands.lock().await.is_empty());
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);

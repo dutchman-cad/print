@@ -13,7 +13,7 @@ pub(crate) struct Budget {
 tokio::task_local! { static CURRENT: Budget; }
 fn expired() -> Error {
     Error::Refused(
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.".into(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.".into(),
     )
 }
 pub(crate) fn current() -> Option<Budget> {
@@ -101,7 +101,7 @@ mod tests {
         })
         .await;
         assert!(
-            matches!(result, Err(Error::Refused(message)) if message == "Stop was not sent before its deadline. Read fresh status and confirm Stop again.")
+            matches!(result, Err(Error::Refused(message)) if message == "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.")
         );
         assert!(lock.try_lock().is_err());
         drop(held);

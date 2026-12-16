@@ -1713,7 +1713,7 @@ mod command_delivery_tests {
         if expired {
             assert_eq!(
                 result.unwrap_err().to_string(),
-                "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
             );
         } else {
             result.unwrap();
@@ -1834,7 +1834,7 @@ mod command_delivery_tests {
         let result = crate::stop_deadline::run(c.stop("task", "job.ctb")).await;
         assert_eq!(
             result.unwrap_err().to_string(),
-            "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
         );
         assert!(
             tokio::time::timeout(Duration::from_millis(1), listener.accept())

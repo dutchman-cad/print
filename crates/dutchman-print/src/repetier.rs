@@ -249,7 +249,7 @@ impl Client {
                 let _ = connection.await;
             }));
             let mut request = Request::builder()
-                .method(method)
+                .method(method.clone())
                 .uri(format!(
                     "{}{}",
                     self.uri.path().trim_end_matches('/'),
@@ -271,6 +271,9 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            if method == Method::POST {
+                crate::stop_deadline::sending()?;
+            }
             let response = sender
                 .send_request(request)
                 .await
@@ -652,6 +655,49 @@ mod tests {
         printer.api_key = Some(format!("synthetic-{}", std::process::id()));
         printer.slug = Some("bench".into());
         Client::new(printer).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancel_send_keeps_reply_past_budget_without_resending() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            crate::stop_deadline::run(async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                client.command("stopJob", serde_json::json!({}), true).await
+            })
+            .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!request.is_finished());
+        tokio::time::resume();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        request.await.unwrap().unwrap();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

@@ -5178,7 +5178,7 @@ async fn stop_lock_deadline_for_each_backend() {
         let result = crate::stop_deadline::run(async { backend.stop_machine("test").await }).await;
         refused(
             result,
-            "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
         );
         assert!(lock.try_lock().is_err(), "{kind}");
         drop(held);
@@ -5225,7 +5225,7 @@ async fn prusalink_stop_identity_deadline_sends_no_delete() {
     stop_pump_until(|| stop.is_finished()).await;
     refused(
         stop.await.unwrap(),
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
     assert!(m
         .requests
@@ -5264,7 +5264,7 @@ async fn octoprint_stop_identity_deadline_sends_no_cancel() {
     stop_pump_until(|| stop.is_finished()).await;
     refused(
         stop.await.unwrap(),
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
     assert!(m
         .requests
@@ -5376,7 +5376,7 @@ async fn duet_pause_reply_is_not_cut_off_by_stop_deadline() {
     stop_pump_until(|| stop.is_finished()).await;
     refused(
         stop.await.unwrap(),
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
     assert_eq!(
         m.requests
@@ -5422,7 +5422,7 @@ async fn duet_stop_identity_deadline_sends_no_gcode() {
     stop_pump_until(|| stop.is_finished()).await;
     refused(
         stop.await.unwrap(),
-        "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
     assert!(m
         .requests
@@ -5459,7 +5459,7 @@ async fn http_stop_command_locks_expire_without_network_requests() {
         stop_pump_until(|| stop.is_finished()).await;
         refused(
             stop.await.unwrap(),
-            "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
         );
         match requests {
             EitherStopRequests::Octo(m) => assert!(m.requests.lock().await.is_empty()),
@@ -5561,7 +5561,7 @@ async fn moonraker_stop_deadline_at_identity_lock_and_send_boundaries() {
             stop_pump_until(|| stop.is_finished()).await;
             refused(
                 stop.await.unwrap(),
-                "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
             );
             assert_eq!(*m.commands.lock().await, 0);
         }
@@ -5650,7 +5650,7 @@ async fn confirmed_stop_lock_deadline_precedes_io_for_every_printer_kind() {
             backend
                 .stop_live("test", "task", "external.gcode", None)
                 .await,
-            "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
         );
         assert!(lock.try_lock().is_err(), "{kind}");
         assert!(
@@ -5722,4 +5722,55 @@ async fn duet_stop_sent_before_deadline_keeps_reply_and_terminal_identity() {
     );
     server.abort();
     clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_cancel_lock_deadline_precedes_io_for_each_cancel_backend() {
+    for kind in [
+        "prusalink",
+        "octoprint",
+        "moonraker",
+        "snapmaker-u1",
+        "duet",
+        "duet-sbc",
+        "repetier",
+        "bambu",
+    ] {
+        for state in [JobState::Printing, JobState::Paused] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut backend = empty();
+            backend.configs.push(crate::config::Printer {
+                id: "test".into(),
+                kind: Some(kind.into()),
+                lan_control: true,
+                url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                ..Default::default()
+            });
+            let lock = Arc::new(Mutex::new(()));
+            backend.stop_commands.insert("test".into(), lock.clone());
+            backend
+                .machines
+                .insert("test".into(), Arc::new(Mutex::new(())));
+            let mut job = target();
+            job.attempted = true;
+            job.job.state = state;
+            backend.jobs.lock().await.insert("one".into(), job);
+            let held = lock.lock().await;
+            let began = tokio::time::Instant::now();
+            refused(
+                backend.cancel("one").await,
+                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+            );
+            assert_eq!(began.elapsed(), std::time::Duration::from_secs(4), "{kind}");
+            assert!(lock.try_lock().is_err(), "{kind}");
+            drop(held);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(1), listener.accept())
+                    .await
+                    .is_err(),
+                "{kind}"
+            );
+            assert!(!backend.tracked("one").await.unwrap().cancelling);
+        }
+    }
 }

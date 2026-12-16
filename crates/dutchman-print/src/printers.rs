@@ -2380,34 +2380,16 @@ impl Backend for Printers {
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
-            let printer = self.tracked(id).await?.job.printer;
-            self.check_action(&printer, "cancel")?;
-            let (mut guard, mut target) = self.cancel_turn(id, &printer).await?;
-            if target.job.state == JobState::Cancelled {
-                return Ok(target.job);
-            }
-            let result = if !target.attempted && target.job.state == JobState::Ready {
-                target.job.state = JobState::Cancelled;
-                Ok(target.job.clone())
+            let target = self.tracked(id).await?;
+            if target.attempted && matches!(target.job.state, JobState::Printing | JobState::Paused)
+            {
+                crate::stop_deadline::run(self.cancel_bounded(id)).await
             } else {
-                self.dispatch_control(&mut target, "cancel", &mut guard)
-                    .await
-            };
-            self.publish(&mut target).await?;
-            if guard.is_none() {
-                guard = self.stop_machine(&printer).await?;
-                target = self.tracked(id).await?;
-            }
-            self.cleanup_staged(&mut target).await;
-            self.publish(&mut target).await?;
-            drop(guard);
-            if target.job.state == JobState::Cancelled {
-                Ok(target.job)
-            } else {
-                result.map(|_| target.job)
+                self.cancel_bounded(id).await
             }
         })
     }
+
     fn stop<'a>(
         &'a self,
         printer: &'a str,
@@ -2678,5 +2660,40 @@ mod saved_shape_tests {
             rewritten,
             serde_json::from_slice::<serde_json::Value>(bytes).unwrap()
         );
+    }
+}
+
+impl Printers {
+    async fn cancel_bounded(&self, id: &str) -> Result<Job, Error> {
+        let printer = self.tracked(id).await?.job.printer;
+        self.check_action(&printer, "cancel")?;
+        let (mut guard, mut target) = self.cancel_turn(id, &printer).await?;
+        if target.job.state == JobState::Cancelled {
+            return Ok(target.job);
+        }
+        let result = if !target.attempted && target.job.state == JobState::Ready {
+            target.job.state = JobState::Cancelled;
+            Ok(target.job.clone())
+        } else {
+            let dispatch = self.dispatch_control(&mut target, "cancel", &mut guard);
+            if crate::stop_deadline::current().is_some() {
+                dispatch.await
+            } else {
+                crate::stop_deadline::run(dispatch).await
+            }
+        };
+        self.publish(&mut target).await?;
+        if guard.is_none() {
+            guard = self.stop_machine(&printer).await?;
+            target = self.tracked(id).await?;
+        }
+        self.cleanup_staged(&mut target).await;
+        self.publish(&mut target).await?;
+        drop(guard);
+        if target.job.state == JobState::Cancelled {
+            Ok(target.job)
+        } else {
+            result.map(|_| target.job)
+        }
     }
 }
