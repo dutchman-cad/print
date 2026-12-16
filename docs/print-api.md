@@ -746,7 +746,13 @@ All unsuccessful responses have a JSON object with a required `error` string, fo
 
 Error replies include `"sent": false` only when nothing was sent to the printer, with the same HTTP 409 status and unchanged `error` message.
 For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.
-The field is omitted for all other errors, including refusals and uncertain
+An unsupported Stop also returns HTTP 409 before dispatch:
+
+```json
+{"error":"This printer does not support stop. Choose a supported control.","sent":false}
+```
+
+The field is omitted for all other errors, including other refusals and uncertain
 outcomes. Absence does not establish that a command was sent or completed.
 Clients may use `sent: false` to recognize that nothing was sent without parsing
 the message; any retry still requires fresh status and confirmation.
