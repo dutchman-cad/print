@@ -438,15 +438,9 @@ telemetry without an observed terminal result; observed FINISHED and STOPPED rem
 cancellation or a halt, since standalone firmware does not report the outcome.
 Repetier-Server uses it for every ending not caused by this companion's cancellation. BUSY cannot revive a terminal job.
 Incompatible actions return 409. Printer pause and resume target that printer's active job.
-After confirmation, Pause and Resume have four seconds to begin sending, including
-readiness and identity checks and waits for command locks. If that budget expires,
-nothing is sent: read fresh status and confirm again. A send already in progress and
-its outcome reconciliation are allowed to finish; commands are never resent automatically.
-This applies to PrusaLink, OctoPrint, Moonraker (including Snapmaker U1), Bambu,
-and Duet (including DSF). Unsupported Pause/Resume controls remain unavailable.
-Expiry returns HTTP 409 with `"sent": false` and
-"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
-The budget ends at dispatch completion; subsequent saving is allowed to finish.
+See [Printer Stop and staged file cleanup](#printer-stop-and-staged-file-cleanup)
+for the shared Stop, Cancel, Pause and Resume four-second limit, supported backends,
+refusal response and dispatch boundary.
 
 Jobs may expire; subsequent reads return 404. Dutchman Print retains finished jobs for one hour and
 persists service jobs in its private data folder. Startup reloads tracked jobs and reconciles
@@ -873,13 +867,19 @@ Elegoo resin requires the same `TaskId` and `Filename`, sends
 command 130 once, waits up to 10 seconds for its `Ack`, and is confirmed by STOPPED for that
 task. OctoPrint cannot distinguish another execution of
 the same file. Stop waits up to 25 seconds, sends once, and returns 409 when unconfirmed.
-After a Stop or Cancel of a running job is confirmed it has four seconds to go out, including waiting for another
-command to the same printer and any further identity checks. If it cannot go out in time,
+After confirmation, Stop, Cancel of a running job, Pause and Resume have four seconds
+to begin sending, including waiting for another command to the same printer and
+readiness and identity checks. For Pause and Resume this applies to PrusaLink,
+OctoPrint, Moonraker (including Snapmaker U1), Bambu and Duet (including DSF);
+unsupported controls remain unavailable. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
-Cancel uses the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also not sent, including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets `"sent": false`; a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
+Expiry returns HTTP 409 with `"sent": false` and
+"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also not sent, including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets `"sent": false`; a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
-the Stop itself must still start within the four seconds. Once dispatch
+the Stop itself must still start within the original budget. Its outcome reconciliation
+is allowed to finish. Once dispatch
 returns, including a refusal before sending, saving the job state and cleaning up finish
 outside the send deadline.
 

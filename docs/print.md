@@ -35,15 +35,21 @@ stopping the live job, including work started at the printer or by another progr
 acknowledgement. It is available for printing, paused or attention states where the
 printer's `controls` includes `stop`.
 
-Requesting and using the confirmation each allow four seconds to read live identity.
-After confirmation, Stop has four seconds to begin sending, including command-lock
-waits and further identity checks. It takes priority over pending commands, uploads
-and saves; damaged history or unavailable private storage does not block Stop.
+Requesting and using a Stop or Cancel confirmation each allow four seconds to read
+live identity, regardless of the bed-clearance polling interval. A timeout sends nothing.
+After confirmation, Stop, Cancel of a running job, Pause and Resume have four seconds
+to begin sending, including command-lock waits and readiness and identity checks.
+Stop takes priority over pending commands, uploads and saves; damaged history or
+unavailable private storage does not block Stop.
 This is a deadline, not a promise of delivery. Unsupported control, missing
 or changed live identity, unavailable status or an expired deadline can prevent sending.
-A send already underway is not cut off. Saving and cleanup after a refusal always finish. A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,
-and gives "Nothing was sent because the printer could not take it within four seconds. Read
-fresh status and confirm again." on standard error and in the JSON `error` field. Stop never automatically resends, including
+A send already underway and its outcome reconciliation are not cut off. Duet’s pause
+before Stop may finish, but Stop itself must begin within the original budget.
+The budget ends at dispatch completion; subsequent saving and cleanup, including
+after a refusal, always finish. Commands are never resent automatically. Pause and
+Resume follow this rule on PrusaLink, OctoPrint, Moonraker (including Snapmaker U1),
+Bambu and Duet (including DSF); unsupported controls remain unavailable. A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,
+and gives the deadline message below on standard error and in the JSON `error` field. Stop never automatically resends, including
 after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
 API error replies include `"sent": false` only when the backend reports that nothing
 was sent; an absent field leaves sending unknown.
@@ -62,7 +68,7 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 | [Bambu](#bambu-lab-lan-control-experimental) | With `lan_control = true`, stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
 | [Bambu](#bambu-lab-lan-control-experimental), control disabled | Refuse printer Stop while `lan_control = false`, the default. Use the printer's own controls. |
 | [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first, confirms the pause, then sends `M0` for the matching file; a job already paused gets only `M0`. |
-| [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. A Stop not yet sent when the connection drops goes out after the reconnect only within its four seconds. |
+| [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. A Stop not yet sent when the connection drops goes out after the reconnect only within the [four-second limit](#stop-read-this-first). |
 | [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuse printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
@@ -1047,12 +1053,8 @@ dutchman-print print part.3mf --printer mini --bed-clear --yes
 Without `--yes`, terminal use asks separately about bed clearance and Start, showing the
 current state each time. `clear mini` is an informational status command. Pause and resume
 also show a fresh challenge summary before confirmation or accept `--yes`.
-After confirmation, Pause and Resume have four seconds to begin sending, including
-readiness and identity checks and waits for command locks. If that budget expires,
-nothing is sent: read fresh status and confirm again. A send already in progress and
-its outcome reconciliation are allowed to finish; commands are never resent automatically.
-This applies to PrusaLink, OctoPrint, Moonraker (including Snapmaker U1), Bambu,
-and Duet (including DSF). Unsupported Pause/Resume controls remain unavailable.
+See [Stop: read this first](#stop-read-this-first) for the shared Stop, Cancel, Pause
+and Resume four-second limit, supported backends and refusal behavior.
 
 The plain-text `printers` listing shows “Bed check needed” with the reason and next
 step, or a reminder to check and acknowledge the bed when no reason is available.
