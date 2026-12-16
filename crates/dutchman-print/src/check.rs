@@ -23,14 +23,21 @@ pub struct Report {
 impl Report {
     pub fn summary(&self) -> String {
         let mut text = format!("Read-only check: {}\n", self.printer);
+        let degrees =
+            |value: Option<f64>| value.map_or("not reported".into(), |value| format!("{value} C"));
         for read in &self.reads {
+            let detail = read
+                .status
+                .detail
+                .as_ref()
+                .map(|detail| format!(" ({detail})"))
+                .unwrap_or_default();
             text.push_str(&format!(
-                "Read {}: {} ({:?}); nozzle {:?} C, bed {:?} C; {} ms / {} ms: {}\n",
+                "Read {}: {}{detail}; nozzle {}, bed {}; {} ms / {} ms: {}\n",
                 read.step,
                 read.status.state,
-                read.status.detail,
-                read.status.nozzle_temperature,
-                read.status.bed_temperature,
+                degrees(read.status.nozzle_temperature),
+                degrees(read.status.bed_temperature),
                 read.elapsed_ms,
                 self.budget_ms,
                 if read.within_budget {

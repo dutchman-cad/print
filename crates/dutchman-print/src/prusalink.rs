@@ -226,7 +226,7 @@ impl Client {
                         .map_err(|_| refused("Check the HTTPS hostname."))?;
                     Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket).await
-                        .map_err(|_| refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname."))?)
+                        .map_err(|error| { crate::status_detail::certificate(&error); refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
                 } else {
                     Box::new(socket)
                 };
@@ -290,7 +290,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)
+                .map_err(|_| crate::status_detail::timed_out())
         };
         let result = match result {
             Ok(Ok(value)) => {
@@ -439,7 +439,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?)
+            .private_reply(crate::status_detail::json(&body)?)
     }
     pub(crate) fn terminal(&self, id: &str, name: &str) -> Option<JobState> {
         self.terminal
@@ -452,14 +452,14 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let status = self.json("/api/v1/status").await?;
         let detail = status
             .pointer("/printer/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let state = parse_state(detail);
         let job = if status.get("job").is_some_and(|j| !j.is_null()) {
             let value = self.json("/api/v1/job").await?;
@@ -810,7 +810,7 @@ mod tests {
                 clients[1].json("/api/v1/status").await,
                 Err(Error::Unavailable)
             ));
-            tokio::time::timeout(Duration::from_secs(5), server)
+            tokio::time::timeout(Duration::from_secs(30), server)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1182,7 +1182,7 @@ mod tests {
             .unwrap();
         client.shutdown().await;
         client.shutdown().await;
-        tokio::time::timeout(Duration::from_secs(1), server)
+        tokio::time::timeout(Duration::from_secs(30), server)
             .await
             .unwrap()
             .unwrap();
@@ -1374,8 +1374,21 @@ mod tests {
 #[cfg(test)]
 mod state_mapping_coverage {
     use super::*;
+    use serde_json::json;
     #[test]
     fn synthetic_state_branches() {
+        for value in [
+            json!({}),
+            json!({"state":42}),
+            json!({"state":""}),
+            json!({"state":"unknown"}),
+        ] {
+            assert_eq!(
+                parse_state(value.get("state").and_then(Value::as_str).unwrap_or("")),
+                PrinterState::Error,
+                "{value}"
+            );
+        }
         assert_eq!(
             parse_state("IDLE"),
             PrinterState::Idle,

@@ -39,6 +39,11 @@ Not released yet. Tested against simulated printers.
 
 Choose `simulated` in step 2 to try Print without a printer.
 
+Saved-state reads have a three-second limit; see [storage guidance](docs/print.md).
+
+CLI automation: see the [exit code table](docs/print.md#exit-codes) (0 success,
+1 runtime failure, 2 argument parsing error).
+
 ## Printers
 
 | Printer or software | `kind` | Status | Control |
@@ -99,6 +104,9 @@ id = "workbench"
 name = "Workbench demo"
 model = "Example printer"
 ```
+
+Config mistakes report the printer, field, and correction before any printer connection.
+The [guide](docs/print.md) explains each setting.
 
 On Unix, make it private with `chmod 600 config.toml`. List the simulated printer or
 start the local job API:
