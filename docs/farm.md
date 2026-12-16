@@ -77,8 +77,8 @@ resume_commissioned = false
 
 Make the file private (`chmod 600 config.toml` on Unix).
 Print refuses group and other permissions on Unix, including write or execute permission.
-To write a first printer, run `dutchman-print init`, which asks
-questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
+To create a config for your first printer, run `dutchman-print init`.
+It asks questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
 again with `--output` and copy the block. The key names for each kind are in its section of
 [print.md](print.md); the slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
@@ -110,8 +110,9 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
   [Server settings and hardening](print.md#server-settings-and-hardening).
-- **Restarts.** The queue, its order, bindings, refusal reasons, and attempt markers survive a
-  restart. Bed acknowledgements do not. Before control, Print compares tracked jobs with live
+- **Restarts.** The queue and its order survive a restart.
+  Entries keep their assigned printers, refusal reasons, and marks that Start may have been sent.
+  Bed acknowledgements do not. Before control, Print compares tracked jobs with live
   printer status to establish what happened (reconciliation).
 - **Shutdown.** Give your service manager at least ten seconds before a forced kill; keep any longer existing timeout.
   On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes
@@ -233,29 +234,6 @@ do next; another attempt needs a new confirmation.
 | Resume | The printer has not resumed from this request. Bed clearance, history and queue membership are unchanged by the refusal. If still paused and ready, review a new Resume confirmation. |
 | Queue dispatch | The entry stays queued with the refusal as its reason. Its attempt mark is cleared and its printer reservation released; a still-fresh bed acknowledgement is kept and no history start time is added. Fix the cause, read proposals, then confirm dispatch again. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
 
-For a script, Stop's JSON flag goes after the command. This POSIX shell example
-needs `jq`. Use `--yes` only after a person has reviewed the printer and approved
-this Stop; it skips the interactive question. It sends Stop once and never sends Start:
-
-```sh
-code=0
-reply=$(dutchman-print --config config.toml stop mini --yes --json) || code=$?
-if [ "$code" -eq 0 ]; then
-    printf '%s\n' 'Stop completed. Inspect the bed before acknowledging clearance.'
-elif [ "$code" -eq 1 ] && printf '%s\n' "$reply" | jq -e 'type == "object" and .sent == false' >/dev/null 2>&1; then
-    printf '%s\n' 'Nothing was sent. Read fresh status, fix the cause, and confirm Stop again if needed.'
-elif [ "$code" -eq 2 ]; then
-    printf '%s\n' 'The command was not understood. Read stderr and fix the command.'
-else
-    printf '%s\n' 'Outcome uncertain. Inspect the printer and read fresh status before another action.'
-fi
-```
-
-Errors use `error` for the message and include `sent` only when nothing was sent.
-A missing `sent` does not prove delivery: the last branch conservatively handles
-uncertain outcomes, other errors, and unreadable output. Exit code 1 alone cannot
-distinguish them. No branch retries an action. Never resend Start automatically.
-
 Existing bed checks still apply; a concurrent Stop or Cancel can require a new one, and
 acknowledgements can expire. A missing `sent` field leaves sending unknown: reconcile
 with the printer and tracked job, and never repeat an [uncertain](print.md#words-used-here) Start. See
@@ -330,6 +308,29 @@ again. Bed acknowledgement alone does not release an attempted reservation.
 If Cancel explicitly reports that nothing was sent, follow
 [When nothing was sent](#when-nothing-was-sent). Do not assume the printer has stopped.
 
+For a script, Stop's JSON flag goes after the command. This POSIX shell example
+needs `jq`. Use `--yes` only after a person has reviewed the printer and approved
+this Stop; it skips the interactive question. It sends Stop once and never sends Start:
+
+```sh
+code=0
+reply=$(dutchman-print --config config.toml stop mini --yes --json) || code=$?
+if [ "$code" -eq 0 ]; then
+    printf '%s\n' 'Stop completed. Inspect the bed before acknowledging clearance.'
+elif [ "$code" -eq 1 ] && printf '%s\n' "$reply" | jq -e 'type == "object" and .sent == false' >/dev/null 2>&1; then
+    printf '%s\n' 'Nothing was sent. Read fresh status, fix the cause, and confirm Stop again if needed.'
+elif [ "$code" -eq 2 ]; then
+    printf '%s\n' 'The command was not understood. Read stderr and fix the command.'
+else
+    printf '%s\n' 'Outcome uncertain. Inspect the printer and read fresh status before another action.'
+fi
+```
+
+Errors use `error` for the message and include `sent` only when nothing was sent.
+A missing `sent` does not prove delivery: the last branch conservatively handles
+uncertain outcomes, other errors, and unreadable output. Exit code 1 alone cannot
+distinguish them. No branch retries an action. Never resend Start automatically.
+
 ## History
 
 Finished tracked jobs and bed acknowledgements are saved in the data folder.
@@ -350,7 +351,8 @@ Filters combine:
 Newest records come first.
 `stopped` is a tracked job ended by printer Stop.
 `ended` means the printer could not establish how the job ended.
-`unresolved_after_restart` means an attempted job could not be reconciled at startup; it does not say whether it succeeded.
+`unresolved_after_restart` means Print could not establish what happened to an attempted job
+when the service restarted. Read this as uncertainty: it does not say whether it succeeded.
 The API route is
 `GET /api/v1/history` with the same filters as query fields. Records hold metadata only,
 and the journal keeps the newest 10,000. See [Print history](print.md#print-history) and
@@ -358,7 +360,10 @@ the [API](print-api.md#print-history).
 
 Plain text labels `ended` as “[unresolved](print.md#words-used-here)” and `unresolved_after_restart` as
 “unresolved after restart”. JSON and CSV keep the codes `ended` and
-`unresolved_after_restart`; the `--outcome` filter accepts either the code or the word.
+`unresolved_after_restart`. The `--outcome` filter accepts either the code or the displayed
+words. Use `--outcome unresolved` for `ended`.
+Use `--outcome "unresolved after restart"` for `unresolved_after_restart`.
+Keep the quotes so the shell passes the words as one value.
 
 For example, plain-text `history` output for two unresolved records is:
 
