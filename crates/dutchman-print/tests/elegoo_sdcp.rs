@@ -820,3 +820,127 @@ async fn unreadable_saved_files_preserve_centauri_stop_refusal() {
         controls::unchanged(dir.path(), file);
     }
 }
+
+// Inspect public report fields, rather than relying only on backend error variants.
+async fn get_report(app: &Router, path: &str) -> Value {
+    let response = app
+        .clone()
+        .oneshot(axum::http::Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn resin_unsupported_pause_resume_leave_history_and_bed_unchanged() {
+    for (action, status) in [
+        ("pause", printing()),
+        ("resume", resin(&[1], 6, "task-a", "part.ctb", 0)),
+    ] {
+        let f = Fake::new(status).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(&f, "resin", dir.path());
+        let before = get_report(&app, "/api/v1/printers").await;
+        let history = get_report(&app, "/api/v1/history").await;
+        let (code, reply) = api(
+            &app,
+            &format!("/api/v1/printers/test/{action}"),
+            json!({}),
+            Some(1),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+        assert_eq!(reply["sent"], false, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("use Stop"));
+        assert_eq!(get_report(&app, "/api/v1/history").await, history);
+        let after = get_report(&app, "/api/v1/printers").await;
+        assert_eq!(after[0]["needs_clearing"], before[0]["needs_clearing"]);
+        assert_eq!(
+            after[0]["needs_clearing_reason"],
+            before[0]["needs_clearing_reason"]
+        );
+        assert_eq!(f.controls().await, 0);
+    }
+}
+
+#[tokio::test]
+async fn resin_stop_written_without_reply_is_uncertain_in_api_and_never_resent() {
+    let f = Fake::new(printing()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(&f, "resin", dir.path());
+    let (code, confirmation) = challenge(&app, "stop").await;
+    assert_eq!(code, StatusCode::CREATED, "{confirmation}");
+    f.machine.lock().await.swallow = true;
+    let (code, reply) = api(
+        &app,
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":confirmation["id"]}),
+        Some(1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+    assert_ne!(reply.get("sent"), Some(&json!(false)), "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("sent once and will not be resent"),
+        "{reply}"
+    );
+    until("replacement connection", || async {
+        f.machine.lock().await.connections >= 2
+    })
+    .await;
+    until("fresh replacement status", || async {
+        get_report(&app, "/api/v1/printers").await[0]["state"] == "printing"
+    })
+    .await;
+    assert_eq!(f.commands(130).await.len(), 1);
+    let (code, _) = api(
+        &app,
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":confirmation["id"]}),
+        Some(2),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(f.commands(130).await.len(), 1);
+}
+
+#[tokio::test]
+async fn resin_stop_connection_refused_is_not_sent_and_leaves_no_history_or_bed_check() {
+    let f = Fake::new(printing()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(&f, "resin", dir.path());
+    let (code, confirmation) = challenge(&app, "stop").await;
+    assert_eq!(code, StatusCode::CREATED, "{confirmation}");
+    let before = get_report(&app, "/api/v1/printers").await;
+    let history = get_report(&app, "/api/v1/history").await;
+    f.machine.lock().await.refuse_connections = usize::MAX;
+    f.drop_connections();
+    until("refused replacement connection", || async {
+        f.machine.lock().await.refused_connections > 0
+    })
+    .await;
+    let (code, reply) = api(
+        &app,
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":confirmation["id"]}),
+        Some(1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["sent"], false, "{reply}");
+    assert_eq!(get_report(&app, "/api/v1/history").await, history);
+    let after = get_report(&app, "/api/v1/printers").await;
+    assert_eq!(after[0]["needs_clearing"], before[0]["needs_clearing"]);
+    assert_eq!(
+        after[0]["needs_clearing_reason"],
+        before[0]["needs_clearing_reason"]
+    );
+    assert_eq!(f.controls().await, 0);
+}
