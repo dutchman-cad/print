@@ -875,7 +875,7 @@ does not record a stopped job, save a Stop receipt, or require a new bed check; 
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
 the Stop itself must still start within the four seconds. Once dispatch
 returns, including a refusal before sending, saving the job state and cleaning up finish
-outside the send deadline.
+outside the send deadline. PrusaLink staged-file DELETE requests are cleanup, so they remain allowed after dispatch returns.
 
 Requesting and using a Stop or Cancel confirmation each allow at most four seconds
 to read the live printer identity, regardless of the bed-clearance polling interval.

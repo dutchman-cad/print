@@ -41,7 +41,7 @@ waits and further identity checks. It takes priority over pending commands, uplo
 and saves; damaged history or unavailable private storage does not block Stop.
 This is a deadline, not a promise of delivery. Unsupported control, missing
 or changed live identity, unavailable status or an expired deadline can prevent sending.
-A send already underway is not cut off. Saving and cleanup after a refusal always finish. A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,
+A send already underway is not cut off. Saving and cleanup after a refusal always finish, including deleting staged PrusaLink files. A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,
 and gives "Nothing was sent because the printer could not take it within four seconds. Read
 fresh status and confirm again." on standard error and in the JSON `error` field. Stop never automatically resends, including
 after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
