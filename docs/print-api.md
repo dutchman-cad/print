@@ -459,7 +459,7 @@ the signature only; pixel decoding is left to the viewer.
 A prepared job is `ready`; start moves it to `printing`. Pause moves a printing job to
 `paused`, and resume moves it back to `printing`. Completion yields `done`. Cancel accepts
 ready, printing, or paused jobs and yields `cancelled`. Backend failures may yield `failed`.
-`ended` is terminal: the execution ended, but its outcome is unknown. PrusaLink uses it when a tracked execution disappears from idle
+`ended` is terminal: the execution ended, but its outcome is unresolved. PrusaLink uses it when a tracked execution disappears from idle
 telemetry without an observed terminal result; observed FINISHED and STOPPED remain
 `done` and `cancelled`. Duet uses it for every ending not caused by this companion's
 cancellation or a halt, since standalone firmware does not report the outcome.
@@ -504,7 +504,7 @@ aggregated:
 ```
 
 `jobs` counts finished jobs of any outcome; bed-clear acknowledgements are counted only
-in `bed_clears`. `ran` is the jobs with a start time, and `success_rate` is `done / ran`
+in `bed_clears`. `ran` counts jobs with a recorded Start attempt, not proof of delivery or success, and `success_rate` is `done / ran`
 (null when `ran` is 0). `total_seconds` sums `duration_seconds` over the `timed_jobs`
 that have one, and `average_seconds` is their mean (null when none). `last_finished_at`
 is the latest `ended_at` among jobs (null when none). Printers are sorted by id.
@@ -526,9 +526,9 @@ Authentication and no-store policy match the history route.
 | `failed` | integer | Number of jobs with outcome `failed` |
 | `cancelled` | integer | Number of jobs with outcome `cancelled` |
 | `stopped` | integer | Number of jobs with outcome `stopped` |
-| `ended` | integer | Number of jobs with outcome `ended` |
+| `ended` | integer | Number of jobs with unresolved outcome (code `ended`) |
 | `unresolved_after_restart` | integer | Number of jobs with outcome `unresolved_after_restart` |
-| `ran` | integer | Jobs with a recorded start time |
+| `ran` | integer | Jobs with a recorded Start attempt; not proof of delivery or success |
 | `success_rate` | number or null | Done jobs divided by ran; null when none ran |
 | `timed_jobs` | integer | Jobs with a recorded duration |
 | `total_seconds` | integer | Sum of recorded job durations |
@@ -546,15 +546,18 @@ Authentication and no-store policy match the history route.
 | `failed` | integer | Number of jobs with outcome `failed` |
 | `cancelled` | integer | Number of jobs with outcome `cancelled` |
 | `stopped` | integer | Number of jobs with outcome `stopped` |
-| `ended` | integer | Number of jobs with outcome `ended` |
+| `ended` | integer | Number of jobs with unresolved outcome (code `ended`) |
 | `unresolved_after_restart` | integer | Number of jobs with outcome `unresolved_after_restart` |
-| `ran` | integer | Jobs with a recorded start time |
+| `ran` | integer | Jobs with a recorded Start attempt; not proof of delivery or success |
 | `success_rate` | number or null | Done jobs divided by ran; null when none ran |
 | `timed_jobs` | integer | Jobs with a recorded duration |
 | `total_seconds` | integer | Sum of recorded job durations |
 | `average_seconds` | number or null | Mean recorded duration; null when none |
 | `last_finished_at` | string or null | Latest job end time in UTC RFC 3339; null when none |
 | `bed_clears` | integer | Bed-clear acknowledgements |
+
+CSV and JSON retain the same outcome codes; text history labels `ended` as
+“unresolved” and `unresolved_after_restart` as “unresolved after restart”.
 
 ### History record fields
 
@@ -574,11 +577,11 @@ Authentication and no-store policy match the history route.
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
-`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the service checkpoints; history uses it only for a matching cancelled file execution started before the receipt. Missing or damaged receipts do not block actions. `ended` means the printer could not establish the outcome.
+`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the service checkpoints; history uses it only for a matching cancelled file execution started before the receipt. Missing or damaged receipts do not block actions. `ended` means the execution ended with an unresolved outcome.
 `unresolved_after_restart` means an attempted job could not be reconciled during a bounded
 startup read (including a missing expired snapshot), except that a tracked job already
 marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
-The restart uncertainty does not assert success, alter machine state, or permit retries.
+The unresolved outcome does not assert success, alter machine state, or permit retries.
 A refused Stop does not mark a job `stopped`. Each execution, keyed by printer id, job id, and start time, contributes at most one history record;
 repeated reads and restarts do not duplicate it. History begins with jobs prepared after
 this feature is installed; older tracked jobs without history metadata are not backfilled.
