@@ -133,7 +133,10 @@ impl Client {
                     tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket)
                         .await
-                        .map_err(|_| Error::Unavailable)?,
+                        .map_err(|error| {
+                            crate::status_detail::certificate(&error);
+                            Error::Unavailable
+                        })?,
                 )
             } else {
                 socket

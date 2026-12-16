@@ -226,7 +226,7 @@ impl Client {
                         .map_err(|_| refused("Check the HTTPS hostname."))?;
                     Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket).await
-                        .map_err(|_| refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname."))?)
+                        .map_err(|error| { crate::status_detail::certificate(&error); refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
                 } else {
                     Box::new(socket)
                 };

@@ -819,6 +819,9 @@ reads the printer to settle it and never sends it again. Saved jobs stay availab
 history is written within the same three seconds, and a history problem never blocks shutdown.
 
 Offline HTTP printer `detail` may explain a refused connection, failed hostname lookup,
-reply timeout, invalid JSON or missing required telemetry. These fixed messages contain
+reply timeout, invalid JSON, missing required telemetry or HTTPS certificate verification
+failure. Untrusted, expired and wrong-host certificates use the fixed sentence
+"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
+These fixed messages contain
 no backend address, credentials or reply content. No fields or error variants change;
 uncertain machine commands retain their existing errors and HTTP status codes.

@@ -37,8 +37,22 @@ pub(crate) fn connection(error: &std::io::Error) {
     }
 }
 
+const CERTIFICATE_DETAIL: &str = "Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.";
+
+pub(crate) fn certificate(error: &std::io::Error) {
+    if matches!(
+        error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<rustls::Error>()),
+        Some(rustls::Error::InvalidCertificate(_))
+    ) {
+        record(CERTIFICATE_DETAIL);
+    }
+}
+
 /// Reads one printer's status. The recorded cause only replaces the general "telemetry
-/// unavailable" text: a rejected login or another exact refusal keeps its own words.
+/// unavailable" text, or PrusaLink's general HTTPS refusal when the certificate is
+/// the cause: a rejected login or another exact refusal keeps its own words.
 pub(crate) async fn read<S>(
     snapshot: impl std::future::Future<Output = Result<S, Error>>,
     online: impl FnOnce(S) -> Printer,
@@ -51,7 +65,10 @@ pub(crate) async fn read<S>(
                 Err(error) => error,
             };
             let mut printer = offline(&error);
-            if matches!(error, Error::Unavailable) && printer.state == PrinterState::Offline {
+            let certificate = CAUSE.with(Cell::get) == Some(CERTIFICATE_DETAIL);
+            if (certificate || matches!(error, Error::Unavailable))
+                && printer.state == PrinterState::Offline
+            {
                 if let Some(message) = CAUSE.with(Cell::get) {
                     printer.detail = Some(message.into());
                 }
