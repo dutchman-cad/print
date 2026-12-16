@@ -13,8 +13,12 @@ mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
-#[path = "helpers/stalled_reply.rs"]
-mod stalled_reply;
+#[path = "helpers/moonraker.rs"]
+mod farm_moonraker;
+use farm_moonraker::stalled_reply;
+#[cfg(unix)]
+#[path = "helpers/farm_load.rs"]
+mod farm_load;
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
@@ -39,6 +43,8 @@ use tokio::sync::{Mutex, Notify};
 
 #[derive(Clone)]
 struct Recorded {
+    #[cfg(unix)]
+    received: std::time::Instant,
     peer: std::net::SocketAddr,
     method: Method,
     path: String,
@@ -160,6 +166,8 @@ async fn handle(
     }
 
     m.records.push(Recorded {
+        #[cfg(unix)]
+        received: std::time::Instant::now(),
         peer,
         method: parts.method.clone(),
         path: path.clone(),

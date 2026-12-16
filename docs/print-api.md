@@ -88,6 +88,8 @@ storage and removed on failure.
 
 ## Printer JSON
 
+The Dutchman Print implementation supports up to 128 configured printers within its 1 MiB config limit.
+
 ```json
 [{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
 ```

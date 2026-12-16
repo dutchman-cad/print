@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
-pub const MAX_PRINTERS: usize = 64;
+pub const MAX_PRINTERS: usize = 128;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,7 +205,7 @@ impl Printer {
 /// A bounded, value-free diagnostic pass before typed deserialization.
 fn diagnose_printers(text: &str) -> Result<(), String> {
     if text.len() as u64 > MAX_CONFIG_BYTES {
-        return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
+        return Err("Config exceeds 1 MiB. Use at most 128 printers.".into());
     }
     // Parsing a toml::Value reads a single value, not a whole file.
     let Ok(value) = text.parse::<toml::Table>() else {
@@ -215,7 +215,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
         return Ok(());
     };
     if printers.len() > MAX_PRINTERS {
-        return Err("Use at most 64 printers in the config.".into());
+        return Err("Use at most 128 printers in the config.".into());
     }
     // Simulated printers ignore kind, host and port, so only real ones are checked for them.
     let connects = value
@@ -452,7 +452,7 @@ impl Config {
             .read_to_end(&mut bytes)
             .map_err(|_| "Cannot read config file.")?;
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
-            return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
+            return Err("Config exceeds 1 MiB. Use at most 128 printers.".into());
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| "Config must be UTF-8 TOML.")?;
         Self::from_text(text, enrollment)
@@ -480,7 +480,7 @@ impl Config {
 
     fn validate_mode(&self, enrollment: Option<&str>) -> Result<(), String> {
         if self.printers.len() > MAX_PRINTERS {
-            return Err("Use at most 64 printers in the config.".into());
+            return Err("Use at most 128 printers in the config.".into());
         }
         if !matches!(self.backend.kind.as_str(), "simulated" | "printers") {
             return Err(format!(
@@ -727,7 +727,7 @@ mod boundary_tests {
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(
             Config::load(&path).err().unwrap(),
-            "Config exceeds 1 MiB. Use at most 64 printers."
+            "Config exceeds 1 MiB. Use at most 128 printers."
         );
     }
 }

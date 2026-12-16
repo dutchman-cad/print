@@ -36,7 +36,7 @@ A farm config uses `kind = "printers"` for the backend and one `[[printers]]` bl
 printer. Each block has its own `kind`, from this list: `prusalink`, `octoprint`,
 `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapmaker-j1`, `duet`, `duet-sbc`, `repetier`,
 `bambu`, or `elegoo-sdcp`. Ids must be unique (1 to 64 ASCII letters, digits, hyphens, or
-underscores); a config holds at most 64 printers. Some kinds are monitoring only; see the
+underscores); a config holds at most 128 printers. Some kinds are monitoring only; see the
 table in the [README](../README.md#printers) and the section for each kind in
 [print.md](print.md).
 
