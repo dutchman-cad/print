@@ -1529,6 +1529,88 @@ mod tests {
             .is_err());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn stop_waiting_for_replacement_connection_obeys_original_budget() {
+        for expired in [true, false] {
+            let clock = tokio::spawn(async {
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::sync::Arc::new(
+                Client::new(crate::config::Printer {
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    api_key: Some("synthetic".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let server = tokio::spawn(async move {
+                let mut deletes = 0;
+                // Prime the connection, optionally receive Stop, then receive a
+                // fresh read proving that the replacement connection works.
+                for _ in 0..(2 + usize::from(!expired)) {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    deletes += usize::from(line.starts_with("DELETE /api/v1/job/1 "));
+                    assert!(head(&mut socket).await);
+                    socket
+                        .get_mut()
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await
+                        .unwrap();
+                    // Drain rather than resetting a socket with unread data.
+                    let mut rest = Vec::new();
+                    socket.read_to_end(&mut rest).await.unwrap();
+                    assert!(rest.is_empty());
+                }
+                assert_eq!(deletes, usize::from(!expired));
+            });
+            client
+                .request(Method::GET, "/api/v1/status", Bytes::new(), false)
+                .await
+                .unwrap();
+            // The old socket has closed. Hold replacement acquisition until
+            // either side of the original four-second send deadline.
+            let held = client.connection.lock().await;
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let stop = tokio::spawn({
+                let client = client.clone();
+                async move {
+                    crate::stop_deadline::run(async {
+                        entered.send(()).unwrap();
+                        client
+                            .request(Method::DELETE, "/api/v1/job/1", Bytes::new(), false)
+                            .await
+                    })
+                    .await
+                }
+            });
+            ready.await.unwrap();
+            tokio::time::advance(Duration::from_secs(if expired { 5 } else { 1 })).await;
+            if expired {
+                assert_eq!(stop.await.unwrap().unwrap_err().to_string(),
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                drop(held);
+            } else {
+                drop(held);
+                stop.await.unwrap().unwrap();
+            }
+            client
+                .request(Method::GET, "/api/v1/status", Bytes::new(), false)
+                .await
+                .unwrap();
+            client.shutdown().await;
+            server.await.unwrap();
+            clock.abort();
+        }
+    }
+
     #[tokio::test]
     async fn closed_keep_alive_retries_reads_once_and_sends_controls_on_a_fresh_socket() {
         for method in [Method::GET, Method::POST] {
