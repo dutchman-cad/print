@@ -854,6 +854,7 @@ mod state_mapping_coverage {
             ("Transferring file to SD", PrinterState::Busy),
             ("Transferring file to printer", PrinterState::Busy),
             ("unknown", PrinterState::Offline),
+            ("", PrinterState::Offline),
         ] {
             assert_eq!(summary(None, text), expected, "{text}");
         }
@@ -877,6 +878,14 @@ mod state_mapping_coverage {
             let mut reply = base.clone();
             reply.as_object_mut().unwrap().remove(key);
             assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+            for invalid in [json!(""), json!("unknown"), json!(42), json!(null)] {
+                let mut reply = base.clone();
+                reply[key] = invalid;
+                assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+            }
+        }
+        for invalid in [json!({}), json!(42), json!("")] {
+            assert_eq!(summary(Some(&invalid), ""), PrinterState::Error);
         }
     }
 }

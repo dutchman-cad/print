@@ -1376,6 +1376,18 @@ mod state_mapping_coverage {
     use super::*;
     #[test]
     fn synthetic_state_branches() {
+        for value in [
+            json!({}),
+            json!({"state":42}),
+            json!({"state":""}),
+            json!({"state":"unknown"}),
+        ] {
+            assert_eq!(
+                parse_state(value.get("state").and_then(Value::as_str).unwrap_or("")),
+                PrinterState::Error,
+                "{value}"
+            );
+        }
         assert_eq!(
             parse_state("IDLE"),
             PrinterState::Idle,

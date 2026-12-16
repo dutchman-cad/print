@@ -1270,6 +1270,7 @@ mod tests {
     }
 
     struct BlockingStart {
+        reported_state: std::sync::Mutex<Option<PrinterState>>,
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
         release: Semaphore,
@@ -1285,6 +1286,7 @@ mod tests {
     impl BlockingStart {
         fn new() -> Self {
             Self {
+                reported_state: std::sync::Mutex::new(None),
                 jobs: Mutex::new(HashMap::new()),
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
@@ -1329,7 +1331,9 @@ mod tests {
                             id: id.into(),
                             name: id.into(),
                             model: "Test printer".into(),
-                            state: if active.is_some_and(|job| job.state == JobState::Paused) {
+                            state: if let Some(state) = *self.reported_state.lock().unwrap() {
+                                state
+                            } else if active.is_some_and(|job| job.state == JobState::Paused) {
                                 PrinterState::Paused
                             } else if active.is_some() {
                                 PrinterState::Printing
@@ -1494,6 +1498,24 @@ mod tests {
                 .unwrap();
         }
         (dir, safety, backend)
+    }
+
+    #[tokio::test]
+    async fn every_non_idle_state_refuses_start_and_keeps_stop_available() {
+        for state in [
+            PrinterState::Printing,
+            PrinterState::Paused,
+            PrinterState::Busy,
+            PrinterState::Attention,
+            PrinterState::Error,
+            PrinterState::Offline,
+        ] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            *backend.reported_state.lock().unwrap() = Some(state);
+            assert!(safety.start("job0").await.is_err(), "{state:?}");
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0, "{state:?}");
+            assert!(safety.stop("one", "", "", None).await.is_ok(), "{state:?}");
+        }
     }
 
     fn spawn_start(

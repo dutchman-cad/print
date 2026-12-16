@@ -1080,6 +1080,16 @@ mod state_mapping_coverage {
             assert_eq!(centauri(&json!({"PrintInfo":{"Status":code}})).0, expected);
         }
         assert_eq!(centauri(&json!({})).0, PrinterState::Error);
+        for value in [json!("unknown"), json!(""), json!(null), json!(true)] {
+            assert_eq!(
+                centauri(&json!({"PrintInfo":{"Status":value}})).0,
+                PrinterState::Error
+            );
+            assert_eq!(
+                resin(&json!({"CurrentStatus":[0],"PrintInfo":{"Status":value}})).0,
+                PrinterState::Error
+            );
+        }
     }
 }
 
