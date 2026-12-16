@@ -2026,9 +2026,9 @@ Proxies are explicitly configured; environment proxy variables are not read.
 
 ## Test coverage
 
-CI includes an advisory Ubuntu coverage job using `cargo llvm-cov -p dutchman-print
+CI on main includes an Ubuntu coverage job using `cargo llvm-cov -p dutchman-print
 --summary-only`. Its job summary lists coverage by source file; a coverage failure does
-not block CI. State mapping unit tests use synthetic replies, including unknown states
+not fail CI, but it blocks a release. State mapping unit tests use synthetic replies, including unknown states
 and conflicting readiness signals. They do not establish compatibility with real hardware.
 
 The GitHub Actions **Fuzz** workflow also runs every Sunday at 06:00 UTC.

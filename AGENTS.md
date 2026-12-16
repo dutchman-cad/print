@@ -18,6 +18,8 @@ installed slicers.
 | `docs/` | Companion guide and job API specification. |
 | `changelog.d/` | Unreleased changes; one fragment per change. |
 | `scripts/changelog.py` | Changelog validation and assembly. |
+| `scripts/ci-scope.py` | Which CI jobs a pull request needs. |
+| `scripts/require-green-main.py` | Stops a release whose commit is not green on main. |
 
 Shared HTTP and storage guards come from `dutchman-serve`, pinned to a Git revision in
 `crates/dutchman-print/Cargo.toml`.
@@ -33,7 +35,10 @@ cargo test --workspace --locked
 python3 scripts/changelog.py check
 ```
 
-CI also checks Rust 1.89 and tests on Linux, macOS, and Windows. Keep filesystem and path
+CI also checks Rust 1.89. macOS and Windows tests, coverage, fuzz checks, and binaries run on
+main, and on a pull request that changes platform code, Cargo files, or the CI workflow. To run
+them on another pull request, add the `full-ci` label, then push or rerun CI. A release needs
+every job green on main. Keep filesystem and path
 handling portable. On the shared build machine, run Cargo through `buildq run dutchman`
 with this checkout as the worktree; set Cargo's `env.TMPDIR` to a private folder below home.
 
