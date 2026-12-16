@@ -1374,7 +1374,10 @@ async fn optional_preview_refusals_keep_api_jobs_ready() {
             assert_eq!(bytes, expected);
         } else {
             assert_eq!(status, StatusCode::NOT_FOUND, "{case}");
-            assert_eq!(bytes, b"This job has no preview.");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"error":"This job has no preview."})
+            );
         }
     }
 }

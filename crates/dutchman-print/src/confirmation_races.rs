@@ -132,7 +132,13 @@ async fn send(app: &Router, path: &str, body: Value, token: Option<&str>) -> (u1
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    (status, String::from_utf8(bytes.to_vec()).unwrap())
+    let mut body = String::from_utf8(bytes.to_vec()).unwrap();
+    if status >= 400 {
+        // Every refusal is {"error": "..."}; compare its words.
+        let refusal: Value = serde_json::from_str(&body).unwrap();
+        body = refusal["error"].as_str().unwrap().into();
+    }
+    (status, body)
 }
 async fn challenge(app: &Router) -> String {
     let (status, body) = send(
