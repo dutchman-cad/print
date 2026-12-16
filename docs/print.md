@@ -1986,7 +1986,9 @@ A changed live identity or name requires another confirmation; progress may adva
 Stop sends one command and waits up to 25 seconds. An unconfirmed result requires a fresh
 status read. It never resends the command automatically. Check and acknowledge the bed
 again afterwards. Printer Stop can overtake that printer's pending command outcome wait;
-other printers' uploads and waits do not block it.
+other printers' uploads and waits do not block it. Stop and Cancel confirmation checks
+read live identity without waiting for a Start's state save; reviewed input is still
+checked against the unchanged review held by that save.
 
 The running service already saves tracked jobs in its private data folder and reloads
 them on restart. It reconciles attempted executions with fresh status before control.
