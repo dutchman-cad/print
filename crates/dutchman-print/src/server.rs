@@ -435,10 +435,10 @@ async fn challenge(
     };
     let challenge = app
         .confirmations
-        .issue(
+        .issue_with_clock(
             backend,
             intent,
-            app.config.clock.now(),
+            app.config.clock.as_ref(),
             app.config.confirmation_ttl,
         )
         .await
@@ -950,7 +950,7 @@ async fn confirm(
                 job,
             },
             Some(token),
-            app.config.clock.now(),
+            app.config.clock.confirmation_now(),
         )
         .await
         .map_err(backend_error)

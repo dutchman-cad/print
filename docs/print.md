@@ -588,6 +588,10 @@ percent), and `needs_clearing`.
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
 The challenge expires after 60 seconds (`--confirmation-seconds`, 1–600).
+Lifetimes and confirmation-header replay retention use elapsed time, so wall-clock
+adjustments do not shorten or extend them. `expires_at` remains a Unix-time display
+hint. After a service restart, obtain a fresh challenge; saved challenges cannot
+be used again.
 For SolidCraft, the plugin's read step fetches this challenge and returns its summary for
 the host's own confirmation dialog. Only after the person approves that dialog does the
 host attach a fresh `Plugin-Confirmation` header to the physical action step. That step
