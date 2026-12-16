@@ -2139,6 +2139,15 @@ struct QueueBackend {
     start_gate: Option<Arc<QueueStartGate>>,
 }
 impl Backend for QueueBackend {
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        self.inner.stop(printer, identity, name, path)
+    }
     fn bed_ready(&self, printer: &str, detail: Option<&str>) -> bool {
         (printer == "monitor" && detail == Some("READY"))
             || (printer == "demo" && self.start_gate.is_some())
@@ -4058,6 +4067,12 @@ impl DiskBackend {
     }
 }
 impl Backend for DiskBackend {
+    fn restore_jobs<'a>(&'a self, path: &'a Path) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.restore_jobs(path)
+    }
+    fn persist_jobs<'a>(&'a self, path: &'a Path) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.persist_jobs(path)
+    }
     fn printers(
         &self,
     ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
