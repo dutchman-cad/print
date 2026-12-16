@@ -1,4 +1,3 @@
 ### Command line and install
 
-- Keep JSON command failures machine readable, including invalid arguments; declined confirmations return null without acting.
-- docs/print.md documents output channels and exit statuses, including slicer failures.
+- JSON commands now print one JSON document when they fail too, including for mistyped options, and `null` when you decline a confirmation.

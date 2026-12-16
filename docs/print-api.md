@@ -735,4 +735,4 @@ The CLI retains the job, printer, history and checklist success schemas describe
 JSON commands return one document on stdout even on failure: `{"error":"message"}`
 with exit status 1 for runtime errors or refusals, or 2 for invalid arguments.
 Diagnostics and usage are written to stderr. Declined interactive actions return `null`
-with status 0 and do not act. See docs/print.md for the command list and text modes.
+(`print` returns the prepared job) with status 0 and do not act. See docs/print.md for the command list and text modes.

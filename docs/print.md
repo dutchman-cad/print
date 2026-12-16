@@ -271,7 +271,9 @@ and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every 
 subcommand. Successful responses retain their command-specific fields. Failures return
 `{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
-Declining an interactive confirmation returns JSON `null` and status 0 without acting.
+Declining an interactive confirmation returns JSON `null` and status 0 without acting;
+`print` returns the prepared job instead. If saving fails after the command acted, stdout
+has the command's result, stderr has the error, and the exit status is 1.
 Help and version requests print plain text and exit 0, even alongside `--json`.
 
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,

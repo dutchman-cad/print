@@ -660,3 +660,28 @@ fn json_print_prepare_refusal_and_offline_matrix() {
         }
     }
 }
+
+/// The printer already acted, so stdout keeps that result and adds no second document.
+#[test]
+fn failed_save_after_an_action_keeps_one_json_document() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    start(root.path(), &cfg);
+    let saved = std::fs::read_dir(root.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("simulation-")
+                && name.ends_with(".json")
+                && !name.ends_with(".safety.json")
+        })
+        .unwrap();
+    // A folder in the way of the temporary file makes the final save fail.
+    std::fs::create_dir(saved.with_extension("new")).unwrap();
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value.get("id").is_some(), "{value}");
+    assert!(stderr(&out).contains("Cannot save simulated jobs."));
+}

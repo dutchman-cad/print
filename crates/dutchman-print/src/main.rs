@@ -23,6 +23,7 @@ use std::io::IsTerminal as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -187,7 +188,9 @@ async fn main() -> ExitCode {
     match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            if json {
+            // A save can fail after the command wrote its result. Stdout stays one document,
+            // so that failure is reported on stderr and by the exit status only.
+            if json && !WROTE_OUTPUT.load(Ordering::Relaxed) {
                 let _ = output(&serde_json::json!({"error": err}));
             }
             eprintln!("dutchman-print: {err}");
@@ -447,11 +450,15 @@ fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     config.hash(&mut hash);
     Ok(data_dir.join(format!("simulation-{:016x}.json", hash.finish())))
 }
+/// Whether this command already wrote its JSON document.
+static WROTE_OUTPUT: AtomicBool = AtomicBool::new(false);
+
 fn output(value: &impl serde::Serialize) -> Result<(), String> {
     println!(
         "{}",
         serde_json::to_string(value).map_err(|_| "Cannot write JSON output.")?
     );
+    WROTE_OUTPUT.store(true, Ordering::Relaxed);
     Ok(())
 }
 fn confirm(prompt: &str, yes: bool) -> Result<bool, String> {
@@ -613,7 +620,9 @@ async fn command(
                     if yes && !bed_clear {
                         return Err(dutchman_print::backend::Error::Refused("Use --bed-clear --yes after checking the bed, or confirm interactively.".into()));
                     }
-                    if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? { return output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed) }
+                    if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? {
+                        // The job stays prepared, as when the second question is declined.
+                        return output(&backend.job(&id).await?).map_err(dutchman_print::backend::Error::Failed) }
                     backend.clear(&printer).await?;
                     confirm_action(backend, &confirmations, "start", &printer, Some(&id), yes).await?
                 };
