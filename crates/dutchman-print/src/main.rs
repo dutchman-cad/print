@@ -216,6 +216,46 @@ impl Drop for Lock {
     }
 }
 
+/// Preserve delivery information until the CLI formats its error document.
+#[derive(Debug)]
+struct CliError {
+    message: String,
+    not_sent: bool,
+}
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            not_sent: false,
+        }
+    }
+}
+impl From<&str> for CliError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+impl From<dutchman_print::backend::Error> for CliError {
+    fn from(error: dutchman_print::backend::Error) -> Self {
+        Self {
+            not_sent: matches!(error, dutchman_print::backend::Error::NotSent(_)),
+            message: error.to_string(),
+        }
+    }
+}
+impl std::ops::Deref for CliError {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.message
+    }
+}
+#[cfg(test)]
+impl<T: AsRef<str>> PartialEq<T> for CliError {
+    fn eq(&self, other: &T) -> bool {
+        self.message == other.as_ref()
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().collect();
@@ -239,7 +279,11 @@ async fn main() -> ExitCode {
             // A save can fail after the command wrote its result. Stdout stays one document,
             // so that failure is reported on stderr and by the exit status only.
             if json && !WROTE_OUTPUT.load(Ordering::Relaxed) {
-                let _ = output(&serde_json::json!({"error": err}));
+                let mut document = serde_json::json!({"error": err.message});
+                if err.not_sent {
+                    document["sent"] = serde_json::json!(false);
+                }
+                let _ = output(&document);
             }
             eprintln!("dutchman-print: {}", terminal_text(&err));
             ExitCode::FAILURE
@@ -266,12 +310,12 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
     }
     false
 }
-async fn run(args: Args) -> Result<(), String> {
+async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Init(flags) = args.command {
-        return dutchman_print::init::run(*flags, args.config);
+        return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
     if let Command::Queue(flags) = args.command {
-        return queue_cli::run(flags).await;
+        return queue_cli::run(flags).await.map_err(Into::into);
     }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
@@ -327,7 +371,7 @@ async fn run(args: Args) -> Result<(), String> {
         } else {
             Box::new(Simulated::new(config, Arc::new(WallClock))?)
         };
-        let result = async {
+        let result: Result<(), String> = async {
             let mut report =
                 dutchman_print::check::read(backend.as_ref(), &printer, out.as_deref())
                     .await
@@ -366,7 +410,7 @@ async fn run(args: Args) -> Result<(), String> {
         }
         .await;
         shutdown_backend(backend.as_ref()).await;
-        return result;
+        return result.map_err(Into::into);
     }
     if config.backend.kind == "printers" {
         return real_commands(args.command, config, &data_dir, &path).await;
@@ -451,7 +495,7 @@ async fn run(args: Args) -> Result<(), String> {
         eprintln!("dutchman-print: listening on http://{address}");
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
-        return result.map_err(|err| err.to_string());
+        return result.map_err(|err| err.to_string().into());
     }
     let state = state_path(&data_dir, &path)?;
     let _lock = Lock::take(state.with_extension("lock"))
@@ -569,7 +613,7 @@ async fn command(
     command: Command,
     backend: &dutchman_print::safety::Safety,
     data: &Path,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
@@ -733,7 +777,7 @@ async fn command(
         Ok(())
     }
     .await;
-    result.map_err(|err| err.to_string())
+    result.map_err(Into::into)
 }
 async fn prepare_cli(
     backend: &dyn Backend,
@@ -843,7 +887,7 @@ async fn real_commands(
     config: config::Config,
     data: &Path,
     config_path: &Path,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     let state = state_path(data, config_path)?.with_extension("printers.json");
     let mut lock = None;
     if matches!(cmd, Command::Stop { .. }) {
@@ -906,7 +950,7 @@ async fn stop_without_state(
     cmd: Command,
     config: config::Config,
     data: &Path,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     let backend = Arc::new(dutchman_print::printers::Printers::one_shot(config)?);
     let safety = dutchman_print::safety::Safety::new(backend.clone()).with_history(data.into());
     let result = command(cmd, &safety, data).await;
@@ -926,7 +970,7 @@ async fn real_command(
     backend: Arc<dutchman_print::printers::Printers>,
     data: &Path,
     state: &Path,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     if let Command::Printers { json } = cmd {
         if data.exists() {
             dutchman_serve::prepare_data_dir(data)
