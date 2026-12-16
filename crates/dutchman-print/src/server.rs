@@ -375,8 +375,12 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         if let Err(problem) = initialize(app).await {
             return problem.into_response();
         }
-        if let Err(problem) = expire(app).await {
-            return problem.into_response();
+        // Expiry can forget a job and delete its staged printer file. Reads must
+        // leave that work to the periodic worker or an explicit mutation.
+        if !matches!(*request.method(), Method::GET | Method::HEAD) {
+            if let Err(problem) = expire(app).await {
+                return problem.into_response();
+            }
         }
         None
     };

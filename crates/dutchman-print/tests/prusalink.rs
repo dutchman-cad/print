@@ -795,6 +795,9 @@ async fn terminal_outcomes_are_distinct_and_idle_does_not_mean_done() {
             fake.shared.machine.lock().await.state = "IDLE".into();
             assert_eq!(b.job("one").await.unwrap().state, expected);
         }
+        assert!(!fake.shared.machine.lock().await.file.is_empty());
+        assert_eq!(fake.count(Method::DELETE).await, 0);
+        b.forget("one").await.unwrap();
         assert!(fake.shared.machine.lock().await.file.is_empty());
         assert_eq!(
             fake.shared
@@ -2695,5 +2698,187 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
             .collect();
         assert_eq!(writes, vec![(Method::DELETE, "/api/v1/job/41".to_string())]);
         controls::unchanged(dir.path(), file);
+    }
+}
+
+// Start is explicit setup. Every tested read observes a completed execution with a
+// staged file, so even an accidental cleanup request is counted as a write.
+async fn assert_api_read_has_no_printer_writes(uri: &str) {
+    use tower::ServiceExt as _;
+    let fake = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let raw = Arc::new(
+        Printers::new(fake.config())
+            .unwrap()
+            .with_store(dir.path().join("jobs.json")),
+    );
+    let safety = Safety::new(raw.clone()).with_history(dir.path().into());
+    safety
+        .prepare("one", &slicer_input(dir.path()), "test", Options::default())
+        .await
+        .unwrap();
+    safety.clear("test").await.unwrap();
+    safety.start("one").await.unwrap();
+    safety.flush_history().await;
+    safety.save(&dir.path().join("safety.json")).await.unwrap();
+    fake.shared.machine.lock().await.state = "FINISHED".into();
+    fake.shared.machine.lock().await.records.clear();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    // An expired saved record must not turn a GET into remote cleanup either.
+    settings.storage.keep = std::time::Duration::ZERO;
+    std::fs::write(
+        dir.path().join("saved.json"),
+        r#"{"one":{"created":{"secs":0,"nanos":0},"preview":null}}"#,
+    )
+    .unwrap();
+    let app = dutchman_print::router(raw, settings);
+    let response = app
+        .oneshot(axum::http::Request::get(uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{uri}");
+    let _ = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let machine = fake.shared.machine.lock().await;
+    let writes = machine
+        .records
+        .iter()
+        .filter(|r| r.method != Method::GET)
+        .count();
+    assert_eq!(writes, 0, "{uri} sent a printer write");
+    assert!(!machine.file.is_empty(), "{uri} removed the staged file");
+}
+
+#[tokio::test]
+async fn get_job_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/jobs/one").await;
+}
+#[tokio::test]
+async fn get_printers_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/printers").await;
+}
+#[tokio::test]
+async fn get_check_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/printers/test/check").await;
+}
+#[tokio::test]
+async fn get_history_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/history").await;
+}
+#[tokio::test]
+async fn get_history_csv_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/history?format=csv").await;
+}
+#[tokio::test]
+async fn get_history_summary_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/history/summary").await;
+}
+#[tokio::test]
+async fn get_queue_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/queue").await;
+}
+#[tokio::test]
+async fn get_proposals_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/api/v1/queue/proposals").await;
+}
+#[tokio::test]
+async fn get_health_never_writes_to_printer() {
+    assert_api_read_has_no_printer_writes("/healthz").await;
+}
+#[tokio::test]
+async fn printer_status_never_writes_to_printer() {
+    let fake = Fake::new().await;
+    let backend = Printers::one_shot(fake.config()).unwrap();
+    backend.printer("test").await.unwrap();
+    assert_eq!(
+        fake.shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(|r| r.method != Method::GET)
+            .count(),
+        0
+    );
+    backend.shutdown().await.unwrap();
+}
+
+async fn assert_cli_read_has_no_printer_writes(check: bool) {
+    let fake = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='prusalink'\nid='test'\nname='Test printer'\nmodel='Test model'\nurl='{}'\napi_key='secret'\n", fake.url)).unwrap();
+    // CLI status locates its store by the canonical configuration path.
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    std::fs::canonicalize(&config).unwrap().hash(&mut hash);
+    let state = dir
+        .path()
+        .join(format!("simulation-{:016x}.printers.json", hash.finish()));
+    let backend = fake.backend(dir.path()).await;
+    backend.clear("test").await.unwrap();
+    backend.start("one").await.unwrap();
+    backend.persist_jobs(&state).await.unwrap();
+    fake.shared.machine.lock().await.state = "FINISHED".into();
+    fake.shared.machine.lock().await.records.clear();
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
+    command
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(dir.path())
+        .args(if check {
+            ["check", "test", "--json"]
+        } else {
+            ["status", "one", "--json"]
+        })
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .kill_on_drop(true);
+    let output = command.output();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(60), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fake.shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(|r| r.method != Method::GET)
+            .count(),
+        0
+    );
+    assert!(!fake.shared.machine.lock().await.file.is_empty());
+}
+#[tokio::test]
+async fn cli_status_never_writes_to_printer() {
+    assert_cli_read_has_no_printer_writes(false).await;
+}
+#[tokio::test]
+async fn cli_check_never_writes_to_printer() {
+    assert_cli_read_has_no_printer_writes(true).await;
+}
+
+#[tokio::test]
+async fn print_panel_read_endpoints_never_write_to_printer() {
+    // The panel is an external API consumer; exercise the reads it can use here.
+    for uri in [
+        "/api/v1/printers",
+        "/api/v1/jobs/one",
+        "/api/v1/queue",
+        "/api/v1/queue/proposals",
+        "/api/v1/history",
+    ] {
+        assert_api_read_has_no_printer_writes(uri).await;
     }
 }

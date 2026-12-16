@@ -24,7 +24,8 @@
 - Finish answering Stop and Cancel before disconnecting printers during service shutdown.
 - Stop and Cancel confirmations read printer status for at most four seconds.
 - Add confirmed Stop, including for jobs started elsewhere where supported.
-- Remove temporary print files from the printer when jobs end.
+- Remove temporary print files from the printer after Stop or Cancel, or when a finished job is
+  forgotten or expires. Reading status never sends anything to a printer.
 - PrusaLink also removes these files after Stop, Cancel, Pause, or Resume when the command went
   out but its four-second deadline passed.
 - A Cancel that was not sent no longer leaves the job marked for cancelling, so a later status

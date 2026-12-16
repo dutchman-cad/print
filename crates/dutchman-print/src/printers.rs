@@ -425,23 +425,7 @@ impl Printers {
             self.reconcile(target).await?;
         }
         self.publish(target).await?;
-        if !matches!(
-            target.job.state,
-            JobState::Ready | JobState::Printing | JobState::Paused
-        ) && target.staged.is_some()
-        {
-            // Cleanup is optional. A status read used to confirm Cancel must not
-            // queue behind an upload or an unresolved Start just to remove a file.
-            let Some(machine) = self.machines.get(&target.job.printer) else {
-                return Ok(());
-            };
-            let Ok(_guard) = machine.clone().try_lock_owned() else {
-                return Ok(());
-            };
-            *target = self.tracked(&target.job.id).await?;
-            self.cleanup_staged(target).await;
-            self.publish(target).await?;
-        }
+        // Reads only reconcile local records. Remote cleanup belongs to explicit actions.
         Ok(())
     }
     pub async fn reconcile_all(&self) -> Result<(), String> {
