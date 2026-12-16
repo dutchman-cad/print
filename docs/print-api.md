@@ -150,7 +150,7 @@ the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2
 It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
-attempt consumes it when sending is possible, including uncertain failures. An explicit
+attempt consumes it when sending is possible, including [uncertain](print.md#words-used-here) failures. An explicit
 `sent: false` refusal preserves an otherwise fresh acknowledgement and adds no history start time. Bed-clear polling stops when no remote
 acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
 change cannot be detected; clearance is not proof that no physical activity occurred.
@@ -202,7 +202,7 @@ companion's attempted start. External reprints of the exact staged file are indi
 avoid external control of those files. Idle status alone never completes a tracked job.
 A newer file print-history result after observed activity establishes `done` or `failed`;
 an unsuccessful result after companion cancellation establishes `cancelled`. Missing history
-leaves the outcome unresolved. History timestamps are read as finite `f64` Unix seconds,
+leaves the outcome [unresolved](print.md#words-used-here). History timestamps are read as finite `f64` Unix seconds,
 including fractions, and must be strictly newer than the pre-start value.
 After an accepted command, the request waits for matching telemetry for up to 25 seconds
 for start/cancel or 10 seconds for pause/resume. Pending is announced on stderr during this
@@ -459,7 +459,7 @@ the signature only; pixel decoding is left to the viewer.
 A prepared job is `ready`; start moves it to `printing`. Pause moves a printing job to
 `paused`, and resume moves it back to `printing`. Completion yields `done`. Cancel accepts
 ready, printing, or paused jobs and yields `cancelled`. Backend failures may yield `failed`.
-The CLI tracked-job status report labels `ended` as “unresolved” without `--json`;
+The CLI tracked-job status report labels `ended` as “[unresolved](print.md#words-used-here)” without `--json`;
 JSON and saved state retain `ended`. Other state labels keep their existing words.
 
 `ended` is terminal: the execution ended, but its outcome is unresolved. PrusaLink uses it when a tracked execution disappears from idle
@@ -488,7 +488,7 @@ Filters combine: `printer` matches the printer id, `outcome` matches a value bel
 required), and `limit` defaults to 100, with a range of 1–10,000. Invalid filters return
 400. Encode `+` in timestamps as `%2B`. Authentication and no-store policy match other
 read routes. An empty result is `[]`.
-The `outcome` filter also accepts `unresolved` for `ended` and
+The `outcome` filter also accepts [`unresolved`](print.md#words-used-here) for `ended` and
 `unresolved%20after%20restart` for `unresolved_after_restart`. Existing codes remain
 accepted, and JSON and CSV records retain their stored outcome codes.
 
@@ -532,7 +532,7 @@ Authentication and no-store policy match the history route.
 | `failed` | integer | Number of jobs with outcome `failed` |
 | `cancelled` | integer | Number of jobs with outcome `cancelled` |
 | `stopped` | integer | Number of jobs with outcome `stopped` |
-| `ended` | integer | Number of jobs with unresolved outcome (code `ended`) |
+| `ended` | integer | Number of jobs with [unresolved](print.md#words-used-here) outcome (code `ended`) |
 | `unresolved_after_restart` | integer | Number of jobs with outcome `unresolved_after_restart` |
 | `ran` | integer | Jobs with a recorded Start attempt; not proof of delivery or success |
 | `success_rate` | number or null | Done jobs divided by ran; null when none ran |
@@ -552,7 +552,7 @@ Authentication and no-store policy match the history route.
 | `failed` | integer | Number of jobs with outcome `failed` |
 | `cancelled` | integer | Number of jobs with outcome `cancelled` |
 | `stopped` | integer | Number of jobs with outcome `stopped` |
-| `ended` | integer | Number of jobs with unresolved outcome (code `ended`) |
+| `ended` | integer | Number of jobs with [unresolved](print.md#words-used-here) outcome (code `ended`) |
 | `unresolved_after_restart` | integer | Number of jobs with outcome `unresolved_after_restart` |
 | `ran` | integer | Jobs with a recorded Start attempt; not proof of delivery or success |
 | `success_rate` | number or null | Done jobs divided by ran; null when none ran |
@@ -590,7 +590,7 @@ For example, plain-text `history` output for two unresolved records is:
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
-`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the service checkpoints; history uses it only for a matching cancelled file execution started before the receipt. Missing or damaged receipts do not block actions. `ended` means the execution ended with an unresolved outcome.
+`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the service checkpoints; history uses it only for a matching cancelled file execution started before the receipt. Missing or damaged receipts do not block actions. `ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
 `unresolved_after_restart` means an attempted job could not be reconciled during a bounded
 startup read (including a missing expired snapshot), except that a tracked job already
 marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
@@ -695,7 +695,7 @@ challenges and reused header values also return 409 with
 `This action is not possible now. Read fresh status and check bed clearance.`,
 `This job has no saved review. Prepare and review the job again.`, or `Resolve Bambu alerts before starting: {detail}.`
 (the last message includes the safe alert detail). Obtain a new challenge and confirmation;
-never automatically repeat Start after an uncertain result.
+never automatically repeat Start after an [uncertain](print.md#words-used-here) result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
 hashes of seen header values for at least ten minutes, across callers and restarts. Both
@@ -758,7 +758,7 @@ failure. Untrusted, expired and wrong-host certificates use the fixed sentence
 "Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
 These fixed messages contain
 no backend address, credentials or reply content. No fields or error variants change;
-uncertain machine commands retain their existing errors and HTTP status codes.
+[uncertain](print.md#words-used-here) machine commands retain their existing errors and HTTP status codes.
 
 Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
 authentication, tunnel refusal and inability to reach the printer using the fixed
@@ -820,7 +820,7 @@ login, a failed connection for the command itself, and the four seconds running 
 writing begins. Bambu MQTT and Elegoo SDCP control connection failures (including DNS,
 connection refusal and TLS handshake failures) report nothing sent while the command is
 still queued. Status connection failures remain offline. Once writing starts, a
-failure is uncertain, including a lost reply, and the reply has no `sent` field. On Duet,
+failure is [uncertain](print.md#words-used-here), including a lost reply, and the reply has no `sent` field. On Duet,
 the pause sent before Stop counts as writing, even if Stop itself never went out.
 For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.
 An unsupported Stop also returns HTTP 409 before dispatch:
@@ -836,7 +836,7 @@ outcomes. A failed PrusaLink status connection after dispatch cannot establish
 command was sent or completed.
 The command line also prints `Nothing was sent to the printer.` on stderr for
 these typed refusals, including without `--json`. The extra line is omitted when the message already
-contains “nothing was sent”, “not sent” or “was not sent” (case-insensitive). Other failures omit this line;
+contains “nothing was sent”, “[not sent](print.md#words-used-here)” or “was not sent” (case-insensitive). Other failures omit this line;
 its absence does not establish delivery. Both kinds of failure exit unsuccessfully.
 Clients may use `sent: false` to recognize that nothing was sent without parsing
 the message; any retry still requires fresh status and confirmation. A Cancel with
@@ -932,7 +932,7 @@ removal in the printer's storage before preparing again.
 work started from a printer screen or another client. Request a `stop` challenge without
 `job`; show its summary including the live name, identity, state and progress. Stop is
 available in printing, paused and attention, requires no bed acknowledgement, and withdraws
-clearance even if its result is uncertain. Identity or name replacement refuses the
+clearance even if its result is [uncertain](print.md#words-used-here). Identity or name replacement refuses the
 command; progress changes are allowed. The backend rechecks the identity before sending.
 Success returns fresh Printer JSON and updates a matching tracked job to its confirmed
 outcome. External jobs are not added to the prepared-job list.
@@ -954,7 +954,7 @@ unsupported controls remain unavailable. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
 Expiry returns HTTP 409 with `"sent": false` and
 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
-Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also not sent, including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets `"sent": false`; a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
+Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also [not sent](print.md#words-used-here), including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets `"sent": false`; a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
 the Stop itself must still start within the original budget. Its outcome reconciliation
@@ -1060,7 +1060,7 @@ without a match do not prevent later entries matching different printers. Matchi
 has a 30-second deadline (503 on expiry). Proposals themselves are advisory. Before
 matching, every attempted entry with a bound job reserves that job's printer while the
 entry remains queued, regardless of FIFO position or still-idle telemetry. Reservations
-also remain after uncertain failure and restart; reconcile the execution before removing its entry.
+also remain after [uncertain](print.md#words-used-here) failure and restart; reconcile the execution before removing its entry.
 If a bound printer lookup fails, matching returns an error without proposals. An attempted
 entry without a bound job reserves nothing.
 

@@ -189,7 +189,7 @@ A printer reservation prevents other entries from being proposed to that printer
 | Dispatch outcome | Queue entry and printer reservation | What to do next |
 |---|---|---|
 | Explicit “nothing was sent” | The entry stays queued with a reason; its attempt mark is cleared and its queue reservation is released. | Fix the cause, read `queue proposals`, and confirm dispatch afresh. Existing bed checks still apply. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
-| Uncertain outcome or another failure after Start was attempted | The entry stays queued with a reason and `attempted = true`; its printer remains reserved even if status says idle. | Read the `prepared` job and inspect the printer. Reconcile, then remove the entry as described under [When something fails](#5-when-something-fails). Never retry automatically. |
+| [Uncertain](print.md#words-used-here) outcome or another failure after Start was attempted | The entry stays queued with a reason and `attempted = true`; its printer remains reserved even if status says idle. | Read the `prepared` job and inspect the printer. Reconcile, then remove the entry as described under [When something fails](#5-when-something-fails). Never retry automatically. |
 | Successful dispatch | The entry is removed and its queue reservation ends; the tracked job is returned. The printer's live state and bed checks still determine whether it can take another job. | Monitor the tracked job. The next entry never starts automatically; read proposals and check the bed before confirming another dispatch. |
 
 If Start was sent but saving its result failed, do not treat the error as permission to
@@ -214,7 +214,7 @@ Each pause or resume needs a fresh confirmation challenge
 - **Reconcile first.** Read the entry's `prepared` job (`GET /api/v1/jobs/{id}`) and look at
   the printer. Then run `dutchman-print queue remove ENTRY_ID`. Removing an entry never
   cancels or retries anything and keeps the job records.
-- **To print again after an uncertain attempt**, reconcile and remove the entry, then add the original file to the queue again.
+- **To print again after an [uncertain](print.md#words-used-here) attempt**, reconcile and remove the entry, then add the original file to the queue again.
 
 ### When nothing was sent
 
@@ -224,7 +224,7 @@ running may continue. The refusal adds no action result to history and does not 
 other queue entries. Read fresh status and look at the printer before deciding what to
 do next; another attempt needs a new confirmation.
 
-| Action refused as not sent | What stays the same and what to do next |
+| Action refused as [not sent](print.md#words-used-here) | What stays the same and what to do next |
 |---|---|
 | Start | The job has not started from this request; no history start time is added. A still-fresh bed acknowledgement is kept. Fix the refusal's cause, then review a new Start confirmation. |
 | Stop | The refusal records no stop and adds no bed check. Do not assume the printer stopped. Confirm again from fresh status; if Stop still cannot go out, use the printer's own control. |
@@ -235,7 +235,7 @@ do next; another attempt needs a new confirmation.
 
 Existing bed checks still apply; a concurrent Stop or Cancel can require a new one, and
 acknowledgements can expire. A missing `sent` field leaves sending unknown: reconcile
-with the printer and tracked job, and never repeat an uncertain Start. See
+with the printer and tracked job, and never repeat an [uncertain](print.md#words-used-here) Start. See
 [Stop: read this first](print.md#stop-read-this-first) for control timing and safety checks.
 
 ## Bed clearance
@@ -252,7 +252,7 @@ separate from Start, and it is recorded in [history](#history).
 - After Stop, Cancel of a started job, or a service restart, check and acknowledge the bed before the next Start.
   This also applies to printers with a bed sensor. An idle or
   sensor-ready report cannot replace this check: Print cannot know whether parts or debris
-  were left behind. A Stop or Cancel explicitly refused as not sent adds no bed check.
+  were left behind. A Stop or Cancel explicitly refused as [not sent](print.md#words-used-here) adds no bed check.
   Cancelling a ready job before Start does not require this extra check.
   Printer status includes `needs_clearing_reason` to explain the check; Start refusals give
   the same reason. A fresh bed acknowledgement clears the reason.
@@ -297,7 +297,7 @@ printer reservation, including after a confirmed Stop.
 | Stop outcome | Queue entry and printer reservation | What to do next |
 |---|---|---|
 | Explicit “nothing was sent” | Entries and reservations stay as they were; this Stop adds no bed check. | Follow [When nothing was sent](#when-nothing-was-sent). Read fresh status and confirm Stop again if needed; existing bed checks and attempted reservations still apply. |
-| Uncertain outcome | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the printer and read fresh status. Reconcile any attempted entry against its `prepared` job, then remove it to release its reservation. Check and acknowledge the bed before a new dispatch. |
+| [Uncertain](print.md#words-used-here) outcome | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the printer and read fresh status. Reconcile any attempted entry against its `prepared` job, then remove it to release its reservation. Check and acknowledge the bed before a new dispatch. |
 | Confirmed Stop | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the bed and freshly acknowledge it. If an attempted entry remains, reconcile its tracked job and remove the entry to release its reservation. Read proposals and confirm the next dispatch yourself. |
 
 Unattempted entries remain available for a fresh proposal once the printer is eligible.
@@ -333,7 +333,7 @@ The API route is
 and the journal keeps the newest 10,000. See [Print history](print.md#print-history) and
 the [API](print-api.md#print-history).
 
-Plain text labels `ended` as “unresolved” and `unresolved_after_restart` as
+Plain text labels `ended` as “[unresolved](print.md#words-used-here)” and `unresolved_after_restart` as
 “unresolved after restart”. JSON and CSV keep the codes `ended` and
 `unresolved_after_restart`; the `--outcome` filter accepts either the code or the word.
 
@@ -370,7 +370,7 @@ Angle brackets stand for names, ids, or numbers.
 
 | Message | What to do |
 |---|---|
-| `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an uncertain Start. |
+| `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an [uncertain](print.md#words-used-here) Start. |
 | `Stop was sent. Check the bed, then confirm it is clear.` | Inspect the bed after the job ends, then acknowledge it with a fresh Clear confirmation. |
 | `A started job was cancelled. Check the bed, then confirm it is clear.` | Inspect the bed, then acknowledge it before another Start. |
 | `The service restarted. Check the bed, then confirm it is clear.` | Read fresh status, inspect the bed, and acknowledge it again. |

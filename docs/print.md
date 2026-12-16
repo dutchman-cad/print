@@ -73,7 +73,7 @@ While Stop is pending, that printer cannot Start or accept a bed acknowledgement
 | Result | What it means | What to do next |
 |---|---|---|
 | Explicit “nothing was sent” | This attempt sent no command. It is not recorded as stopped and adds no bed check. | Read fresh status and confirm again. Existing bed-check requirements still apply. If Stop still cannot go out, use the printer's own control. |
-| Uncertain outcome, including a failed status read after sending | The command may have reached the printer. A Duet preliminary pause also makes a later Stop failure uncertain. | Inspect the printer and read fresh status. Never assume it stopped or repeat an uncertain command automatically. |
+| [Uncertain](#words-used-here) outcome, including a failed status read after sending | The command may have reached the printer. A Duet preliminary pause also makes a later Stop failure uncertain. | Inspect the printer and read fresh status. Never assume it stopped or repeat an uncertain command automatically. |
 | Confirmed Stop | The printer reported that the matching job stopped. | Inspect the bed and freshly acknowledge it before starting again. |
 
 After an uncertain Stop, inspect the bed and freshly acknowledge it before starting again.
@@ -372,7 +372,7 @@ subcommand. Successful responses retain their command-specific fields. Failures 
 a JSON object with a required `error` string and optional `sent` boolean, whose only
 value is `false`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
-to the printer. A Cancel that was not sent leaves no cancellation mark of its own;
+to the printer. A Cancel that was [not sent](#words-used-here) leaves no cancellation mark of its own;
 later status reads do not send Cancel because of that refusal, and a fresh confirmed
 Start or Cancel remains available. Concurrent Cancels retain their own marks.
 After a service restart following a not-sent Start, Stop, Cancel, Pause, or Resume,
@@ -386,7 +386,7 @@ For example, an unsupported Stop returns:
 ```
 
 Other errors omit `sent`; its absence makes no delivery guarantee. For example, an
-uncertain command reply (also forwarded by the queue CLI) returns:
+[uncertain](#words-used-here) command reply (also forwarded by the queue CLI) returns:
 
 ```json
 {"error":"Duet returned an unconfirmed command reply. Read fresh status to reconcile the job; the command will not be repeated."}
@@ -451,7 +451,7 @@ fail_after_seconds = 30
 | `fault = "error"` or `"attention"` | Status reports that state with a detail. Start is refused, as real printers in those states refuse it. |
 | `external_job = "name"` | Status reports `printing` a job Print did not start, under that name. Start is refused as busy and a queue skips the printer. Stop works after its normal confirmation and leaves the printer idle; pause and resume are refused. |
 | `fail_after_seconds = N` | A job Print started ends as `failed` after N seconds of simulated printing (1 to 31536000) instead of `done`, and history records the outcome `failed`. A value at or above the job's estimate has no effect. |
-| `pause_uncertain = true` | Pause of a job Print started fails with an uncertain outcome (no `sent: false`). Fresh status still reports printing. Stop and Cancel remain available with their normal confirmation. |
+| `pause_uncertain = true` | Pause of a job Print started fails with an [uncertain](#words-used-here) outcome (no `sent: false`). Fresh status still reports printing. Stop and Cancel remain available with their normal confirmation. |
 | `bed_sensor = true` | The printer reports a clear bed whenever it is idle and healthy, so `needs_clearing` is false and no bed acknowledgement is needed, like a printer with a bed sensor. |
 
 Use at most one of `offline`, `fault`, and `external_job` per printer. Unknown values are
@@ -563,7 +563,7 @@ opening printer connections. Text output says "The service could not save its st
 to retain `last_save_failed_at` in Unix seconds. If the local time zone cannot be determined,
 the displayed time uses UTC. `status JOB_ID` keeps its JSON job report and adds the same
 field when a save failed during that command. Without `--json`, its state label uses
-“unresolved” for `ended`, matching text history; `--json` retains the `ended` code.
+“[unresolved](#words-used-here)” for `ended`, matching text history; `--json` retains the `ended` code.
 
 For a failure at Unix second 1700000000, text output includes this line when the local
 time zone is UTC (the timestamp uses your local offset otherwise):
@@ -622,7 +622,7 @@ Install a certificate trusted by the system, renew an expired certificate, or co
 configured hostname to match the certificate. Certificate checking stays enabled.
 Check the configured API URL, printer kind and connectivity as directed by the detail.
 These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
-machine command errors and uncertain Start handling remain unchanged.
+machine command errors and [uncertain](#words-used-here) Start handling remain unchanged.
 
 Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
 authentication, tunnel refusal and inability to reach the printer using the fixed
@@ -642,7 +642,7 @@ dutchman-print --data-dir private-jobs history --printer workbench --outcome don
 ```
 
 `history` lists newest records first, with a default limit of 100 (1–10,000 allowed).
-Omit `--json` for one readable line per record. Text labels `ended` as “unresolved”
+Omit `--json` for one readable line per record. Text labels `ended` as “[unresolved](#words-used-here)”
 and `unresolved_after_restart` as “unresolved after restart”. `--printer`, `--outcome`, and `--since`
 combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC offset.
 `--outcome unresolved` matches `ended`; `--outcome "unresolved after restart"`
@@ -692,7 +692,7 @@ TOTAL    3     2     1       0          0        0      0           66.7%    0h0
 `ended_at`, `duration_seconds`, `estimate`. Fields containing commas, quotes or line breaks
 are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps are as
 stored, and `estimate` holds its JSON text. CSV and JSON retain the outcome codes:
-`ended` means unresolved and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
+`ended` means [unresolved](#words-used-here) and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
 `--summary`. Without an output flag, history uses readable text.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
@@ -848,7 +848,7 @@ An unused challenge from before a service restart returns 409 with
 A changed observation returns 409 with
 "The printer changed since you confirmed. Ask for a new confirmation." Invalid, expired, or consumed
 challenges and reused header values also return 409. Obtain a new challenge and confirmation;
-never automatically repeat Start after an uncertain result.
+never automatically repeat Start after an [uncertain](#words-used-here) result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
 hashes of seen header values for at least ten minutes, across callers and restarts. Both
@@ -1124,7 +1124,7 @@ Dutchman checks prepared input and G-code bytes, configured profiles, machine in
 and firmware against the preparation review. It selects available writable storage with enough
 reported free space, uploads without overwrite or automatic printing, and checks the stored
 file's name, print-file type, and size. Uploads stop after 30 seconds without transport
-progress; continuing transfers have no fixed total deadline. Failed or uncertain uploads
+progress; continuing transfers have no fixed total deadline. Failed or [uncertain](#words-used-here) uploads
 and failed stored-file validation delete the staged file before returning an error. If cleanup
 is not confirmed, inspect storage and remove it before preparing again. These failures never
 send Start. Start is sent once and confirmed by fresh status matching the intended file and job.
@@ -1219,7 +1219,7 @@ Status reads the documented [connection](https://docs.octoprint.org/en/main/api/
 host with disconnected serial reports offline. Opening, missing, contradictory, or unknown
 states block control. Summary states prefer the documented flags over display text.
 Starting, Resuming, Printing from SD, Pausing, Cancelling, and Finishing report printing;
-Finishing remains unresolved until newer history establishes the terminal result. Paused
+Finishing remains [unresolved](#words-used-here) until newer history establishes the terminal result. Paused
 reports paused. Error and Offline after error report error. Connection/detection phases and
 SD/file transfers report busy with their phase in detail.
 Starting still requires complete flags and consistent Operational readiness. Progress, remaining time,
@@ -1246,7 +1246,7 @@ fresh readiness before upload and again before start. It stages a uniquely named
 using [file operations](https://docs.octoprint.org/en/main/api/files.html), with select and print
 disabled, refusing an existing name. Uploads are capped at 200 MiB with a 30-second transport
 idle timeout, reset by byte progress. It requires a completed upload and validates the stored name,
-origin, machine-code type, and size. Failed or uncertain uploads, including failed stored-file
+origin, machine-code type, and size. Failed or [uncertain](#words-used-here) uploads, including failed stored-file
 validation, trigger deletion of the staged remote file before the error is returned. If
 deletion cannot be confirmed, inspect OctoPrint storage and remove it before preparing again.
 These failures never send Start. It selects without printing, reads the selected file
@@ -1392,7 +1392,7 @@ matching server-reported file size. Start checks fresh idle status and no active
 before upload and again before sending `project_file` once. FINISH/FAILED permit Start
 after a separate bed acknowledgement through the running server. The attempt is saved before
 sending, so a lost reply or restart cannot cause an automatic second Start. Read job
-status to reconcile an uncertain outcome. A reply reporting rejection names authorization
+status to reconcile an [uncertain](#words-used-here) outcome. A reply reporting rejection names authorization
 as a possible cause; delivery or an acknowledgement alone never means execution.
 Commands wait for matching live state for up to 25 seconds for start/stop and 10 seconds
 for pause/resume. Pending is announced on stderr before “not confirmed”; waiting never
@@ -1519,7 +1519,7 @@ Uploads, machine commands, file metadata, and execution history continue to use 
 execution identity, confirmation, readiness, and bed-clear checks still apply.
 
 Commission profiles for the actual model, build volume, nozzle, tooling, material, and
-plate. Only a single extruder is supported for control; unresolved material slots are
+plate. Only a single extruder is supported for control; [unresolved](#words-used-here) material slots are
 refused. [Snapmaker U1](#snapmaker-u1) printers have their own tool rule. Loaded material and physical plate identity have no universal telemetry here:
 check them before confirming each start. Set `resume_commissioned = true` only after
 checking that this printer's installed pause/resume macros behave safely. A changed
@@ -1557,7 +1557,7 @@ refused. The upload must report neither printing nor queueing. Stored metadata m
 the reviewed filename and size before an explicit print start. Prepared files are limited
 to 200 MiB, response bodies to 1 MiB, status snapshots to four seconds, and upload inactivity to
 30 seconds, reset by transport byte progress. Metadata that is not ready within these checks
-blocks start; it does not cause a start retry. Failed or uncertain uploads and failed
+blocks start; it does not cause a start retry. Failed or [uncertain](#words-used-here) uploads and failed
 stored-file validation trigger deletion of the staged file before returning an error.
 If cleanup cannot be confirmed, inspect Moonraker storage and remove the file before preparing again.
 These failures never send Start. See [file management](https://moonraker.readthedocs.io/en/latest/external_api/file_manager/).
@@ -1711,7 +1711,7 @@ Start checks fresh idle status and the review, then lists `0:/gcodes` with `rr_f
 and refuses an existing staging name. It uploads the unique file with `POST /rr_upload`,
 raw bytes, `Content-Length`, and a CRC-32, under the shared 30-second transport idle
 timeout. The reply must report `err` 0 and the listing must show the reviewed size. Failed
-or uncertain uploads and failed size checks delete the staged file with `rr_delete` and
+or [uncertain](#words-used-here) uploads and failed size checks delete the staged file with `rr_delete` and
 confirm through the listing that it is gone before returning an error; Start is never sent.
 If cleanup cannot be confirmed, inspect Duet storage and remove the file before preparing
 again. After a final idle and review check, the attempt is saved durably and
@@ -1723,7 +1723,7 @@ and printer Stop use `M0`, which cancels only a paused job: a running job is fir
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
 sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
 to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is not sent. Pending is announced on stderr; expiry leaves an unconfirmed
+confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked
@@ -1761,7 +1761,7 @@ defines these transport differences:
   CRC-32 upload parameter. Both the directory size and
   `GET /machine/fileinfo/0:/gcodes/<file>` size must match the reviewed bytes.
 - Cleanup uses `DELETE /machine/file/0:/gcodes/<file>` (204, or 404 if already absent),
-  followed by a directory read confirming absence. Failed or uncertain uploads follow
+  followed by a directory read confirming absence. Failed or [uncertain](#words-used-here) uploads follow
   the same cleanup rule and never send Start.
 - G-code uses `POST /machine/code?async=true` with a `text/plain` body. A 200 with an empty reply
   proceeds to the shared telemetry wait. Nonempty replies are treated conservatively as
@@ -1863,7 +1863,7 @@ reviewed G-code as multipart field `filename` to `/printer/model/<slug>?a=upload
 where the name is unique to the job, under the shared 30-second transport idle timeout. The
 manual does not describe the upload reply, so success is HTTP 200 without an `error`, and
 `listModels` must then list exactly one model with that name and the reviewed size as
-`length`. A failed or uncertain upload or a failed check removes the staged model with
+`length`. A failed or [uncertain](#words-used-here) upload or a failed check removes the staged model with
 `removeModel` and confirms through `listModels` that it is gone before returning an error;
 nothing is queued or started. If cleanup cannot be confirmed, inspect the model list and
 remove the model before preparing again.
@@ -1891,7 +1891,7 @@ and confirmed through `listJobs`.
 
 The manual documents no pause command, and Repetier-Server reports no paused state, so
 pause is refused and resume is never offered: a paused job could not be told apart from a
-running one. Pause and resume jobs in Repetier-Server; `continueJob` is not sent.
+running one. Pause and resume jobs in Repetier-Server; `continueJob` is [not sent](#words-used-here).
 
 Repetier-Server reports how a job ended only through websocket events, which Print does not
 receive. A tracked job becomes `cancelled` when this companion stopped it and `ended`
@@ -1980,7 +1980,7 @@ write closes the existing connection; Print never opens a second concurrent conn
 resends a command. An unsent Stop queued behind that write can use the replacement
 connection within its original receipt deadline, after fresh status confirms the same
 mainboard, task and filename. While an unsent Stop is waiting, reconnects wait only 0.1 seconds instead of the usual backoff and request status at once; slow connection or status replies can still exhaust the original deadline. A Stop whose caller has given up is discarded.
-A full command queue fails immediately. After an uncertain send, read
+A full command queue fails immediately. After an [uncertain](#words-used-here) send, read
 fresh status before another action.
 
 Requests use the specification's envelope (`Id`, `Data` with `Cmd`, `Data`, `RequestID`,
@@ -2052,7 +2052,7 @@ Stop requires fresh status, a printing or paused state, and the same `TaskId` an
 you confirmed. Print sends command 130 once and waits up to 10 seconds for the reply with the
 same `RequestID` and `MainboardID`. A nonzero `Ack` is reported with its meaning from the
 specification (busy, file not found, and so on). A lost connection or missing reply reports
-an uncertain outcome; the command is never resent, and a reconnect never replays it. After an
+an [uncertain](#words-used-here) outcome; the command is never resent, and a reconnect never replays it. After an
 accepted reply, Stop waits up to 25 seconds for a report of the same task in substate STOPPED
 (8) with no active print activity. A report naming another task, or COMPLETED (9) for the
 same task, is never taken as the Stop outcome.
@@ -2314,7 +2314,7 @@ busy, offline, uncleared, incompatible, and monitoring-only printers, and propos
 printer only once. An unmatched entry does not block later entries with other targets.
 Proposals themselves reserve nothing and never start anything. An attempted dispatch
 reserves its bound printer while the entry remains queued, even before telemetry reports
-printing and after an uncertain failure. Unless Start explicitly reports nothing was sent,
+printing and after an [uncertain](#words-used-here) failure. Unless Start explicitly reports nothing was sent,
 a failed or uncertain entry keeps that printer reserved until you remove it from the queue,
 so the printer gets no proposals until then:
 read the tracked job, check the printer, and then run `queue remove`. Matching fails closed if an attempted entry's bound printer cannot be resolved.
@@ -2343,7 +2343,7 @@ An explicit backend refusal before sending reports
 releasing the printer reservation. The CLI also prints `Nothing was sent to the printer.`
 on stderr for typed not-sent failures of Start, Stop, Cancel, Pause, Resume and queue
 dispatch, including without `--json`. The extra line is omitted when the message already
-contains “nothing was sent”, “not sent” or “was not sent” (case-insensitive). Other failures omit that line; absence does not
+contains “nothing was sent”, “[not sent](#words-used-here)” or “was not sent” (case-insensitive). Other failures omit that line; absence does not
 establish delivery. Both kinds of failure exit unsuccessfully.
 Read fresh status and request a new confirmation
 before dispatching again. If the cleared marker cannot be saved, restart retains the
