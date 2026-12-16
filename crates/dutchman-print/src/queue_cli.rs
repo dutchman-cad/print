@@ -303,6 +303,17 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
     output(&result).map_err(Into::into)
 }
 
+/// Read public health with the same response cap and deadline as queue reads.
+pub(super) async fn health(server: &str) -> Result<Value, String> {
+    Client {
+        server: server.into(),
+        user: "dutchman".into(),
+    }
+    .request(Method::GET, "/healthz", Vec::new(), false, false)
+    .await
+    .map_err(|error| error.message)
+}
+
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
@@ -364,15 +375,4 @@ mod coverage_tests {
         );
         server.abort();
     }
-}
-
-/// Read public health with the same response cap and deadline as queue reads.
-pub(super) async fn health(server: &str) -> Result<Value, String> {
-    Client {
-        server: server.into(),
-        user: "dutchman".into(),
-    }
-    .request(Method::GET, "/healthz", Vec::new(), false, false)
-    .await
-    .map_err(|error| error.message)
 }
