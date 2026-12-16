@@ -959,7 +959,7 @@ host = "printer.local"
 # port = 8883 # Optional MQTT TLS port; defaults to 8883.
 # ftps_port = 990 # Optional implicit FTPS port.
 lan_control = false # Change only after confirming control permission.
-serial = "REPLACE_WITH_PRINTER_SERIAL"
+serial = "REPLACE-WITH-PRINTER-SERIAL"
 access_code = "REPLACE_WITH_LAN_ACCESS_CODE"
 ca_file = "/path/to/trusted-bambu-ca.pem"
 # Alternatively remove ca_file and set cert_sha256 to 64 hexadecimal digits.
