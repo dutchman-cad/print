@@ -1155,7 +1155,21 @@ async fn ipv6_literal_status_read() {
 
 /// A TLS front for the plain fake, with its certificate as PEM.
 async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
-    let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    tls_front_with_certificate(fake, "127.0.0.1", false).await
+}
+
+async fn tls_front_with_certificate(
+    fake: &Fake,
+    name: &str,
+    expired: bool,
+) -> (u16, String, tokio::task::JoinHandle<()>) {
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+    if expired {
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+    }
+    let signing_key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&signing_key).unwrap();
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -1163,8 +1177,8 @@ async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
     .unwrap()
     .with_no_client_auth()
     .with_single_cert(
-        vec![key.cert.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
     )
     .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
@@ -1191,7 +1205,7 @@ async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
             });
         }
     });
-    (port, key.cert.pem(), task)
+    (port, cert.pem(), task)
 }
 
 /// Runs `printers --json` with the given file as the only system certificate trust.
@@ -1243,7 +1257,7 @@ async fn https_uses_system_trust_and_refuses_an_untrusted_printer() {
         let reports: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reports[0]["state"], state);
         if state == "offline" {
-            assert_eq!(reports[0]["detail"], "Fresh Duet telemetry unavailable.");
+            assert_eq!(reports[0]["detail"], "Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.");
             assert_eq!(f.shared.machine.lock().await.connects, 0);
         }
     }
@@ -1615,4 +1629,49 @@ async fn lost_start_preserves_exact_message() {
     assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
     assert!(b.start("one").await.is_err());
     assert_eq!(f.commands().await, vec![start_command()]);
+}
+
+async fn certificate_failure_detail(name: &str, expired: bool, trusted: bool) {
+    let f = Fake::new().await;
+    let (port, pem, front) = tls_front_with_certificate(&f, name, expired).await;
+    let other = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])
+        .unwrap()
+        .cert
+        .pem();
+    let dir = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        printers_trusting(
+            dir.path(),
+            &format!("https://127.0.0.1:{port}/duet/"),
+            if trusted { &pem } else { &other },
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reports: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reports[0]["state"], "offline");
+    assert_eq!(reports[0]["detail"], "Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.");
+    assert_eq!(f.shared.machine.lock().await.connects, 0);
+    front.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_untrusted_certificate_detail() {
+    certificate_failure_detail("127.0.0.1", false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_expired_certificate_detail() {
+    certificate_failure_detail("127.0.0.1", true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_wrong_host_certificate_detail() {
+    certificate_failure_detail("other.invalid", false, true).await;
 }

@@ -2139,7 +2139,11 @@ reads the printer to settle it and never sends it again. Saved jobs stay availab
 history is written within the same three seconds, and a history problem never blocks shutdown.
 
 Offline HTTP printer status includes a redacted cause when available: connection refused,
-hostname lookup failed, reply timed out, invalid JSON, or missing required telemetry.
+hostname lookup failed, reply timed out, invalid JSON, missing required telemetry, or an HTTPS
+certificate verification failure. An untrusted, expired, or wrong-host certificate reports:
+"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
+Install a certificate trusted by the system, renew an expired certificate, or correct the
+configured hostname to match the certificate. Certificate checking stays enabled.
 Check the configured API URL, printer kind and connectivity as directed by the detail.
 These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
 machine command errors and uncertain Start handling remain unchanged.
