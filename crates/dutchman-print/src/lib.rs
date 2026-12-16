@@ -327,3 +327,6 @@ mod ipv6_tests {
 mod damaged_state_tests;
 
 pub mod service;
+
+#[cfg(test)]
+mod api_field_docs;

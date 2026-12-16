@@ -405,6 +405,16 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `progress` | number or null | Required; fraction from 0 to 1, null when unavailable |
 | `seconds_left` | nonnegative integer or null | Required; null when unavailable |
 
+
+### Estimate fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `seconds` | nonnegative integer | Optional estimated print time in seconds |
+| `filament_mm` | nonnegative number | Optional filament length in millimetres |
+| `filament_g` | nonnegative number | Optional filament mass in grams |
+| `layers` | nonnegative integer | Optional layer count |
+
 Estimate fields are optional and omitted when unavailable: `seconds` (nonnegative integer),
 `filament_mm` (nonnegative number), `filament_g` (nonnegative number), and `layers`
 (nonnegative integer). Preview paths are never included in JSON; use the preview route.
@@ -464,6 +474,57 @@ that have one, and `average_seconds` is their mean (null when none). `last_finis
 is the latest `ended_at` among jobs (null when none). Printers are sorted by id.
 Authentication and no-store policy match the history route.
 
+
+### History summary fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `total` | object | Totals across matching records |
+| `printers` | array of objects | Per-printer totals, sorted by printer id |
+
+
+### History totals fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `jobs` | integer | Finished jobs of any outcome |
+| `done` | integer | Number of jobs with outcome `done` |
+| `failed` | integer | Number of jobs with outcome `failed` |
+| `cancelled` | integer | Number of jobs with outcome `cancelled` |
+| `stopped` | integer | Number of jobs with outcome `stopped` |
+| `ended` | integer | Number of jobs with outcome `ended` |
+| `unresolved_after_restart` | integer | Number of jobs with outcome `unresolved_after_restart` |
+| `ran` | integer | Jobs with a recorded start time |
+| `success_rate` | number or null | Done jobs divided by ran; null when none ran |
+| `timed_jobs` | integer | Jobs with a recorded duration |
+| `total_seconds` | integer | Sum of recorded job durations |
+| `average_seconds` | number or null | Mean recorded duration; null when none |
+| `last_finished_at` | string or null | Latest job end time in UTC RFC 3339; null when none |
+| `bed_clears` | integer | Bed-clear acknowledgements |
+
+
+### Per-printer history totals fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `printer` | string | Configured printer id |
+| `jobs` | integer | Finished jobs of any outcome |
+| `done` | integer | Number of jobs with outcome `done` |
+| `failed` | integer | Number of jobs with outcome `failed` |
+| `cancelled` | integer | Number of jobs with outcome `cancelled` |
+| `stopped` | integer | Number of jobs with outcome `stopped` |
+| `ended` | integer | Number of jobs with outcome `ended` |
+| `unresolved_after_restart` | integer | Number of jobs with outcome `unresolved_after_restart` |
+| `ran` | integer | Jobs with a recorded start time |
+| `success_rate` | number or null | Done jobs divided by ran; null when none ran |
+| `timed_jobs` | integer | Jobs with a recorded duration |
+| `total_seconds` | integer | Sum of recorded job durations |
+| `average_seconds` | number or null | Mean recorded duration; null when none |
+| `last_finished_at` | string or null | Latest job end time in UTC RFC 3339; null when none |
+| `bed_clears` | integer | Bed-clear acknowledgements |
+
+### History record fields
+
 | Record field | Type | Meaning |
 |---|---|---|
 | `printer` | string | Configured printer id |
@@ -519,6 +580,32 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 `summary`, `observed`, and `expires_at` (Unix seconds). `observed` contains normalized `state`,
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
+
+
+### Confirmation challenge fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Single-use challenge id |
+| `action` | string | Machine action being confirmed |
+| `printer` | string | Printer id |
+| `job` | string or null | Tracked job id for Start or Cancel |
+| `summary` | string | Question to show verbatim before approval |
+| `observed` | object | Fresh normalized printer observation |
+| `expires_at` | integer | Expiry display hint in Unix seconds |
+
+
+### Confirmation observation fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | string | Normalized printer state |
+| `detail` | string or null | Safe vendor state detail |
+| `job_id` | string or null | Backend live job identity |
+| `job_name` | string or null | Live job name |
+| `job_path` | string | Optional backend relative live path |
+| `progress` | number or null | Fraction rounded down to a whole percent |
+| `needs_clearing` | boolean or null | Whether bed acknowledgement is needed |
 
 Action bodies and queries accept only the optional string `confirmation` field.
 See [Request refusal details](#request-refusal-details) for content types, limits,
@@ -790,6 +877,29 @@ without an explicit confirmed dispatch.
 | `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order |
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
+
+
+### Queue entry fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Queue entry id |
+| `job` | string | Original prepared job id |
+| `target` | string | Printer id or `any` |
+| `profile` | string or null | Optional profile filter |
+| `kind` | string or null | Optional backend kind filter |
+| `reason` | string or null | Safe refusal explanation |
+| `prepared` | string or null | Bound prepared job id |
+| `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
+
+
+### Queue proposal fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Queue entry id |
+| `printer` | string or null | Proposed compatible printer id |
+| `reason` | string or null | Explanation when no printer is proposed |
 
 Entries contain `id`, original prepared `job`, `target` (printer id or `any`), nullable
 `profile`, nullable `kind`, nullable refusal `reason`, nullable bound `prepared` job id,
