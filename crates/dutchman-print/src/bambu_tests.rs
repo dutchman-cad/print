@@ -1303,23 +1303,12 @@ async fn queued_stop_with_live_budget_publishes_once() {
 // Keep the receipt open after dispatch returns, so the budget rather than a
 // closed receipt must prevent the queued publish on the replacement connection.
 async fn queued_stop_after_reply(mode: Option<u8>) {
-    let mut budget = None;
-    if mode.is_none() {
-        let result: Result<(), Error> = crate::stop_deadline::run(async {
-            budget = crate::stop_deadline::current();
-            std::future::pending().await
-        })
-        .await;
-        assert!(matches!(result, Err(Error::NotSent(_))));
-    }
     let fake = Fake::new().await;
     fake.ready.store(true, Ordering::SeqCst);
     let c = control_client(&fake);
     let (sent, mut received) = oneshot::channel();
     let result: Result<(), Error> = crate::stop_deadline::run(async {
-        if mode.is_some() {
-            budget = crate::stop_deadline::current();
-        }
+        let budget = crate::stop_deadline::current();
         c.stops
             .send(CommandRequest {
                 writing: Default::default(),
@@ -1331,6 +1320,11 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
             })
             .await
             .unwrap();
+        if mode.is_none() {
+            // Stop is already queued on the disconnected worker when its caller
+            // receives the deadline refusal. Keep the receipt alive deliberately.
+            return std::future::pending().await;
+        }
         if matches!(mode, Some(0 | 1)) {
             if mode == Some(1) {
                 tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
@@ -1344,7 +1338,12 @@ async fn queued_stop_after_reply(mode: Option<u8>) {
         }
     })
     .await;
-    assert_eq!(result.is_err(), matches!(mode, Some(0 | 1)));
+    if mode.is_none() {
+        assert_eq!(result.unwrap_err().to_string(),
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+    } else {
+        assert_eq!(result.is_err(), matches!(mode, Some(0 | 1)));
+    }
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;

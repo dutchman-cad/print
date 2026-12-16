@@ -1737,19 +1737,8 @@ mod command_delivery_tests {
         let t = c.state.borrow().clone();
         let mut rx = c.command_rx.lock().await.take().unwrap();
         let (sent, done) = oneshot::channel();
-        let mut budget = None;
-        if expired {
-            let result: Result<(), Error> = crate::stop_deadline::run(async {
-                budget = crate::stop_deadline::current();
-                std::future::pending().await
-            })
-            .await;
-            assert!(matches!(result, Err(Error::NotSent(_))));
-        }
         let result: Result<(), Error> = crate::stop_deadline::run(async {
-            if !expired {
-                budget = crate::stop_deadline::current();
-            }
+            let budget = crate::stop_deadline::current();
             c.commands
                 .send(Outgoing {
                     writing: Default::default(),
@@ -1761,6 +1750,10 @@ mod command_delivery_tests {
                 })
                 .await
                 .unwrap();
+            if expired {
+                // The request must be retained before the caller's budget ends.
+                return std::future::pending().await;
+            }
             if let Some(timed_out) = returned {
                 let error = if timed_out {
                     tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
@@ -1777,7 +1770,12 @@ mod command_delivery_tests {
             }
         })
         .await;
-        assert_eq!(result.is_err(), returned.is_some());
+        if expired {
+            assert_eq!(result.unwrap_err().to_string(),
+                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+        } else {
+            assert_eq!(result.is_err(), returned.is_some());
+        }
         let started = Instant::now();
         let receipt =
             tokio::spawn(async move { tokio::time::timeout_at(started + RECEIPT, done).await });
