@@ -199,6 +199,7 @@ impl Client {
             return (Err(Error::Unavailable), false);
         }
         let mut active = cached.take();
+        drop(cached);
         // A command never rides an idle keep-alive socket: the printer may have closed it,
         // and a command is never repeated, so it would fail without reaching the printer.
         if active.as_ref().is_some_and(|c| c.sender.is_closed()) || !read_only(&method, upload) {
@@ -294,6 +295,7 @@ impl Client {
         };
         let result = match result {
             Ok(Ok(value)) => {
+                let mut cached = self.connection.lock().await;
                 if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
                     *cached = active;
                 }
@@ -317,13 +319,12 @@ impl Client {
         } else {
             Duration::from_secs(15)
         };
-        let mut cache = self.authentication.lock().await;
         let credentials = self
             .config
             .username
             .as_ref()
             .zip(self.config.password.as_ref());
-        if credentials.is_some() && cache.is_none() {
+        if credentials.is_some() && self.authentication.lock().await.is_none() {
             let (code, headers, _) = self
                 .raw(
                     Method::GET,
@@ -341,9 +342,13 @@ impl Client {
                 .get("www-authenticate")
                 .and_then(|v| v.to_str().ok())
                 .ok_or(Error::Authentication)?;
-            *cache = Some((challenge.to_owned(), 0));
+            let mut cache = self.authentication.lock().await;
+            if cache.is_none() {
+                *cache = Some((challenge.to_owned(), 0));
+            }
         }
         for attempt in 0..2 {
+            let mut cache = self.authentication.lock().await;
             let auth = if let (Some((user, password)), Some((challenge, count))) =
                 (credentials, cache.as_mut())
             {
@@ -359,6 +364,7 @@ impl Client {
             } else {
                 None
             };
+            drop(cache);
             let (code, headers, bytes) = self
                 .raw(method.clone(), path, body.clone(), auth, upload, deadline)
                 .await?;
@@ -376,10 +382,10 @@ impl Client {
                             .any(|f| f.trim() == "stale=true" || f.trim() == "stale=\"true\"")
                     })
                 {
-                    *cache = challenge.map(|c| (c.to_owned(), 0));
+                    *self.authentication.lock().await = challenge.map(|c| (c.to_owned(), 0));
                     continue;
                 }
-                *cache = None;
+                *self.authentication.lock().await = None;
                 return Err(Error::Authentication);
             }
             if code == StatusCode::FORBIDDEN {
@@ -1152,6 +1158,79 @@ mod tests {
             if line == "\r\n" {
                 return true;
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_overtakes_a_stalled_authenticated_request() {
+        for digest_auth in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::sync::Arc::new(
+                Client::new(crate::config::Printer {
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    api_key: (!digest_auth).then(|| "synthetic".into()),
+                    username: digest_auth.then(|| "synthetic-user".into()),
+                    password: digest_auth.then(|| "synthetic-password".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            if digest_auth {
+                *client.authentication.lock().await =
+                    Some(("Digest realm=\"r\", nonce=\"n\", qop=\"auth\"".into(), 0));
+            }
+            let pending = {
+                let client = client.clone();
+                tokio::spawn(async move {
+                    client
+                        .request(
+                            Method::PUT,
+                            "/api/v1/files/local/test.gcode",
+                            Bytes::new(),
+                            true,
+                        )
+                        .await
+                })
+            };
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut stalled = BufReader::new(socket);
+            assert!(head(&mut stalled).await);
+            let stop = {
+                let client = client.clone();
+                tokio::spawn(async move {
+                    client
+                        .request(Method::DELETE, "/api/v1/job/1", Bytes::new(), false)
+                        .await
+                })
+            };
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("DELETE /api/v1/job/1 "));
+            assert!(head(&mut socket).await);
+            socket
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            assert_eq!(stop.await.unwrap().unwrap().0, StatusCode::NO_CONTENT);
+            // Finish the held reply as well, rather than resetting an unread socket.
+            stalled
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+            assert!(pending.await.unwrap().is_ok());
+            client.shutdown().await;
         }
     }
 
