@@ -297,10 +297,11 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         } else {
             &message
         };
-        let mut problem = serde_json::json!({"error": message});
-        if parts.extensions.get::<NotSent>().is_some() {
-            problem["sent"] = serde_json::json!(false);
-        }
+        let problem = if parts.extensions.get::<NotSent>().is_some() {
+            serde_json::json!({"error": message, "sent": false})
+        } else {
+            serde_json::json!({"error": message})
+        };
         response = (parts.status, Json(problem)).into_response();
         for name in [header::WWW_AUTHENTICATE, header::ALLOW] {
             if let Some(value) = parts.headers.get(&name) {
