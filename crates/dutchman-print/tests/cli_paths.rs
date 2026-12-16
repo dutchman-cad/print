@@ -1262,3 +1262,138 @@ async fn stop_with_held_cli_lock_keeps_deadline_and_success_receipt() {
         drop(held);
     }
 }
+
+// These cases exercise OS process locks, rather than a mutex held by the test.
+#[cfg(unix)]
+async fn competing_cli_fixture() -> (
+    tempfile::TempDir,
+    PathBuf,
+    stop_printer::Fake,
+    tokio::process::Child,
+) {
+    let fake = stop_printer::Fake::new().await;
+    {
+        let mut machine = fake.shared.machine.lock().await;
+        machine.state = "printing".into();
+        machine.name = "external.gcode".into();
+        machine.id = Some("synthetic-job".into());
+        machine.block = Some("/server/info".into());
+    }
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), &format!(
+        "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Synthetic'\nmodel='Synthetic'\nkind='moonraker'\napi_key='secret'\nurl='{}'\n", fake.url
+    ));
+    let mut command = cli(root.path(), &cfg);
+    command
+        .args(["pause", "demo", "--yes"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let child = command.spawn().unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        fake.shared.entered.notified(),
+    )
+    .await
+    .unwrap();
+    (root, cfg, fake, child)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer() {
+    use std::time::{Duration, Instant};
+    const DEADLINE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    let (root, cfg, fake, mut holder) = competing_cli_fixture().await;
+    fake.shared.machine.lock().await.slow = true;
+    for (action, target, message) in [
+        ("stop", "demo", DEADLINE),
+        (
+            "cancel",
+            "synthetic-job",
+            "Another CLI command is using these printers. Wait for it to finish.",
+        ),
+    ] {
+        let mut command = tokio::process::Command::from(cli(root.path(), &cfg));
+        command.args([action, target, "--yes"]).kill_on_drop(true);
+        let began = Instant::now();
+        let out = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["error"], message);
+        assert!(
+            stderr(&out)
+                .trim_end()
+                .ends_with(&format!("dutchman-print: {message}")),
+            "{}",
+            stderr(&out)
+        );
+        if action == "stop" {
+            assert!(began.elapsed() >= Duration::from_secs(4));
+        }
+        assert!(holder.try_wait().unwrap().is_none());
+    }
+    holder.kill().await.unwrap();
+    holder.wait().await.unwrap();
+    fake.shared.release.notify_one();
+    fake.shared.machine.lock().await.slow = false;
+    // Drain the released request and ask for history only after the owner is gone.
+    let mut command = tokio::process::Command::from(cli(root.path(), &cfg));
+    command.args(["history", "--json"]).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(30), command.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(json(out).as_array().unwrap().is_empty());
+    let machine = fake.shared.machine.lock().await;
+    assert!(machine.records.iter().all(|(method, _, _)| method == "GET"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_stop_sends_once_when_the_other_process_releases_within_the_budget() {
+    use std::time::{Duration, Instant};
+    let (root, cfg, fake, mut holder) = competing_cli_fixture().await;
+    // Hold Stop's first read separately from the original process's read.
+    fake.shared.machine.lock().await.block_info_read = Some(2);
+    let mut command = tokio::process::Command::from(cli(root.path(), &cfg));
+    command.args(["stop", "demo", "--yes"]).kill_on_drop(true);
+    let began = Instant::now();
+    let output = tokio::spawn(async move { command.output().await.unwrap() });
+    tokio::time::timeout(Duration::from_secs(30), fake.shared.entered.notified())
+        .await
+        .unwrap();
+    holder.kill().await.unwrap();
+    holder.wait().await.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(4));
+    // Both held handlers drain their requests before entering the wait; release both.
+    fake.shared.release.notify_waiters();
+    let out = tokio::time::timeout(Duration::from_secs(30), output)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value.get("id").is_some(), "{value}");
+    let machine = fake.shared.machine.lock().await;
+    assert_eq!(
+        machine
+            .records
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
+            .count(),
+        1
+    );
+    assert_eq!(
+        machine
+            .records
+            .iter()
+            .filter(|(method, _, _)| method != "GET")
+            .count(),
+        1
+    );
+}
