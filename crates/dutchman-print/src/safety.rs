@@ -1664,7 +1664,7 @@ mod tests {
                 self.entered.add_permits(1);
                 timeout(Duration::from_secs(30), self.release.acquire())
                     .await
-                    .expect("mock Start was not released")
+                    .unwrap()
                     .unwrap()
                     .forget();
                 let mut jobs = self.jobs.lock().await;

@@ -595,7 +595,10 @@ mod coverage_tests {
     }
 
     // A telemetry-only fixture: every machine action delegates to Bare's refusal.
-    struct Telemetry(Printer, Option<(std::sync::Arc<Confirmations>, u64)>);
+    pub(super) struct Telemetry(
+        pub(super) Printer,
+        pub(super) Option<(std::sync::Arc<Confirmations>, u64)>,
+    );
     impl Backend for Telemetry {
         fn bed_ready(&self, _: &str, _: Option<&str>) -> bool {
             self.0.needs_clearing == Some(false)
@@ -1273,6 +1276,7 @@ mod race_tests;
 
 #[cfg(all(test, unix))]
 mod stalled_read_tests {
+    use super::coverage_tests::Telemetry;
     use super::*;
 
     #[tokio::test]
