@@ -7,9 +7,9 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 
 // Release a blocking open even when an assertion unwinds the test.
-struct StalledSave(PathBuf);
+pub(super) struct StalledSave(PathBuf);
 impl StalledSave {
-    fn new(path: PathBuf) -> Self {
+    pub(super) fn new(path: PathBuf) -> Self {
         assert!(std::process::Command::new("mkfifo")
             .arg(&path)
             .status()
