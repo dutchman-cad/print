@@ -45,13 +45,18 @@ part = root / 'part.3mf'
 with zipfile.ZipFile(part, 'w') as archive:
     archive.writestr('3D/test.model', '<model/>')
 args = {'prepare': ['check', 'demo', '--prepare', str(part)],
-        'prompt': ['stop', 'demo'], 'status': ['printers', '--json'],
+        'prompt': ['stop', 'demo'], 'status': ['status', 'demo'],
         'queue': ['queue', '--server', url, 'list']}[case]
 master, slave = pty.openpty()
 env = os.environ.copy()
 env.pop('DUTCHMAN_PRINT_PASSWORD', None)
+def reset_signals():
+    # A launcher may ignore terminal signals; exec preserves ignored dispositions.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
 child = subprocess.Popen(base + args, stdin=slave, stderr=slave,
-                         stdout=subprocess.PIPE, env=env)
+                         stdout=subprocess.PIPE, env=env, preexec_fn=reset_signals)
 os.close(slave)
 connection = None
 transcript = b''
