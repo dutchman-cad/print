@@ -9,7 +9,7 @@ use serde::Deserialize;
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 pub const MAX_PRINTERS: usize = 64;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub backend: Backend,
@@ -20,7 +20,7 @@ pub struct Config {
     pub printers: Vec<Printer>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Backend {
     pub kind: String,

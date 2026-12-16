@@ -161,10 +161,58 @@ impl Clock for WallClock {
             .unwrap_or_default()
     }
 }
-struct Lock(PathBuf);
+/// One process at a time. The system drops the lock when its holder ends, even if it was
+/// killed or the computer lost power, so a file left behind never keeps anyone out.
+struct Lock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+impl Lock {
+    fn take(path: PathBuf) -> Option<Self> {
+        for _ in 0..10 {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).read(true).write(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            // On Windows the exclusive open is the lock.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                options.share_mode(0);
+            }
+            let file = options.open(&path).ok()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                    .ok()?;
+                // The last holder may have removed this file after it was opened here. Then
+                // another command can lock a new one, so only the file still in place counts.
+                let held = file.metadata().ok()?;
+                let current = std::fs::metadata(&path).ok();
+                if current.is_none_or(|now| (now.dev(), now.ino()) != (held.dev(), held.ino())) {
+                    continue;
+                }
+            }
+            return Some(Self {
+                path,
+                file: Some(file),
+            });
+        }
+        None
+    }
+}
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
+        // Windows cannot remove an open file, and refuses if another command took it since.
+        if cfg!(windows) {
+            self.file = None;
+        }
+        let _ = std::fs::remove_file(&self.path);
+        self.file = None;
     }
 }
 
@@ -333,10 +381,10 @@ async fn run(args: Args) -> Result<(), String> {
         }
         let _lock = if data_dir.exists() {
             let path = state.with_extension("lock");
-            std::fs::create_dir(&path).map_err(|_| {
-                "Another CLI command is using simulated jobs. Wait for it to finish."
-            })?;
-            Some(Lock(path))
+            Some(
+                Lock::take(path)
+                    .ok_or("Another CLI command is using simulated jobs. Wait for it to finish.")?,
+            )
         } else {
             None
         };
@@ -407,13 +455,12 @@ async fn run(args: Args) -> Result<(), String> {
     }
     let state = state_path(&data_dir, &path)?;
     let lock = state.with_extension("lock");
-    std::fs::create_dir(&lock).map_err(|_| {
+    let _lock = Lock::take(lock.clone()).ok_or_else(|| {
         format!(
             "Another CLI command is using simulated jobs. If none is running, remove {}.",
             lock.display()
         )
     })?;
-    let _lock = Lock(lock);
     let backend = Simulated::new(config, Arc::new(WallClock))?;
     backend.restore_for_history(&state)?;
     let backend = Arc::new(backend);
@@ -435,8 +482,7 @@ async fn run(args: Args) -> Result<(), String> {
 }
 fn server_lock(data: &Path) -> Result<Lock, String> {
     let path = data.join("serve.lock");
-    std::fs::create_dir(&path).map_err(|_| "Another server is using this data folder. Stop it first; remove serve.lock only after it has stopped.")?;
-    Ok(Lock(path))
+    Lock::take(path).ok_or_else(|| "Another server is using this data folder. Stop it first; remove serve.lock only after it has stopped.".into())
 }
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};
@@ -801,6 +847,15 @@ async fn real_commands(
     config_path: &Path,
 ) -> Result<(), String> {
     let state = state_path(data, config_path)?.with_extension("printers.json");
+    let mut lock = None;
+    if matches!(cmd, Command::Stop { .. }) {
+        if dutchman_serve::prepare_data_dir(data).is_ok() {
+            lock = Lock::take(state.with_extension("lock"));
+        }
+        if lock.is_none() || !saved_state_readable(config.clone(), &state).await {
+            return stop_without_state(cmd, config, data).await;
+        }
+    }
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -818,20 +873,46 @@ async fn real_commands(
     });
     let serving = matches!(cmd, Command::Serve { .. });
     // Keep the CLI lock through cleanup, including older Duet IP-based authentication.
-    let _lock = if !serving && !matches!(cmd, Command::Printers { .. }) {
+    if !serving && lock.is_none() && !matches!(cmd, Command::Printers { .. }) {
         dutchman_serve::prepare_data_dir(data)
             .map_err(|_| "Cannot use the private data folder.")?;
-        let lock = state.with_extension("lock");
-        std::fs::create_dir(&lock)
-            .map_err(|_| "Another CLI command is using these printers. Wait for it to finish.")?;
-        Some(Lock(lock))
-    } else {
-        None
-    };
+        lock = Some(
+            Lock::take(state.with_extension("lock"))
+                .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
+        );
+    }
     let result = real_command(cmd, backend.clone(), data, &state).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
+    drop(lock);
+    result
+}
+
+async fn saved_state_readable(config: config::Config, state: &Path) -> bool {
+    let Ok(backend) = dutchman_print::printers::Printers::one_shot(config) else {
+        return false;
+    };
+    let backend = Arc::new(backend);
+    backend.restore(state).await.is_ok()
+        && dutchman_print::safety::Safety::new(backend.clone())
+            .restore(&state.with_extension("safety.json"))
+            .await
+            .is_ok()
+}
+
+/// Stop must go out while another command is still running, and when the data folder cannot be
+/// used. It reads the live job from the printer, so it needs none of the saved state and leaves
+/// that state, and the history record, to the command that owns them.
+async fn stop_without_state(
+    cmd: Command,
+    config: config::Config,
+    data: &Path,
+) -> Result<(), String> {
+    let backend = Arc::new(dutchman_print::printers::Printers::one_shot(config)?);
+    let safety = dutchman_print::safety::Safety::new(backend.clone());
+    let result = command(cmd, &safety, data).await;
+    shutdown_backend(backend.as_ref()).await;
     result
 }
 
@@ -855,10 +936,10 @@ async fn real_command(
         }
         let _lock = if data.exists() {
             let path = state.with_extension("lock");
-            std::fs::create_dir(&path).map_err(|_| {
-                "Another CLI command is using these printers. Wait for it to finish."
-            })?;
-            Some(Lock(path))
+            Some(
+                Lock::take(path)
+                    .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
+            )
         } else {
             None
         };

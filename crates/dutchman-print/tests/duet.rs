@@ -939,6 +939,7 @@ async fn cli_saves_state_and_keeps_lock_until_disconnect_finishes() {
         .unwrap();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("Another CLI command"));
+    assert!(f.commands().await.is_empty());
     f.shared.release.notify_one();
     let first = first.wait_with_output().await.unwrap();
     assert!(
@@ -947,6 +948,43 @@ async fn cli_saves_state_and_keeps_lock_until_disconnect_finishes() {
         String::from_utf8_lossy(&first.stderr)
     );
     assert!(f.commands().await.is_empty());
+    // Stop still goes out when another command holds the lock, or the saved state is damaged.
+    let saved = files
+        .iter()
+        .find(|path| path.to_string_lossy().ends_with("printers.json"))
+        .unwrap();
+    let lock = saved.with_extension("lock");
+    for held in [true, false] {
+        if held {
+            std::fs::create_dir(&lock).unwrap();
+        } else {
+            std::fs::remove_dir(&lock).unwrap();
+            std::fs::write(saved, b"{damaged").unwrap();
+        }
+        f.external("processing").await;
+        f.shared.machine.lock().await.commands.clear();
+        let stop = timeout(
+            Duration::from_secs(60),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+                .arg("--config")
+                .arg(&config)
+                .arg("--data-dir")
+                .arg(&data)
+                .args(["stop", "test", "--yes"])
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            stop.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stop.stderr)
+        );
+        assert!(f.commands().await.iter().any(|command| command == "M0"));
+    }
+    // The damaged file is kept for the owner to restore.
+    assert_eq!(std::fs::read(saved).unwrap(), b"{damaged");
 }
 
 #[tokio::test]

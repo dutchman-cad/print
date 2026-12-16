@@ -344,9 +344,11 @@ that an uncertain start is never retried apply as usual.
 CLI simulation state is saved in the private data folder, separately for each config path,
 so later commands can read and control it. Jobs older than one hour are removed on the
 next command. One CLI command at a time may change that state.
-If a command is killed while holding a `.lock` folder, remove that folder once it has stopped.
+With real printers, `stop` goes out even while another command is running or when the data
+folder cannot be used; it then adds no history record of its own.
 The service persists its separate job state in its private data folder. Only one server may
-use a data folder at once; after a killed process, remove `serve.lock` only once it has stopped. Tracked jobs are
+use a data folder at once. Locks end with the process that holds them, so a killed command or a
+power cut leaves nothing to clean up. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
 If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
 error names the file. Stop Print, check the folder's permissions and free space, then restore

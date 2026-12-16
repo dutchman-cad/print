@@ -895,3 +895,32 @@ fn interrupting_print_ends_everything_the_slicer_started() {
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!leaked.exists());
 }
+
+#[test]
+fn a_lock_file_left_by_a_killed_process_keeps_nobody_out() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    assert!(run(root.path(), &cfg, &["history"]).status.success());
+    let data = root.path().join("data");
+    let state = std::fs::read_dir(&data)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with(".safety.json"))
+        .unwrap();
+    let lock = PathBuf::from(state.to_string_lossy().replace(".safety.json", ".lock"));
+    for path in [&lock, &data.join("serve.lock")] {
+        std::fs::write(path, b"").unwrap();
+    }
+    let out = run(root.path(), &cfg, &["history"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!lock.exists());
+    // The service gets past its own leftover lock too, and then finds the port taken.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let out = run(root.path(), &cfg, &["serve", "--listen", &address]);
+    assert!(
+        stderr(&out).contains(&format!("Cannot listen on {address}")),
+        "{}",
+        stderr(&out)
+    );
+}
