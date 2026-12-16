@@ -1374,7 +1374,9 @@ The Snapmaker U1 runs Snapmaker's fork of Moonraker. Its published
 upstream Moonraker's, so `kind = "snapmaker-u1"` uses the Moonraker backend above: the same
 address and `api_key` settings, status mapping, staging, start, pause, resume, cancel, Stop,
 history reconciliation, confirmations, bed clearance, and cleanup. Only the toolhead checks
-differ.
+differ. Status metadata and history reads release the observation lock before network I/O,
+so a pending poll does not serialize Stop behind its reply. Stop uses a separate HTTP
+connection and retains fresh execution checks and the four-second status deadline.
 
 ```toml
 [[printers]]

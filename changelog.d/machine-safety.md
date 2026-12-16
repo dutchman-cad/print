@@ -11,6 +11,8 @@
   saves.
 - Bambu, Duet, Elegoo, and PrusaLink Stop and Cancel bypass busy queues, slow requests, and
   stalled connections.
+- A Moonraker or Snapmaker U1 status poll no longer holds back a Stop while it reads the
+  printer's job history.
 - Send a waiting Elegoo Stop once after reconnecting at once if the same print is still
   running.
 - Finish answering Stop and Cancel before disconnecting printers during service shutdown.

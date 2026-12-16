@@ -436,6 +436,9 @@ impl Client {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         *previous = Some(observed);
+        // Metadata and history use independent connections; never serialize them
+        // behind another status read while Stop is checking its execution.
+        drop(previous);
         printer.needs_clearing = Some(self.changed.load(std::sync::atomic::Ordering::SeqCst));
         // Metadata links a filename to an execution; history distinguishes repeated prints of that file.
         let mut history = Value::Null;
@@ -823,6 +826,68 @@ mod state_mapping_coverage {
         printer.api_key = Some(format!("synthetic-{}", std::process::id()));
 
         Client::new(printer).unwrap()
+    }
+
+    #[tokio::test]
+    async fn u1_cancel_uses_an_independent_connection_during_upload() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = transport_client(listener.local_addr().unwrap());
+        client.config.kind = Some("snapmaker-u1".into());
+        let client = Arc::new(client);
+        let uploading = client.clone();
+        let upload = tokio::spawn(async move {
+            uploading
+                .request(
+                    Method::POST,
+                    "/server/files/upload",
+                    Bytes::from_static(b"synthetic"),
+                    "application/octet-stream",
+                    true,
+                )
+                .await
+        });
+        let (mut held, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(held.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let mut body = [0; 9];
+        held.read_exact(&mut body).await.unwrap();
+        let cancelling = client.clone();
+        let cancel = tokio::spawn(async move { cancelling.command("/printer/print/cancel").await });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+            assert!(request.len() < 8192);
+        }
+        assert!(String::from_utf8(request)
+            .unwrap()
+            .starts_with("POST /printer/print/cancel "));
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"result\":\"ok\"}").await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(15), cancel)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ok());
+        assert!(!upload.is_finished());
+        held.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        assert!(upload.await.unwrap().is_ok());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

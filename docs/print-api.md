@@ -217,6 +217,10 @@ commissioned behaviour and unchanged machine configuration. Completed, cancelled
 failed executions remain distinct; idle alone cannot establish completion. See
 [Moonraker configuration and checks](print.md#moonraker-klipper).
 
+Snapmaker U1 status polls do not hold the observation lock during metadata or history
+network reads. Stop uses independent HTTP connections with bounded status reads and
+retains execution reconciliation; it never repeats the cancel command automatically.
+
 Snapmaker U1 (`kind = "snapmaker-u1"`) is a Moonraker printer and behaves exactly as above,
 except for its toolheads. The printer's tools are `configfile.settings` `extruder`,
 `extruder1`, and so on, each with a `nozzle_diameter`, and the active `toolhead.extruder`
