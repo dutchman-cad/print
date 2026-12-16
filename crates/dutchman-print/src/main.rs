@@ -1032,6 +1032,48 @@ mod ipv6;
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn printer_text_explains_bed_check_after_stop_and_started_cancel() {
+        for action in ["stop", "cancel"] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("part.3mf");
+            std::fs::write(&input, b"synthetic").unwrap();
+            let config = toml::from_str("[backend]\nkind = 'simulated'\n[[printers]]\nid = 'demo'\nname = 'Demo'\nmodel = 'Synthetic'\n").unwrap();
+            let safety = dutchman_print::safety::Safety::new(Arc::new(
+                Simulated::new(config, Arc::new(WallClock)).unwrap(),
+            ));
+            safety
+                .prepare("job", &input, "demo", Options::default())
+                .await
+                .unwrap();
+            safety.clear("demo").await.unwrap();
+            safety.start("job").await.unwrap();
+            let expected = if action == "stop" {
+                let printer = safety.printer("demo").await.unwrap();
+                safety
+                    .stop(
+                        "demo",
+                        printer.job_id.as_deref().unwrap(),
+                        printer.job_name.as_deref().unwrap(),
+                        printer.job_path.as_deref(),
+                    )
+                    .await
+                    .unwrap();
+                "Stop was sent. Check the bed, then confirm it is clear."
+            } else {
+                safety.cancel("job").await.unwrap();
+                "A started job was cancelled. Check the bed, then confirm it is clear."
+            };
+            let reports = safety.printers().await.unwrap();
+            assert!(dutchman_print::text_report(&reports)
+                .contains(&format!("Bed check needed: {expected}")));
+            assert_eq!(
+                serde_json::to_value(&reports).unwrap()[0]["needs_clearing_reason"],
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn restarted_confirmation_keeps_its_message_in_cli_output() {
         use dutchman_print::confirmation::{Confirmations, Intent};
         let dir = tempfile::tempdir().unwrap();
