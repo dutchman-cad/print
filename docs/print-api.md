@@ -35,11 +35,15 @@ Health responses contain required `service` (string identifying the implementati
 `api` (integer, 1). Health is public and does not require authentication.
 
 Servers may require HTTP Basic authentication on all other routes. A 401 response includes
-`WWW-Authenticate: Basic`. Use HTTPS when authentication crosses an untrusted network.
+`WWW-Authenticate: Basic realm="Dutchman Print", charset="UTF-8"`. Use HTTPS when authentication crosses an untrusted network.
 Responses use `Cache-Control: no-store`. Browser cross-origin reads are not enabled.
-For POST requests, cross-site `Sec-Fetch-Site` is refused; an `Origin` must match the
+For POST and DELETE requests, cross-site `Sec-Fetch-Site` is refused; an `Origin` must match the
 request Host, including port, or an explicitly configured public origin. Requests without
 these browser headers are allowed.
+
+GET routes also accept HEAD (without a response body). HEAD `/healthz` passes through
+authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
+return 405 with `Allow`; unknown paths return 404 after the same guards.
 
 ## Prepare a job
 
@@ -56,7 +60,9 @@ Content-Type: model/3mf
 
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
 ends in `.3mf`, and the following text parts. Multipart fields come from the body, not the
-query string.
+query string. Long uploaded filenames are sanitized and shortened as display metadata,
+preserving the `.3mf` ending; stored inputs use companion-built paths. An explicit
+`name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
@@ -256,7 +262,6 @@ is available. No new v1 fields are required. See the
 [SBC configuration](print.md#duet-with-sbc-duet-software-framework) and
 [vendor REST documentation](https://github.com/Duet3D/DuetSoftwareFramework/wiki/REST-API).
 
-
 Repetier-Server (`kind = "repetier"`) uses the same routes, server-issued challenges,
 reviewed-byte checks, and bed-clear policy. Each entry names one printer on the server by
 `slug`, and the API key is sent only as the `x-api-key` header. Status comes from the
@@ -328,8 +333,10 @@ status. Stop and Cancel never wait on this lock.
 
 Printer commands are serialized separately for each printer. Uploads and command outcome
 waits on one printer do not block another printer's status, confirmation review, or Stop.
-Stop can also overtake its own printer's pending Start, pause, or resume outcome wait;
+Stop uses a separate command lock and can overtake its own printer's pending Start,
+pause, or resume reply as well as its outcome wait;
 the earlier request reconciles to the confirmed cancellation without resending a command.
+A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
@@ -383,6 +390,11 @@ describe an unreachable printer return 200 with `state` `offline`.
 Estimate fields are optional and omitted when unavailable: `seconds` (nonnegative integer),
 `filament_mm` (nonnegative number), `filament_g` (nonnegative number), and `layers`
 (nonnegative integer). Preview paths are never included in JSON; use the preview route.
+Optional preview failures do not fail job preparation. Missing, unreadable, oversized,
+or non-PNG backend previews are omitted; the route returns 404 with exactly
+`This job has no preview.` when omitted. Backend preview reads are capped at 16 MiB
+and preparation allows at most two seconds for copying them. PNG recognition checks
+the signature only; pixel decoding is left to the viewer.
 
 A prepared job is `ready`; start moves it to `printing`. Pause moves a printing job to
 `paused`, and resume moves it back to `printing`. Completion yields `done`. Cancel accepts
@@ -485,6 +497,10 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
+Action bodies and queries accept only the optional string `confirmation` field.
+See [Request refusal details](#request-refusal-details) for content types, limits,
+and rejection status codes.
+
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
 The challenge expires after 60 seconds (`--confirmation-seconds`, 1–600).
@@ -503,7 +519,11 @@ For cancel, Stop, pause, and resume, progress and detail may advance; state, liv
 live name, and optional live file path must still match.
 A changed observation returns 409 with
 "The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
-challenges and reused header values also return 409. Obtain a new challenge and confirmation;
+challenges and reused header values also return 409 with
+`Confirmation is invalid, used, or expired. Confirm again.` Issuance can refuse with
+`This action is not possible now. Read fresh status and check bed clearance.`,
+`Prepare and review this job again.`, or `Resolve Bambu alerts before starting: {detail}.`
+(the last message includes the safe alert detail). Obtain a new challenge and confirmation;
 never automatically repeat Start after an uncertain result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
@@ -512,13 +532,96 @@ are consumed before attempting a backend action, including failed attempts. Head
 are never logged. Confirmation is separate from authentication. Standalone CLI prompts
 and `--yes` create and consume the same observation-bound challenges internally.
 
+## Request rejection details
+
+History query schemas reject
+unknown fields and malformed values with 400. Queue JSON schemas reject unknown
+fields; `job` and `target`, `position`, or `printer` are required for addition,
+move, or queue challenge respectively. Optional `profile`, `kind`, and intent
+`job` may be omitted or null.
+
+### Request refusal details
+
+After the browser-origin check, Dutchman Print checks login before route dispatch
+(except `GET /healthz`). Missing or wrong login returns 401, including for an
+otherwise wrong method. Authenticated wrong methods on known routes return 405
+and an `Allow` header; unknown paths return 404. GET routes and
+queue DELETE ignore request bodies; JSON syntax, media type and body size checks
+do not apply to those bodies. Other bodyless routes ignore query fields.
+
+Creating a confirmation, adding to the queue, moving a queue entry and creating a
+queue confirmation read JSON bodies. They return 400 for malformed JSON, 422 for invalid
+fields, 415 for a missing or wrong content type, and 413 above 4096 body bytes.
+Schema errors use the JSON reader's own message.
+Machine action routes instead require the confirmation header before parsing the
+body: malformed JSON and unknown fields return 400 with `Use a confirmation id in
+JSON.`; bodies above 4096 bytes return 400 with `Use a small confirmation body.`
+Content-Type is not checked for these bodies. A missing challenge
+returns 403 before resolving an unknown target. Queue dispatch first checks queue
+membership, returning 404 for an unknown entry; queue confirmation creation returns
+409 when the entry has no matching current proposal.
+
+Upload bodies are 3MF or multipart, not JSON. Unknown raw-upload query fields return
+400 with `Use each documented job field once.`; uploaded file bytes above the
+configured limit return 413. JSON syntax checks do not apply to uploads.
+Unknown job/printer ids return 404 on read routes. See [Job JSON and states](#job-json-and-states)
+for missing previews. Encoded traversal ids cannot select private files;
+they follow the same lookup or confirmation refusals as unknown ids.
+
+Configuration errors prevent service startup before printer connections are created.
+The command line reports the printer, field, and correction without echoing configured
+values. Correct the first error and restart to check the remaining configuration.
+No API response schema changes are involved.
+
 ## Errors
+
+Offline HTTP printer `detail` may explain a refused connection, failed hostname lookup,
+reply timeout, invalid JSON, missing required telemetry or HTTPS certificate verification
+failure. Untrusted, expired and wrong-host certificates use the fixed sentence
+"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
+These fixed messages contain
+no backend address, credentials or reply content. No fields or error variants change;
+uncertain machine commands retain their existing errors and HTTP status codes.
+
+Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
+authentication, tunnel refusal and inability to reach the printer using the fixed
+proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier-Server. These messages contain no proxy address or login; command
+errors are unchanged.
+
+State saves are limited to three seconds; a save that takes longer is refused and never
+replaces the file later. Actions that need the save get the 503 "could not save its
+state" refusal. Stop and Cancel wait at most 250 milliseconds per confirmation save and
+one second for the save after the action; a timeout there uses the existing 500 "was
+sent" error. Confirmations stay single use in memory.
+
+State reads are limited to three seconds too, and the requests Stop needs wait for them at
+most about one second each, however many other requests are waiting. While a saved file cannot be read, requests
+get its 500 refusal, except the ones Stop needs: `GET /api/v1/printers` lists each printer
+with the problem in `detail` and at most `stop` in `controls`, and a `stop` confirmation and
+`POST /api/v1/printers/{id}/stop` work as usual. They write to none of the saved files.
+
+If Start, pause, resume, Cancel, or Stop succeeds but the following checkpoint fails,
+the response remains HTTP 500 with the same `error` string field. The message names the
+action first, for example: "Stop was sent. Cannot keep the job files. Check the private
+data folder and the printer's status." This confirms sending, not completion. If the
+backend action fails too, its error and status take precedence over the checkpoint error.
 
 All unsuccessful responses have a JSON object with a required `error` string, for example:
 
 ```json
 {"error":"Choose a printer."}
 ```
+
+Origin rejection is 403 with `Use this server's origin or a configured public origin.`
+Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found
+errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with
+`The printer is busy. Wait for its current job to finish.` Unavailable and authentication
+backend errors are 503 with `The backend is unavailable or offline. Try again later.` or
+`Printer authentication failed. Check its configured credentials.` When Print cannot save
+before an action, it refuses with 503 and `Print could not save its state, so nothing was sent to the printer. Check
+the private data folder and its free space.` Backend refusal text
+is returned with 409; backend failure text with 500.
 
 Messages are suitable for people and contain no credentials, confirmation values, or private
 backend addresses. Clients branch on status codes rather than matching message text.
@@ -531,8 +634,9 @@ backend addresses. Clients branch on status codes rather than matching message t
 | 404 | Printer, job, preview, or route not found |
 | 405 | Method not allowed; `Allow` names permitted methods |
 | 409 | Printer busy, incompatible job state, or backend refusal |
-| 413 | Upload size limit exceeded |
-| 415 | Unsupported upload content type |
+| 413 | Upload or JSON body size limit exceeded (machine actions return 400) |
+| 415 | Unsupported upload content type, or a JSON request without `application/json` (not checked for machine actions) |
+| 422 | JSON has the wrong field types, missing required fields, or unknown fields (machine actions return 400) |
 | 500 | Storage, preparation, or backend failure |
 | 503 | Backend unavailable/offline, insufficient storage, or upload/job/confirmation capacity exhausted |
 
@@ -649,7 +753,8 @@ Queue mutations share the service's state-write lock and use durable private sta
 replacement. Entries and their job files survive restart and normal job expiry while
 queued. Remote bed acknowledgements are still withdrawn at restart.
 
-Each proposal has `id`, nullable `printer`, and nullable `reason`. Matching reads fresh
+Each proposal has `id`, nullable `printer`, and nullable `reason`. Without a match,
+`reason` is the stored refusal or `No compatible idle printer with a cleared bed is available.` Matching reads fresh
 printer status, requires `idle`, `needs_clearing: false`, and `start` in `controls`,
 and compares backend kind and resolved printer, print, and filament preset names
 against the original preparation. Absent presets must match absent presets. Optional
@@ -709,7 +814,7 @@ or v1 fields. Its diagnostic JSON and saved normalized reads are documented in
 [the command guide](print.md#read-only-checklist-command).
 
 REST printer transports can use a configured HTTPS CONNECT proxy for HTTP or HTTPS
-printers, or an HTTP CONNECT proxy for HTTPS printers. Proxy TLS verifies the proxy
+printers, or an HTTP CONNECT proxy for HTTPS printers (PrusaLink also permits HTTP printers). Proxy TLS verifies the proxy
 hostname using system trust before sending credentials or CONNECT. This does
 not change job API fields or machine confirmation requirements. Proxy refusals
 return credential-free transport errors and never authorize an automatic start retry.
@@ -728,3 +833,14 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+## Standalone command line JSON
+
+See [Commands](print.md#commands) for JSON command selection, success and error
+output, declined confirmations, and the result retained after a post-action save
+failure. [Exit codes](print.md#exit-codes) defines process status codes.
+
+## Service shutdown
+
+See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
+pending requests, history writes, and reconciliation after restart.
