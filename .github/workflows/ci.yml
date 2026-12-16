@@ -40,7 +40,18 @@ jobs:
       - run: python3 -m pip install PyYAML==6.0.3
       - run: python3 scripts/check-release-workflow.py
 
+  lockfiles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - run: python3 -m unittest discover -s scripts/tests -p test_lockfiles.py -v
+      - run: python3 scripts/check-lockfiles.py
+
   clippy:
+    needs: lockfiles
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -51,6 +62,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
+    needs: lockfiles
     strategy:
       fail-fast: false
       matrix:
@@ -68,6 +80,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   coverage:
+    needs: lockfiles
     continue-on-error: true
     runs-on: ubuntu-latest
     steps:
@@ -83,6 +96,7 @@ jobs:
           cargo llvm-cov -p dutchman-print --summary-only --show-missing-lines 2>&1 | tee "$GITHUB_STEP_SUMMARY"
 
   msrv:
+    needs: lockfiles
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,6 +106,7 @@ jobs:
 
   # The fuzz targets live outside the workspace; keep them compiling.
   fuzz:
+    needs: lockfiles
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -105,11 +120,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
-      - run: cargo check --manifest-path fuzz/Cargo.toml --bins
+      - run: cargo check --manifest-path fuzz/Cargo.toml --bins --locked
 
   # Release builds of every push to main and every pull request, so nobody needs to
   # build dutchman-print locally to try a change. Download them from the run's artifacts.
   binaries:
+    needs: lockfiles
     strategy:
       fail-fast: false
       matrix:

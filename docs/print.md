@@ -2355,6 +2355,12 @@ Proxies are explicitly configured; environment proxy variables are not read.
 
 ## Test coverage
 
+Before Rust builds, CI runs `python3 scripts/check-lockfiles.py` offline. It checks
+direct dependency edges in the workspace and fuzz lock files, including the known
+`time/local-offset` requirement for `libc`. Lock files do not list features;
+Cargo’s `--locked` checks remain authoritative for complete feature resolution.
+Regenerate stale lock files with Cargo and commit them with manifest changes.
+
 CI includes an advisory Ubuntu coverage job using `cargo llvm-cov -p dutchman-print
 --summary-only`. Its job summary lists coverage by source file; a coverage failure does
 not block CI. State mapping unit tests use synthetic replies, including unknown states
