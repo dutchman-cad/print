@@ -1353,6 +1353,48 @@ mod command_delivery_tests {
     }
 
     #[tokio::test]
+    async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let c = client();
+        let rx = c.command_rx.lock().await.take().unwrap();
+        // RFC 6761 reserves .invalid. This is a valid URL that reaches DNS lookup.
+        let link = Link {
+            url: format!("ws://sdcp-printer.invalid:{port}"),
+            profile: Profile::Resin,
+            expected: None,
+            timing: Timing::default(),
+            state: c.state.clone(),
+            replies: c.replies.clone(),
+        };
+        *c.worker.lock().await = Some(tokio::spawn(run(link, rx)));
+        for action in ["stop", "pause", "resume"] {
+            let error = if action == "stop" {
+                let t = c.state.borrow().clone();
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    c.command(STOP, "Stop", "board", &t),
+                )
+                .await
+                .unwrap()
+                .unwrap_err()
+            } else {
+                c.refusal(action)
+            };
+            assert!(matches!(error, Error::NotSent(_)), "{action}: {error:?}");
+            let reply = crate::error_reply::CliError::from(error).document();
+            assert_eq!(reply.get("sent"), Some(&json!(false)), "{action}: {reply}");
+            assert_eq!(c.snapshot().await.state, PrinterState::Offline, "{action}");
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        c.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn dropped_send_receipt_is_unavailable_and_never_retried() {
         let c = client();
         let mut rx = c.command_rx.lock().await.take().unwrap();

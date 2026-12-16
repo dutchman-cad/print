@@ -1730,3 +1730,35 @@ async fn control_connection_failures_are_not_sent_and_status_is_offline() {
         c.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
+    let fake = Fake::new().await;
+    let mut cfg = config(&fake);
+    // RFC 6761 reserves .invalid; unlike a NUL-containing name this reaches DNS.
+    cfg.host = Some("mqtt-printer.invalid".into());
+    cfg.lan_control = true;
+    let c = Client::new(cfg, false).unwrap();
+    for action in ["stop", "pause", "resume"] {
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
+            c.command(
+                json!({"print":{"command":action}}),
+                "Test cube",
+                "FAILED",
+                None,
+                &mut None,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert!(matches!(error, Error::NotSent(_)), "{action}: {error:?}");
+        let reply = crate::error_reply::CliError::from(error).document();
+        assert_eq!(reply["sent"], false, "{action}: {reply}");
+        assert_eq!(c.snapshot().await.state, PrinterState::Offline, "{action}");
+        assert!(fake.commands.lock().await.is_empty(), "{action}");
+        assert_eq!(fake.connections.load(Ordering::SeqCst), 0, "{action}");
+    }
+    c.shutdown().await;
+}
