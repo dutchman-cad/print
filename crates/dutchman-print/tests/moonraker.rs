@@ -227,7 +227,7 @@ async fn lost_reply_and_replacement_execution_are_never_retried_or_controlled() 
         .await
         .unwrap_err()
         .to_string()
-        .contains("reply was lost"));
+        .contains("The reply to Start was lost."));
     assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
     assert!(b.start("one").await.is_err());
     b.pause("test").await.unwrap();

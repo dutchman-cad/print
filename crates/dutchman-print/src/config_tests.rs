@@ -976,6 +976,8 @@ kind="printers"
 id="p"
 name="Printer"
 model="Model"
+kind="moonraker"
+url="http://127.0.0.1"
 offline=true"###, "Printer p sets a simulation scenario. Scenario settings work only with the simulated backend."),
         ("printer_kind_missing", r###"[backend]
 kind="printers"
@@ -1556,7 +1558,14 @@ fn short_private_values_reused_as_unknown_settings_are_redacted() {
             );
             assert_eq!(
                 Config::from_text(&text, None).err().unwrap(),
-                "Printer bench: unknown field [redacted]. Remove this setting; see docs/print.md."
+                format!(
+                    "Printer bench: unknown field [redacted]. Remove this setting; see docs/{}.md.",
+                    if secret == "print" {
+                        "[redacted]"
+                    } else {
+                        "print"
+                    }
+                )
             );
         }
     }

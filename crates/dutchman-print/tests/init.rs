@@ -244,7 +244,10 @@ fn simulated_config_lists_its_printer() {
         .output()
         .unwrap();
     assert!(listed.status.success(), "{}", text(&listed.stderr));
-    assert_eq!(text(&listed.stdout), "Workbench demo: idle\n");
+    assert_eq!(
+        text(&listed.stdout),
+        "Workbench demo: idle, Bed check needed: Check the bed, then confirm it is clear.\n"
+    );
 }
 
 #[test]

@@ -424,7 +424,7 @@ async fn lost_start_reply_is_reconciled_without_resending() {
     f.shared.machine.lock().await.lost = true;
     let (status, value) = api.action("start").await;
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
-    assert!(value.to_string().contains("reply was lost"));
+    assert!(value.to_string().contains("The reply to Start was lost."));
     assert_eq!(api.job().await["state"], "printing");
     assert_eq!(api.action("start").await.0, StatusCode::CONFLICT);
     assert_eq!(f.commands().await, vec![start_command()]);

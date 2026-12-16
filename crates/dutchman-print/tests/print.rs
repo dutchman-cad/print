@@ -1079,7 +1079,10 @@ fn cli_output_confirmation_and_json_prepare_only() {
     let path = private_config(dir.path(), CONFIG);
     let listed = cli(&path, &["printers"]);
     assert!(listed.status.success());
-    assert_eq!(listed.stdout, b"Demo printer: idle\n");
+    assert_eq!(
+        listed.stdout,
+        b"Demo printer: idle, Bed check needed: Check the bed, then confirm it is clear.\n"
+    );
     let listed = cli(&path, &["printers", "--json"]);
     assert!(listed.status.success());
     assert_eq!(
