@@ -28,8 +28,9 @@ const LOST: &str =
 const STALE: &str = "Elegoo status is stale. Wait for fresh reports.";
 const OTHER_BOARD: &str =
     "The printer reports a different mainboard than mainboard_id. Check the configured host.";
-pub const MONITORING: &str = "Elegoo Centauri printers are monitoring only. There is no published control contract for them, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the printer's screen or Elegoo's software.";
-pub const RESIN_FILES: &str = "Print slices FDM G-code only, and resin printers need CTB or GOO files from a resin slicer. Send resin jobs from that slicer or the printer, then monitor or Stop them here.";
+pub const MONITORING: &str =
+    "Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software.";
+pub const RESIN_FILES: &str = "Resin job preparation and Start are not supported yet. Send jobs from a resin slicer or the printer; monitor or Stop them here.";
 pub const RESIN_PAUSE: &str =
     "Print can send only Stop to Elegoo resin printers. Pause or resume on the printer.";
 

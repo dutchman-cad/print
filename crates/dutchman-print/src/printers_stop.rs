@@ -158,7 +158,8 @@ impl Printers {
             // PrusaLink addresses the execution itself; a replacement cannot be cancelled by this URL.
             if !identity.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(Error::NotSent(
-                    "Live job identity is invalid. Read fresh status.".into(),
+                    "The running job could not be identified. Read fresh status before Stop."
+                        .into(),
                 ));
             }
             let (code, _) = self

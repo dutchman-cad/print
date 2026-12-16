@@ -716,6 +716,9 @@ move, or queue challenge respectively. Optional `profile`, `kind`, and intent
 
 ### Request refusal details
 
+Control refusal wording gives a next step, including printer controls for unsupported
+actions. Error variants and the `sent` field retain their existing meaning.
+
 After the browser-origin check, Dutchman Print checks login before route dispatch
 (except `GET /healthz`). Missing or wrong login returns 401, including for an
 otherwise wrong method. Authenticated wrong methods on known routes return 405

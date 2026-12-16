@@ -909,7 +909,7 @@ fn interrupting_print_ends_everything_the_slicer_started() {
     rustix::process::kill_process(pid, rustix::process::Signal::INT).unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(stderr(&out).contains("Stopped. Nothing was sent to the printer."));
+    assert!(stderr(&out).contains("Preparation stopped. Prepare and review a new job."));
     assert!(!stderr(&out)
         .lines()
         .any(|line| line == "Nothing was sent to the printer."));

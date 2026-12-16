@@ -247,14 +247,21 @@ impl Simulated {
                 r.job.printer == printer
                     && matches!(r.job.state, JobState::Printing | JobState::Paused)
             })
-            .ok_or_else(|| Error::NotSent("The printer has no active job.".into()))?;
+            .ok_or_else(|| {
+                Error::NotSent(
+                    "The printer has no active job. Read fresh status before another action."
+                        .into(),
+                )
+            })?;
         let expected = if pause {
             JobState::Printing
         } else {
             JobState::Paused
         };
         if running.job.state != expected {
-            return Err(Error::NotSent("The job is already in that state.".into()));
+            return Err(Error::NotSent(
+                "The job is already in that state. Read fresh status before another action.".into(),
+            ));
         }
         if pause && self.config(printer).is_some_and(|p| p.pause_uncertain) {
             return Err(Error::Failed(
@@ -495,7 +502,9 @@ impl Backend for Simulated {
             let mut jobs = self.jobs()?;
             let target = jobs.get(job).ok_or(Error::NotFound)?;
             if target.job.state != JobState::Ready {
-                return Err(Error::Refused("Only a ready job can be started.".into()));
+                return Err(Error::Refused(
+                    "This job is not ready to start. Prepare and review a new job.".into(),
+                ));
             }
             self.refuse_start(&target.job.printer)?;
             if jobs.values().any(|r| {
@@ -522,7 +531,9 @@ impl Backend for Simulated {
                 target.job.state,
                 JobState::Ready | JobState::Printing | JobState::Paused
             ) {
-                return Err(Error::NotSent("This job has already ended.".into()));
+                return Err(Error::NotSent(
+                    "This job has already ended. Read fresh status before another action.".into(),
+                ));
             }
             target.job.state = JobState::Cancelled;
             target.since = None;
@@ -747,15 +758,15 @@ pub(crate) mod coverage_tests {
         backend.cancel("job").await.unwrap();
         assert_eq!(
             backend.cancel("job").await.unwrap_err().to_string(),
-            "This job has already ended."
+            "This job has already ended. Read fresh status before another action."
         );
         assert_eq!(
             backend.start("job").await.unwrap_err().to_string(),
-            "Only a ready job can be started."
+            "This job is not ready to start. Prepare and review a new job."
         );
         assert_eq!(
             backend.pause("demo").await.unwrap_err().to_string(),
-            "The printer has no active job."
+            "The printer has no active job. Read fresh status before another action."
         );
         assert!(matches!(
             backend.pause("missing").await,
@@ -847,7 +858,7 @@ mod listed_controls {
         b.jobs.lock().unwrap().get_mut("job").unwrap().job.state = JobState::Paused;
         assert_eq!(
             b.change("demo", true).unwrap_err().to_string(),
-            "The job is already in that state."
+            "The job is already in that state. Read fresh status before another action."
         );
         assert_eq!(b.change("demo", false).unwrap().state, JobState::Printing);
         let dir = tempfile::tempdir().unwrap();
