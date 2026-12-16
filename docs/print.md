@@ -2073,7 +2073,10 @@ python3 scripts/check-release-workflow.py
 
 The `queue` command manages prepared work on a running server.
 `list` shows the queue, `proposals` shows possible entry/printer matches, and
-`dispatch` reviews and starts a queued entry after confirmation.
+`dispatch` reviews and starts a queued entry after confirmation. When an otherwise
+eligible printer needs a bed check after Stop, cancellation of a started job, or
+service restart, `proposals` shows its bed-check reason. A stored refusal takes
+priority; without a specific bed-check reason, the usual availability message remains.
 
 A running server can keep a FIFO queue of prepared jobs in its private data folder.
 Queue commands connect to `--server http://127.0.0.1:8730` by default; they use

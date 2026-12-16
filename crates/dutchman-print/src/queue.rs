@@ -173,9 +173,12 @@ pub(super) async fn move_entry(
     Ok(Json(entries.clone()))
 }
 async fn matches(app: &App, entry: &Entry, printer: &Printer) -> bool {
+    printer.needs_clearing == Some(false) && compatible(app, entry, printer).await
+}
+// All matching checks except bed clearance, also used to explain a waiting proposal.
+async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
     if entry.attempted
         || printer.state != PrinterState::Idle
-        || printer.needs_clearing != Some(false)
         || !printer.controls.iter().any(|c| c == "start")
         || (entry.target != "any" && entry.target != printer.id)
     {
@@ -239,6 +242,13 @@ async fn propose(app: &App, entries: &[Entry]) -> Result<Vec<Proposal>, Problem>
 }
 async fn propose_in(app: &App, entries: &[Entry]) -> Result<Vec<Proposal>, Problem> {
     let printers = app.backend.printers().await.map_err(backend_error)?;
+    propose_for_printers(app, entries, &printers).await
+}
+async fn propose_for_printers(
+    app: &App,
+    entries: &[Entry],
+    printers: &[Printer],
+) -> Result<Vec<Proposal>, Problem> {
     let mut used = HashSet::new();
     // Reserve every attempted entry before FIFO matching, including entries moved
     // behind unattempted work. Idle telemetry can lag a Start already in flight.
@@ -250,17 +260,28 @@ async fn propose_in(app: &App, entries: &[Entry]) -> Result<Vec<Proposal>, Probl
     let mut proposals = Vec::new();
     for entry in entries {
         let mut selected = None;
-        for printer in &printers {
-            if !used.contains(&printer.id) && matches(app, entry, printer).await {
+        let mut bed_reason = None;
+        for printer in printers {
+            if used.contains(&printer.id) {
+                continue;
+            }
+            if matches(app, entry, printer).await {
                 used.insert(printer.id.clone());
                 selected = Some(printer.id.clone());
                 break;
+            }
+            if bed_reason.is_none()
+                && printer.needs_clearing == Some(true)
+                && printer.needs_clearing_reason.is_some()
+                && compatible(app, entry, printer).await
+            {
+                bed_reason = printer.needs_clearing_reason.clone();
             }
         }
         proposals.push(Proposal {
             id: entry.id.clone(),
             reason: if selected.is_none() {
-                Some(entry.reason.clone().unwrap_or_else(|| {
+                Some(entry.reason.clone().or(bed_reason).unwrap_or_else(|| {
                     "No compatible idle printer with a cleared bed is available.".into()
                 }))
             } else {
@@ -863,6 +884,84 @@ mod cross_printer_tests {
             proposals[1].reason.as_deref(),
             Some("No compatible idle printer with a cleared bed is available.")
         );
+    }
+    #[tokio::test]
+    async fn proposals_explain_bed_checks_and_preserve_other_reasons() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path(), false);
+        saved(&app).await;
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.id = "profiled".into();
+        printer.needs_clearing = Some(true);
+        let generic = "No compatible idle printer with a cleared bed is available.";
+        for reason in [
+            Some("Stop was sent. Check the bed, then confirm it is clear."),
+            Some("A started job was cancelled. Check the bed, then confirm it is clear."),
+            Some("The service restarted. Check the bed, then confirm it is clear."),
+            None,
+        ] {
+            printer.needs_clearing_reason = reason.map(str::to_owned);
+            let entries = [entry()];
+            let proposals = propose_for_printers(&app, &entries, std::slice::from_ref(&printer))
+                .await
+                .unwrap();
+            assert!(proposals[0].printer.is_none());
+            assert_eq!(
+                proposals[0].reason.as_deref(),
+                Some(reason.unwrap_or(generic))
+            );
+
+            let mut refused = entry();
+            refused.reason = Some("Keep this refusal.".into());
+            let entries = [refused];
+            let proposals = propose_for_printers(&app, &entries, std::slice::from_ref(&printer))
+                .await
+                .unwrap();
+            assert_eq!(proposals[0].reason.as_deref(), Some("Keep this refusal."));
+        }
+        printer.needs_clearing_reason = Some("Check the bed.".into());
+        for case in [
+            "target",
+            "profile",
+            "kind",
+            "attempted",
+            "busy",
+            "controls",
+            "reserved",
+        ] {
+            let mut e = entry();
+            let mut p = printer.clone();
+            let mut entries = Vec::new();
+            match case {
+                "target" => e.target = "another".into(),
+                "profile" => e.profile = Some("another".into()),
+                "kind" => e.kind = Some("another".into()),
+                "attempted" => e.attempted = true,
+                "busy" => p.state = PrinterState::Busy,
+                "controls" => p.controls.clear(),
+                "reserved" => {
+                    let mut reserved = entry();
+                    reserved.attempted = true;
+                    reserved.prepared = Some("profiled".into());
+                    entries.push(reserved);
+                }
+                _ => unreachable!(),
+            }
+            entries.push(e);
+            let proposals = propose_for_printers(&app, &entries, &[p]).await.unwrap();
+            assert_eq!(
+                proposals.last().unwrap().reason.as_deref(),
+                Some(generic),
+                "{case}"
+            );
+        }
+        let mut clear = printer.clone();
+        clear.needs_clearing = Some(false);
+        let proposals = propose_for_printers(&app, &[entry()], &[printer, clear])
+            .await
+            .unwrap();
+        assert_eq!(proposals[0].printer.as_deref(), Some("profiled"));
+        assert!(proposals[0].reason.is_none());
     }
     #[tokio::test]
     async fn failed_repreparation_removes_new_directory_and_keeps_original() {
