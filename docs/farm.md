@@ -302,9 +302,21 @@ is in [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
 Messages are quoted as Print writes them. Clients should branch on the status code; the
 text is for people ([Errors](print-api.md#errors)); angle brackets stand for names, ids, or numbers.
-
 | Message | What to do |
 |---|---|
+| `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an uncertain Start. |
+| `Stop was sent. Check the bed, then confirm it is clear.` | Inspect the bed after the job ends, then acknowledge it with a fresh Clear confirmation. |
+| `A started job was cancelled. Check the bed, then confirm it is clear.` | Inspect the bed, then acknowledge it before another Start. |
+| `The service restarted. Check the bed, then confirm it is clear.` | Read fresh status, inspect the bed, and acknowledge it again. |
+| `Stop requires another bed check. Check the bed, then confirm it is clear.` | Wait for Stop to finish, inspect the bed, and acknowledge it again. |
+| `Stop is pending. Read fresh status and acknowledge the bed again.` | Wait for Stop to finish, then read status and review a new Clear confirmation. |
+| `Check the bed, then confirm it is clear.` | Inspect the bed and approve a separate Clear confirmation. |
+| `The service restarted. Ask for a new confirmation.` | Request and review a fresh challenge; confirmations from before restart cannot be reused. |
+| `This job has no saved review. Prepare and review the job again.` | Prepare the job again and review it before confirming Start. |
+| `Cannot keep the job files. Check the private data folder.` | Check free space, permissions, and disk health. Read the job and queue before another action. |
+| `Too many saved jobs. Wait for jobs to expire.` | Wait for inactive jobs to expire before preparing another job. |
+| `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
+| `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under damaged private state; use Stop if needed. |
 | `No compatible idle printer with a cleared bed is available.` | The entry shows this reason in `queue proposals`. Wait for a matching printer to be idle, check its bed, and acknowledge it. Check the entry's `--target`, `--kind`, and `--profile` filters and that a printer has the same kind and presets. |
 | `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
 | `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |

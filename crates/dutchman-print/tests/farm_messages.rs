@@ -1,4 +1,4 @@
-//! Keep the farm's troubleshooting quotes tied to production source literals.
+//! Keep both guides' troubleshooting quotes tied to production source literals.
 #![allow(clippy::unwrap_used)]
 use std::path::Path;
 
@@ -53,31 +53,66 @@ fn source_messages(path: &Path, messages: &mut Vec<String>) {
     }
 }
 
+fn check_tables(guide: &str, messages: &[String]) -> usize {
+    let mut in_table = false;
+    let mut count = 0;
+    for (index, line) in guide.lines().enumerate() {
+        if line == "| Message | What to do |" {
+            in_table = true;
+        } else if !line.starts_with('|') {
+            in_table = false;
+        } else if in_table {
+            if let Some(row) = line.strip_prefix("| `") {
+                let (message, advice) = row.split_once("` | ").unwrap();
+                assert!(!advice.trim_end_matches('|').trim().is_empty());
+                assert!(
+                    messages.contains(&template(message, '<', '>')),
+                    "Message at line {} has no production source literal: {message}",
+                    index + 1
+                );
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 #[test]
-fn farm_troubleshooting_messages_exist_in_production_source() {
+fn troubleshooting_messages_exist_in_production_source() {
     let mut messages = Vec::new();
     source_messages(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
         &mut messages,
     );
-    let guide = include_str!("../../../docs/farm.md");
-    let mut count = 0;
-    for line in guide
-        .lines()
-        .skip_while(|line| *line != "## Troubleshooting")
-    {
-        if let Some(row) = line.strip_prefix("| `") {
-            let (message, advice) = row.split_once("` | ").unwrap();
-            assert!(!advice.trim_end_matches('|').trim().is_empty());
-            let normalized = template(message, '<', '>');
-            assert!(
-                messages.contains(&normalized),
-                "Farm message has no production source literal: {message}"
-            );
-            count += 1;
-        }
+    for (guide, minimum) in [
+        (include_str!("../../../docs/farm.md"), 48),
+        (include_str!("../../../docs/print.md"), 18),
+    ] {
+        assert!(
+            check_tables(guide, &messages) >= minimum,
+            "Troubleshooting tables are missing rows"
+        );
     }
-    assert!(count >= 34, "Troubleshooting table is missing rows");
+}
+
+#[test]
+fn table_check_includes_each_table_and_ignores_other_tables() {
+    let guide = "| Setting | Value |\n| `not a message` | value |\n\n\
+                 | Message | What to do |\n|---|---|\n| `First.` | Read status. |\n\n\
+                 | Message | What to do |\n|---|---|\n| `Second <name>.` | Confirm again. |";
+    assert_eq!(
+        check_tables(guide, &["First.".into(), "Second {}.".into()]),
+        2
+    );
+}
+
+#[test]
+#[should_panic(expected = "has no production source literal")]
+fn table_check_rejects_removed_or_reworded_messages() {
+    check_tables(
+        "| Message | What to do |\n|---|---|\n| `Old message.` | Read status. |",
+        &["New message.".into()],
+    );
 }
 
 #[test]
