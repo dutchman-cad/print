@@ -9,8 +9,29 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use tokio::time::Instant;
+#[path = "helpers/frozen_time.rs"]
+mod frozen_time;
+
+// Freeze only after the peer has consumed the request (and sent any partial reply).
+// Socket I/O uses real time; only the deliberately silent response deadline advances.
+async fn expire_after_request<T>(
+    request: impl std::future::Future<Output = T>,
+    reached: &tokio::sync::Notify,
+    elapsed: Duration,
+) -> T {
+    tokio::pin!(request);
+    tokio::select! {
+        _ = reached.notified() => {}
+        _ = &mut request => panic!("Request completed before the peer stalled"),
+    }
+    let _clock = frozen_time::FrozenTime::new();
+    tokio::time::advance(elapsed).await;
+    request.await
+}
+
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -25,6 +46,8 @@ async fn read(kind: &str, partial: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let reached = Arc::new(AtomicBool::new(false));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let signal = stalled.clone();
     let sent = reached.clone();
     let protocol = kind.to_owned();
     let server = tokio::spawn(async move {
@@ -32,6 +55,7 @@ async fn read(kind: &str, partial: bool) {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let sent = sent.clone();
+            let signal = signal.clone();
             let protocol = protocol.clone();
             peers.spawn(async move {
                 let mut request = [0; 4096];
@@ -49,6 +73,7 @@ async fn read(kind: &str, partial: bool) {
                     socket.write_all(prefix).await.unwrap();
                 }
                 sent.store(true, Ordering::SeqCst);
+                signal.notify_one();
                 std::future::pending::<()>().await;
                 drop(socket);
             });
@@ -119,35 +144,38 @@ async fn read(kind: &str, partial: bool) {
         );
     }
     let started = Instant::now();
-    // Real time is intentional: paused Tokio time can expire before OS socket I/O runs.
-    tokio::time::timeout(status_budget(), async {
-        macro_rules! http {
-            ($module:ident) => {{
-                let c = dutchman_print::$module::Client::new(p).unwrap();
-                assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
-            }};
-        }
-        macro_rules! monitor {
-            ($c:expr) => {{
-                let c = $c.unwrap();
-                let status = c.snapshot().await;
-                assert_eq!(status.state, PrinterState::Offline);
-                assert!(status.detail.is_some());
-            }};
-        }
-        match kind {
-            "prusalink" => http!(prusalink),
-            "octoprint" => http!(octoprint),
-            "moonraker" | "snapmaker-u1" => http!(moonraker),
-            "duet" | "duet-sbc" => http!(duet),
-            "repetier" => http!(repetier),
-            "bambu" => monitor!(dutchman_print::bambu::Client::new(p, true)),
-            "elegoo-sdcp" => monitor!(dutchman_print::elegoo_sdcp::Client::new(p)),
-            "snapmaker-2" => monitor!(dutchman_print::snapmaker::http::Client::new(p)),
-            "snapmaker-j1" => monitor!(dutchman_print::snapmaker::sacp::Client::new(p)),
-            _ => panic!("unknown test kind"),
-        }
-    })
+    expire_after_request(
+        tokio::time::timeout(status_budget(), async {
+            macro_rules! http {
+                ($module:ident) => {{
+                    let c = dutchman_print::$module::Client::new(p).unwrap();
+                    assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
+                }};
+            }
+            macro_rules! monitor {
+                ($c:expr) => {{
+                    let c = $c.unwrap();
+                    let status = c.snapshot().await;
+                    assert_eq!(status.state, PrinterState::Offline);
+                    assert!(status.detail.is_some());
+                }};
+            }
+            match kind {
+                "prusalink" => http!(prusalink),
+                "octoprint" => http!(octoprint),
+                "moonraker" | "snapmaker-u1" => http!(moonraker),
+                "duet" | "duet-sbc" => http!(duet),
+                "repetier" => http!(repetier),
+                "bambu" => monitor!(dutchman_print::bambu::Client::new(p, true)),
+                "elegoo-sdcp" => monitor!(dutchman_print::elegoo_sdcp::Client::new(p)),
+                "snapmaker-2" => monitor!(dutchman_print::snapmaker::http::Client::new(p)),
+                "snapmaker-j1" => monitor!(dutchman_print::snapmaker::sacp::Client::new(p)),
+                _ => panic!("unknown test kind"),
+            }
+        }),
+        &stalled,
+        Duration::from_secs(4),
+    )
     .await
     .unwrap();
     assert!(started.elapsed() <= status_budget());
@@ -187,12 +215,15 @@ async fn command(kind: &str, partial: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let commands = Arc::new(AtomicUsize::new(0));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let signal = stalled.clone();
     let observed = commands.clone();
     let server = tokio::spawn(async move {
         let mut peers = JoinSet::new();
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let observed = observed.clone();
+            let signal = signal.clone();
             peers.spawn(async move {
                 let mut request = Vec::new();
                 let mut byte = [0];
@@ -241,6 +272,7 @@ async fn command(kind: &str, partial: bool) {
                         .await
                         .unwrap();
                 }
+                signal.notify_one();
                 // Retain and drain the connection until the client closes it. A
                 // second request on the same connection is also a repeated command.
                 while socket.read(&mut byte).await.unwrap_or(0) != 0 {
@@ -269,44 +301,48 @@ async fn command(kind: &str, partial: bool) {
     let seconds = if kind == "prusalink" { 15 } else { 4 };
     let budget = Duration::from_secs(seconds * if cfg!(windows) { 3 } else { 2 });
     let started = Instant::now();
-    let result = tokio::time::timeout(budget, async {
-        match kind {
-            "octoprint" => {
-                dutchman_print::octoprint::Client::new(p)
+    let result = expire_after_request(
+        tokio::time::timeout(budget, async {
+            match kind {
+                "octoprint" => {
+                    dutchman_print::octoprint::Client::new(p)
+                        .unwrap()
+                        .command("/api/job", serde_json::json!({"command":"pause"}))
+                        .await
+                }
+                "moonraker" | "snapmaker-u1" => {
+                    dutchman_print::moonraker::Client::new(p)
+                        .unwrap()
+                        .command("/printer/print/pause")
+                        .await
+                }
+                "prusalink" => dutchman_print::prusalink::Client::new(p)
                     .unwrap()
-                    .command("/api/job", serde_json::json!({"command":"pause"}))
+                    .request(
+                        axum::http::Method::PUT,
+                        "/api/v1/job/1/pause",
+                        Default::default(),
+                        false,
+                    )
                     .await
-            }
-            "moonraker" | "snapmaker-u1" => {
-                dutchman_print::moonraker::Client::new(p)
+                    .map(|_| ()),
+                "repetier" => dutchman_print::repetier::Client::new(p)
                     .unwrap()
-                    .command("/printer/print/pause")
+                    .command("pauseJob", serde_json::json!({}), true)
                     .await
+                    .map(|_| ()),
+                "duet" | "duet-sbc" => {
+                    dutchman_print::duet::Client::new(p)
+                        .unwrap()
+                        .gcode("M25")
+                        .await
+                }
+                _ => panic!("unknown command test kind"),
             }
-            "prusalink" => dutchman_print::prusalink::Client::new(p)
-                .unwrap()
-                .request(
-                    axum::http::Method::PUT,
-                    "/api/v1/job/1/pause",
-                    Default::default(),
-                    false,
-                )
-                .await
-                .map(|_| ()),
-            "repetier" => dutchman_print::repetier::Client::new(p)
-                .unwrap()
-                .command("pauseJob", serde_json::json!({}), true)
-                .await
-                .map(|_| ()),
-            "duet" | "duet-sbc" => {
-                dutchman_print::duet::Client::new(p)
-                    .unwrap()
-                    .gcode("M25")
-                    .await
-            }
-            _ => panic!("unknown command test kind"),
-        }
-    })
+        }),
+        &stalled,
+        Duration::from_secs(seconds),
+    )
     .await
     .unwrap();
     assert!(

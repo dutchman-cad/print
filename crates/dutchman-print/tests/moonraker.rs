@@ -149,6 +149,8 @@ async fn stage_start_control_finish_and_clearance() {
 }
 #[tokio::test]
 async fn unsafe_start_cases_send_no_start() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "size",
         "incomplete",
@@ -170,39 +172,47 @@ async fn unsafe_start_cases_send_no_start() {
         "missing",
         "partial",
     ] {
-        let f = Fake::new().await;
-        let dir = tempfile::tempdir().unwrap();
-        let b = backend(&f, dir.path()).await;
-        b.clear("test").await.unwrap();
-        {
-            let mut m = f.shared.machine.lock().await;
-            match mode {
-                "size" => m.bad_size = true,
-                "incomplete" => m.incomplete = true,
-                "queued" => m.queued = true,
-                "input" => std::fs::write(dir.path().join("input.3mf"), b"changed").unwrap(),
-                "output" => std::fs::write(dir.path().join("sliced.gcode"), b"G28\n").unwrap(),
-                "identity" => m.identity = "changed".into(),
-                "firmware" => m.firmware = "changed".into(),
-                "controller_firmware" => m.mcu_version = "changed".into(),
-                "nozzle" => m.settings["extruder"]["nozzle_diameter"] = json!(0.6),
-                "volume" => m.settings["stepper_x"] = json!({"position_max":200}),
-                "material" => m.settings["extruder1"] = json!({"nozzle_diameter":0.4}),
-                "macros" => {
-                    m.config["gcode_macro RESUME"] = json!({"gcode":"synthetic changed macro"})
-                }
-                "shutdown" => m.klippy = "shutdown".into(),
-                "disconnected" => m.connected = false,
-                "webhooks" => m.webhook = "shutdown".into(),
-                "unknown" => m.state = "future".into(),
-                "contradictory" => m.active = Some(true),
-                "missing" => m.missing = true,
-                "partial" => m.partial = true,
-                _ => unreachable!(),
-            }
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
         }
-        assert!(b.start("one").await.is_err(), "{mode}");
-        assert!(f.commands().await.is_empty(), "{mode}");
+        cases.spawn(async move {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let b = backend(&f, dir.path()).await;
+            b.clear("test").await.unwrap();
+            {
+                let mut m = f.shared.machine.lock().await;
+                match mode {
+                    "size" => m.bad_size = true,
+                    "incomplete" => m.incomplete = true,
+                    "queued" => m.queued = true,
+                    "input" => std::fs::write(dir.path().join("input.3mf"), b"changed").unwrap(),
+                    "output" => std::fs::write(dir.path().join("sliced.gcode"), b"G28\n").unwrap(),
+                    "identity" => m.identity = "changed".into(),
+                    "firmware" => m.firmware = "changed".into(),
+                    "controller_firmware" => m.mcu_version = "changed".into(),
+                    "nozzle" => m.settings["extruder"]["nozzle_diameter"] = json!(0.6),
+                    "volume" => m.settings["stepper_x"] = json!({"position_max":200}),
+                    "material" => m.settings["extruder1"] = json!({"nozzle_diameter":0.4}),
+                    "macros" => {
+                        m.config["gcode_macro RESUME"] = json!({"gcode":"synthetic changed macro"})
+                    }
+                    "shutdown" => m.klippy = "shutdown".into(),
+                    "disconnected" => m.connected = false,
+                    "webhooks" => m.webhook = "shutdown".into(),
+                    "unknown" => m.state = "future".into(),
+                    "contradictory" => m.active = Some(true),
+                    "missing" => m.missing = true,
+                    "partial" => m.partial = true,
+                    _ => unreachable!(),
+                }
+            }
+            assert!(b.start("one").await.is_err(), "{mode}");
+            assert!(f.commands().await.is_empty(), "{mode}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 #[tokio::test]

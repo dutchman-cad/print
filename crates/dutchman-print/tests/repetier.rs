@@ -539,6 +539,8 @@ async fn failed_and_uncertain_uploads_are_removed_without_queueing() {
 
 #[tokio::test]
 async fn unsafe_start_cases_upload_nothing() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "printing",
         "offline",
@@ -549,34 +551,42 @@ async fn unsafe_start_cases_upload_nothing() {
         "firmware",
         "input",
     ] {
-        let f = Fake::new().await;
-        let dir = tempfile::tempdir().unwrap();
-        let app = api(&f, dir.path()).await;
-        ok(&app, "clear", None).await;
-        {
-            let mut m = f.shared.machine.lock().await;
-            match mode {
-                "printing" => m.job = json!("other job"),
-                "offline" => m.online = json!(0),
-                "unknown" => m.online = json!(5),
-                "extruders" => m.config_extruders = 2,
-                "existing" => m.models.push(fake::Item {
-                    id: 5,
-                    name: staged(),
-                    bytes: b"other".to_vec(),
-                }),
-                "space" => m.no_space = true,
-                "firmware" => m.firmware = "Repetier".into(),
-                "input" => std::fs::write(dir.path().join("input.3mf"), b"changed").unwrap(),
-                _ => unreachable!(),
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
+        }
+        cases.spawn(async move {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let app = api(&f, dir.path()).await;
+            ok(&app, "clear", None).await;
+            {
+                let mut m = f.shared.machine.lock().await;
+                match mode {
+                    "printing" => m.job = json!("other job"),
+                    "offline" => m.online = json!(0),
+                    "unknown" => m.online = json!(5),
+                    "extruders" => m.config_extruders = 2,
+                    "existing" => m.models.push(fake::Item {
+                        id: 5,
+                        name: staged(),
+                        bytes: b"other".to_vec(),
+                    }),
+                    "space" => m.no_space = true,
+                    "firmware" => m.firmware = "Repetier".into(),
+                    "input" => std::fs::write(dir.path().join("input.3mf"), b"changed").unwrap(),
+                    _ => unreachable!(),
+                }
             }
-        }
-        let (code, body) = act(&app, "start", Some("one")).await;
-        assert_eq!(code, StatusCode::CONFLICT, "{mode}: {body}");
-        assert!(f.commands().await.is_empty(), "{mode}");
-        if mode == "existing" {
-            assert_eq!(f.shared.machine.lock().await.models[0].bytes, b"other");
-        }
+            let (code, body) = act(&app, "start", Some("one")).await;
+            assert_eq!(code, StatusCode::CONFLICT, "{mode}: {body}");
+            assert!(f.commands().await.is_empty(), "{mode}");
+            if mode == "existing" {
+                assert_eq!(f.shared.machine.lock().await.models[0].bytes, b"other");
+            }
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 

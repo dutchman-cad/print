@@ -310,6 +310,8 @@ async fn challenge_controls_start_once_pause_resume_cancel_and_cleanup() {
 
 #[tokio::test]
 async fn changed_review_and_unknown_readiness_block_start_before_upload() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "busy",
         "starting",
@@ -330,39 +332,51 @@ async fn changed_review_and_unknown_readiness_block_start_before_upload() {
         "output",
         "existing",
     ] {
-        let f = Fake::new().await;
-        let api = Api::new(&f).await;
-        api.ok("clear").await;
-        let (status, challenge) = api.challenge("start").await;
-        assert_eq!(status, StatusCode::CREATED);
-        {
-            let mut m = f.shared.machine.lock().await;
-            match mode {
-                "firmware" => m.firmware = "changed".into(),
-                "identity" => m.board_name = "changed".into(),
-                "volume" => m.axes[0]["max"] = json!(180),
-                "slots" => m.tools = json!([{"number":0,"heaters":[1],"extruders":[0,1]}]),
-                "tools" => m.tools = json!([{"number":1,"heaters":[0],"extruders":[1]}]),
-                "input" => std::fs::write(api.dir.path().join("input.3mf"), b"changed").unwrap(),
-                "output" => std::fs::write(api.dir.path().join("sliced.gcode"), b"G28\n").unwrap(),
-                "existing" => {
-                    m.files.insert(
-                        staged().strip_prefix("0:/gcodes/").unwrap().into(),
-                        b"other".to_vec(),
-                    );
-                }
-                "unavailable" => m.block_model = true,
-                "missing" => m.status = String::new(),
-                _ => m.status = mode.into(),
-            }
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
         }
-        assert_ne!(
-            api.consume("start", &challenge).await.0,
-            StatusCode::OK,
-            "{mode}"
-        );
-        assert!(f.commands().await.is_empty(), "{mode}");
-        assert_eq!(file_changes(&f).await, 0, "{mode}");
+        cases.spawn(async move {
+            let f = Fake::new().await;
+            let api = Api::new(&f).await;
+            api.ok("clear").await;
+            let (status, challenge) = api.challenge("start").await;
+            assert_eq!(status, StatusCode::CREATED);
+            {
+                let mut m = f.shared.machine.lock().await;
+                match mode {
+                    "firmware" => m.firmware = "changed".into(),
+                    "identity" => m.board_name = "changed".into(),
+                    "volume" => m.axes[0]["max"] = json!(180),
+                    "slots" => m.tools = json!([{"number":0,"heaters":[1],"extruders":[0,1]}]),
+                    "tools" => m.tools = json!([{"number":1,"heaters":[0],"extruders":[1]}]),
+                    "input" => {
+                        std::fs::write(api.dir.path().join("input.3mf"), b"changed").unwrap()
+                    }
+                    "output" => {
+                        std::fs::write(api.dir.path().join("sliced.gcode"), b"G28\n").unwrap()
+                    }
+                    "existing" => {
+                        m.files.insert(
+                            staged().strip_prefix("0:/gcodes/").unwrap().into(),
+                            b"other".to_vec(),
+                        );
+                    }
+                    "unavailable" => m.block_model = true,
+                    "missing" => m.status = String::new(),
+                    _ => m.status = mode.into(),
+                }
+            }
+            assert_ne!(
+                api.consume("start", &challenge).await.0,
+                StatusCode::OK,
+                "{mode}"
+            );
+            assert!(f.commands().await.is_empty(), "{mode}");
+            assert_eq!(file_changes(&f).await, 0, "{mode}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 
@@ -475,7 +489,8 @@ async fn external_stop_and_changed_identity_leave_external_files() {
 
 #[tokio::test]
 async fn unconfirmed_pause_never_sends_m0_for_cancel_or_external_stop() {
-    for external in [false, true] {
+    // Isolated peers can wait for both reconciliation deadlines together.
+    let case = |external| async move {
         let f = Fake::new().await;
         let api = Api::new(&f).await;
         if external {
@@ -490,7 +505,8 @@ async fn unconfirmed_pause_never_sends_m0_for_cancel_or_external_stop() {
         let commands = f.commands().await;
         assert_eq!(commands.iter().filter(|c| c.as_str() == "M25").count(), 1);
         assert!(!commands.iter().any(|c| c == "M0"));
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
 
 #[tokio::test]

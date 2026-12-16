@@ -443,6 +443,8 @@ async fn start_stages_without_print_then_explicit_controls_and_completion_need_c
 }
 #[tokio::test]
 async fn validation_conflicts_selection_and_changed_review_never_start() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "size",
         "incomplete",
@@ -455,28 +457,36 @@ async fn validation_conflicts_selection_and_changed_review_never_start() {
         "unknown",
         "slot",
     ] {
-        let f = Fake::new().await;
-        let dir = tempfile::tempdir().unwrap();
-        let b = f.backend(dir.path()).await;
-        b.clear("test").await.unwrap();
-        {
-            let mut m = f.shared.machine.lock().await;
-            match mode {
-                "size" => m.bad_size = true,
-                "incomplete" => m.incomplete = true,
-                "selection" => m.selected_wrong = true,
-                "conflict" => m.conflict = true,
-                "profile" => m.profile["volume"]["width"] = json!(200),
-                "bytes" => std::fs::write(dir.path().join("sliced.gcode"), b"G28\n").unwrap(),
-                "serial" => m.state = "Offline".into(),
-                "missing" => m.missing = true,
-                "unknown" => m.state = "Future".into(),
-                "slot" => m.profile["extruder"]["count"] = json!(2),
-                _ => unreachable!(),
-            }
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
         }
-        assert!(b.start("one").await.is_err(), "{mode}");
-        assert!(f.commands().await.is_empty(), "{mode}");
+        cases.spawn(async move {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let b = f.backend(dir.path()).await;
+            b.clear("test").await.unwrap();
+            {
+                let mut m = f.shared.machine.lock().await;
+                match mode {
+                    "size" => m.bad_size = true,
+                    "incomplete" => m.incomplete = true,
+                    "selection" => m.selected_wrong = true,
+                    "conflict" => m.conflict = true,
+                    "profile" => m.profile["volume"]["width"] = json!(200),
+                    "bytes" => std::fs::write(dir.path().join("sliced.gcode"), b"G28\n").unwrap(),
+                    "serial" => m.state = "Offline".into(),
+                    "missing" => m.missing = true,
+                    "unknown" => m.state = "Future".into(),
+                    "slot" => m.profile["extruder"]["count"] = json!(2),
+                    _ => unreachable!(),
+                }
+            }
+            assert!(b.start("one").await.is_err(), "{mode}");
+            assert!(f.commands().await.is_empty(), "{mode}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 #[tokio::test]
