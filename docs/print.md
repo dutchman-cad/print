@@ -47,6 +47,11 @@ fresh status and confirm again." on standard error and in the JSON `error` field
 after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
 See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup).
 
+| Message | What to do |
+|---|---|
+| `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status and confirm again. If Stop still cannot go out, use the printer's own control. |
+| `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an uncertain Start. |
+
 | Printer kind | What Stop does; detailed checks |
 |---|---|
 | [PrusaLink](#prusalink) | Cancels the live job ID. |
@@ -518,6 +523,15 @@ table above; it is not proof that the corresponding state was saved. Preserve th
 state files and restore valid backups if damaged, as described above. Check the
 printer's live status before deciding what to do next.
 
+| Message | What to do |
+|---|---|
+| `Cannot keep the job files. Check the private data folder.` | Check free space, permissions, and disk health. Read the job and queue before another action. |
+| `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer and tracked job before another action, then repair storage. Never repeat Start automatically. |
+| `Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.` | Repair storage, then read fresh status and review a new confirmation. |
+| `Too many saved jobs. Wait for jobs to expire.` | Wait for inactive jobs to expire before preparing another job. |
+| `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
+| `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under damaged private state; use Stop if needed. |
+
 ### Why a printer is offline
 
 Offline HTTP printer status includes a redacted cause when available: connection refused,
@@ -701,6 +715,13 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 `summary`, `observed`, and `expires_at` (Unix seconds). `observed` contains normalized `state`,
 nullable vendor `detail`, `job_id`, `job_name`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
+
+| Message | What to do |
+|---|---|
+| `The service restarted. Ask for a new confirmation.` | Request and review a fresh challenge; confirmations from before restart cannot be reused. |
+| `The printer changed since you confirmed. Ask for a new confirmation.` | Read fresh status, review the new summary, and confirm again. |
+| `This confirmation is no longer available. Ask for a new confirmation.` | Request a fresh challenge; each confirmation expires and works only once. |
+| `This job has no saved review. Prepare and review the job again.` | Prepare the job again and review it before confirming Start. |
 
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
@@ -2129,6 +2150,15 @@ The `queue` command manages prepared work on a running server.
 eligible printer needs a bed check after Stop, cancellation of a started job, or
 service restart, `proposals` shows its bed-check reason. A stored refusal takes
 priority; without a specific bed-check reason, the usual availability message remains.
+
+| Message | What to do |
+|---|---|
+| `Stop was sent. Check the bed, then confirm it is clear.` | Inspect the bed after the job ends, then acknowledge it with a fresh Clear confirmation. |
+| `A started job was cancelled. Check the bed, then confirm it is clear.` | Inspect the bed, then acknowledge it before another Start. |
+| `The service restarted. Check the bed, then confirm it is clear.` | Read fresh status, inspect the bed, and acknowledge it again. |
+| `Stop requires another bed check. Check the bed, then confirm it is clear.` | Wait for Stop to finish, inspect the bed, and acknowledge it again. |
+| `Stop is pending. Read fresh status and acknowledge the bed again.` | Wait for Stop to finish, then read status and review a new Clear confirmation. |
+| `Check the bed, then confirm it is clear.` | Inspect the bed and approve a separate Clear confirmation. |
 
 A running server can keep a FIFO queue of prepared jobs in its private data folder.
 Queue commands connect to `--server http://127.0.0.1:8730` by default; they use
