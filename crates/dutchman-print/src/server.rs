@@ -1144,3 +1144,7 @@ mod coverage_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "server_refusals.rs"]
+mod refusal_tests;
