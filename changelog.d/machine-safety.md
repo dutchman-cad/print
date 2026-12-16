@@ -13,8 +13,8 @@
   stalled connections.
 - Moonraker and Snapmaker U1 status polls no longer delay Stop while reading job history.
 - Allow four seconds to begin sending a confirmed Stop, Cancel of a running job, Pause or
-  Resume. If time
-  runs out before sending, report that nothing was sent and require fresh confirmation.
+  Resume. If time runs out before sending, report that nothing was sent and require fresh
+  confirmation.
 - When a printer refuses the connection or login before a command is written, the reply says
   nothing was sent.
 - Keep saving results and cleaning up files after the Stop send deadline passes.
