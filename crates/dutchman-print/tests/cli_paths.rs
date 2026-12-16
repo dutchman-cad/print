@@ -1740,3 +1740,32 @@ fn simulated_uncertain_pause_scenario_keeps_stop_and_cancel_available() {
         assert_eq!(state(root.path(), &cfg, &id), "cancelled");
     }
 }
+
+#[test]
+fn snapmaker_plain_controls_report_not_sent_without_connecting() {
+    for kind in ["snapmaker-2", "snapmaker-j1"] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let cfg = config(root.path(), &format!(
+            "[backend]\nkind='printers'\nslice=false\n{PRINTER}kind='{kind}'\nhost='127.0.0.1'\nport={}\n",
+            listener.local_addr().unwrap().port()
+        ));
+        for action in ["stop", "pause", "resume"] {
+            let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
+            assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+            assert!(stderr(&out).contains("monitoring only"), "{}", stderr(&out));
+            assert!(
+                stderr(&out)
+                    .lines()
+                    .any(|line| line == "Nothing was sent to the printer."),
+                "{}",
+                stderr(&out)
+            );
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}

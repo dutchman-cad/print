@@ -117,6 +117,7 @@ async fn refuses_every_action(
         let error = body["error"].as_str().unwrap();
         assert!(error.contains("monitoring only"), "{action}: {error}");
         assert!(error.contains("not published"), "{action}: {error}");
+        assert_eq!(body["sent"], false, "{action}: {body}");
     }
     for route in ["stop", "pause", "resume"] {
         let (code, body) = post(
@@ -126,6 +127,7 @@ async fn refuses_every_action(
         )
         .await;
         assert!(code.is_client_error(), "{route}: {code} {body}");
+        assert_eq!(body["sent"], false, "{route}: {body}");
     }
     let input = slicer_fixture::input(dir.path(), |_| Vec::new());
     let (code, text) = send(
@@ -140,6 +142,7 @@ async fn refuses_every_action(
     .await;
     assert_eq!(code, StatusCode::CONFLICT, "{text}");
     assert!(text.contains("monitoring only"), "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["sent"], false);
 
     let b = Safety::new(Arc::new(Printers::new(fake::config(printer)).unwrap()));
     assert_eq!(b.printer("test").await.unwrap().state, expected);
@@ -1225,5 +1228,56 @@ async fn unreadable_saved_files_preserve_monitoring_only_stop_refusal() {
         controls::unsupported(&app, "test", &["stop"]).await;
         assert!(f.machine.lock().await.requests.is_empty());
         controls::unchanged(dir.path(), file);
+    }
+}
+
+/// An unaccepted loopback listener detects even a connection with no request bytes.
+#[tokio::test]
+async fn monitoring_refusals_do_not_open_a_connection() {
+    for kind in ["snapmaker-2", "snapmaker-j1"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut printer = base();
+        printer.kind = Some(kind.into());
+        printer.host = Some("127.0.0.1".into());
+        printer.port = Some(listener.local_addr().unwrap().port());
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(fake::config(printer.clone()), dir.path());
+        for action in ["start", "cancel", "stop", "pause", "resume"] {
+            let (code, body) = post(
+                &app,
+                "/api/v1/confirmations",
+                json!({"action": action, "printer": "test"}),
+            )
+            .await;
+            assert_eq!(code, StatusCode::CONFLICT, "{kind} {action}: {body}");
+            assert_eq!(body["sent"], false, "{kind} {action}: {body}");
+            assert!(body["error"].as_str().unwrap().contains("monitoring only"));
+        }
+        for action in ["stop", "pause", "resume"] {
+            let (code, body) = post(
+                &app,
+                &format!("/api/v1/printers/test/{action}"),
+                json!({"confirmation": "0".repeat(64)}),
+            )
+            .await;
+            assert!(code.is_client_error(), "{kind} {action}: {body}");
+            assert_eq!(body["sent"], false, "{kind} {action}: {body}");
+        }
+        let backend = Printers::new(fake::config(printer)).unwrap();
+        for action in ["start", "cancel", "stop", "pause", "resume"] {
+            refused(backend.check_action("test", action), "monitoring only");
+        }
+        refused(
+            backend.stop("test", "job", "part.gcode", None).await,
+            "monitoring only",
+        );
+        refused(backend.pause("test").await, "monitoring only");
+        refused(backend.resume("test").await, "monitoring only");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                .await
+                .is_err(),
+            "{kind} opened a connection"
+        );
     }
 }
