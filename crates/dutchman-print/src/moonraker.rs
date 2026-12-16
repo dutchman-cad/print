@@ -181,7 +181,10 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
-            if request.uri().path() == "/printer/print/cancel" {
+            if matches!(
+                request.uri().path(),
+                "/printer/print/cancel" | "/printer/print/pause" | "/printer/print/resume"
+            ) {
                 crate::stop_deadline::sending()?;
             }
             let response = sender

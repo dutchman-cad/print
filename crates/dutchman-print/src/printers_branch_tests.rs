@@ -5951,3 +5951,78 @@ async fn moonraker_stop_and_running_cancel_expire_behind_another_command() {
         drop(held);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn pause_resume_lock_deadline_for_each_control_backend() {
+    for kind in [
+        "prusalink",
+        "octoprint",
+        "moonraker",
+        "snapmaker-u1",
+        "duet",
+        "duet-sbc",
+        "bambu",
+    ] {
+        for action in ["pause", "resume"] {
+            for transition in [true, false] {
+                let mut backend = empty();
+                backend.configs.push(crate::config::Printer {
+                    id: "test".into(),
+                    kind: Some(kind.into()),
+                    lan_control: true,
+                    resume_commissioned: true,
+                    ..Default::default()
+                });
+                backend.transitions.insert("test".into(), Mutex::new(()));
+                let machine = Arc::new(Mutex::new(()));
+                backend.machines.insert("test".into(), machine.clone());
+                let held = if transition {
+                    backend.transitions.get("test").unwrap().lock().await
+                } else {
+                    machine.lock().await
+                };
+                let began = tokio::time::Instant::now();
+                let result = if action == "pause" {
+                    backend.pause("test").await
+                } else {
+                    backend.resume("test").await
+                };
+                not_sent(result, "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                assert_eq!(
+                    began.elapsed(),
+                    std::time::Duration::from_secs(4),
+                    "{kind} {action} transition={transition}"
+                );
+                drop(held);
+                // Releasing the lock cannot revive the expired operation.
+                assert!(machine.try_lock().is_ok());
+                assert!(backend.transitions.get("test").unwrap().try_lock().is_ok());
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsupported_pause_resume_do_not_wait_for_command_locks() {
+    for kind in ["repetier", "elegoo-sdcp", "snapmaker-2", "snapmaker-j1"] {
+        let mut backend = empty();
+        backend.configs.push(crate::config::Printer {
+            id: "test".into(),
+            kind: Some(kind.into()),
+            ..Default::default()
+        });
+        backend.transitions.insert("test".into(), Mutex::new(()));
+        let held = backend.transitions.get("test").unwrap().lock().await;
+        let began = tokio::time::Instant::now();
+        assert!(
+            matches!(backend.pause("test").await, Err(Error::NotSent(_))),
+            "{kind}"
+        );
+        assert!(
+            matches!(backend.resume("test").await, Err(Error::NotSent(_))),
+            "{kind}"
+        );
+        assert_eq!(began.elapsed(), std::time::Duration::ZERO, "{kind}");
+        drop(held);
+    }
+}

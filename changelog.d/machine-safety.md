@@ -12,7 +12,8 @@
 - Bambu, Duet, Elegoo, and PrusaLink Stop and Cancel bypass busy queues, slow requests, and
   stalled connections.
 - Moonraker and Snapmaker U1 status polls no longer delay Stop while reading job history.
-- Allow four seconds to begin sending a confirmed Stop or Cancel of a running job. If time
+- Allow four seconds to begin sending a confirmed Stop, Cancel of a running job, Pause or
+  Resume. If time
   runs out before sending, report that nothing was sent and require fresh confirmation.
 - Keep saving results and cleaning up files after the Stop send deadline passes.
 - Do not record a Stop that was not sent, because time ran out or the job changed first, as a

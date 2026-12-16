@@ -271,7 +271,10 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| refused("Check printer credentials."))?;
-            if request.method() == Method::DELETE {
+            if request.method() == Method::DELETE
+                || (request.method() == Method::PUT
+                    && request.uri().path().starts_with("/api/v1/job/"))
+            {
                 crate::stop_deadline::sending()?;
             }
             let response = connection.sender.send_request(request).await.map_err(|_| {

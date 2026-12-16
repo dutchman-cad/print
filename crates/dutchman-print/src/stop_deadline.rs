@@ -13,6 +13,7 @@ use tokio::time::{Duration, Instant};
 #[derive(Clone)]
 pub(crate) struct Budget {
     deadline: Instant,
+    final_control: bool,
     state: Arc<AtomicU8>,
 }
 tokio::task_local! { static CURRENT: Budget; }
@@ -76,7 +77,27 @@ pub(crate) fn sending() -> Result<(), Error> {
 pub(crate) async fn run<T>(
     future: impl std::future::Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
+    run_with(future, false).await
+}
+/// Pause/Resume share the caller's budget, including readiness reads.
+pub(crate) async fn control<T>(
+    future: impl std::future::Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    if current().is_some() {
+        future.await
+    } else {
+        run_with(future, true).await
+    }
+}
+pub(crate) fn final_control() -> bool {
+    current().is_some_and(|b| b.final_control)
+}
+async fn run_with<T>(
+    future: impl std::future::Future<Output = Result<T, Error>>,
+    final_control: bool,
+) -> Result<T, Error> {
     let budget = Budget {
+        final_control,
         deadline: Instant::now() + Duration::from_secs(4),
         state: Arc::new(AtomicU8::new(0)),
     };
@@ -192,6 +213,7 @@ mod tests {
                 for first in events {
                     for second in events {
                         let budget = Budget {
+                            final_control: false,
                             deadline: Instant::now() + Duration::from_secs(4),
                             state: Arc::new(AtomicU8::new(initial)),
                         };
@@ -301,5 +323,41 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn control_send_and_saving_finish_after_deadline() {
+        control(async {
+            assert!(final_control());
+            sending()?;
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            dispatched();
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nested_control_readiness_does_not_restart_budget() {
+        let began = Instant::now();
+        let result = control(async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            control(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                sending()?;
+                Ok(())
+            })
+            .await
+        })
+        .await;
+        assert!(matches!(result, Err(Error::NotSent(_))));
+        assert_eq!(began.elapsed(), Duration::from_secs(4));
     }
 }

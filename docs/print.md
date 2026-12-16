@@ -1036,6 +1036,13 @@ dutchman-print print part.3mf --printer mini --bed-clear --yes
 Without `--yes`, terminal use asks separately about bed clearance and Start, showing the
 current state each time. `clear mini` is an informational status command. Pause and resume
 also show a fresh challenge summary before confirmation or accept `--yes`.
+After confirmation, Pause and Resume have four seconds to begin sending, including
+readiness and identity checks and waits for command locks. If that budget expires,
+nothing is sent: read fresh status and confirm again. A send already in progress and
+its outcome reconciliation are allowed to finish; commands are never resent automatically.
+This applies to PrusaLink, OctoPrint, Moonraker (including Snapmaker U1), Bambu,
+and Duet (including DSF). Unsupported Pause/Resume controls remain unavailable.
+
 The plain-text `printers` listing shows “Bed check needed” with the reason and next
 step, or a reminder to check and acknowledge the bed when no reason is available.
 Printer JSON includes optional `needs_clearing`, `needs_clearing_reason`, and `detail`.

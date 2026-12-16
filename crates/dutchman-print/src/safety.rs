@@ -1292,7 +1292,7 @@ impl Backend for Safety {
         })
     }
     fn pause<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
-        Box::pin(async move {
+        Box::pin(crate::stop_deadline::control(async move {
             self.inner.check_action(printer, "pause")?;
             let p = self.fresh(printer).await?;
             if p.state != PrinterState::Printing {
@@ -1301,10 +1301,10 @@ impl Backend for Safety {
                 ));
             }
             self.inner.pause(printer).await
-        })
+        }))
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
-        Box::pin(async move {
+        Box::pin(crate::stop_deadline::control(async move {
             self.inner.check_action(printer, "resume")?;
             let p = self.fresh(printer).await?;
             if p.state != PrinterState::Paused
@@ -1318,7 +1318,7 @@ impl Backend for Safety {
                 return Err(Error::NotSent("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
             }
             self.inner.resume(printer).await
-        })
+        }))
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         self.inner.job_printer(id)
