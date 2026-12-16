@@ -1222,7 +1222,7 @@ pub async fn fingerprint(p: &crate::config::Printer) -> Result<Fingerprint, Stri
 
 #[cfg(test)]
 #[path = "bambu_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[doc(hidden)]
 pub fn fuzz_parse(data: &[u8]) {
