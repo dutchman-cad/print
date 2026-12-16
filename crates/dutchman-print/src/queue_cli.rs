@@ -149,14 +149,7 @@ impl Client {
                     serde_json::from_slice(&bytes).map_err(|_| "Cannot read queue JSON.")?
                 };
                 if !status.is_success() {
-                    return Err(CliError {
-                        not_sent: value.get("sent").and_then(Value::as_bool) == Some(false),
-                        message: value
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("The queue server refused the request.")
-                            .to_string(),
-                    });
+                    return Err(CliError::from_queue(&value));
                 }
                 Ok(value)
             }

@@ -749,6 +749,9 @@ action first, for example: "Stop was sent. Cannot keep the job files. Check the 
 data folder and the printer's status." This confirms sending, not completion. If the
 backend action fails too, its error and status take precedence over the checkpoint error.
 
+Error JSON documents are capped at 64 KiB, including escaping. Oversized messages
+retain a UTF-8 prefix; the delivery marker is preserved.
+
 All unsuccessful responses have a JSON object with a required `error` string, for example:
 
 ```json

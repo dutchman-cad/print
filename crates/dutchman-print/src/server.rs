@@ -285,7 +285,10 @@ pub fn router_with_shutdown(
 }
 
 async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
-    let mut response = guard_in(&app, request, next).await;
+    normalize_error(guard_in(&app, request, next).await).await
+}
+
+async fn normalize_error(mut response: Response) -> Response {
     if response.status().is_client_error() || response.status().is_server_error() {
         let (parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, 64 << 10)
@@ -297,11 +300,8 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
         } else {
             &message
         };
-        let problem = if parts.extensions.get::<NotSent>().is_some() {
-            serde_json::json!({"error": message, "sent": false})
-        } else {
-            serde_json::json!({"error": message})
-        };
+        let problem =
+            crate::error_reply::document(message, parts.extensions.get::<NotSent>().is_some());
         response = (parts.status, Json(problem)).into_response();
         for name in [header::WWW_AUTHENTICATE, header::ALLOW] {
             if let Some(value) = parts.headers.get(&name) {
@@ -1803,6 +1803,56 @@ mod damaged_service_state_tests {
             assert_eq!(status, StatusCode::OK, "{message}");
             let copy = dir.path().join("history-pending.damaged.json");
             assert_eq!(std::fs::read(copy).unwrap(), bytes);
+        }
+    }
+}
+
+/// Exercise the production backend mapping, HTTP normalization and CLI builders.
+#[doc(hidden)]
+pub async fn fuzz_error_reply(kind: u8, message: String) -> Result<Vec<Vec<u8>>, String> {
+    use crate::error_reply::CliError;
+    let error = || match kind % 8 {
+        0 => Error::NotFound,
+        1 => Error::Busy,
+        2 => Error::Refused(message.clone()),
+        3 => Error::NotSent(message.clone()),
+        4 => Error::Unavailable,
+        5 => Error::NotSaved,
+        6 => Error::Authentication,
+        _ => Error::Failed(message.clone()),
+    };
+    let cli = CliError::from(error());
+    let response = normalize_error(backend_error(error()).into_response()).await;
+    let bytes = axum::body::to_bytes(response.into_body(), crate::error_reply::MAX_BYTES)
+        .await
+        .map_err(|e| e.to_string())?;
+    let cli_value = cli.document();
+    let queue = CliError::from_queue(&cli_value).document();
+    Ok(vec![
+        bytes.to_vec(),
+        serde_json::to_vec(&cli_value).map_err(|e| e.to_string())?,
+        serde_json::to_vec(&queue).map_err(|e| e.to_string())?,
+    ])
+}
+
+#[tokio::test]
+async fn error_reply_bounds_and_delivery_markers() {
+    for kind in 0..8 {
+        for message in [
+            String::new(),
+            "\0\n\"\\".repeat(65536),
+            "é🦀".repeat(65536),
+            String::from_utf8_lossy(&[0xff, 0xc0, 0x80]).repeat(65536),
+        ] {
+            for bytes in fuzz_error_reply(kind, message).await.unwrap() {
+                assert!(bytes.len() <= crate::error_reply::MAX_BYTES);
+                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(value.get("error").unwrap().is_string());
+                assert_eq!(
+                    value.get("sent"),
+                    (kind == 3).then_some(&serde_json::Value::Bool(false))
+                );
+            }
         }
     }
 }

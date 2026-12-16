@@ -1,6 +1,6 @@
 # Printer response fuzzing
 
-Twenty-one independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
+Twenty-two independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
 JSON, TOML, Digest headers, G-code comments, FTP text and binary bytes in the shapes used by crate tests.
 No target constructs a client, opens a file, runs a slicer or connects to a printer.
 
@@ -19,7 +19,7 @@ Summary crash counts include retained artifacts from earlier runs.
 
 ## Scheduled runs and results
 
-The GitHub Actions **Fuzz** workflow runs all twenty-one targets every Sunday at
+The GitHub Actions **Fuzz** workflow runs all twenty-two targets every Sunday at
 06:00 UTC on the default branch. To run it manually, open **Actions → Fuzz →
 Run workflow**, choose a branch and optionally set `seconds` (default 300 per
 target; integer from 1 to 3600). Each target has its own Ubuntu job, nightly Rust,
@@ -67,6 +67,7 @@ matrix in `.github/workflows/fuzz.yml`. CI checks agreement with
 | history_pending | pending history and legacy safety metadata parsers |
 | history | JSONL history parser |
 | stop_receipt | receipt decoding, timestamp and file identity matching |
+| error_reply | HTTP backend error normalization, CLI backend conversion and queue error documents; JSON validity, 64 KiB cap and NotSent marker |
 | confirmations | ledger decoding and restart invalidation, including saturated expiry arithmetic |
 
 ## Parser inventory
@@ -80,7 +81,7 @@ printers_repetier reconcile already parsed snapshots; they have no separate wire
 Coverage limits: FTPS I/O line bounds, HTTP snapshot composition and network monitor
 event routing remain in I/O methods and are not directly covered by these targets.
 Repetier-Server uses API-key authentication rather than session login; the existing
-repetier target reaches its checked reply parser. New targets cap inputs at 64 KiB.
+repetier target reaches its checked reply parser. Protocol targets cap inputs at 64 KiB; error_reply permits up to 1 MiB to exercise oversized messages.
 The SDCP envelope target uses local channels without starting a worker; command
 correlation and machine actions remain outside its scope.
 

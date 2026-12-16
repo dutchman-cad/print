@@ -12,3 +12,5 @@
 - Show setting and Orca profile names without doubled backslashes.
 - `status --server URL` says when the service last failed to save its state; `--json` keeps
   `last_save_failed_at`.
+- Error replies are capped at 64 KiB; a very long message is shortened and keeps
+  `"sent": false`.

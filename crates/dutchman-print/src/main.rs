@@ -224,45 +224,7 @@ impl Drop for Lock {
     }
 }
 
-/// Preserve delivery information until the CLI formats its error document.
-#[derive(Debug)]
-struct CliError {
-    message: String,
-    not_sent: bool,
-}
-impl From<String> for CliError {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            not_sent: false,
-        }
-    }
-}
-impl From<&str> for CliError {
-    fn from(message: &str) -> Self {
-        message.to_owned().into()
-    }
-}
-impl From<dutchman_print::backend::Error> for CliError {
-    fn from(error: dutchman_print::backend::Error) -> Self {
-        Self {
-            not_sent: matches!(error, dutchman_print::backend::Error::NotSent(_)),
-            message: error.to_string(),
-        }
-    }
-}
-impl std::ops::Deref for CliError {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.message
-    }
-}
-#[cfg(test)]
-impl<T: AsRef<str>> PartialEq<T> for CliError {
-    fn eq(&self, other: &T) -> bool {
-        self.message == other.as_ref()
-    }
-}
+use dutchman_print::error_reply::CliError;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -287,10 +249,7 @@ async fn main() -> ExitCode {
             // A save can fail after the command wrote its result. Stdout stays one document,
             // so that failure is reported on stderr and by the exit status only.
             if json && !WROTE_OUTPUT.load(Ordering::Relaxed) {
-                let mut document = serde_json::json!({"error": err.message});
-                if err.not_sent {
-                    document["sent"] = serde_json::json!(false);
-                }
+                let document = err.document();
                 let _ = output(&document);
             }
             eprintln!("dutchman-print: {}", terminal_text(&err));

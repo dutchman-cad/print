@@ -26,6 +26,7 @@ pub mod config;
 pub mod confirmation;
 pub mod duet;
 pub mod elegoo_sdcp;
+pub mod error_reply;
 pub mod history;
 mod history_pending;
 pub mod init;
@@ -337,3 +338,6 @@ mod stop_deadline;
 
 #[cfg(test)]
 extern crate self as dutchman_print;
+
+#[doc(hidden)]
+pub use server::fuzz_error_reply;
