@@ -7,17 +7,18 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, OnceLock,
 };
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 pub(crate) type Records = HashMap<String, Record>;
 enum Write {
-    Save(Vec<u8>),
+    Save,
     Flush(oneshot::Sender<()>),
 }
 #[derive(Default)]
 pub(crate) struct Pending {
     pub records: Mutex<Records>,
     writer: OnceLock<mpsc::Sender<Write>>,
+    latest: Arc<OnceLock<watch::Sender<Vec<u8>>>>,
     legacy: OnceLock<Records>,
     migrated: Arc<AtomicBool>,
     #[cfg(test)]
@@ -41,6 +42,8 @@ impl Pending {
         };
         let writer = self.writer.get_or_init(|| {
             let (sender, mut receiver) = mpsc::channel(64);
+            let (latest, mut snapshots) = watch::channel(bytes.clone());
+            let _ = self.latest.set(latest);
             let path = path.to_path_buf();
             let migrated = self.migrated.clone();
             #[cfg(test)]
@@ -48,9 +51,10 @@ impl Pending {
             tokio::spawn(async move {
                 while let Some(write) = receiver.recv().await {
                     match write {
-                        Write::Save(bytes) => {
+                        Write::Save => {
                             #[cfg(test)]
                             hook.before_write().await;
+                            let bytes = snapshots.borrow_and_update().clone();
                             if crate::safety::write_state(&path, &bytes).await.is_ok() {
                                 migrated.store(true, Ordering::Release);
                             } else {
@@ -65,7 +69,12 @@ impl Pending {
             });
             sender
         });
-        if writer.try_send(Write::Save(bytes)).is_err() {
+        if let Some(latest) = self.latest.get() {
+            latest.send_replace(bytes);
+        }
+        // A full channel already contains a wakeup: that wakeup reads the newest
+        // snapshot, rather than an obsolete copy captured when it was queued.
+        if let Err(mpsc::error::TrySendError::Closed(_)) = writer.try_send(Write::Save) {
             crate::history::log_error();
         }
     }
@@ -212,9 +221,17 @@ mod tests {
         for _ in 0..65 {
             pending.changed(&path, &Records::new());
         }
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "printer":"one", "printer_kind":"simulated", "outcome":"done", "ended_at":""
+        }))
+        .unwrap();
+        let newest = Records::from([("latest".into(), record)]);
+        pending.changed(&path, &newest);
         pending.hook.release.notify_one();
         pending.flush().await;
-        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        assert!(parse_pending(&std::fs::read(&path).unwrap())
+            .unwrap()
+            .contains_key("latest"));
         assert!(pending.migrated.load(Ordering::Acquire));
     }
 }

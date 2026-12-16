@@ -32,6 +32,7 @@ struct Review {
     hash: String,
 }
 
+#[derive(Clone)]
 enum HistoryTask {
     Job(Job, Option<&'static str>),
     Clear(crate::history::Record),
@@ -52,6 +53,7 @@ pub struct Safety {
     history_pending: Arc<crate::history_pending::Pending>,
     history_poll: Arc<Mutex<()>>,
     history_tasks: Arc<tokio::sync::Semaphore>,
+    history_retry: Arc<std::sync::Mutex<std::collections::VecDeque<HistoryTask>>>,
     store: Option<std::path::PathBuf>,
     history_root: Option<std::path::PathBuf>,
     clock: Arc<dyn crate::simulated::Clock>,
@@ -243,6 +245,7 @@ impl Safety {
             history_pending: Arc::new(crate::history_pending::Pending::default()),
             history_poll: Arc::new(Mutex::new(())),
             history_tasks: Arc::new(tokio::sync::Semaphore::new(64)),
+            history_retry: Arc::default(),
             store: None,
             history_root: None,
             clock: Arc::new(crate::simulated::SystemClock::default()),
@@ -254,17 +257,51 @@ impl Safety {
         self.history_root = Some(root);
         self
     }
+    fn retain_history(&self, task: HistoryTask) {
+        // Poll snapshots can be reconstructed from the pending map. Never retain
+        // their potentially large copies in the bounded retry buffer.
+        if matches!(task, HistoryTask::Poll(..)) {
+            return;
+        }
+        let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = retry.iter_mut().find(|existing| match (&task, existing) {
+            (HistoryTask::Job(job, _), HistoryTask::Job(old, _)) => job.id == old.id,
+            (HistoryTask::Started(id, _), HistoryTask::Started(old, _)) => id == old,
+            (HistoryTask::Stop(ids, sent), HistoryTask::Stop(old, old_sent)) => {
+                ids == old && sent == old_sent
+            }
+            _ => false,
+        }) {
+            *existing = task;
+            return;
+        }
+        if retry.len() < 5000 {
+            retry.push_back(task);
+        } else {
+            crate::history::log_error();
+        }
+    }
+    fn retry_history(&self) {
+        let tasks = {
+            let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *retry)
+        };
+        for task in tasks {
+            self.queue_history(task);
+        }
+    }
     fn queue_history(&self, task: HistoryTask) {
         if self.history_root.is_none() {
             return;
         }
         let Ok(permit) = self.history_tasks.clone().try_acquire_owned() else {
-            crate::history::log_error();
+            self.retain_history(task);
             return;
         };
         let safety = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let retry = task.clone();
             let result: Result<(), Error> = async {
                 match task {
                     HistoryTask::Job(job, outcome) => safety.record_job(&job, outcome).await,
@@ -300,6 +337,7 @@ impl Safety {
             }
             .await;
             if result.is_err() {
+                safety.retain_history(retry);
                 crate::history::log_error();
             }
         });
@@ -313,6 +351,7 @@ impl Safety {
         }
     }
     pub async fn poll_history_best_effort(&self, restarting: bool) {
+        self.retry_history();
         let records = self.history_records(restarting).await;
         self.queue_history(HistoryTask::Poll(restarting, records));
     }
@@ -386,6 +425,7 @@ impl Safety {
     }
     /// Polling only reads backend jobs; it never sends machine commands.
     pub async fn poll_history(&self, restarting: bool) -> Result<(), Error> {
+        self.retry_history();
         if self.history_root.is_none() {
             return Ok(());
         }
@@ -393,15 +433,16 @@ impl Safety {
         self.poll_history_records(restarting, records).await
     }
     async fn history_records(&self, restarting: bool) -> Vec<crate::history::Record> {
-        self.history_pending
-            .records
-            .lock()
-            .await
+        let records = self.history_pending.records.lock().await;
+        // Retry a failed pending-file write even if no metadata changed.
+        self.checkpoint_history(&records);
+        records
             .values()
             .filter(|r| restarting || r.started_at.is_some())
             .cloned()
             .collect()
     }
+
     async fn poll_history_records(
         &self,
         restarting: bool,
@@ -1918,6 +1959,93 @@ mod tests {
         assert_eq!(reply.state, PrinterState::Idle);
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
         assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn seventy_ending_jobs_retry_after_permit_saturation_exactly_once() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let template = backend.job("job0").await.unwrap();
+        let permits = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        for i in 0..70 {
+            let id = format!("ending{i}");
+            let mut job = template.clone();
+            job.id = id.clone();
+            job.state = JobState::Done;
+            backend.jobs.lock().await.insert(id.clone(), job.clone());
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .insert(id.clone(), pending_record("one", &id, true));
+            safety.record_job_best_effort(&job);
+        }
+        assert_eq!(safety.history_pending.records.lock().await.len(), 70);
+        drop(permits);
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 70);
+        for i in 0..70 {
+            let id = format!("ending{i}");
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|r| r.job_id.as_deref() == Some(id.as_str()))
+                    .count(),
+                1
+            );
+        }
+        assert!(safety.history_pending.records.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saturated_start_metadata_and_clear_are_retried() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", false));
+        let permits = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        safety.queue_history(HistoryTask::Started(
+            "job0".into(),
+            "2026-01-01T00:00:00Z".into(),
+        ));
+        let mut clear = pending_record("one", "unused", false);
+        clear.job_id = None;
+        clear.outcome = "bed_clear".into();
+        clear.ended_at = crate::history::now();
+        safety.queue_history(HistoryTask::Clear(clear));
+        drop(permits);
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        assert!(safety.history_pending.records.lock().await["job0"]
+            .started_at
+            .is_some());
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "bed_clear");
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

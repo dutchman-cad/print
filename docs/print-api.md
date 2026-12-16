@@ -477,7 +477,10 @@ Bed-clear acknowledgements use `outcome: "bed_clear"`, printer identity, and `en
 other fields are null. No operator identity is known. This audit entry never restores
 clearance. History writes are best effort and run outside machine-action responses.
 Failures are logged without changing actions or status reads; this history route still
-reports storage errors. Pending records are stored separately from safety state and migrate
+reports storage errors. Saturated background work is retried on the next history poll
+using at most 5,000 in-memory tasks; pending snapshots coalesce to the newest state.
+Restart recovery uses durable pending records, not the in-memory retry buffer.
+Pending records are stored separately from safety state and migrate
 from older safety files on startup. History disk writes hold no machine safety lock; Stop
 calls the backend first and withdraws clearance even if the backend reports an error.
 No external printer jobs are added to history.

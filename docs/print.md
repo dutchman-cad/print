@@ -488,14 +488,16 @@ URL-shaped labels are redacted. Bed-clear records contain printer identity, `bed
 and the acknowledgement time; job fields are null. No operator identity is collected.
 History never restores bed clearance after a restart. History is best effort: a write
 problem is logged and never blocks, delays, or changes a print action or status read.
-Action-side writes run in a bounded background queue; an overloaded queue is logged
-without changing the machine result. The history command and API
+Action-side writes use 64 background permits. Rejected work is retained for the next
+history poll in a retry buffer capped at 5,000 tasks; beyond that cap history remains
+best effort. Pending job records also remain available to polling. The retry buffer
+is in memory only; restart recovery uses the last durable pending snapshot. The history command and API
 route still report storage errors, so repair storage if the journal cannot be read.
 
 Pending job metadata uses its own mutex and a separate `history-pending.json` file in the
 service's private data folder. CLI state uses a matching `*.history-pending.json` file,
 so CLI and service records do not overwrite each other's pending metadata. A background
-writer receives serialized snapshots and performs disk I/O after data locks are released;
+writer coalesces serialized snapshots, keeping the newest when busy, and performs disk I/O after data locks are released;
 it never holds the machine safety mutex. Stop reaches the backend before any bookkeeping,
 even when a history write is stalled. A failed Stop still withdraws bed clearance.
 
