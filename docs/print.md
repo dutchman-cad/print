@@ -387,7 +387,7 @@ even while Start is waiting for its safety state to be saved. Pending history wr
 delay sending Stop or Cancel. A Stop or Cancel during that save prevents
 the pending Start from being sent.
 
-| Service file | Write trigger | Steady idle / printing / offline writes |
+| Data-folder file (patterns relative to the data folder) | Write trigger | Steady idle / printing / offline writes |
 | --- | --- | --- |
 | `jobs.json` | Preparation, job actions, forgetting expired jobs | None from the timer without expiry; actions save immediately |
 | `saved.json` | Saved job metadata and action checkpoints, expiry | None without a checkpoint requiring changes or a failed-save retry |
@@ -396,10 +396,24 @@ the pending Start from being sent.
 | `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
-| `history.lock`, service lock | Open/create for exclusive access | No periodic content writes |
-| State `.new` files | Atomic replacement of the corresponding state file | Same trigger as that state save; no independent timer |
-| Job input, sliced output, preview and slicer scratch files | Upload, preparation and slicing | None without preparation; expiry removes old job folders |
+| `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
+| `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
+| `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
+| `simulation-*.json`, `simulation-*.printers.json` | CLI simulated or real-printer job snapshot, keyed by config path; commands save results and expiry | No background CLI timer; even a read command can reconcile history and save state |
+| `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
+| `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
+| `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `*/input.3mf`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
+| `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
 | Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; repeated failures may produce diagnostics on each poll, and an external log collector may store them |
+
+The table includes CLI files and temporary files that may disappear before a directory listing.
+`*` denotes a generated name or archive entry; external slicers may also create their own
+scratch files inside the job folder. Explicit CLI output destinations (such as `init`
+configuration and `check --out` reports) are user-selected paths, not automatic
+data-folder state. Logs go to standard error, not a data-folder file.
 
 Printing progress and an offline printer do not by themselves cause periodic state
 saves. Finished jobs can add history records. Expiry skips printing, paused and

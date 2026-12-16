@@ -5801,3 +5801,166 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         );
     }
 }
+
+// Read the allowlist from the guide so a newly persisted path needs documentation.
+fn documented_data_path(path: &str) -> bool {
+    fn matches(pattern: &str, value: &str) -> bool {
+        if let Some((prefix, suffix)) = pattern.split_once('*') {
+            value.strip_prefix(prefix).is_some_and(|rest| {
+                (0..=rest.len()).any(|i| {
+                    rest.is_char_boundary(i)
+                        && !rest[..i].contains('/')
+                        && matches(suffix, &rest[i..])
+                })
+            })
+        } else {
+            pattern == value
+        }
+    }
+    let guide = include_str!("../../../docs/print.md");
+    let table = guide.split("| Data-folder file").nth(1).unwrap();
+    table
+        .lines()
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .any(|line| {
+            line.split('|')
+                .nth(1)
+                .unwrap()
+                .split('`')
+                .enumerate()
+                .any(|(i, pattern)| i % 2 == 1 && matches(pattern, path))
+        })
+}
+
+fn assert_documented_data_files(root: &Path) -> Vec<String> {
+    fn visit(root: &Path, dir: &Path, files: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, files);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .replace('\\', "/");
+                assert!(
+                    documented_data_path(&relative),
+                    "Undocumented data file: {relative}"
+                );
+                files.push(relative);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    visit(root, root, &mut files);
+    files
+}
+
+#[test]
+fn inventory_patterns_reject_unknown_files_and_cover_recovery_and_scratch() {
+    for path in [
+        "stop-abc.json",
+        "stop-abc.new",
+        "history-pending.damaged.json",
+        "simulation-123.printers.history-pending.damaged.json",
+        "simulation-123.printers.lock",
+        "simulation-123.safety.new",
+        "abc/check/check.zip",
+        "abc/dutchman-machine.json",
+    ] {
+        assert!(
+            documented_data_path(path),
+            "Missing documented pattern: {path}"
+        );
+    }
+    for path in [
+        "unexpected.json",
+        "abc/unexpected.json",
+        "abc/nested/input.3mf",
+    ] {
+        assert!(
+            !documented_data_path(path),
+            "Overbroad documented pattern: {path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn synthetic_lifecycle_writes_only_documented_data_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let (app, safety) = dutchman_print::router_with_shutdown(
+        simulation(clock.clone()),
+        settings(dir.path(), clock.clone()),
+    );
+    for action in ["stop", "cancel"] {
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let start = format!("/api/v1/jobs/{id}/start");
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        accepted(&app, confirmed(&app, &start, &token()).await, 200).await;
+        clock.advance(5);
+        let path = if action == "stop" {
+            "/api/v1/printers/demo/stop".to_owned()
+        } else {
+            format!("/api/v1/jobs/{id}/cancel")
+        };
+        accepted(&app, confirmed(&app, &path, &token()).await, 200).await;
+        accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        safety.flush_history().await;
+        assert_documented_data_files(dir.path());
+    }
+    queue_add(&app, "demo").await;
+    accepted(&app, get("/api/v1/queue"), 200).await;
+    accepted(&app, get("/api/v1/history"), 200).await;
+    safety.flush_history().await;
+    let files = assert_documented_data_files(dir.path());
+    for required in [
+        "jobs.json",
+        "saved.json",
+        "safety.json",
+        "confirmations.json",
+        "queue.json",
+        "history.jsonl",
+        "history-pending.json",
+        "history.lock",
+    ] {
+        assert!(
+            files.iter().any(|file| file == required),
+            "Lifecycle did not exercise {required}"
+        );
+    }
+    assert!(files
+        .iter()
+        .any(|file| file.starts_with("stop-") && file.ends_with(".json")));
+}
+
+#[test]
+fn cli_preparation_writes_only_documented_data_files() {
+    let root = tempfile::tempdir().unwrap();
+    let config = private_config(root.path(), CONFIG);
+    let input = root.path().join("part.3mf");
+    std::fs::write(&input, model()).unwrap();
+    let output = cli(
+        &config,
+        &[
+            "print",
+            input.to_str().unwrap(),
+            "--printer",
+            "demo",
+            "--json",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let files = assert_documented_data_files(&root.path().join("data"));
+    assert!(files
+        .iter()
+        .any(|file| file.starts_with("simulation-") && file.ends_with(".json")));
+}
