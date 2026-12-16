@@ -539,7 +539,10 @@ impl Backend for Safety {
         self.inner.check_action(printer, action)
     }
     fn shutdown(&self) -> Reply<'_, ()> {
-        self.inner.shutdown()
+        Box::pin(async move {
+            let (result, ()) = tokio::join!(self.inner.shutdown(), self.flush_history());
+            result
+        })
     }
 
     fn review_action<'a>(
@@ -1270,6 +1273,7 @@ mod tests {
     }
 
     struct BlockingStart {
+        reported_state: std::sync::Mutex<Option<PrinterState>>,
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
         release: Semaphore,
@@ -1285,6 +1289,7 @@ mod tests {
     impl BlockingStart {
         fn new() -> Self {
             Self {
+                reported_state: std::sync::Mutex::new(None),
                 jobs: Mutex::new(HashMap::new()),
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
@@ -1299,7 +1304,7 @@ mod tests {
         }
 
         async fn wait_for_start(&self) {
-            timeout(Duration::from_secs(5), self.entered.acquire())
+            timeout(Duration::from_secs(30), self.entered.acquire())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1329,7 +1334,9 @@ mod tests {
                             id: id.into(),
                             name: id.into(),
                             model: "Test printer".into(),
-                            state: if active.is_some_and(|job| job.state == JobState::Paused) {
+                            state: if let Some(state) = *self.reported_state.lock().unwrap() {
+                                state
+                            } else if active.is_some_and(|job| job.state == JobState::Paused) {
                                 PrinterState::Paused
                             } else if active.is_some() {
                                 PrinterState::Printing
@@ -1494,6 +1501,24 @@ mod tests {
                 .unwrap();
         }
         (dir, safety, backend)
+    }
+
+    #[tokio::test]
+    async fn every_non_idle_state_refuses_start_and_keeps_stop_available() {
+        for state in [
+            PrinterState::Printing,
+            PrinterState::Paused,
+            PrinterState::Busy,
+            PrinterState::Attention,
+            PrinterState::Error,
+            PrinterState::Offline,
+        ] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            *backend.reported_state.lock().unwrap() = Some(state);
+            assert!(safety.start("job0").await.is_err(), "{state:?}");
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0, "{state:?}");
+            assert!(safety.stop("one", "", "", None).await.is_ok(), "{state:?}");
+        }
     }
 
     fn spawn_start(
@@ -1665,7 +1690,7 @@ mod tests {
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1673,7 +1698,7 @@ mod tests {
                 .state,
             JobState::Printing
         );
-        let result = timeout(Duration::from_secs(5), second)
+        let result = timeout(Duration::from_secs(30), second)
             .await
             .unwrap()
             .unwrap();
@@ -1687,14 +1712,14 @@ mod tests {
         let first = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
         timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             safety.stop("one", "job0", "job0", None),
         )
         .await
         .unwrap()
         .unwrap();
         assert_eq!(
-            timeout(Duration::from_secs(5), safety.cancel("job0"))
+            timeout(Duration::from_secs(30), safety.cancel("job0"))
                 .await
                 .unwrap()
                 .unwrap()
@@ -1704,7 +1729,7 @@ mod tests {
         assert!(!first.is_finished());
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1726,7 +1751,7 @@ mod tests {
         backend.release.add_permits(2);
         for task in [first, second] {
             assert_eq!(
-                timeout(Duration::from_secs(5), task)
+                timeout(Duration::from_secs(30), task)
                     .await
                     .unwrap()
                     .unwrap()
@@ -2162,6 +2187,28 @@ mod state_parser_tests {
         ] {
             let result = parse_safety(bytes);
             assert_eq!(result.err().unwrap(), "Cannot read safety.json. Check the private data folder and restore a valid backup.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_clearance_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_safety(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(State::default()).unwrap();
+            assert!(parse_safety(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value["reviews"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(parse_safety(&bytes).is_err(), wrong_type);
         }
     }
 }

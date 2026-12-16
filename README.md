@@ -39,6 +39,9 @@ Not released yet. Tested against simulated printers.
 
 Choose `simulated` in step 2 to try Print without a printer.
 
+CLI automation: see the [exit code table](docs/print.md#exit-codes) (0 success,
+1 runtime failure, 2 argument parsing error).
+
 ## Printers
 
 | Printer or software | `kind` | Status | Control |
@@ -58,7 +61,8 @@ Choose `simulated` in step 2 to try Print without a printer.
 | Bambu Lab in LAN mode | `bambu` | Simulated only | Monitoring; control is experimental and off unless `lan_control = true` |
 
 The API reports each printer's supported actions in `controls`; bed clear is available
-wherever Start is. Moonraker and U1 include resume only after `resume_commissioned = true`.
+wherever Start is. If saving fails after an accepted action, the API error names the
+action sent and asks you to check storage and printer status. Moonraker and U1 include resume only after `resume_commissioned = true`.
 
 Every machine action needs a confirmation the server issues for that printer and job, and
 a person who has checked the bed. [docs/print.md](docs/print.md) describes each kind's
@@ -99,6 +103,9 @@ id = "workbench"
 name = "Workbench demo"
 model = "Example printer"
 ```
+
+Config mistakes report the printer, field, and correction before any printer connection.
+The [guide](docs/print.md) explains each setting.
 
 On Unix, make it private with `chmod 600 config.toml`. List the simulated printer or
 start the local job API:

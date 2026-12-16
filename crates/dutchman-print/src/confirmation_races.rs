@@ -1,0 +1,261 @@
+//! Public API regressions using an in-process printer mock; no network connections.
+use crate::backend::{coverage_tests::Bare, *};
+use crate::simulated::Clock;
+use crate::{router, ServerConfig};
+use axum::{body::Body, http::Request, Router};
+use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use tokio::sync::{Barrier, Mutex};
+use tower::ServiceExt as _;
+
+const INVALID: &str = "Confirmation is invalid, used, or expired. Confirm again.";
+const CHANGED: &str = "The printer changed since you confirmed; confirm again.";
+#[derive(Default)]
+struct Time(AtomicU64);
+impl Clock for Time {
+    fn now(&self) -> Duration {
+        Duration::from_secs(self.0.load(Ordering::SeqCst))
+    }
+}
+struct Mock {
+    live: Mutex<Printer>,
+    commands: AtomicUsize,
+    reads: AtomicUsize,
+    barrier: Barrier,
+    clock: Arc<Time>,
+}
+impl Mock {
+    fn new(clock: Arc<Time>) -> Self {
+        let mut live = crate::backend::coverage_tests::printer();
+        live.state = PrinterState::Printing;
+        live.job_id = Some("live-one".into());
+        live.job_name = Some("Part".into());
+        Self {
+            live: Mutex::new(live),
+            commands: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            barrier: Barrier::new(2),
+            clock,
+        }
+    }
+}
+impl Backend for Mock {
+    fn printers(&self) -> Reply<'_, Vec<Printer>> {
+        Box::pin(async { Ok(vec![self.live.lock().await.clone()]) })
+    }
+    fn printer<'a>(&'a self, id: &'a str) -> Reply<'a, Printer> {
+        Box::pin(async move {
+            if self
+                .reads
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                self.barrier.wait().await;
+            }
+            let mut live = self.live.lock().await.clone();
+            live.id = id.into();
+            Ok(live)
+        })
+    }
+    fn prepare<'a>(
+        &'a self,
+        id: &'a str,
+        path: &'a std::path::Path,
+        printer: &'a str,
+        options: Options,
+    ) -> Reply<'a, Estimate> {
+        Bare.prepare(id, path, printer, options)
+    }
+    fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+        self.commands.fetch_add(1, Ordering::SeqCst);
+        Bare.start(id)
+    }
+    fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+        self.commands.fetch_add(1, Ordering::SeqCst);
+        Bare.cancel(id)
+    }
+    fn pause<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+        self.commands.fetch_add(1, Ordering::SeqCst);
+        Bare.pause(id)
+    }
+    fn resume<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+        self.commands.fetch_add(1, Ordering::SeqCst);
+        Bare.resume(id)
+    }
+    fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+        Bare.job(id)
+    }
+    fn forget<'a>(&'a self, id: &'a str) -> Reply<'a, ()> {
+        Bare.forget(id)
+    }
+    fn stop<'a>(
+        &'a self,
+        _: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        _: Option<&'a str>,
+    ) -> Reply<'a, Printer> {
+        Box::pin(async move {
+            let live = self.live.lock().await;
+            assert_eq!(live.job_id.as_deref(), Some(identity));
+            assert_eq!(live.job_name.as_deref(), Some(name));
+            self.commands.fetch_add(1, Ordering::SeqCst);
+            // Keep telemetry active to model a command whose completion is not yet reported.
+            Ok(live.clone())
+        })
+    }
+}
+fn app(dir: &std::path::Path, mock: Arc<Mock>) -> Router {
+    let mut config = ServerConfig {
+        clock: mock.clock.clone(),
+        ..ServerConfig::default()
+    };
+    config.storage.data_dir = dir.into();
+    config.storage.min_free = 0;
+    router(mock, config)
+}
+async fn send(app: &Router, path: &str, body: Value, token: Option<&str>) -> (u16, String) {
+    let mut request = Request::post(path).header("content-type", "application/json");
+    if let Some(token) = token {
+        request = request.header("Plugin-Confirmation", token);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let mut body = String::from_utf8(bytes.to_vec()).unwrap();
+    if status >= 400 {
+        // Every refusal is {"error": "..."}; compare its words.
+        let refusal: Value = serde_json::from_str(&body).unwrap();
+        body = refusal["error"].as_str().unwrap().into();
+    }
+    (status, body)
+}
+async fn challenge(app: &Router) -> String {
+    let (status, body) = send(
+        app,
+        "/api/v1/confirmations",
+        json!({"action":"stop", "printer":"p"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+async fn stop(app: &Router, id: &str, path: &str) -> (u16, String) {
+    // Distinct headers ensure the challenge, rather than header replay, is tested.
+    let token = crate::new_job_id().unwrap().repeat(2);
+    send(app, path, json!({"confirmation":id}), Some(&token)).await
+}
+async fn fresh_stop(app: &Router, mock: &Mock, before: usize) {
+    let id = challenge(app).await;
+    let (status, body) = stop(app, &id, "/api/v1/printers/p/stop").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(mock.commands.load(Ordering::SeqCst), before + 1);
+}
+fn fixture() -> (tempfile::TempDir, Arc<Mock>, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = Arc::new(Mock::new(Arc::new(Time::default())));
+    let app = app(dir.path(), mock.clone());
+    (dir, mock, app)
+}
+#[tokio::test]
+async fn simultaneous_confirmation_sends_one_stop_then_fresh_stop_works() {
+    let (_dir, mock, app) = fixture();
+    let id = challenge(&app).await;
+    mock.reads.store(2, Ordering::SeqCst);
+    let (a, b) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            stop(&app, &id, "/api/v1/printers/p/stop"),
+            stop(&app, &id, "/api/v1/printers/p/stop")
+        )
+    })
+    .await
+    .unwrap();
+    let (success, refusal) = if a.0 == 200 { (a, b) } else { (b, a) };
+    assert_eq!(success.0, 200, "{}", success.1);
+    assert_eq!(refusal, (409, INVALID.into()));
+    assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+    fresh_stop(&app, &mock, 1).await;
+}
+#[tokio::test]
+async fn expiry_boundary_refuses_then_fresh_stop_works() {
+    let (_dir, mock, app) = fixture();
+    let id = challenge(&app).await;
+    mock.clock.0.store(60, Ordering::SeqCst);
+    assert_eq!(
+        stop(&app, &id, "/api/v1/printers/p/stop").await,
+        (409, INVALID.into())
+    );
+    assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
+    fresh_stop(&app, &mock, 0).await;
+}
+#[tokio::test]
+async fn changed_live_job_refuses_then_fresh_stop_works() {
+    let (_dir, mock, app) = fixture();
+    let id = challenge(&app).await;
+    mock.live.lock().await.job_id = Some("live-two".into());
+    assert_eq!(
+        stop(&app, &id, "/api/v1/printers/p/stop").await,
+        (409, CHANGED.into())
+    );
+    assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
+    fresh_stop(&app, &mock, 0).await;
+}
+#[tokio::test]
+async fn wrong_printer_or_job_refuses_then_fresh_stop_works() {
+    for path in ["/api/v1/printers/other/stop", "/api/v1/jobs/other/cancel"] {
+        let (_dir, mock, app) = fixture();
+        let id = challenge(&app).await;
+        assert_eq!(stop(&app, &id, path).await, (409, INVALID.into()));
+        assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
+        fresh_stop(&app, &mock, 0).await;
+    }
+}
+#[tokio::test]
+async fn restart_replay_refuses_then_fresh_stop_works() {
+    let (dir, mock, first) = fixture();
+    let id = challenge(&first).await;
+    assert_eq!(stop(&first, &id, "/api/v1/printers/p/stop").await.0, 200);
+    drop(first);
+    let restarted = app(dir.path(), mock.clone());
+    assert_eq!(
+        stop(&restarted, &id, "/api/v1/printers/p/stop").await,
+        (409, INVALID.into())
+    );
+    assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+    fresh_stop(&restarted, &mock, 1).await;
+}
+
+#[tokio::test]
+async fn confirmation_for_another_job_refuses_then_fresh_stop_works() {
+    let (_dir, mock, app) = fixture();
+    let (status, body) = send(
+        &app,
+        "/api/v1/confirmations",
+        json!({"action":"cancel", "printer":"p", "job":"one"}),
+        None,
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    let challenge: Value = serde_json::from_str(&body).unwrap();
+    let id = challenge["id"].as_str().unwrap();
+    assert_eq!(
+        stop(&app, id, "/api/v1/jobs/two/cancel").await,
+        (409, INVALID.into())
+    );
+    assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
+    fresh_stop(&app, &mock, 0).await;
+}
