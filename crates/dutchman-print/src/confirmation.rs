@@ -1312,4 +1312,96 @@ mod stalled_read_tests {
         let ledger = confirmations.ledger.try_lock().unwrap();
         assert!(ledger.is_none());
     }
+    #[tokio::test]
+    async fn memory_stop_and_cancel_capacity_is_bounded_and_expiry_reclaims_space() {
+        for action in ["stop", "cancel"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("confirmations.json");
+            std::fs::write(&path, b"damaged").unwrap();
+            let c = Confirmations::new(Some(path.clone()));
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = PrinterState::Printing;
+            printer.job_id = Some("live".into());
+            printer.job_name = Some("Part".into());
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+            let input = Intent {
+                action: action.into(),
+                printer: "p".into(),
+                job: (action == "cancel").then(|| "one".into()),
+            };
+            for n in 0..10000 {
+                let challenge = c
+                    .issue(
+                        &safety,
+                        input.clone(),
+                        Duration::ZERO,
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    .unwrap();
+                if n == 0 {
+                    for field in 0..3 {
+                        let mut wrong = input.clone();
+                        match field {
+                            0 => {
+                                wrong.action =
+                                    if action == "stop" { "cancel" } else { "stop" }.into()
+                            }
+                            1 => wrong.printer = "other".into(),
+                            _ => wrong.job = Some("other".into()),
+                        }
+                        assert_eq!(
+                            c.consume(&safety, &challenge.id, &wrong, None, Duration::ZERO)
+                                .await
+                                .unwrap_err()
+                                .to_string(),
+                            refused().to_string()
+                        );
+                    }
+                    // Binding failures leave the original confirmation usable.
+                    c.consume(&safety, &challenge.id, &input, None, Duration::ZERO)
+                        .await
+                        .unwrap();
+                }
+            }
+            assert!(c.ledger.lock().await.is_none());
+            for _ in 0..3 {
+                assert!(matches!(
+                    c.issue(
+                        &safety,
+                        input.clone(),
+                        Duration::ZERO,
+                        Duration::from_secs(60)
+                    )
+                    .await,
+                    Err(Error::Unavailable)
+                ));
+                let guard = c.unsaved.lock().await;
+                let ledger = guard.as_ref().unwrap();
+                assert_eq!(ledger.challenges.len(), 10000);
+                assert!(ledger.headers.is_empty());
+            }
+            // The issue path prunes expired replay headers as well as challenges.
+            c.unsaved
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .headers
+                .insert("expired".into(), 60);
+            c.issue(
+                &safety,
+                input,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+            let guard = c.unsaved.lock().await;
+            let ledger = guard.as_ref().unwrap();
+            assert_eq!(ledger.challenges.len(), 1);
+            assert!(ledger.headers.is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), b"damaged");
+        }
+    }
 }

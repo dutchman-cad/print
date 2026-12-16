@@ -76,7 +76,11 @@ impl Backend for Mock {
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         self.commands.fetch_add(1, Ordering::SeqCst);
-        Bare.cancel(id)
+        Box::pin(async move {
+            let mut job = Bare.job(id).await?;
+            job.state = JobState::Cancelled;
+            Ok(job)
+        })
     }
     fn pause<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         self.commands.fetch_add(1, Ordering::SeqCst);
@@ -295,4 +299,102 @@ async fn day_forward_expires_confirmation_but_fresh_stop_at_zero_works() {
     fresh_stop(&app, &mock, 1).await;
     mock.clock.0.store(0, Ordering::SeqCst);
     fresh_stop(&app, &mock, 2).await;
+}
+
+// Corrupt the file before router construction so every challenge uses open's
+// unsaved ledger, rather than a previously loaded, healthy saved ledger.
+fn memory_fixture() -> (tempfile::TempDir, Arc<Mock>, Router) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("confirmations.json"), b"damaged").unwrap();
+    let mock = Arc::new(Mock::new(Arc::new(Time::default())));
+    let app = app(dir.path(), mock.clone());
+    (dir, mock, app)
+}
+async fn memory_challenge(app: &Router, action: &str) -> String {
+    let mut intent = json!({"action":action, "printer":"p"});
+    if action == "cancel" {
+        intent["job"] = json!("one");
+    }
+    let (status, body) = send(app, "/api/v1/confirmations", intent, None).await;
+    assert_eq!(status, 201, "{body}");
+    serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+fn memory_route(action: &str) -> &str {
+    if action == "stop" {
+        "/api/v1/printers/p/stop"
+    } else {
+        "/api/v1/jobs/one/cancel"
+    }
+}
+#[tokio::test]
+async fn memory_stop_and_cancel_are_single_use_and_bound_to_intent() {
+    for action in ["stop", "cancel"] {
+        let (dir, mock, app) = memory_fixture();
+        let id = memory_challenge(&app, action).await;
+        for wrong in [
+            "/api/v1/printers/other/stop",
+            "/api/v1/jobs/two/cancel",
+            if action == "stop" {
+                "/api/v1/jobs/one/cancel"
+            } else {
+                "/api/v1/printers/p/stop"
+            },
+        ] {
+            assert_eq!(stop(&app, &id, wrong).await, (409, INVALID.into()));
+            assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
+        }
+        assert_eq!(stop(&app, &id, memory_route(action)).await.0, 200);
+        assert_eq!(
+            stop(&app, &id, memory_route(action)).await,
+            (409, INVALID.into())
+        );
+        assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read(dir.path().join("confirmations.json")).unwrap(),
+            b"damaged"
+        );
+    }
+}
+#[tokio::test]
+async fn memory_stop_and_cancel_expire_at_the_boundary() {
+    for action in ["stop", "cancel"] {
+        for now in [59, 60, 61] {
+            let (_dir, mock, app) = memory_fixture();
+            let id = memory_challenge(&app, action).await;
+            mock.clock.0.store(now, Ordering::SeqCst);
+            let result = stop(&app, &id, memory_route(action)).await;
+            if now < 60 {
+                assert_eq!(result.0, 200, "{}", result.1);
+                assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+            } else {
+                assert_eq!(result, (409, INVALID.into()));
+                assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
+                let fresh = memory_challenge(&app, action).await;
+                assert_eq!(stop(&app, &fresh, memory_route(action)).await.0, 200);
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn memory_stop_and_cancel_races_send_one_command() {
+    for action in ["stop", "cancel"] {
+        let (_dir, mock, app) = memory_fixture();
+        let id = memory_challenge(&app, action).await;
+        mock.reads.store(2, Ordering::SeqCst);
+        let (a, b) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(
+                stop(&app, &id, memory_route(action)),
+                stop(&app, &id, memory_route(action))
+            )
+        })
+        .await
+        .unwrap();
+        let (success, refusal) = if a.0 == 200 { (a, b) } else { (b, a) };
+        assert_eq!(success.0, 200, "{}", success.1);
+        assert_eq!(refusal, (409, INVALID.into()));
+        assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+    }
 }
