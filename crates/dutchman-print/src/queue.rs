@@ -725,7 +725,9 @@ mod coverage_tests {
             e.reason = Some(reason(&problem));
             assert_eq!(problem.1.not_sent, unsent);
             save(&app, &[e]).await.unwrap();
-            let restored = load(&app).await.unwrap();
+            drop(app);
+            let restarted = super::super::coverage_tests::app(dir.path());
+            let restored = load(&restarted).await.unwrap();
             assert_eq!(restored.len(), 1);
             assert_eq!(restored[0].attempted, !unsent);
             assert_eq!(
@@ -734,6 +736,50 @@ mod coverage_tests {
             );
         }
     }
+    #[tokio::test]
+    async fn restart_after_unsent_dispatch_keeps_last_durable_reservation() {
+        for saved_refusal in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = super::super::coverage_tests::app(dir.path());
+            let job = "b".repeat(32);
+            let mut e = entry(&job);
+            e.prepared = Some(job.clone());
+            e.attempted = true;
+            // Dispatch writes this reservation before calling Start.
+            save(&app, &[e.clone()]).await.unwrap();
+            record_start_failure(&mut e, &Error::NotSent("Nothing was sent.".into()));
+            if saved_refusal {
+                save(&app, &[e]).await.unwrap();
+            }
+            drop(app);
+            let restarted = super::super::coverage_tests::app(dir.path());
+            let restored = load(&restarted).await.unwrap();
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0].job, job);
+            assert_eq!(restored[0].prepared.as_deref(), Some(job.as_str()));
+            assert_eq!(restored[0].attempted, !saved_refusal);
+            let id = restored[0].id.clone();
+            *restarted.queue.lock().await = restored;
+            let mut headers = HeaderMap::new();
+            headers.insert("Plugin-Confirmation", "a".repeat(64).parse().unwrap());
+            let error = dispatch(
+                State(restarted.clone()),
+                Path(id),
+                headers,
+                Request::new(axum::body::Body::empty()),
+            )
+            .await
+            .unwrap_err();
+            let expected = if saved_refusal {
+                "The proposed printer changed. Ask for a new queue confirmation."
+            } else {
+                "Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically."
+            };
+            assert_eq!(error, refused(expected));
+            assert_eq!(load(&restarted).await.unwrap()[0].attempted, !saved_refusal);
+        }
+    }
+
     #[tokio::test]
     async fn dispatch_refuses_entry_without_matching_printer_before_confirmation() {
         let dir = tempfile::tempdir().unwrap();
