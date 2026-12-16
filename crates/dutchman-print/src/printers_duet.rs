@@ -96,7 +96,7 @@ impl Printers {
                     | ("cancel", Some("processing" | "paused" | "pausing"))
             )
         {
-            return Err(refuse("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
+            return Err(not_sent("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
         }
         self.validate_control(target).await?;
         if action != "cancel" {

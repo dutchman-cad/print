@@ -236,7 +236,7 @@ impl Simulated {
             return Err(Error::Unavailable);
         }
         if self.external(printer).is_some() {
-            return Err(Error::Refused(
+            return Err(Error::NotSent(
                 "Print did not start this job, so it cannot pause or resume it. Use Stop.".into(),
             ));
         }
@@ -247,14 +247,14 @@ impl Simulated {
                 r.job.printer == printer
                     && matches!(r.job.state, JobState::Printing | JobState::Paused)
             })
-            .ok_or_else(|| Error::Refused("The printer has no active job.".into()))?;
+            .ok_or_else(|| Error::NotSent("The printer has no active job.".into()))?;
         let expected = if pause {
             JobState::Printing
         } else {
             JobState::Paused
         };
         if running.job.state != expected {
-            return Err(Error::Refused("The job is already in that state.".into()));
+            return Err(Error::NotSent("The job is already in that state.".into()));
         }
         if pause {
             if let Some(since) = running.since.take() {
@@ -292,7 +292,7 @@ impl Backend for Simulated {
         if self.controls(printer).contains(&action) {
             Ok(())
         } else {
-            Err(Error::Refused(format!(
+            Err(Error::NotSent(format!(
                 "This printer does not support {action}. Choose a supported control."
             )))
         }
@@ -516,7 +516,7 @@ impl Backend for Simulated {
                 target.job.state,
                 JobState::Ready | JobState::Printing | JobState::Paused
             ) {
-                return Err(Error::Refused("This job has already ended.".into()));
+                return Err(Error::NotSent("This job has already ended.".into()));
             }
             target.job.state = JobState::Cancelled;
             target.since = None;
@@ -537,7 +537,7 @@ impl Backend for Simulated {
             }
             if let Some(external) = self.external(printer) {
                 if identity != EXTERNAL_ID || name != external {
-                    return Err(Error::Refused(
+                    return Err(Error::NotSent(
                         "The live job changed. Read fresh status and confirm Stop again.".into(),
                     ));
                 }
@@ -555,7 +555,7 @@ impl Backend for Simulated {
                     })
                     .filter(|r| r.job.id == identity && r.job.name == name)
                     .ok_or_else(|| {
-                        Error::Refused(
+                        Error::NotSent(
                             "The live job changed. Read fresh status and confirm Stop again."
                                 .into(),
                         )
@@ -951,5 +951,91 @@ mod damaged_jobs_disk_tests {
             .unwrap_err()
             .contains("restore a valid backup"));
         assert!(folder.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn backend(external: bool) -> Simulated {
+        let mut text = "[backend]\nkind='simulated'\n[[printers]]\nid='one'\nname='Synthetic'\nmodel='Synthetic'\n".to_owned();
+        if external {
+            text.push_str("external_job='External'\n");
+        }
+        Simulated::new(
+            toml::from_str(&text).unwrap(),
+            Arc::new(SystemClock::default()),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_refusals_leave_synthetic_printer_unchanged() {
+        for external in [false, true] {
+            let backend = backend(external);
+            let before = serde_json::to_value(backend.printers().await.unwrap()).unwrap();
+            assert!(matches!(backend.pause("one").await, Err(Error::NotSent(_))));
+            assert!(matches!(
+                backend.resume("one").await,
+                Err(Error::NotSent(_))
+            ));
+            assert!(matches!(
+                backend.stop("one", "stale", "stale", None).await,
+                Err(Error::NotSent(_))
+            ));
+            assert!(matches!(
+                backend.check_action("one", "unsupported"),
+                Err(Error::NotSent(_))
+            ));
+            assert_eq!(
+                serde_json::to_value(backend.printers().await.unwrap()).unwrap(),
+                before
+            );
+            assert!(backend.jobs().unwrap().is_empty());
+            assert!(backend.ended_external.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn ended_cancel_and_repeated_transitions_leave_job_unchanged() {
+        let backend = backend(false);
+        backend.jobs().unwrap().insert(
+            "job".into(),
+            Running {
+                job: Job {
+                    detail: None,
+                    id: "job".into(),
+                    printer: "one".into(),
+                    name: "Synthetic".into(),
+                    state: JobState::Paused,
+                    estimate: Estimate::default(),
+                    progress: None,
+                    seconds_left: None,
+                },
+                created: Duration::ZERO,
+                elapsed: Duration::ZERO,
+                since: None,
+            },
+        );
+        assert!(matches!(backend.pause("one").await, Err(Error::NotSent(_))));
+        assert_eq!(
+            backend.jobs().unwrap().get("job").unwrap().job.state,
+            JobState::Paused
+        );
+        backend.resume("one").await.unwrap();
+        assert!(matches!(
+            backend.resume("one").await,
+            Err(Error::NotSent(_))
+        ));
+        backend.cancel("job").await.unwrap();
+        assert!(matches!(
+            backend.cancel("job").await,
+            Err(Error::NotSent(_))
+        ));
+        assert_eq!(
+            backend.jobs().unwrap().get("job").unwrap().job.state,
+            JobState::Cancelled
+        );
     }
 }

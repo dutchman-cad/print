@@ -318,7 +318,7 @@ async fn repetier_reconciliation_and_pending_commands_do_not_claim_a_replacement
         backend.wait_repetier(&mut p, "cancel").await,
         "Live job changed while the command was pending. Read fresh status.",
     );
-    refused(
+    not_sent(
         backend.repetier_control(&mut p, "cancel").await,
         "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.",
     );
@@ -407,7 +407,7 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work() {
 async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
     let (backend, mock, task) = mock().await;
     let client = backend.repetier.get("test").unwrap();
-    refused(
+    not_sent(
         backend
             .review_repetier(client, "start", "test", Some("missing"))
             .await,
@@ -422,7 +422,7 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
             .await,
         "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
     );
-    refused(
+    not_sent(
         backend
             .review_repetier(client, "cancel", "test", Some("one"))
             .await,
@@ -744,7 +744,7 @@ async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_co
 }
 async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_commands_bounded() {
     let (backend, m, task) = prusa_mock().await;
-    refused(
+    not_sent(
         backend.review_action("start", "test", None).await,
         "No matching tracked job. Read status to reconcile the printer.",
     );
@@ -1350,7 +1350,7 @@ async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation(
 }
 async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation_bounded() {
     let (backend, m, task) = octo_mock().await;
-    refused(
+    not_sent(
         backend.review_action("start", "test", Some("absent")).await,
         "No matching tracked job. Read status to reconcile the printer.",
     );
@@ -1361,7 +1361,7 @@ async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation_
         backend.review_action("start", "test", Some("one")).await,
         "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
     );
-    refused(
+    not_sent(
         backend.review_action("cancel", "test", Some("one")).await,
         "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
     );
@@ -1454,7 +1454,7 @@ async fn prusalink_control_requires_live_job_transition_and_acceptance() {
 async fn prusalink_control_requires_live_job_transition_and_acceptance_bounded() {
     let (backend, m, task) = prusa_mock().await;
     let mut p = target();
-    refused(
+    not_sent(
         backend.control_job(&mut p, "pause", &mut None).await,
         "No live job is reported. Read status to reconcile it.",
     );
@@ -1463,7 +1463,7 @@ async fn prusalink_control_requires_live_job_transition_and_acceptance_bounded()
     backend.jobs.lock().await.insert("one".into(), p.clone());
     *m.identity.lock().await = Some(7);
     *m.detail.lock().await = "PAUSED".into();
-    refused(
+    not_sent(
         backend.control_job(&mut p, "pause", &mut None).await,
         "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
     );
@@ -2963,7 +2963,7 @@ async fn repetier_cancel_requires_a_tracked_running_or_exact_queued_job() {
         *m.queued.lock().await =
             json!([{"id":id,"name":if name == "ours" {p.filename.as_str()} else {name}}]);
         backend.jobs.lock().await.insert("one".into(), p.clone());
-        refused(backend.repetier_control(&mut p, "cancel").await,
+        not_sent(backend.repetier_control(&mut p, "cancel").await,
             "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
     }
     assert!(m
@@ -2991,7 +2991,7 @@ async fn duet_control_refuses_independent_tracking_mismatches() {
         m.model.lock().await["state"]["status"] = json!("processing");
         m.model.lock().await["job"] = json!({"file":{"fileName":ours}});
         backend.jobs.lock().await.insert("one".into(), p.clone());
-        refused(backend.duet_control(&mut p, "pause", &mut None).await,
+        not_sent(backend.duet_control(&mut p, "pause", &mut None).await,
             "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
     }
     assert!(m
@@ -3044,7 +3044,7 @@ async fn repetier_review_requires_all_running_evidence() {
             live
         });
         backend.jobs.lock().await.insert("one".into(), p);
-        refused(backend.review_repetier(client, "cancel", "test", Some("one")).await,
+        not_sent(backend.review_repetier(client, "cancel", "test", Some("one")).await,
             "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
     }
     task.abort();
@@ -3069,7 +3069,7 @@ async fn repetier_review_fallback_requires_printer_and_nonempty_matching_remote(
             live
         });
         backend.jobs.lock().await.insert("one".into(), p);
-        refused(
+        not_sent(
             backend
                 .review_repetier(client, "cancel", "test", None)
                 .await,
@@ -3381,7 +3381,7 @@ async fn bambu_dispatch_terminal_reports_require_active_execution_and_cancel_int
             _ => "resume",
         };
         backend.jobs.lock().await.insert("one".into(), p.clone());
-        refused(
+        not_sent(
             backend.bambu_control(&mut p, action, &mut None).await,
             "No matching live job for this command. Read status to reconcile the printer.",
         );
@@ -3406,7 +3406,7 @@ async fn bambu_dispatch_terminal_reports_require_active_execution_and_cancel_int
         .lock()
         .await
         .insert("one".into(), unbound.clone());
-    refused(
+    not_sent(
         backend
             .bambu_control(&mut unbound, "pause", &mut None)
             .await,
@@ -3435,7 +3435,7 @@ async fn bambu_dispatch_terminal_reports_require_active_execution_and_cancel_int
     p.remote = Some("Test cube:123".into());
     p.job.state = JobState::Printing;
     backend.jobs.lock().await.insert("one".into(), p.clone());
-    refused(
+    not_sent(
         backend.bambu_control(&mut p, "pause", &mut None).await,
         "No matching live job for this command. Read status to reconcile the printer.",
     );
@@ -3496,7 +3496,7 @@ async fn control_selection_requires_every_tracked_component() {
             p.job.printer = "other".into();
         }
         backend.jobs.lock().await.insert("one".into(), p);
-        refused(
+        not_sent(
             backend.control("test", "pause", JobState::Printing).await,
             "No matching tracked job. Read status to reconcile the printer.",
         );
@@ -3520,7 +3520,7 @@ async fn prusalink_resume_requires_paused_and_filename_must_match() {
     p.remote = Some("7".into());
     p.job.state = JobState::Printing;
     backend.jobs.lock().await.insert("one".into(), p.clone());
-    refused(
+    not_sent(
         backend.dispatch_control(&mut p, "resume", &mut None).await,
         "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
     );
@@ -3571,7 +3571,7 @@ async fn octoprint_control_refuses_unattempted_and_wrong_transition() {
         } else {
             "pause"
         };
-        refused(backend.dispatch_control(&mut p, action, &mut None).await,
+        not_sent(backend.dispatch_control(&mut p, action, &mut None).await,
             "No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer.");
         assert!(m
             .requests
@@ -3850,7 +3850,7 @@ async fn moonraker_control_requires_each_execution_and_readiness_component() {
                 },
             );
         } else {
-            refused(backend.dispatch_control(&mut p,"pause",&mut None).await,
+            not_sent(backend.dispatch_control(&mut p,"pause",&mut None).await,
                 "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
         }
         assert_eq!(*m.commands.lock().await, 0);
@@ -3935,7 +3935,7 @@ async fn bambu_closed_backend_refuses_consumed_start_and_unbound_review() {
             p.job.printer = "other".into();
         }
         backend.jobs.lock().await.insert("one".into(), p);
-        refused(
+        not_sent(
             backend.review_action("pause", "test", None).await,
             "No matching tracked job. Read status to reconcile the printer.",
         );
@@ -4015,7 +4015,7 @@ async fn octoprint_review_identity_matrix_never_sends_commands() {
         if variant < 2 {
             result.unwrap();
         } else {
-            refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+            not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
         }
         *m.state.lock().await = "Printing".into();
         *m.file.lock().await = None;
@@ -4028,7 +4028,7 @@ async fn octoprint_review_identity_matrix_never_sends_commands() {
             _ => p.remote = Some("replacement".into()),
         }
         backend.jobs.lock().await.insert("one".into(), p);
-        refused(
+        not_sent(
             backend.review_action("cancel", "test", None).await,
             "No matching tracked job. Read status to reconcile the printer.",
         );
@@ -4100,7 +4100,7 @@ async fn duet_review_identity_and_prepared_content_matrix() {
         if variant < 2 {
             result.unwrap();
         } else {
-            refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+            not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
         }
     }
     m.model.lock().await["state"]["status"] = json!("processing");
@@ -4117,7 +4117,7 @@ async fn duet_review_identity_and_prepared_content_matrix() {
         if variant == 0 {
             result.unwrap();
         } else {
-            refused(
+            not_sent(
                 result,
                 "No matching tracked job. Read status to reconcile the printer.",
             );
@@ -4333,8 +4333,8 @@ async fn moonraker_review_checks_each_identity_and_content_component() {
         let result = backend.review_action("cancel", "test", None).await;
         match variant {
             0 => result.unwrap(),
-            4 => refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
-            _ => refused(result, "No matching tracked job. Read status to reconcile the printer."),
+            4 => not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
+            _ => not_sent(result, "No matching tracked job. Read status to reconcile the printer."),
         }
     }
     *m.state.lock().await = "printing".into();
@@ -4350,8 +4350,8 @@ async fn moonraker_review_checks_each_identity_and_content_component() {
         let action = if variant >= 2 { "resume" } else { "cancel" };
         let result = backend.review_action(action, "test", Some("one")).await;
         match variant {
-            0 | 1 => refused(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
-            2 => refused(result, "Review the printer configuration and commission resume before resuming."),
+            0 | 1 => not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
+            2 => not_sent(result, "Review the printer configuration and commission resume before resuming."),
             _ => result.unwrap(),
         }
     }
@@ -4594,7 +4594,7 @@ async fn prusalink_review_fallback_requires_printer_and_remote_identity() {
         if variant == 0 {
             result.unwrap();
         } else {
-            refused(
+            not_sent(
                 result,
                 "No matching tracked job. Read status to reconcile the printer.",
             );
