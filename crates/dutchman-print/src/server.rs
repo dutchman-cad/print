@@ -390,7 +390,7 @@ async fn initialize(app: &App) -> Result<(), Problem> {
 fn spawn_expiry(app: &Shared) {
     // Expiry shares queue membership locking, so queued inputs cannot be deleted
     // by the old folder-age cleanup while waiting for an operator.
-    let weak = Arc::downgrade(&app);
+    let weak = Arc::downgrade(app);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(300)).await;
