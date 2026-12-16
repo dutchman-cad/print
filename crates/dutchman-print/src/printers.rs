@@ -234,6 +234,11 @@ impl Printers {
             .map_err(|_| "Cannot save printer jobs.".into())
     }
     async fn checkpoint(&self, jobs: &BTreeMap<String, Prepared>) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Ok((delay, entered)) = TEST_PUBLISH_DELAY.try_with(Clone::clone) {
+            entered.notify_one();
+            tokio::time::sleep(delay).await;
+        }
         if let Some(path) = &self.store {
             let bytes = serde_json::to_vec(jobs).map_err(|_| Error::Unavailable)?;
             crate::safety::write_state(path, &bytes)
@@ -2682,6 +2687,7 @@ impl Printers {
                 crate::stop_deadline::run(dispatch).await
             }
         };
+        crate::stop_deadline::dispatched();
         self.publish(&mut target).await?;
         if guard.is_none() {
             guard = self.stop_machine(&printer).await?;
@@ -2696,4 +2702,9 @@ impl Printers {
             result.map(|_| target.job)
         }
     }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_PUBLISH_DELAY: (std::time::Duration, Arc<tokio::sync::Notify>);
 }
