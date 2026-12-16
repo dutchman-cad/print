@@ -1278,3 +1278,129 @@ async fn stop_interrupts_sixty_second_reconnect_backoff() {
     assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
     c.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_stop_budget_reaches_mqtt_worker_without_publishing() {
+    let mut budget = None;
+    let result: Result<(), Error> = crate::stop_deadline::run(async {
+        budget = crate::stop_deadline::current();
+        std::future::pending().await
+    })
+    .await;
+    assert!(matches!(result, Err(Error::Refused(_))));
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = control_client(&fake);
+    let (sent, mut received) = oneshot::channel();
+    c.stops
+        .send(CommandRequest {
+            budget,
+            payload: json!({"print":{"command":"stop"}}),
+            identity: None,
+            name: "Test cube".into(),
+            sent,
+        })
+        .await
+        .unwrap();
+    // Start the actual TLS/MQTT worker with an expired request still queued.
+    c.snapshot().await;
+    let mut outcome = None;
+    for _ in 0..100_000 {
+        match received.try_recv() {
+            Ok(result) => {
+                outcome = Some(result);
+                break;
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+            Err(error) => panic!("Stop receipt closed: {error}"),
+        }
+    }
+    assert_eq!(
+        outcome.unwrap().unwrap_err().to_string(),
+        "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_budget_expires_during_bambu_identity_read_without_sending() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    let held = c.worker.lock().await;
+    let result = crate::stop_deadline::run(async {
+        let live = c.snapshot().await;
+        c.command(
+            json!({"print":{"command":"stop"}}),
+            "Test cube",
+            "FAILED",
+            live.job_id.as_deref(),
+            &mut None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Stop was not sent before its deadline. Read fresh status and confirm Stop again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_sent_just_before_bambu_deadline_keeps_held_reply() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::run(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"stop"}}),
+                    "Test cube",
+                    "FAILED",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    fake.release.notify_waiters();
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    stop.await.unwrap().unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
