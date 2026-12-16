@@ -1008,3 +1008,38 @@ mod forward_compatibility_tests {
         assert_eq!(parsed[1].reason.as_deref(), Some("Review again."));
     }
 }
+
+#[cfg(test)]
+mod field_docs {
+    use super::{Entry, Proposal};
+    use crate::api_field_docs::assert_fields;
+
+    #[test]
+    fn entry_fields_are_documented() {
+        assert_fields(
+            &Entry {
+                id: "entry".into(),
+                job: "job".into(),
+                target: "any".into(),
+                profile: Some("fine".into()),
+                kind: Some("simulated".into()),
+                reason: Some("Check printer status.".into()),
+                prepared: Some("prepared".into()),
+                attempted: true,
+            },
+            "### Queue entry fields",
+        );
+    }
+
+    #[test]
+    fn proposal_fields_are_documented() {
+        assert_fields(
+            &Proposal {
+                id: "entry".into(),
+                printer: Some("workbench".into()),
+                reason: Some("Check printer status.".into()),
+            },
+            "### Queue proposal fields",
+        );
+    }
+}

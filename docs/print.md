@@ -1,5 +1,8 @@
 # Dutchman Print
 
+
+See the [JSON report reference](json.md) for printer, job, history, confirmation,
+and queue field tables.
 Running several printers? Start with the [print farm guide](farm.md).
 
 Dutchman Print is a local print companion for SolidCraft and a standalone command line.
