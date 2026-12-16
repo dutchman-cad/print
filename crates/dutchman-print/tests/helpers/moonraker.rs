@@ -1,6 +1,6 @@
 //! Synthetic Moonraker HTTP responses on a test-owned loopback socket.
 #[path = "stalled_reply.rs"]
-mod stalled_reply;
+pub(crate) mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub reply: Option<(StatusCode, String)>,
     pub path_replies: std::collections::HashMap<String, Value>,
     pub state: String,
@@ -44,6 +45,8 @@ pub struct Machine {
     pub mcu_version: String,
     pub identity: String,
     pub block: Option<String>,
+    pub concurrent: bool,
+    pub hold_reply: Option<String>,
     pub hold_start: bool,
     pub hold_controls: bool,
     pub stale_history: bool,
@@ -55,6 +58,8 @@ pub struct Machine {
     pub active_tool: String,
     pub websocket: bool,
     pub ws_connections: usize,
+    pub refuse_websockets: usize,
+    pub refused_websockets: usize,
     pub ws_closed: usize,
     pub subscriptions: Vec<Value>,
     pub hold_baseline: bool,
@@ -100,6 +105,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let mut m = shared.machine.lock().await;
     m.records
         .push((parts.method.to_string(), path.clone(), body.clone()));
+    if m.concurrent && parts.method != axum::http::Method::GET {
+        drop(m);
+        // Hold the first reply while the other future is polled, with a bounded wait.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        m = shared.machine.lock().await;
+    }
+
     if let Some(reply) = m.path_replies.get(&path) {
         return axum::Json(json!({"result":reply})).into_response();
     }
@@ -111,7 +123,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     }
     if m.slow && path == "/server/info" {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     if m.oversized && path == "/server/info" {
@@ -272,6 +284,12 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         let update = status(&mut m, &shared);
         let _ = shared.ws_messages.send(json!({"jsonrpc":"2.0","method":"notify_status_update","params":[update["status"],eventtime]}));
     }
+    if m.hold_reply.as_deref() == Some(path.as_str()) {
+        m.hold_reply = None;
+        drop(m);
+        shared.entered.notify_one();
+        shared.release.notified().await;
+    }
     axum::Json(json!({"result":value})).into_response()
 }
 fn status(m: &mut Machine, shared: &Shared) -> Value {
@@ -298,12 +316,17 @@ fn status(m: &mut Machine, shared: &Shared) -> Value {
         for i in 1..m.toolheads {
             status[format!("extruder{i}")] = json!({"temperature":200.0 + i as f64});
         }
-        json!({"eventtime":1,"status":status})
+        crate::controls::optional(json!({"eventtime":1,"status":status}), &m.optional)
     }
 }
 async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
     use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
     let mut m = shared.machine.lock().await;
+    if m.refuse_websockets > 0 {
+        m.refuse_websockets -= 1;
+        m.refused_websockets += 1;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if !m.websocket {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -403,6 +426,7 @@ impl Fake {
                 id: None,
                 history_state: "in_progress".into(),
                 bytes: vec![],
+                optional: None,
                 records: vec![],
                 auth: false,
                 require_key: true,
@@ -424,6 +448,8 @@ impl Fake {
                 mcu_version: "synthetic".into(),
                 identity: "synthetic".into(),
                 block: None,
+                concurrent: false,
+                hold_reply: None,
                 hold_start: false,
                 hold_controls: false,
                 stale_history: false,
@@ -435,6 +461,8 @@ impl Fake {
                 active_tool: "extruder".into(),
                 websocket: false,
                 ws_connections: 0,
+                refuse_websockets: 0,
+                refused_websockets: 0,
                 ws_closed: 0,
                 subscriptions: vec![],
                 hold_baseline: false,

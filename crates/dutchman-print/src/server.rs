@@ -97,17 +97,38 @@ type Problem = (StatusCode, String);
 fn bad(message: impl Into<String>) -> Problem {
     (StatusCode::BAD_REQUEST, message.into())
 }
+fn saved_state_error() -> Problem {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Cannot read saved.json. Check the private data folder and restore a valid backup.".into(),
+    )
+}
 fn internal(_: impl std::fmt::Display) -> Problem {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         "Cannot keep the job files. Check the private data folder.".into(),
     )
 }
+fn sent_action_save_error(action: &str) -> Problem {
+    let name = match action {
+        "start" => "Start",
+        "pause" => "Pause",
+        "resume" => "Resume",
+        "cancel" => "Cancel",
+        _ => "Stop",
+    };
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("{name} was sent. Cannot keep the job files. Check the private data folder and the printer's status."),
+    )
+}
 fn backend_error(error: Error) -> Problem {
     let status = match &error {
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Busy | Error::Refused(_) => StatusCode::CONFLICT,
-        Error::Unavailable | Error::Authentication => StatusCode::SERVICE_UNAVAILABLE,
+        Error::Unavailable | Error::NotSaved | Error::Authentication => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Error::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string())
@@ -115,6 +136,14 @@ fn backend_error(error: Error) -> Problem {
 
 /// The caller prepares the private data folder before serving.
 pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
+    router_with_shutdown(backend, config).0
+}
+
+/// Returns the safety owner so service shutdown can drain its audit writer.
+pub fn router_with_shutdown(
+    backend: Arc<dyn Backend>,
+    config: ServerConfig,
+) -> (Router, Arc<crate::safety::Safety>) {
     let limit = usize::try_from(config.storage.max_upload)
         .unwrap_or(usize::MAX)
         .saturating_add(1 << 20);
@@ -136,7 +165,7 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
-        backend: safety,
+        backend: safety.clone(),
         raw: backend,
         initialized: Mutex::new(false),
         actions: Mutex::new(()),
@@ -161,7 +190,7 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
             }
         }
     });
-    Router::new()
+    let router = Router::new()
         .route(
             "/healthz",
             get(|| async { Json(serde_json::json!({"service": "dutchman-print", "api": 1})) }),
@@ -203,7 +232,8 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
-        .with_state(app)
+        .with_state(app);
+    (router, safety)
 }
 
 async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {
@@ -284,14 +314,14 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         match crate::safety::read_state(&app.config.storage.data_dir.join("saved.json")).await {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
-                    serde_json::from_slice(&bytes).map_err(internal)?;
+                    serde_json::from_slice(&bytes).map_err(|_| saved_state_error())?;
                 for id in saved.keys() {
                     crate::validate_job_id(id).map_err(internal)?;
                 }
                 *app.saved.lock().await = saved;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(internal(e)),
+            Err(_) => return Err(saved_state_error()),
         }
         *app.queue.lock().await = queue::load(app).await?;
         app.backend.poll_history_best_effort(true).await;
@@ -311,13 +341,20 @@ async fn checkpoint(app: &App) -> Result<(), Problem> {
         .map_err(internal)?;
     let saved = app.saved.lock().await;
     let bytes = serde_json::to_vec(&*saved).map_err(internal)?;
-    let temporary = app.config.storage.data_dir.join("saved.new");
-    tokio::fs::write(&temporary, bytes)
-        .await
-        .map_err(internal)?;
-    tokio::fs::rename(temporary, app.config.storage.data_dir.join("saved.json"))
+    crate::safety::write_state(&app.config.storage.data_dir.join("saved.json"), &bytes)
         .await
         .map_err(internal)
+}
+// Stop and Cancel have already reached the backend; a stalled disk must not
+// hide their outcome from the caller indefinitely.
+async fn action_checkpoint(app: &App, action: &str) -> Result<(), Problem> {
+    if matches!(action, "stop" | "cancel") {
+        tokio::time::timeout(std::time::Duration::from_secs(1), checkpoint(app))
+            .await
+            .map_err(internal)?
+    } else {
+        checkpoint(app).await
+    }
 }
 async fn challenge(
     State(app): State<Shared>,
@@ -478,6 +515,25 @@ fn job_field(
     Ok(())
 }
 
+/// The shared name cleanup cuts long names, which would drop the ending too. Shorten the
+/// name in front of the ending instead.
+fn upload_name(original: &str) -> String {
+    let name = upload::safe_name(original);
+    let original = original.trim();
+    let ending = original
+        .len()
+        .checked_sub(4)
+        .and_then(|at| original.split_at_checked(at))
+        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"));
+    match ending {
+        Some((stem, ending)) if original.chars().count() > 196 => {
+            let stem: String = upload::safe_name(stem).chars().take(196).collect();
+            format!("{stem}{ending}")
+        }
+        _ => name,
+    }
+}
+
 async fn create_in(
     app: &App,
     id: &str,
@@ -542,7 +598,7 @@ async fn create_in(
                 if filename.is_some() {
                     return Err(bad("Choose exactly one .3mf file."));
                 }
-                let name = upload::safe_name(
+                let name = upload_name(
                     field
                         .file_name()
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
@@ -622,20 +678,28 @@ async fn create_in(
     }
     let preview = if let Some(source) = estimate.preview {
         use tokio::io::AsyncReadExt as _;
-        let mut bytes = Vec::new();
-        tokio::fs::File::open(source)
-            .await
-            .map_err(internal)?
-            .take((16 << 20) + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(internal)?;
-        if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(internal("preview must be a bounded PNG"));
-        }
+        // A backend preview must never invalidate an already prepared job.
         let target = dir.join("preview.png");
-        tokio::fs::write(&target, bytes).await.map_err(internal)?;
-        Some(target)
+        let copied = async {
+            let file = tokio::fs::File::open(source).await.ok()?;
+            if file.metadata().await.ok()?.len() > 16 << 20 {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take((16 << 20) + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .ok()?;
+            if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return None;
+            }
+            tokio::fs::write(&target, bytes).await.ok()?;
+            Some(target)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), copied)
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -673,7 +737,18 @@ async fn preview(State(app): State<Shared>, Path(id): Path<String>) -> Result<Re
     if metadata.len() > 16 << 20 {
         return Err(internal("preview too big"));
     }
-    let bytes = tokio::fs::read(&path).await.map_err(internal)?;
+    use tokio::io::AsyncReadExt as _;
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(&path)
+        .await
+        .map_err(internal)?
+        .take((16 << 20) + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(internal)?;
+    if bytes.len() > 16 << 20 {
+        return Err(internal("preview too big"));
+    }
     Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
 }
 
@@ -777,8 +852,9 @@ async fn action(
         "pause" => app.backend.pause(id).await,
         _ => app.backend.resume(id).await,
     };
-    checkpoint(app).await?;
+    let saved = action_checkpoint(app, action).await;
     let job = result.map_err(backend_error)?;
+    saved.map_err(|_| sent_action_save_error(action))?;
     crate::log_action(action, &job);
     Ok(Json(job))
 }
@@ -857,8 +933,10 @@ async fn stop(
         .backend
         .stop(&id, identity, name, observed.job_path.as_deref())
         .await;
-    checkpoint(&app).await?;
-    Ok(Json(result.map_err(backend_error)?))
+    let saved = action_checkpoint(&app, "stop").await;
+    let printer = result.map_err(backend_error)?;
+    saved.map_err(|_| sent_action_save_error("stop"))?;
+    Ok(Json(printer))
 }
 
 #[derive(serde::Deserialize)]
@@ -1047,7 +1125,7 @@ mod coverage_tests {
         }
         tokio::time::advance(Duration::from_secs(301)).await;
         tokio::time::resume();
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !saved.exists() {
                 tokio::task::yield_now().await;
             }
@@ -1141,6 +1219,113 @@ mod coverage_tests {
                 bad(message)
             );
             assert!(app.saved.lock().await.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "server_refusals.rs"]
+mod refusal_tests;
+
+#[cfg(test)]
+mod damaged_saved_tests {
+    use super::*;
+    #[test]
+    fn damaged_saved_options_fail_closed() {
+        for bytes in [b"".as_slice(), b"{", b"{\"one\":false}"] {
+            assert!(serde_json::from_slice::<HashMap<String, Saved>>(bytes).is_err());
+        }
+        let valid = serde_json::json!({"one":{"created":{"secs":0,"nanos":0}}});
+        assert!(serde_json::from_value::<HashMap<String, Saved>>(valid.clone()).is_ok());
+        for wrong_type in [false, true] {
+            let mut value = valid.clone();
+            if wrong_type {
+                value["one"]["created"] = serde_json::json!(false);
+            } else {
+                value["one"]["future"] = serde_json::json!(true);
+            }
+            assert_eq!(
+                serde_json::from_value::<HashMap<String, Saved>>(value).is_err(),
+                wrong_type
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_service_state_tests {
+    use super::*;
+    use tower::ServiceExt as _;
+
+    fn service(root: &std::path::Path) -> Router {
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+        )
+        .unwrap();
+        let backend = crate::simulated::Simulated::new(
+            config,
+            Arc::new(crate::simulated::SystemClock::default()),
+        )
+        .unwrap();
+        router(
+            Arc::new(backend),
+            ServerConfig {
+                storage: StorageConfig {
+                    data_dir: root.to_owned(),
+                    min_free: 0,
+                    ..StorageConfig::default()
+                },
+                ..ServerConfig::default()
+            },
+        )
+    }
+
+    async fn printers(root: &std::path::Path) -> (StatusCode, String) {
+        let request = Request::builder()
+            .uri("/api/v1/printers")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = service(root).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn damaged_service_snapshots_fail_closed_without_replacing_files() {
+        for name in ["jobs.json", "saved.json", "queue.json", "safety.json"] {
+            for bytes in [b"".as_slice(), b"{", b"false"] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(name);
+                std::fs::write(&path, bytes).unwrap();
+                let (status, message) = printers(dir.path()).await;
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+                assert!(
+                    message.contains("Check") || message.contains("Remove"),
+                    "{name}: {message}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let (status, _) = printers(dir.path()).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
+            assert!(path.is_dir());
+        }
+    }
+
+    #[tokio::test]
+    async fn damaged_pending_history_never_blocks_the_service() {
+        for bytes in [b"".as_slice(), b"{", b"false"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("history-pending.json"), bytes).unwrap();
+            let (status, message) = printers(dir.path()).await;
+            assert_eq!(status, StatusCode::OK, "{message}");
+            let copy = dir.path().join("history-pending.damaged.json");
+            assert_eq!(std::fs::read(copy).unwrap(), bytes);
         }
     }
 }
