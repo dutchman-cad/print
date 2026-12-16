@@ -133,7 +133,8 @@ the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2
 It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
-attempt consumes it even if the result is uncertain or fails. Bed-clear polling stops when no remote
+attempt consumes it when sending is possible, including uncertain failures. An explicit
+`sent: false` refusal preserves an otherwise fresh acknowledgement and adds no history start time. Bed-clear polling stops when no remote
 acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
 change cannot be detected; clearance is not proof that no physical activity occurred.
 PrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`

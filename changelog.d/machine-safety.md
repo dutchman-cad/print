@@ -30,3 +30,5 @@
   out but its four-second deadline passed.
 - A Cancel that was not sent no longer leaves the job marked for cancelling, so a later status
   read cannot cancel it without a confirmation.
+- A Start refused before anything was sent keeps a recent bed check and adds no start time to
+  history.
