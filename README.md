@@ -15,6 +15,10 @@ Not released yet. Tested against simulated printers.
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
 
+| Command output | Contract |
+|---|---|
+| [JSON commands](docs/print.md) | One JSON document on stdout, including errors; diagnostics on stderr |
+
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.

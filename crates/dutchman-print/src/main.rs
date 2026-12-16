@@ -169,13 +169,51 @@ impl Drop for Lock {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Args::parse()).await {
+    let raw: Vec<_> = std::env::args_os().collect();
+    let json = json_requested(&raw);
+    let args = match Args::try_parse_from(&raw) {
+        Ok(args) => args,
+        Err(err) => {
+            let code = err.exit_code();
+            if code != 0 && json {
+                let _ = output(
+                    &serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."}),
+                );
+            }
+            let _ = err.print();
+            return ExitCode::from(u8::try_from(code).unwrap_or(2));
+        }
+    };
+    match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            if json {
+                let _ = output(&serde_json::json!({"error": err}));
+            }
             eprintln!("dutchman-print: {err}");
             ExitCode::FAILURE
         }
     }
+}
+// Recognize the output contract even when clap cannot construct Args. Skip global
+// option values so a config path named like a command cannot select a contract.
+fn json_requested(raw: &[std::ffi::OsString]) -> bool {
+    let mut values = raw.iter().skip(1);
+    while let Some(value) = values.next() {
+        if value == "--config" || value == "--data-dir" {
+            let _ = values.next();
+            continue;
+        }
+        if value.to_string_lossy().starts_with('-') {
+            continue;
+        }
+        return match value.to_str() {
+            Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
+            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
+            _ => false,
+        };
+    }
+    false
 }
 async fn run(args: Args) -> Result<(), String> {
     if let Command::Init(flags) = args.command {
@@ -575,7 +613,7 @@ async fn command(
                     if yes && !bed_clear {
                         return Err(dutchman_print::backend::Error::Refused("Use --bed-clear --yes after checking the bed, or confirm interactively.".into()));
                     }
-                    if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? { return Ok(()) }
+                    if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? { return output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed) }
                     backend.clear(&printer).await?;
                     confirm_action(backend, &confirmations, "start", &printer, Some(&id), yes).await?
                 };
@@ -599,6 +637,8 @@ async fn command(
                     let job = backend.cancel(&job).await?;
                     dutchman_print::log_action("cancel", &job);
                     output(&job).map_err(dutchman_print::backend::Error::Failed)?;
+                } else {
+                    output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
                 }
             }
             Command::Stop { printer, yes } => {
@@ -610,6 +650,8 @@ async fn command(
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
                     let name = observed.job_name.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
                     output(&backend.stop(&printer, identity, name, observed.job_path.as_deref()).await?).map_err(dutchman_print::backend::Error::Failed)?;
+                } else {
+                    output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
                 }
             }
             Command::Clear { printer, yes: _ } => {
@@ -619,7 +661,7 @@ async fn command(
             Command::Pause { printer, yes } => {
                 if !confirm_action(backend, &confirmations, "pause", &printer, None, yes).await?
                 {
-                    return Ok(());
+                    return output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed);
                 }
                 let job = backend.pause(&printer).await?;
                 dutchman_print::log_action("pause", &job);
@@ -628,7 +670,7 @@ async fn command(
             Command::Resume { printer, yes } => {
                 if !confirm_action(backend, &confirmations, "resume", &printer, None, yes).await?
                 {
-                    return Ok(());
+                    return output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed);
                 }
                 let job = backend.resume(&printer).await?;
                 dutchman_print::log_action("resume", &job);

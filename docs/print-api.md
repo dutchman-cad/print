@@ -728,3 +728,11 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+## Standalone command line JSON
+
+The CLI retains the job, printer, history and checklist success schemas described here.
+JSON commands return one document on stdout even on failure: `{"error":"message"}`
+with exit status 1 for runtime errors or refusals, or 2 for invalid arguments.
+Diagnostics and usage are written to stderr. Declined interactive actions return `null`
+with status 0 and do not act. See docs/print.md for the command list and text modes.
