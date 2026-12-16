@@ -1,4 +1,5 @@
 //! Synthetic Moonraker HTTP responses on a test-owned loopback socket.
+#![allow(dead_code)]
 #[path = "stalled_reply.rs"]
 pub(crate) mod stalled_reply;
 use axum::{
