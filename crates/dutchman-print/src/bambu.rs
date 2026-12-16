@@ -1064,9 +1064,12 @@ async fn monitor(
         let mut network = rumqttc::NetworkOptions::new();
         network.set_connection_timeout(4);
         events.set_network_options(network);
-        let mut state = tx.borrow().clone();
-        state.connected = false;
-        state.received = None;
+        // Deltas belong to one MQTT connection. A new connection must never
+        // revive the previous execution or readiness from an unrelated message.
+        let mut state = Telemetry {
+            terminal: tx.borrow().terminal,
+            ..Telemetry::default()
+        };
         let mut due = None;
         let mut subscribed = false;
         let mut transmitting: Option<oneshot::Sender<Result<(), Error>>> = None;

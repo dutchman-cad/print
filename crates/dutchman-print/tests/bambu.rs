@@ -882,16 +882,26 @@ async fn nozzle_and_material_mismatches_refuse_before_upload() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_after_reconnect_uses_live_delta_and_matching_cached_identity() {
+async fn stop_after_reconnect_requires_fresh_execution_identity() {
     let c = Control::new().await;
     c.clear_start().await;
     let count = c.fake.connections.load(Ordering::SeqCst);
     let requests = c.fake.requests.load(Ordering::SeqCst);
     c.fake.reports.send(serde_json::Value::Null).unwrap();
     Fake::wait(&c.fake.connections, count + 1).await;
-    c.report(json!({"print":{"bed_temper":40}})).await;
-    assert_eq!(c.status().await.state, PrinterState::Printing);
+    c.fake
+        .reports
+        .send(json!({"print":{"bed_temper":40}}))
+        .unwrap();
+    assert_eq!(c.status().await.state, PrinterState::Offline);
     assert_eq!(c.fake.requests.load(Ordering::SeqCst), requests);
+    let before = c.fake.commands.lock().await.len();
+    // A different job started during the drop. Temperature alone cannot name it.
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":"Replacement job","gcode_start_time":123}})).await;
+    assert!(c.action("cancel").await.is_err());
+    assert_eq!(c.fake.commands.lock().await.len(), before);
+    let command = c.fake.commands.lock().await[0].clone();
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":command["print"]["sequence_id"]}})).await;
     c.action("cancel").await.unwrap();
     assert_eq!(
         c.fake.commands.lock().await.last().unwrap()["print"]["command"],
@@ -940,7 +950,14 @@ async fn reconnect_between_polls_revokes_server_clearance() {
     let count = c.fake.connections.load(Ordering::SeqCst);
     c.fake.reports.send(serde_json::Value::Null).unwrap();
     Fake::wait(&c.fake.connections, count + 1).await;
-    c.report(json!({"print":{"bed_temper":40}})).await;
+    c.fake
+        .reports
+        .send(json!({"print":{"bed_temper":40}}))
+        .unwrap();
+    assert_eq!(c.status().await.state, PrinterState::Offline);
+    assert!(c.start().await.is_err());
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.report(json!({"print":{"gcode_state":"IDLE","bed_temper":40,"nozzle_diameter":"0.4","nozzle_type":"stainless_steel","vt_tray":{"tray_type":"PLA"},"print_error":0,"hms":[]}})).await;
     assert_eq!(c.status().await.state, PrinterState::Idle);
     assert_eq!(c.status().await.needs_clearing, Some(true));
     assert!(c.start().await.is_err());
@@ -1531,7 +1548,8 @@ async fn two_failed_monitor_reconnects_do_not_replay_start_or_block_confirmed_st
     })
     .await
     .unwrap();
-    c.report(json!({"print":{"gcode_state":"RUNNING"}})).await;
+    let command = c.fake.commands.lock().await[0].clone();
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":command["print"]["sequence_id"]}})).await;
     assert_eq!(c.status().await.state, PrinterState::Printing);
     assert_eq!(c.fake.refused_connections.load(Ordering::SeqCst), 2);
     c.action("cancel").await.unwrap();

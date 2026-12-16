@@ -691,8 +691,10 @@ challenge. A terminal job's existing `print_error` is historical; one appearing 
 changing afterward is active. Historical job identity can remain in the report.
 
 Bambu readiness uses a live MQTT connection and any incoming message within 30 seconds.
-Deltas merge with cached fields, including while reconnect full-report requests are
-paced. Stop requires live telemetry and the matching last-known execution identity.
+Deltas merge with cached fields only within the same connection. Reconnects discard
+telemetry, including readiness and execution identity, even while full-report requests
+are paced. Stop requires live telemetry and a matching execution identity reported
+on the current connection.
 Before upload, sliced `nozzle_diameter` and any specified `nozzle_type` must match the
 installed nozzle; each `filament_type` must match its mapped AMS `tray_type` or the
 single-filament external `vt_tray.tray_type`. Unknown values and mismatches are refused
