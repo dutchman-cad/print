@@ -268,9 +268,41 @@ fn thumbnail(text: &str) -> Option<Vec<u8>> {
 
 #[doc(hidden)]
 pub fn fuzz_parse(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = parse(text);
         let _ = thumbnail(text);
+    }
+}
+
+/// Exercise archive names, bounded decompression and embedded G-code metadata without files.
+#[doc(hidden)]
+pub fn fuzz_archive(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(data)) else {
+        return;
+    };
+    if zip.len() > 128 {
+        return;
+    }
+    let mut remaining = 65_536u64;
+    for index in 0..zip.len() {
+        let Ok(entry) = zip.by_index(index) else {
+            continue;
+        };
+        let _ = entry.enclosed_name();
+        let mut bytes = Vec::new();
+        if entry.take(remaining).read_to_end(&mut bytes).is_ok() {
+            remaining = remaining.saturating_sub(bytes.len() as u64);
+            fuzz_parse(&bytes);
+        }
+        if remaining == 0 {
+            break;
+        }
     }
 }
 

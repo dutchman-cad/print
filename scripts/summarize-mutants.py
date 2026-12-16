@@ -8,21 +8,24 @@ import sys
 
 def main():
     root = Path(sys.argv[1])
-    count = int(sys.argv[2])
+    # Keep the original single-matrix invocation working.
+    groups = [argument.split('=', 1) if '=' in argument else ('mutants', argument)
+              for argument in sys.argv[2:]]
     output = Path('mutants.out')
     output.mkdir(exist_ok=True)
     outcomes = {name: [] for name in ('caught', 'missed', 'timeout', 'unviable')}
     errors = []
-    for shard in range(count):
-        artifact = root / f'mutants-{shard}'
-        status = artifact / 'mutants-exit-code.txt'
-        if not status.is_file() or status.read_text().strip() not in ('0', '2', '3'):
-            errors.append(f'Shard {shard} failed or did not finish. See its job log.')
-        for name, lines in outcomes.items():
-            source = artifact / 'mutants.out' / f'{name}.txt'
-            if source.is_file():
-                lines.extend(line for line in source.read_text().splitlines() if line.strip())
-    summary = ['## Safety mutation testing', '', '| Outcome | Count |', '| --- | ---: |']
+    for prefix, count in groups:
+        for shard in range(int(count)):
+            artifact = root / f'{prefix}-{shard}'
+            status = artifact / 'mutants-exit-code.txt'
+            if not status.is_file() or status.read_text().strip() not in ('0', '2', '3'):
+                errors.append(f'{prefix} shard {shard} failed or did not finish. See its job log.')
+            for name, lines in outcomes.items():
+                source = artifact / 'mutants.out' / f'{name}.txt'
+                if source.is_file():
+                    lines.extend(line for line in source.read_text().splitlines() if line.strip())
+    summary = ['## Mutation testing', '', '| Outcome | Count |', '| --- | ---: |']
     for name, lines in outcomes.items():
         (output / f'{name}.txt').write_text(''.join(line + '\n' for line in lines))
         summary.append(f'| {name.capitalize()} | {len(lines)} |')
@@ -30,7 +33,7 @@ def main():
     summary.extend(outcomes['missed'] or ['None.'])
     summary.extend(['```', '', 'Missed mutants are advisory.'])
     if os.environ.get('MATRIX_RESULT') != 'success':
-        errors.append('The shard matrix did not succeed. See its job logs.')
+        errors.append('A shard matrix did not succeed. See its job logs.')
     if errors:
         summary.extend(['', 'Counts may be incomplete.', '', *errors])
     with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as destination:
