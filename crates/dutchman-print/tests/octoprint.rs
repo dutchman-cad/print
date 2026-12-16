@@ -58,6 +58,7 @@ struct Machine {
     hold_start: bool,
     hold_controls: bool,
     hold_reply: bool,
+    control_reply: Option<&'static str>,
     start_conflict: bool,
     missing: bool,
     progress: Value,
@@ -219,6 +220,12 @@ if m.lost {return Response::new(Body::new(Broken));}},
                 "cancel" => {m.state="Operational".into(); m.history=json!({"date":1793059200.875,"success":false});},
                 _ => unreachable!(),
             }
+            match m.control_reply {
+                Some("lost") => return Response::new(Body::new(Broken)),
+                Some("stall") => return stalled_reply::response(false),
+                Some("partial") => return stalled_reply::response(true),
+                _ => {}
+            }
             if m.hold_reply {
                 m.hold_reply = false;
                 drop(m);
@@ -262,6 +269,7 @@ impl Fake {
                 hold_start: false,
                 hold_controls: false,
                 hold_reply: false,
+                control_reply: None,
                 start_conflict: false,
                 missing: false,
                 progress: json!({"completion":25.0,"printTimeLeft":60}),
@@ -2197,4 +2205,184 @@ mod unreadable_controls;
 #[tokio::test]
 async fn unreadable_saved_files_allow_only_stop_and_require_fresh_start_review() {
     unreadable_controls::check().await;
+}
+
+// Exercise the public safety wrapper as well as the wire boundary: a refusal
+// must not acquire a terminal history record or invalidate bed clearance.
+async fn control_action(
+    backend: &Safety,
+    action: &str,
+    live: &dutchman_print::backend::Printer,
+) -> Result<(), dutchman_print::backend::Error> {
+    match action {
+        "stop" => backend
+            .stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            )
+            .await
+            .map(|_| ()),
+        "cancel" => backend.cancel("one").await.map(|_| ()),
+        "pause" => backend.pause("test").await.map(|_| ()),
+        "resume" => backend.resume("test").await.map(|_| ()),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn controls_not_sent_preserve_history_and_bed_state() {
+    use dutchman_print::{
+        backend::Error,
+        history::{self, Filter},
+    };
+    use std::time::Duration;
+    for action in ["stop", "cancel", "pause", "resume"] {
+        for failure in ["connect", "login", "deadline"] {
+            let mut f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let backend = Safety::new(Arc::new(Printers::new(f.config()).unwrap()))
+                .with_history(dir.path().join("history"));
+            backend
+                .prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            backend.clear("test").await.unwrap();
+            backend.start("one").await.unwrap();
+            if action == "resume" {
+                backend.pause("test").await.unwrap();
+            }
+            let live = backend.printer("test").await.unwrap();
+            let job = serde_json::to_value(backend.job("one").await.unwrap()).unwrap();
+            backend.flush_history().await;
+            let root = dir.path().join("history");
+            let before =
+                serde_json::to_value(history::query(&root, &Filter::default()).await.unwrap())
+                    .unwrap();
+            let commands = f.commands().await;
+            if failure == "connect" {
+                f.task.abort();
+                // Joining ensures the listening socket has been dropped.
+                let _ = (&mut f.task).await;
+            } else {
+                let mut m = f.shared.machine.lock().await;
+                m.auth = failure == "login";
+                m.slow = failure == "deadline";
+            }
+            let error = tokio::time::timeout(
+                Duration::from_secs(60),
+                control_action(&backend, action, &live),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(
+                matches!(error, Error::NotSent(_)),
+                "{action}/{failure}: {error:?}"
+            );
+            if failure == "deadline" {
+                assert!(
+                    matches!(error, Error::NotSent(ref message) if message == "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.")
+                );
+            }
+            if failure == "connect" {
+                let address = f
+                    .url
+                    .strip_prefix("http://")
+                    .unwrap()
+                    .strip_suffix("/proxy/")
+                    .unwrap();
+                let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+                let app = Router::new().fallback(handle).with_state(f.shared.clone());
+                f.task = tokio::spawn(async move {
+                    axum::serve(listener, app).await.unwrap();
+                });
+            }
+            {
+                let mut m = f.shared.machine.lock().await;
+                m.auth = false;
+                m.slow = false;
+            }
+            backend.flush_history().await;
+            assert_eq!(
+                serde_json::to_value(history::query(&root, &Filter::default()).await.unwrap())
+                    .unwrap(),
+                before,
+                "{action}/{failure}"
+            );
+            assert_eq!(
+                serde_json::to_value(backend.job("one").await.unwrap()).unwrap(),
+                job,
+                "{action}/{failure}"
+            );
+            assert_eq!(
+                backend.printer("test").await.unwrap().needs_clearing,
+                live.needs_clearing,
+                "{action}/{failure}"
+            );
+            assert_eq!(f.commands().await, commands, "{action}/{failure}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn written_controls_with_lost_or_stalled_replies_are_uncertain_and_not_resent() {
+    use dutchman_print::{
+        backend::Error,
+        history::{self, Filter},
+    };
+    use std::time::Duration;
+    for action in ["stop", "cancel", "pause", "resume"] {
+        for failure in ["lost", "stall", "partial"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("history");
+            let backend = Safety::new(Arc::new(Printers::new(f.config()).unwrap()))
+                .with_history(root.clone());
+            backend
+                .prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            backend.clear("test").await.unwrap();
+            backend.start("one").await.unwrap();
+            if action == "resume" {
+                backend.pause("test").await.unwrap();
+            }
+            let live = backend.printer("test").await.unwrap();
+            let before = f.commands().await.len();
+            f.shared.machine.lock().await.control_reply = Some(failure);
+            let result = tokio::time::timeout(
+                Duration::from_secs(60),
+                control_action(&backend, action, &live),
+            )
+            .await
+            .unwrap();
+            assert!(result.is_err(), "{action}/{failure}: {result:?}");
+            assert!(
+                !matches!(result, Err(Error::NotSent(_))),
+                "{action}/{failure}"
+            );
+            f.shared.machine.lock().await.control_reply = None;
+            // Reconcile repeatedly without another action; no automatic resend.
+            for _ in 0..3 {
+                let _ = backend.printer("test").await;
+                let _ = backend.job("one").await;
+            }
+            assert_eq!(f.commands().await.len(), before + 1, "{action}/{failure}");
+            if matches!(action, "pause" | "resume") {
+                backend.cancel("one").await.unwrap();
+            }
+            backend.flush_history().await;
+            let records = history::query(&root, &Filter::default()).await.unwrap();
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|r| r.job_id.as_deref() == Some("one") && r.outcome != "bed_clear")
+                    .count(),
+                1,
+                "{action}/{failure}"
+            );
+        }
+    }
 }
