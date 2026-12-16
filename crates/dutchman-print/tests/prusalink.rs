@@ -68,6 +68,7 @@ struct Machine {
     block_start: bool,
     hold_start: bool,
     hold_controls: bool,
+    hold_reply: bool,
     transition: Option<(String, usize)>,
     delayed: bool,
     stale: Option<Method>,
@@ -224,6 +225,12 @@ async fn handle(
             m.state = if m.hold_start { "PAUSED" } else { "PRINTING" }.into(); m.id += 1;
             if let Some(partial) = m.stall_start { return stalled_reply::response(partial); }
 if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwrap(); }
+            if m.hold_reply {
+                m.hold_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         ("PUT" | "DELETE", _) if path.starts_with("/api/v1/job/") => {
@@ -237,6 +244,12 @@ if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwra
                 let next = m.state.clone();
                 m.state = if next == "PRINTING" { "PAUSED" } else { "PRINTING" }.into();
                 m.transition = Some((next, 2));
+            }
+            if m.hold_reply {
+                m.hold_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
             }
             StatusCode::NO_CONTENT.into_response()
         }
@@ -273,6 +286,7 @@ impl Fake {
                 block_start: false,
                 hold_start: false,
                 hold_controls: false,
+                hold_reply: false,
                 delayed: false,
                 stale: None,
                 transition: None,
@@ -2161,5 +2175,103 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.count(Method::POST).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn stop_precedes_held_prusalink_start_pause_and_resume_replies() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = f.backend(dir.path()).await;
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = true;
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.shared
+                .machine
+                .lock()
+                .await
+                .records
+                .iter()
+                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let m = f.shared.machine.lock().await;
+        assert_eq!(
+            m.records
+                .iter()
+                .filter(|r| r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            m.records
+                .iter()
+                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            m.records
+                .iter()
+                .filter(|r| r.method == Method::PUT && r.path.ends_with("/pause"))
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            m.records
+                .iter()
+                .filter(|r| r.method == Method::PUT && r.path.ends_with("/resume"))
+                .count(),
+            usize::from(operation == "resume")
+        );
     }
 }

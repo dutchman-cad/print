@@ -45,6 +45,7 @@ pub struct Machine {
     pub identity: String,
     pub block: Option<String>,
     pub concurrent: bool,
+    pub hold_reply: Option<String>,
     pub hold_start: bool,
     pub hold_controls: bool,
     pub stale_history: bool,
@@ -280,6 +281,12 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         let update = status(&mut m, &shared);
         let _ = shared.ws_messages.send(json!({"jsonrpc":"2.0","method":"notify_status_update","params":[update["status"],eventtime]}));
     }
+    if m.hold_reply.as_deref() == Some(path.as_str()) {
+        m.hold_reply = None;
+        drop(m);
+        shared.entered.notify_one();
+        shared.release.notified().await;
+    }
     axum::Json(json!({"result":value})).into_response()
 }
 fn status(m: &mut Machine, shared: &Shared) -> Value {
@@ -433,6 +440,7 @@ impl Fake {
                 identity: "synthetic".into(),
                 block: None,
                 concurrent: false,
+                hold_reply: None,
                 hold_start: false,
                 hold_controls: false,
                 stale_history: false,

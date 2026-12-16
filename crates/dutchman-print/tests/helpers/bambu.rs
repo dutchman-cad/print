@@ -9,7 +9,7 @@ use std::sync::{
     Arc,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, Mutex, Notify};
 
 #[allow(dead_code)]
 pub struct Fake {
@@ -17,6 +17,9 @@ pub struct Fake {
     pub server: rustls::ServerConfig,
     pub authorization: Arc<AtomicBool>,
     pub lose_reply: Arc<AtomicBool>,
+    pub hold_reply: Arc<AtomicBool>,
+    pub entered: Arc<Notify>,
+    pub release: Arc<Notify>,
     pub stall_reply: Arc<Mutex<Option<bool>>>,
     pub ready: Arc<AtomicBool>,
     pub wrong_sequence: Arc<AtomicBool>,
@@ -79,6 +82,9 @@ impl Fake {
         let no_state = Arc::new(AtomicBool::new(false));
         let wrong_sequence = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
+        let hold_reply = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
         let commands = Arc::new(Mutex::new(Vec::new()));
         let live = Arc::new(Mutex::new(
             serde_json::json!({"print":{"gcode_state":"IDLE","nozzle_diameter":"0.4","nozzle_type":"stainless_steel","vt_tray":{"tray_type":"PLA"},"hms":[],"mc_percent":20,"mc_remaining_time":3,"nozzle_temper":210,"bed_temper":55,"subtask_name":"Test cube"}}),
@@ -86,6 +92,9 @@ impl Fake {
         let tasks = Arc::new(Mutex::new(Vec::new()));
         let repeat_report = Arc::new(AtomicBool::new(false));
         let task = {
+            let hold_reply = hold_reply.clone();
+            let entered = entered.clone();
+            let release = release.clone();
             let stall_reply = stall_reply.clone();
             let repeat_report = repeat_report.clone();
             let wrong_sequence = wrong_sequence.clone();
@@ -129,6 +138,9 @@ impl Fake {
                     );
                     let wrong_sequence = wrong_sequence.clone();
                     let repeat_report = repeat_report.clone();
+                    let hold_reply = hold_reply.clone();
+                    let entered = entered.clone();
+                    let release = release.clone();
                     let stall_reply = stall_reply.clone();
                     let task = tokio::spawn(async move {
                         let Ok(mut socket) = acceptor.accept(socket).await else {
@@ -138,8 +150,15 @@ impl Fake {
                         let mut ignore_ping = false;
                         // Like a real broker, publish reports only after the client subscribes.
                         let mut subscribed = false;
+                        let mut held_reply = None;
                         loop {
                             tokio::select! {
+                                () = release.notified(), if held_reply.is_some() => {
+                                    if let Some(reply) = held_reply.take() {
+                                        if send(&mut socket, reply).await.is_err() { return; }
+                                    }
+                                }
+
                                 result = reports.recv(), if subscribed => {
                                     let Ok(value) = result else { return; };
                                     if value.is_null() { return; }
@@ -210,6 +229,12 @@ impl Fake {
                                         Packet::Disconnect => { disconnects.fetch_add(1, Ordering::SeqCst); return; }
                                         _ => panic!("Unexpected MQTT packet"),
                                     };
+                                    let command_reply = matches!(&reply, Packet::Publish(p) if serde_json::from_slice::<serde_json::Value>(&p.payload).ok().is_some_and(|v| v["print"]["result"].is_string()));
+                                    if command_reply && hold_reply.swap(false, Ordering::SeqCst) {
+                                        held_reply = Some(reply);
+                                        entered.notify_one();
+                                        continue;
+                                    }
                                     let report = matches!(&reply, Packet::Publish(p) if p.topic.ends_with("/report"));
                                     if report && repeat_report.load(Ordering::SeqCst) {
                                         let mut bytes = BytesMut::new();
@@ -231,6 +256,9 @@ impl Fake {
             server,
             authorization,
             lose_reply,
+            hold_reply,
+            entered,
+            release,
             stall_reply,
             ready,
             no_state,
