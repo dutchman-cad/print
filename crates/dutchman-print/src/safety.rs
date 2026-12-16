@@ -1164,6 +1164,13 @@ impl Backend for Safety {
             }
             // Sent before any state lock, which a Start can hold while saving.
             let result = self.inner.cancel(id).await;
+            if result
+                .as_ref()
+                .err()
+                .is_some_and(crate::stop_deadline::not_sent)
+            {
+                return result;
+            }
             // A job that never left Ready did not touch the bed, so its
             // Cancel keeps the bed check for the printer's other jobs.
             if before.state != JobState::Ready {
@@ -1192,6 +1199,13 @@ impl Backend for Safety {
             self.inner.check_action(printer, "stop")?;
             let pending = self.block_printer(printer);
             let result = self.inner.stop(printer, identity, name, path).await;
+            if result
+                .as_ref()
+                .err()
+                .is_some_and(crate::stop_deadline::not_sent)
+            {
+                return result;
+            }
             if result.is_ok() {
                 if let Some(path) = self.stop_receipt_path(printer) {
                     let receipt = StopReceipt {
@@ -2004,6 +2018,8 @@ mod tests {
     }
 
     struct BlockingStart {
+        command_lock: Mutex<()>,
+        bounded_controls: std::sync::atomic::AtomicBool,
         reported_state: std::sync::Mutex<Option<PrinterState>>,
         fleet: Vec<String>,
         controls: Mutex<Vec<(String, String)>>,
@@ -2024,6 +2040,8 @@ mod tests {
     impl BlockingStart {
         fn new() -> Self {
             Self {
+                command_lock: Mutex::new(()),
+                bounded_controls: std::sync::atomic::AtomicBool::new(false),
                 reported_state: std::sync::Mutex::new(None),
                 fleet: vec!["one".into(), "two".into()],
                 controls: Mutex::new(Vec::new()),
@@ -2040,6 +2058,17 @@ mod tests {
                 history_metadata: std::sync::atomic::AtomicBool::new(false),
                 delayed_job: std::sync::atomic::AtomicBool::new(false),
             }
+        }
+
+        async fn command_guard(&self) -> Result<(), Error> {
+            if self.bounded_controls.load(Ordering::SeqCst) {
+                crate::stop_deadline::run(async {
+                    let _held = self.command_lock.lock().await;
+                    crate::stop_deadline::sending()
+                })
+                .await?;
+            }
+            Ok(())
         }
 
         async fn wait_for_start(&self) {
@@ -2161,6 +2190,7 @@ mod tests {
 
         fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
+                self.command_guard().await?;
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 job.state = JobState::Cancelled;
@@ -2182,6 +2212,7 @@ mod tests {
         ) -> Reply<'a, Printer> {
             // No live execution yet: still return promptly while Start is blocked.
             Box::pin(async move {
+                self.command_guard().await?;
                 self.controls
                     .lock()
                     .await
@@ -2516,6 +2547,89 @@ mod tests {
             .contains_key("extra"));
         safety.flush_history().await;
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unsent_stop_and_cancel_preserve_history_and_bed_check() {
+        for action in ["stop", "cancel"] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let safety = safety
+                .with_history(dir.path().to_path_buf())
+                .with_store(dir.path().join("safety.json"));
+            safety
+                .prepare(
+                    "job0",
+                    &dir.path().join("reviewed.3mf"),
+                    "one",
+                    Options::default(),
+                )
+                .await
+                .unwrap();
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .get_mut("job0")
+                .unwrap()
+                .started_at = Some(crate::history::now());
+            let history =
+                serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap();
+            let confirmations = crate::confirmation::Confirmations::new(None);
+            let intent = crate::confirmation::Intent {
+                action: action.into(),
+                printer: "one".into(),
+                job: (action == "cancel").then(|| "job0".into()),
+            };
+            let challenge = confirmations
+                .issue(
+                    &safety,
+                    intent.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(3600),
+                )
+                .await
+                .unwrap();
+            confirmations
+                .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+                .await
+                .unwrap();
+            let before = safety.printer("one").await.unwrap();
+            backend.bounded_controls.store(true, Ordering::SeqCst);
+            let held = backend.command_lock.lock().await;
+            let result = if action == "stop" {
+                safety.stop("one", "job0", "job0", None).await.map(|_| ())
+            } else {
+                safety.cancel("job0").await.map(|_| ())
+            };
+            assert!(result
+                .as_ref()
+                .err()
+                .is_some_and(crate::stop_deadline::not_sent));
+            assert!(backend.controls.lock().await.is_empty());
+            assert_eq!(backend.jobs.lock().await["job0"].state, JobState::Printing);
+            let state = safety.state.lock().await;
+            assert!(!state.stop_required.contains("one"));
+            assert!(!state.bed_reasons.contains_key("one"));
+            drop(state);
+            let after = safety.printer("one").await.unwrap();
+            assert_eq!(after.needs_clearing, before.needs_clearing);
+            assert_eq!(after.needs_clearing_reason, before.needs_clearing_reason);
+            assert!(!safety.stop_receipt_path("one").unwrap().exists());
+            assert_eq!(
+                serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap(),
+                history
+            );
+            let retry = confirmations
+                .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+                .await;
+            assert!(matches!(retry, Err(Error::Refused(message))
+                if message == "This confirmation is no longer available. Ask for a new confirmation."));
+            drop(held);
+            tokio::task::yield_now().await;
+            assert!(backend.controls.lock().await.is_empty());
+        }
     }
 
     #[tokio::test]

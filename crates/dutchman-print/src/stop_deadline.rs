@@ -11,10 +11,13 @@ pub(crate) struct Budget {
     state: Arc<AtomicU8>,
 }
 tokio::task_local! { static CURRENT: Budget; }
+const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
 fn expired() -> Error {
-    Error::Refused(
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.".into(),
-    )
+    Error::Refused(EXPIRED.into())
+}
+/// Only this refusal guarantees that the deadline prevented the send.
+pub(crate) fn not_sent(error: &Error) -> bool {
+    matches!(error, Error::Refused(message) if message == EXPIRED)
 }
 pub(crate) fn current() -> Option<Budget> {
     CURRENT.try_with(Clone::clone).ok()
