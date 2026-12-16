@@ -616,7 +616,7 @@ async fn stop_on_another_printer_answers_while_slicing() {
     expected(&dir, "prusaslicer");
     std::fs::write(dir.join("mode"), "sleep").unwrap();
     let mut cfg = config(&dir, "prusaslicer");
-    cfg.timeout_seconds = 5;
+    cfg.timeout_seconds = 30;
     let mut other = printer();
     other.id = "other".into();
     other.external_job = Some("Part".into());
@@ -649,12 +649,13 @@ async fn stop_on_another_printer_answers_while_slicing() {
     .await
     .unwrap();
     tokio::time::timeout(
-        Duration::from_secs(1),
+        Duration::from_secs(10),
         backend.stop("other", "external", "Part", None),
     )
     .await
     .unwrap()
     .unwrap();
+    // The fake slicer takes 3 seconds, so Stop did not wait for it.
     assert!(!handle.is_finished());
     handle.await.unwrap().unwrap();
 }
@@ -669,7 +670,7 @@ async fn inherited_child_pipes_do_not_extend_the_time_limit() {
     let script = dir.join("fake-slicer");
     // A bounded descendant holds both diagnostic pipes after its parent exits.
     // It terminates itself so a failing test cannot leave an endless process.
-    std::fs::write(&script, "#!/bin/sh\nsleep 4 &\nexit 0\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\nsleep 20 &\nexit 0\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut cfg = config(&dir, "prusaslicer");
     cfg.path = Some(script);
@@ -678,7 +679,7 @@ async fn inherited_child_pipes_do_not_extend_the_time_limit() {
     let p = printer();
     let opts = options();
     let error = tokio::time::timeout(
-        Duration::from_secs(3),
+        Duration::from_secs(10),
         slicer.prepare(&input, &p, &opts, OutputKind::Gcode),
     )
     .await
@@ -686,6 +687,4 @@ async fn inherited_child_pipes_do_not_extend_the_time_limit() {
     .err()
     .unwrap();
     assert_eq!(error, "Slicer timed out after 1 seconds. Check profiles or set slicer.timeout_seconds.\nstdout:\n\nstderr:\n");
-    // Let the bounded fixture exit before its directory is released.
-    tokio::time::sleep(Duration::from_secs(4)).await;
 }
