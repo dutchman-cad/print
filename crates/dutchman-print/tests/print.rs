@@ -2962,3 +2962,364 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
         }
     }
 }
+
+// Inject failures at the backend reply boundary, before the API checkpoints.
+struct DiskBackend {
+    inner: Arc<Simulated>,
+    fault: PathBuf,
+    armed: AtomicBool,
+}
+impl DiskBackend {
+    fn fail_save(&self) {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            std::fs::create_dir(&self.fault).unwrap();
+        }
+    }
+}
+impl Backend for DiskBackend {
+    fn printers(
+        &self,
+    ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
+        self.inner.printers()
+    }
+    fn prepare<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a Path,
+        printer: &'a str,
+        options: Options,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Estimate> {
+        Box::pin(async move {
+            let result = self.inner.prepare(id, input, printer, options).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn start<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.start(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn cancel<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.cancel(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn pause<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.pause(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn resume<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        Box::pin(async move {
+            let result = self.inner.resume(id).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        Box::pin(async move {
+            let result = self.inner.stop(printer, identity, name, path).await;
+            self.fail_save();
+            result
+        })
+    }
+    fn job<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        self.inner.job(id)
+    }
+    fn forget<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.forget(id)
+    }
+}
+
+#[tokio::test]
+async fn blocked_temporary_files_preserve_controls_and_recover_without_restart() {
+    for during in [false, true] {
+        for operation in [
+            "prepare", "start", "pause", "resume", "cancel", "stop", "queue",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let inner = simulation(clock.clone());
+            let fault = dir.path().join(if operation == "queue" {
+                "queue.new"
+            } else {
+                "saved.new"
+            });
+            let backend = Arc::new(DiskBackend {
+                inner: inner.clone(),
+                fault: fault.clone(),
+                armed: AtomicBool::new(false),
+            });
+            let app = router(backend.clone(), settings(dir.path(), clock));
+            let job = ready(&app).await;
+            let id = job["id"].as_str().unwrap();
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            if matches!(operation, "pause" | "resume" | "cancel" | "stop") {
+                accepted(
+                    &app,
+                    confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                    200,
+                )
+                .await;
+            }
+            if operation == "resume" {
+                accepted(
+                    &app,
+                    confirmed(&app, "/api/v1/printers/demo/pause", &token()).await,
+                    200,
+                )
+                .await;
+            }
+            let request = match operation {
+                "prepare" => upload(&[("part.3mf", &model())], &[("printer", "demo")]),
+                "queue" => queue_json("/api/v1/queue", json!({"job":id,"target":"any"})),
+                "start" | "cancel" => {
+                    confirmed(&app, &format!("/api/v1/jobs/{id}/{operation}"), &token()).await
+                }
+                _ => {
+                    confirmed(
+                        &app,
+                        &format!("/api/v1/printers/demo/{operation}"),
+                        &token(),
+                    )
+                    .await
+                }
+            };
+            if during && operation != "queue" {
+                backend.armed.store(true, Ordering::SeqCst);
+            } else {
+                std::fs::create_dir(&fault).unwrap();
+            }
+            exact_problem(
+                &app,
+                request,
+                500,
+                "Cannot keep the job files. Check the private data folder.",
+            )
+            .await;
+            // Check the machine independently of the failed HTTP checkpoint.
+            let expected = match operation {
+                "start" | "resume" => JobState::Printing,
+                "pause" => JobState::Paused,
+                "cancel" | "stop" => JobState::Cancelled,
+                _ => JobState::Ready,
+            };
+            assert_eq!(
+                inner.job(id).await.unwrap().state,
+                expected,
+                "{operation}, during={during}"
+            );
+            if matches!(expected, JobState::Printing | JobState::Paused) {
+                exact_problem(
+                    &app,
+                    confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+                    500,
+                    "Cannot keep the job files. Check the private data folder.",
+                )
+                .await;
+                assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+            }
+            if operation == "queue" {
+                assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+            }
+            std::fs::remove_dir(&fault).unwrap();
+            // No router/backend replacement: a fresh prepare and cancel can save again.
+            let recovered = ready(&app).await;
+            accepted(
+                &app,
+                confirmed(
+                    &app,
+                    &format!("/api/v1/jobs/{}/cancel", recovered["id"].as_str().unwrap()),
+                    &token(),
+                )
+                .await,
+                200,
+            )
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn blocked_start_attempt_is_refused_before_backend_and_stop_remains_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let inner = simulation(clock.clone());
+    let app = router(inner.clone(), settings(dir.path(), clock));
+    let job = ready(&app).await;
+    let id = job["id"].as_str().unwrap();
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+    let fault = dir.path().join("safety.new");
+    std::fs::create_dir(&fault).unwrap();
+    // The post-action checkpoint reports its own exact error, but Start never ran.
+    exact_problem(
+        &app,
+        confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+        500,
+        "Cannot keep the job files. Check the private data folder.",
+    )
+    .await;
+    assert_eq!(inner.job(id).await.unwrap().state, JobState::Ready);
+    exact_problem(
+        &app,
+        confirmed(&app, &format!("/api/v1/jobs/{id}/cancel"), &token()).await,
+        500,
+        "Cannot keep the job files. Check the private data folder.",
+    )
+    .await;
+    assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+    std::fs::remove_dir(&fault).unwrap();
+    let recovered = ready(&app).await;
+    accepted(
+        &app,
+        confirmed(
+            &app,
+            &format!("/api/v1/jobs/{}/start", recovered["id"].as_str().unwrap()),
+            &token(),
+        )
+        .await,
+        200,
+    )
+    .await;
+    accepted(
+        &app,
+        confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+        200,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_process() {
+    for stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let app = router(inner.clone(), settings(dir.path(), clock));
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        accepted(
+            &app,
+            confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+            200,
+        )
+        .await;
+        let history = dir.path().join("history.jsonl");
+        let backup = dir.path().join("history.backup");
+        std::fs::rename(&history, &backup).unwrap();
+        std::fs::create_dir(&history).unwrap();
+        let path = if stop {
+            "/api/v1/printers/demo/stop".to_owned()
+        } else {
+            format!("/api/v1/jobs/{id}/cancel")
+        };
+        accepted(&app, confirmed(&app, &path, &token()).await, 200).await;
+        assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+        exact_problem(&app, get("/api/v1/history"), 500, "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.").await;
+        std::fs::remove_dir(&history).unwrap();
+        std::fs::rename(&backup, &history).unwrap();
+        let rows = accepted(&app, get("/api/v1/history?outcome=cancelled"), 200).await;
+        assert!(rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["job_id"] == id));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_safety_store_refuses_start_but_forwards_cancel_and_stop() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("state");
+        std::fs::create_dir(&store).unwrap();
+        let permissions = std::fs::metadata(&store).unwrap().permissions();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let bypasses_modes = std::fs::write(store.join("probe"), b"").is_ok();
+        std::fs::set_permissions(&store, permissions.clone()).unwrap();
+        if bypasses_modes {
+            return;
+        } // Includes root; folder modes cannot inject a failure.
+        let inner = simulation(Arc::new(TestClock::default()));
+        let safety = dutchman_print::safety::Safety::new(inner.clone())
+            .with_store(store.join("safety.json"));
+        let input = dir.path().join("part.3mf");
+        std::fs::write(&input, model()).unwrap();
+        safety.printers().await.unwrap();
+        safety.clear("demo").await.unwrap();
+        safety
+            .prepare("job", &input, "demo", Options::default())
+            .await
+            .unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let prepared = safety
+            .prepare("other", &input, "demo", Options::default())
+            .await;
+        let save = safety.save(&store.join("safety.json")).await;
+        let refused = safety.start("job").await;
+        // Restore permissions before assertions so a failed assertion leaves a removable fixture.
+        std::fs::set_permissions(&store, permissions.clone()).unwrap();
+        prepared.unwrap();
+        assert_eq!(save.unwrap_err(), "Cannot save safety state.");
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The backend is unavailable or offline. Try again later."
+        );
+        assert_eq!(inner.job("job").await.unwrap().state, JobState::Ready);
+        safety.printers().await.unwrap();
+        safety.clear("demo").await.unwrap();
+        safety.start("job").await.unwrap();
+        let live = inner.printer("demo").await.unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let paused = safety.pause("demo").await;
+        let resumed = safety.resume("demo").await;
+        if stop {
+            let _ = safety
+                .stop(
+                    "demo",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    None,
+                )
+                .await;
+        } else {
+            let _ = safety.cancel("job").await;
+        }
+        std::fs::set_permissions(&store, permissions).unwrap();
+        assert_eq!(paused.unwrap().state, JobState::Paused);
+        assert_eq!(resumed.unwrap().state, JobState::Printing);
+        assert_eq!(inner.job("job").await.unwrap().state, JobState::Cancelled);
+        safety.save(&store.join("safety.json")).await.unwrap();
+    }
+}
