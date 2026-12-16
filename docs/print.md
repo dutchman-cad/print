@@ -68,6 +68,14 @@ Without `--config`, the config path is:
 | macOS | `~/Library/Application Support/dutchman-print/config.toml` |
 | Windows | `%APPDATA%\dutchman-print\config.toml` |
 
+Config mistakes are refused before printer connections are created. Diagnostics name
+the printer ID (or its numbered entry when the ID is absent or malformed), the field,
+and a correction. Fix the first reported mistake and run the command again to find the
+next one. Field type and unknown-setting errors never quote configured values.
+Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
+without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
+printer's connection.
+
 ## Slicer
 
 Install PrusaSlicer, OrcaSlicer or CuraEngine separately and set it up in its own application first.
@@ -347,12 +355,12 @@ next command. One CLI command at a time may change that state.
 With real printers, `stop` goes out even while another command is running or when the data
 folder cannot be used; it then adds no history record of its own.
 The service persists its separate job state in its private data folder. Only one server may
-use a data folder at once. Locks end with the process that holds them, so a killed command or a
-power cut leaves nothing to clean up. Tracked jobs are
+use a data folder at once. Operating-system locks release when the holding process exits, including after a crash.
+Leave `serve.lock` and CLI `.lock` files in place; removing a live lock file can allow
+two processes to use the same state. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
-If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
-error names the file. Stop Print, check the folder's permissions and free space, then restore
-that file from a backup of the data folder.
+For unreadable or damaged saved files, see [Damaged private state](#damaged-private-state).
+History failures are handled separately as described in [Print history](#print-history).
 
 ### Private job paths
 
@@ -361,6 +369,46 @@ A queue addition with a malformed job id is refused. Restored queue ids, source 
 job ids, and saved-job keys are checked before use; malformed state must be repaired or
 removed before the service can load it. Job folders stay below the configured data folder.
 Preview reads use the job folder's `preview.png`, never a path supplied in stored metadata.
+
+### Damaged private state
+
+A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
+or `confirmations.json` is refused with the file's name and left unchanged. Stop Print, check
+the folder's permissions and free space, then restore a valid backup of that file instead of deleting it, so used confirmations stay used. Fields written
+by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
+
+Stop keeps working while one of these files cannot be read, because it identifies the print
+from the printer itself. The printer list then names the file to repair and offers only
+Stop. Stopping this way changes none of the saved files and adds no history record.
+
+When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
+reply names the action sent before reporting that the job files could not be kept. Check
+the private data folder and the printer's status. If the action itself failed, its error
+takes precedence over a save failure. Actions that require a successful checkpoint before sending are refused until Print can save again.
+
+Each private state read or save has a three-second deadline. On a disk that stops answering, an
+action that needs the save is refused and nothing is sent to the printer. Stop and
+Cancel wait at most a quarter of a second for each confirmation save, and at most one
+second after the printer answered; then the reply says the action was sent and asks you
+to check storage and the printer's status. A confirmation still works only once.
+
+### Why a printer is offline
+
+Offline HTTP printer status includes a redacted cause when available: connection refused,
+hostname lookup failed, reply timed out, invalid JSON, missing required telemetry, or an HTTPS
+certificate verification failure. An untrusted, expired, or wrong-host certificate reports:
+"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
+Install a certificate trusted by the system, renew an expired certificate, or correct the
+configured hostname to match the certificate. Certificate checking stays enabled.
+Check the configured API URL, printer kind and connectivity as directed by the detail.
+These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
+machine command errors and uncertain Start handling remain unchanged.
+
+Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
+authentication, tunnel refusal and inability to reach the printer using the fixed
+proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier-Server. These messages contain no proxy address or login; command
+errors are unchanged.
 
 ## Print history
 
@@ -493,7 +541,9 @@ SolidCraft’s host sends this form. Multipart uploads remain available for curl
 The multipart form takes exactly one `file` with a `.3mf` name and a `printer` ID. Optional fields
 are `printer_profile`, `print_profile`, `filament_profile`, and `name`. Each text field is
 nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused. Without
-`name`, the uploaded filename is used. A 3MF must be a zip with a `3D/*.model` part. The
+`name`, a sanitized uploaded filename is used as metadata. Long names are shortened
+while preserving the `.3mf` ending; the stored input uses a companion-built path.
+An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
 The simulator supplies previews only when slicing produces one.
 
@@ -2119,31 +2169,6 @@ confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
 
-### Damaged private state
-
-A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
-or `confirmations.json` is refused with the file's name and left unchanged. Restore a valid
-backup of that file instead of deleting it, so used confirmations stay used. Fields written
-by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
-
-Stop keeps working while one of these files cannot be read, because it identifies the print
-from the printer itself. The printer list then names the file to repair and offers only
-Stop. Stopping this way changes none of the saved files and adds no history record.
-
-When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
-reply names the action sent before reporting that the job files could not be kept. Check
-the private data folder and the printer's status. If the action itself failed, its error
-takes precedence over a save failure. Other
-confirmed actions are refused until Print can save again.
-
-Config mistakes are refused before printer connections are created. Diagnostics name
-the printer ID (or its numbered entry when the ID is absent or malformed), the field,
-and a correction. Fix the first reported mistake and run the command again to find the
-next one. Field type and unknown-setting errors never quote configured values.
-Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
-without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
-printer's connection.
-
 ## Service shutdown
 
 Stopping the service accepts no new requests and gives those already being answered, such as
@@ -2151,25 +2176,3 @@ a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause,
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history is written within the same three seconds, and a history problem never blocks shutdown.
-
-Offline HTTP printer status includes a redacted cause when available: connection refused,
-hostname lookup failed, reply timed out, invalid JSON, missing required telemetry, or an HTTPS
-certificate verification failure. An untrusted, expired, or wrong-host certificate reports:
-"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
-Install a certificate trusted by the system, renew an expired certificate, or correct the
-configured hostname to match the certificate. Certificate checking stays enabled.
-Check the configured API URL, printer kind and connectivity as directed by the detail.
-These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
-machine command errors and uncertain Start handling remain unchanged.
-
-Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
-authentication, tunnel refusal and inability to reach the printer using the fixed
-proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
-and Repetier-Server. These messages contain no proxy address or login; command
-errors are unchanged.
-
-Every read or save of Print's state gets three seconds. On a disk that stops answering, an
-action that needs the save is refused and nothing is sent to the printer. Stop and
-Cancel wait at most a quarter of a second for each confirmation save, and at most one
-second after the printer answered; then the reply says the action was sent and asks you
-to check storage and the printer's status. A confirmation still works only once.

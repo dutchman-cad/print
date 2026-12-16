@@ -104,7 +104,7 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
   challenges, and `history.jsonl`. The default is in the system temporary folder, which
   system cleanup can remove, so choose a persistent private folder and use the same one
   every time. Only one server may use a folder at once. Its lock ends with the process, so
-  after a power cut the server starts again without any cleanup.
+  after a power cut no lock cleanup is needed. Leave `serve.lock` in place.
 - **Access.** `serve` listens on `127.0.0.1:8730` by default. Set
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
@@ -301,7 +301,7 @@ text is for people ([Errors](print-api.md#errors)); angle brackets stand for nam
 | `Queue entry not found. List the queue again.` | Run `queue list` for current ids. |
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
-| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing. |
+| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
 | `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |
 | `Printer connection was refused. Check its port and enable the printer API.` | Check the configured port and turn on the printer API. |
 | `Printer reply timed out. Check connectivity and the printer API.` | Check power, network access, and the printer API before reading status again. |
