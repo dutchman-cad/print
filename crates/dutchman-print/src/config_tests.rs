@@ -983,14 +983,14 @@ kind="printers"
 id="p"
 name="Printer"
 model="Model"
-"###, "Set each printer kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
+"###, "Printer p: kind is missing or not supported yet. Set kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
         ("printer_kind_unknown", r###"[backend]
 kind="printers"
 [[printers]]
 id="p"
 name="Printer"
 model="Model"
-kind="other""###, "Set each printer kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
+kind="other""###, "Printer p: kind is missing or not supported yet. Set kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
         ("printer_storage", r###"[backend]
 kind="printers"
 [[printers]]
@@ -1176,9 +1176,17 @@ timeout_seconds=0"###, "Set slicer.timeout_seconds between 1 and 86400."),
             .err()
             .unwrap_or_else(|| panic!("{name}: accepted"));
         assert_eq!(error, expected, "{name}");
+        let diagnostic = match name {
+            "duplicate_id" => "Printer p: duplicate id. Give each printer a unique id.",
+            "printer_kind_unknown" => "Printer p: kind is missing or not supported yet. Set kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp.",
+            "snapmaker-2_port" | "elegoo-sdcp_port" | "bambu_port" => "Printer p: port cannot be 0. Use an integer between 1 and 65535.",
+            "bambu_ftps" => "Printer p: ftps_port cannot be 0. Use an integer between 1 and 65535.",
+            "snapmaker-2_host" | "elegoo-sdcp_host" | "bambu_host" | "bambu_host_port" => "Printer p: host is not a hostname or IP address. Set it without a scheme, path, or port.",
+            _ => expected,
+        };
         assert_eq!(
             Config::from_text(text, None).err().as_deref(),
-            Some(expected),
+            Some(diagnostic),
             "{name}: public parser"
         );
         assert!(error.ends_with('.'), "{name}: sentence punctuation");
@@ -1275,4 +1283,64 @@ fn isolated_default_config_folder() {
         }
         assert!(child.status().unwrap().success());
     }
+}
+
+/// Naming mistakes must never refuse a config that worked before.
+#[test]
+fn diagnostics_keep_accepting_working_configs() {
+    let printer = "[[printers]]\nid='p'\nname='Printer'\nmodel='Model'\n";
+    for text in [
+        // Simulated printers ignore connection settings.
+        format!("[backend]\nkind='simulated'\n{printer}kind='other'\nhost='http://x/'\nport=0\n"),
+        // The certificate is public and may not exist yet, for example while init runs.
+        format!("[backend]\nkind='printers'\n{printer}kind='bambu'\nhost='my_printer'\nserial='SERIAL'\naccess_code='secret'\nca_file='not-created-yet.pem'\n"),
+    ] {
+        assert_eq!(Config::from_text(&text, None).err(), None, "{text}");
+    }
+}
+
+#[test]
+fn backend_kind_uses_plain_text() {
+    let config: Config = toml::from_str(
+        r###"[backend]
+kind="unknown\\kind""###,
+    )
+    .unwrap();
+    assert_eq!(
+        config.validate().unwrap_err(),
+        r###"Backend kind "unknown\kind" is not supported yet. Use simulated or printers."###
+    );
+}
+
+#[test]
+fn simulator_fault_uses_plain_text() {
+    let config: Config = toml::from_str(
+        r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+fault="unknown\\fault""###,
+    )
+    .unwrap();
+    assert_eq!(
+        config.validate().unwrap_err(),
+        r###"Printer p sets fault to "unknown\fault". Use "error" or "attention"."###
+    );
+}
+
+#[test]
+fn slicer_kind_uses_plain_text() {
+    let config: Config = toml::from_str(
+        r###"[backend]
+kind="simulated"
+[slicer]
+kind="unknown\\kind""###,
+    )
+    .unwrap();
+    assert_eq!(
+        config.validate().unwrap_err(),
+        r###"Slicer kind "unknown\kind" is not supported yet. Use prusaslicer, orcaslicer or cura."###
+    );
 }

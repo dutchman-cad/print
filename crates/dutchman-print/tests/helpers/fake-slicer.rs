@@ -16,8 +16,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::sleep(std::time::Duration::from_secs(3));
             std::fs::write("finished", b"finished")?;
         }
-        "fail" => {
-            for _ in 0..10000 {
+        "nothing" => return Ok(()),
+        "truncated" => {
+            std::fs::write("sliced.3mf", b"PK\x03\x04")?;
+            return Ok(());
+        }
+        "oversized" => {
+            std::fs::File::create("sliced.gcode")?.set_len((512 << 20) + 1)?;
+            return Ok(());
+        }
+        "fail" | "flood" => {
+            for _ in 0..if mode == "flood" { 200000 } else { 10000 } {
                 println!("old stdout");
                 eprintln!("old stderr");
             }

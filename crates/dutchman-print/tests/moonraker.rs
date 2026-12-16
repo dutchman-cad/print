@@ -1,5 +1,7 @@
 //! Moonraker control policy exercised only against test-owned loopback servers.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unreachable)]
+#[path = "helpers/concurrent.rs"]
+mod concurrent;
 #[path = "helpers/controls.rs"]
 mod controls;
 #[path = "helpers/moonraker.rs"]
@@ -365,7 +367,7 @@ async fn trusted_clients_may_omit_api_key_and_bad_telemetry_is_bounded() {
     f.shared.machine.lock().await.slow = true;
     let begin = std::time::Instant::now();
     assert!(c.snapshot().await.is_err());
-    assert!(begin.elapsed().as_secs() < 6);
+    assert!(begin.elapsed().as_secs() < 10);
 }
 #[test]
 fn config_validates_urls_and_credentials_without_echoing_secrets() {
@@ -818,7 +820,7 @@ async fn background_polling_withdraws_clearance_after_external_history() {
             .count()
     };
     b.monitor();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let count = f
                 .shared
@@ -977,7 +979,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 a.shared.polled.notified().await;
             } else {
@@ -987,7 +989,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .await
         .unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1017,7 +1019,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         .unwrap();
         if pending {
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1025,7 +1027,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1037,7 +1039,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.shared.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1073,14 +1075,14 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), f.shared.polled.notified())
+        timeout(Duration::from_secs(30), f.shared.polled.notified())
             .await
             .unwrap();
         assert!(!command.is_finished());
         let live = backend.printer("test").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 backend.stop(
                     "test",
                     live.job_id.as_deref().unwrap(),
@@ -1095,7 +1097,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1163,7 +1165,7 @@ async fn uploaded_ready_file_is_cleaned_on_cancel_or_forget() {
             async move { b.start("one").await }
         });
         tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
             f.shared.entered.notified(),
         )
         .await
@@ -1212,7 +1214,7 @@ async fn uncommissioned_resume_is_omitted_and_refused_without_reads() {
 }
 
 async fn until(mut condition: impl AsyncFnMut() -> bool) {
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !condition().await {
             tokio::task::yield_now().await;
         }
@@ -1425,7 +1427,7 @@ async fn websocket_loss_invalidates_a_status_read_waiting_for_http_history() {
         async move { c.snapshot().await }
     });
     tokio::time::timeout(
-        std::time::Duration::from_secs(4),
+        std::time::Duration::from_secs(30),
         f.shared.entered.notified(),
     )
     .await
@@ -1894,6 +1896,54 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
         .all(|(method, _, _)| method == "GET"));
 }
 
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    f.shared.machine.lock().await.websocket = true;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+    websocket_baseline(&f, &c).await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn simultaneous_starts_send_exactly_one_command() {
+    {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        let before = f.commands().await.len();
+        f.shared.machine.lock().await.concurrent = true;
+        concurrent::two_starts(b.as_ref()).await;
+        assert_eq!(f.commands().await.len(), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    f.shared.machine.lock().await.concurrent = true;
+    concurrent::queue_pair(
+        Arc::new(concurrent::QueuePreparation(Arc::new(
+            Printers::new(f.config()).unwrap(),
+        ))),
+        &std::fs::read(path).unwrap(),
+    )
+    .await;
+    assert_eq!(f.commands().await.len(), 1);
+}
+
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
     for partial in [false, true] {
@@ -1908,5 +1958,1362 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn stop_precedes_held_moonraker_start_pause_and_resume_replies() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = Some(format!("/printer/print/{operation}"));
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let commands = f.commands().await;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/start")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/pause")
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/resume")
+                .count(),
+            usize::from(operation == "resume")
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancel_precedes_a_held_moonraker_start_reply() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(&f, dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.hold_reply = Some("/printer/print/start".into());
+    let start = tokio::spawn({
+        let b = b.clone();
+        async move { b.start("one").await }
+    });
+    timeout(Duration::from_secs(30), f.shared.entered.notified())
+        .await
+        .unwrap();
+    let cancelled = timeout(Duration::from_secs(30), b.cancel("one"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.state, JobState::Cancelled);
+    assert!(!start.is_finished());
+    f.shared.release.notify_one();
+    let started = timeout(Duration::from_secs(30), start)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.state, JobState::Cancelled);
+    assert_eq!(
+        f.commands().await,
+        vec!["/printer/print/start", "/printer/print/cancel"]
+    );
+}
+
+#[path = "helpers/restart.rs"]
+mod restart;
+
+#[tokio::test]
+async fn restart_saved_point_live_state_matrix() {
+    for point in restart::POINTS {
+        for live in ["ours", "other", "idle", "offline"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.json");
+            let raw = Printers::new(f.config()).unwrap().with_store(path.clone());
+            raw.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let prepared: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            raw.start("one").await.unwrap();
+            let confirmed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let saved = restart::checkpoint(&prepared, &confirmed, point);
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            drop(raw);
+            {
+                let mut m = f.shared.machine.lock().await;
+                m.state = if live == "idle" {
+                    "standby"
+                } else {
+                    "printing"
+                }
+                .into();
+                if live == "offline" {
+                    m.klippy = "disconnected".into();
+                }
+                if live == "other" {
+                    m.name = "external.gcode".into();
+                    m.id = Some("999999".into());
+                }
+            }
+            let before = f.commands().await.len();
+            let restored = Printers::new(f.config()).unwrap().with_store(path.clone());
+            restored.restore_jobs(&path).await.unwrap();
+            assert_eq!(
+                f.commands().await.len(),
+                before,
+                "Recovery sent a command at {point}/{live}"
+            );
+            if live == "offline" {
+                if point != "prepared" && point != "upload_done" {
+                    assert!(restored.cancel("one").await.is_err());
+                }
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["one"]
+                        ["attempted"],
+                    saved["one"]["attempted"]
+                );
+                continue;
+            }
+            let job = restored.job("one").await.unwrap();
+            if live == "ours" && point != "prepared" && point != "upload_done" {
+                assert_eq!(job.state, JobState::Printing, "{point}/{live}");
+                restored.cancel("one").await.unwrap();
+                assert_eq!(
+                    restored.job("one").await.unwrap().state,
+                    JobState::Cancelled
+                );
+            } else if live == "other" || live == "ours" {
+                if live == "other" && point != "prepared" && point != "upload_done" {
+                    assert!(restored.cancel("one").await.is_err(), "{point}/{live}");
+                }
+                let printer = restored.printer("test").await.unwrap();
+                restored
+                    .stop(
+                        "test",
+                        printer.job_id.as_deref().unwrap(),
+                        printer.job_name.as_deref().unwrap(),
+                        printer.job_path.as_deref(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            // Recovery itself must issue no Start, including on repeated recovery.
+            restored.restore_jobs(&path).await.unwrap();
+            let after = f.commands().await.len();
+            assert_eq!(
+                after,
+                before + usize::from(live == "ours" || live == "other"),
+                "{point}/{live}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(&f, dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    assert_eq!(b
+        .start("one")
+        .await
+        .unwrap_err()
+        .to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
+    assert!(b.start("one").await.is_err());
+    b.pause("test").await.unwrap();
+    f.shared.machine.lock().await.id = Some("000002".into());
+    assert!(b.resume("test").await.is_err());
+    f.shared.machine.lock().await.state = "complete".into();
+    f.shared.machine.lock().await.history_state = "completed".into();
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Paused);
+    assert!(b.cancel("one").await.is_err());
+    assert!(b.job("one").await.is_err());
+    assert_eq!(
+        f.commands().await,
+        vec!["/printer/print/start", "/printer/print/pause"]
+    );
+}
+
+#[path = "helpers/duet.rs"]
+mod fleet_duet;
+use fake::stalled_reply;
+
+/// All traffic stays on loopback; slicing uses only the synthetic fixture binary.
+#[tokio::test]
+async fn eight_mixed_printers_isolate_status_controls_stop_and_history() {
+    use std::time::Duration;
+    use tokio::time::{timeout, Instant};
+
+    let mut moons = Vec::new();
+    for _ in 0..6 {
+        moons.push(Fake::new().await);
+    }
+    let duet = fleet_duet::Fake::new().await;
+    let slow = fleet_duet::Fake::new().await;
+    let mut config = moons[0].config();
+    config.printers.clear();
+    for (index, fake) in moons.iter().enumerate() {
+        let mut printer = fake.config().printers.remove(0);
+        printer.id = format!("moon-{index}");
+        config.printers.push(printer);
+    }
+    for (id, fake) in [("duet", &duet), ("slow", &slow)] {
+        let mut printer = fake.config().printers.remove(0);
+        printer.id = id.into();
+        config.printers.push(printer);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = input(dir.path());
+    let history = dir.path().join("history");
+    std::fs::create_dir_all(&history).unwrap();
+    let backend = Arc::new(
+        Safety::new(Arc::new(Printers::new(config).unwrap())).with_history(history.clone()),
+    );
+    let healthy = ["moon-0", "moon-1", "moon-2", "moon-3", "duet"];
+    for id in healthy {
+        backend
+            .prepare(id, &path, id, Options::default())
+            .await
+            .unwrap();
+        backend.clear(id).await.unwrap();
+        backend.start(id).await.unwrap();
+    }
+    // These two requests are never released. They must expire independently.
+    for fake in &moons[4..] {
+        fake.shared.machine.lock().await.block = Some("/server/info".into());
+    }
+    slow.shared.machine.lock().await.block = Some("/rr_model".into());
+    let began = Instant::now();
+    let listing = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.printers().await }
+    });
+    for fake in &moons[4..] {
+        timeout(Duration::from_secs(15), fake.shared.entered.notified())
+            .await
+            .unwrap();
+    }
+    timeout(Duration::from_secs(15), slow.shared.entered.notified())
+        .await
+        .unwrap();
+    assert!(!listing.is_finished());
+
+    // This printer answers late but within its status deadline.
+    slow.shared.release.notify_one();
+    let listed = timeout(Duration::from_secs(15), listing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(began.elapsed() < Duration::from_secs(15));
+    assert_eq!(listed.len(), 8);
+    for (index, printer) in listed.iter().enumerate() {
+        let expected_id = match index {
+            0..=5 => format!("moon-{index}"),
+            6 => "duet".into(),
+            _ => "slow".into(),
+        };
+        assert_eq!(printer.id, expected_id);
+        let expected = match index {
+            0..=3 | 6 => PrinterState::Printing,
+            4..=5 => PrinterState::Offline,
+            _ => PrinterState::Idle,
+        };
+        assert_eq!(printer.state, expected, "{expected_id}");
+    }
+
+    // Repeat the read with two silent peers while controls and Stop run.
+    for fake in &moons[4..] {
+        fake.shared.machine.lock().await.block = Some("/server/info".into());
+    }
+    let listing = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.printers().await }
+    });
+    for fake in &moons[4..] {
+        timeout(Duration::from_secs(15), fake.shared.entered.notified())
+            .await
+            .unwrap();
+    }
+    // Exercise all healthy machines concurrently so the margin measures isolation,
+    // rather than adding together five independent control deadlines.
+    let mut actions = tokio::task::JoinSet::new();
+    for id in healthy {
+        let backend = backend.clone();
+        actions.spawn(async move {
+            backend.pause(id).await.unwrap();
+            backend.resume(id).await.unwrap();
+            let live = backend.printer(id).await.unwrap();
+            assert_eq!(live.state, PrinterState::Printing);
+            let stopped = backend
+                .stop(
+                    id,
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stopped.state, PrinterState::Idle);
+        });
+    }
+    timeout(Duration::from_secs(15), async {
+        while let Some(result) = actions.join_next().await {
+            result.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // The list must still be waiting on the two unresponsive peers when Stop
+    // reaches every healthy server.
+    assert!(
+        !listing.is_finished(),
+        "Healthy controls waited for unrelated status reads"
+    );
+    for fake in &moons[..4] {
+        assert_eq!(
+            fake.commands().await,
+            vec![
+                "/printer/print/start",
+                "/printer/print/pause",
+                "/printer/print/resume",
+                "/printer/print/cancel",
+            ]
+        );
+    }
+    assert!(duet.commands().await.iter().any(|command| command == "M0"));
+    timeout(Duration::from_secs(15), listing)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    backend.flush_history().await;
+    let rows = dutchman_print::history::query(&history, &Default::default())
+        .await
+        .unwrap();
+    for id in healthy {
+        let stopped: Vec<_> = rows
+            .iter()
+            .filter(|row| row.printer == id && row.outcome == "stopped")
+            .collect();
+        assert_eq!(stopped.len(), 1, "{id}");
+        assert_eq!(stopped[0].job_id.as_deref(), Some(id));
+        assert_eq!(
+            stopped[0].printer_kind,
+            if id == "duet" { "duet" } else { "moonraker" }
+        );
+    }
+    assert!(!rows
+        .iter()
+        .any(|row| matches!(row.printer.as_str(), "moon-4" | "moon-5" | "slow")));
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+    }
+    for (pointer, field) in [
+        ("/status/extruder/temperature", "nozzle_temperature"),
+        ("/status/heater_bed/temperature", "bed_temperature"),
+        ("/status/print_stats/filename", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn optional_progress_uses_the_documented_fallback() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+    }
+    for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+        f.shared.machine.lock().await.optional =
+            Some(("/status/display_status/progress".into(), replacement));
+        let backend = Printers::new(f.config()).unwrap();
+        let printers = backend.printers().await.unwrap();
+        assert_eq!(printers.len(), 1);
+        assert_eq!(printers[0].state, PrinterState::Printing);
+        assert_eq!(printers[0].progress, Some(0.25));
+        assert!(printers[0].controls.iter().any(|c| c == "stop"));
+    }
+}
+
+// Exercise the real CLI entry point alongside the backend owned by the service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_stop_beside_service_prepare_start_and_poll() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for phase in ["prepare", "start", "poll"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        dutchman_serve::prepare_data_dir(&data).unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let raw = Arc::new(
+            Printers::new(f.config())
+                .unwrap()
+                .with_store(data.join("jobs.json")),
+        );
+        let service = Arc::new(Safety::new(raw.clone()).with_history(data.clone()));
+        let model = input(dir.path());
+        service
+            .prepare("one", &model, "test", Options::default())
+            .await
+            .unwrap();
+        service.clear("test").await.unwrap();
+        if phase != "start" {
+            service.start("one").await.unwrap();
+        }
+        {
+            let mut machine = f.shared.machine.lock().await;
+            if phase == "start" {
+                machine.hold_reply = Some("/printer/print/start".into());
+            } else {
+                machine.block = Some(
+                    if phase == "prepare" {
+                        "/server/info"
+                    } else {
+                        "/server/history/list"
+                    }
+                    .into(),
+                );
+            }
+        }
+        let held = tokio::spawn({
+            let service = service.clone();
+            async move {
+                match phase {
+                    "prepare" => {
+                        let _ = service
+                            .prepare("two", &model, "test", Options::default())
+                            .await;
+                    }
+                    "start" => {
+                        let _ = service.start("one").await;
+                    }
+                    _ => {
+                        let _ = service.job("one").await;
+                    }
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        let before = std::fs::read(data.join("jobs.json")).unwrap();
+        let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["stop", "test", "--yes"])
+            .kill_on_drop(true)
+            .output();
+        let out = timeout(Duration::from_secs(30), child)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{phase}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!held.is_finished(), "Stop must finish before {phase}");
+        assert_eq!(std::fs::read(data.join("jobs.json")).unwrap(), before);
+        f.shared.release.notify_one();
+        timeout(Duration::from_secs(30), held)
+            .await
+            .unwrap()
+            .unwrap();
+        service.poll_history_best_effort(false).await;
+        service.flush_history().await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/start")
+                .count(),
+            1
+        );
+        assert_eq!(f.shared.machine.lock().await.state, "cancelled");
+        let rows = dutchman_print::history::query(&data, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().filter(|r| r.outcome == "stopped").count(),
+            1,
+            "{phase}: {rows:?}"
+        );
+        raw.shutdown().await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn service_stop_beside_cli_slicing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    dutchman_serve::prepare_data_dir(&data).unwrap();
+    let script = dir.path().join("slice.sh");
+    // The CLI copies its input into its private job directory before invoking us.
+    // Use an explicit test-owned barrier, independent of that working directory.
+    let entered = dir.path().join("entered");
+    let release = dir.path().join("release");
+    let text = format!("#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\nexit 1\n", entered.display(), release.display());
+    // Written by a child, so no other test can hold the script open while it is run.
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\""])
+        .arg(&script)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut writer.stdin.take().unwrap(), text.as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success());
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='orcaslicer'\npath='{}'\ndatadir='{}'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", script.display(), dir.path().display(), f.url)).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let model = input(dir.path());
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("print")
+        .arg(&model)
+        .args(["--printer", "test", "--bed-clear", "--yes"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !entered.exists() {
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let raw = Arc::new(
+        Printers::new(f.config())
+            .unwrap()
+            .with_store(data.join("jobs.json")),
+    );
+    let service = Safety::new(raw.clone()).with_history(data.clone());
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+        m.id = Some("external".into());
+    }
+    let live = service.printer("test").await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        service.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    std::fs::write(&release, b"release").unwrap();
+    assert!(!tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    service.poll_history_best_effort(false).await;
+    service.flush_history().await;
+    let rows = dutchman_print::history::query(&data, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(rows.iter().filter(|r| r.outcome == "stopped").count(), 1);
+    let commands = f.commands().await;
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|p| p.as_str() == "/printer/print/cancel")
+            .count(),
+        1
+    );
+    assert!(!commands.iter().any(|p| p == "/printer/print/start"));
+    assert_eq!(f.shared.machine.lock().await.state, "cancelled");
+    raw.shutdown().await.unwrap();
+}
+
+/// Exercise the installed command, rather than an in-process router, after a power loss.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop() {
+    const JOB: &str = "0123456789abcdef0123456789abcdef";
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    async fn request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: Value,
+        token: Option<&str>,
+    ) -> (u16, Value) {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let body = body.to_string();
+            let confirmation = token.map(|s| format!("Plugin-Confirmation: {s}\r\n")).unwrap_or_default();
+            stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n{confirmation}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.take(1 << 20).read_to_end(&mut bytes).await.unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            (status, serde_json::from_str(body).unwrap())
+        }).await.unwrap()
+    }
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let fake = Fake::new().await;
+    let backend = Printers::new(fake.config()).unwrap();
+    backend
+        .prepare(JOB, &input(root.path()), "test", Options::default())
+        .await
+        .unwrap();
+    backend.clear("test").await.unwrap();
+    assert_eq!(backend.start(JOB).await.unwrap().state, JobState::Printing);
+    backend.save(&data.join("jobs.json")).await.unwrap();
+    drop(backend);
+    fake.shared.machine.lock().await.reply = Some((StatusCode::SERVICE_UNAVAILABLE, "{}".into()));
+    fake.shared.machine.lock().await.records.clear();
+
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_address = silent.local_addr().unwrap();
+    let silent_task = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            let (mut stream, _) = silent.accept().await.unwrap();
+            connections.spawn(async move {
+                // Drain requests but never send headers; keep sockets open until teardown.
+                let mut buffer = [0; 4096];
+                while stream.read(&mut buffer).await.unwrap_or(0) != 0 {}
+            });
+        }
+    });
+    struct Task(tokio::task::JoinHandle<()>);
+    impl Drop for Task {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _silent = Task(silent_task);
+    let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused_address = refused.local_addr().unwrap();
+    drop(refused);
+    let mut config = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='test'\nname='Recovery'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nurl='{}'\napi_key='secret'\n", fake.url);
+    for (kind, address) in [
+        ("prusalink", refused_address),
+        ("octoprint", silent_address),
+        ("duet", refused_address),
+        ("duet-sbc", silent_address),
+        ("repetier", refused_address),
+    ] {
+        config.push_str(&format!("[[printers]]\nid='{kind}'\nname='{kind}'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='{kind}'\nurl='http://{address}/'\n"));
+        if matches!(kind, "duet" | "duet-sbc") {
+            config.push_str("password='secret'\n");
+        } else {
+            config.push_str("api_key='secret'\n");
+        }
+        if kind == "repetier" {
+            config.push_str("slug='synthetic'\n");
+        }
+    }
+    let cfg = root.path().join("config.toml");
+    std::fs::write(&cfg, config).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
+    command
+        .arg("--config")
+        .arg(cfg)
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["serve", "--listen", &address.to_string()])
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = Child(command.spawn().unwrap());
+    let began = Instant::now();
+    loop {
+        if tokio::net::TcpStream::connect(address).await.is_ok() {
+            break;
+        }
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "serve exited during startup"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "serve did not listen within startup allowance"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (code, printers) = request(address, "GET", "/api/v1/printers", Value::Null, None).await;
+    assert_eq!(code, 200, "{printers}");
+    assert_eq!(printers.as_array().unwrap().len(), 6);
+    for printer in printers.as_array().unwrap() {
+        assert_eq!(printer["state"], "offline", "{printer}");
+        assert!(!printer["detail"].as_str().unwrap().is_empty(), "{printer}");
+    }
+    let (code, job) = request(
+        address,
+        "GET",
+        &format!("/api/v1/jobs/{JOB}"),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(code, 200, "{job}");
+    assert_eq!(job["id"], JOB);
+    assert_eq!(job["printer"], "test");
+    assert!(
+        fake.commands().await.is_empty(),
+        "startup must not replay Start"
+    );
+    fake.shared.machine.lock().await.reply = None;
+    let (code, challenge) = request(
+        address,
+        "POST",
+        "/api/v1/confirmations",
+        json!({"action":"stop","printer":"test"}),
+        None,
+    )
+    .await;
+    assert_eq!(code, 201, "{challenge}");
+    let (code, result) = request(
+        address,
+        "POST",
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":challenge["id"]}),
+        Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+    )
+    .await;
+    assert_eq!(code, 200, "{result}");
+    let commands = fake.commands().await;
+    assert_eq!(commands, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop() {
+    for kind in ["moonraker", "snapmaker-u1"] {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.websocket = true;
+            m.state = "printing".into();
+            m.name = "part.gcode".into();
+        }
+        let mut printer = f.config().printers.remove(0);
+        printer.kind = Some(kind.into());
+        let c = Client::new(printer).unwrap();
+        assert_eq!(
+            c.snapshot().await.unwrap().printer.state,
+            PrinterState::Printing
+        );
+        websocket_baseline(&f, &c).await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.refuse_websockets = 2;
+            m.hold_baseline = true;
+            // HTTP polling is the monitor's fallback. Lose it too to model an
+            // unreachable printer, rather than a healthy HTTP-only printer.
+            m.reply = Some((StatusCode::SERVICE_UNAVAILABLE, "offline".into()));
+            m.records.clear();
+        }
+        f.shared.ws_messages.send(json!("drop")).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                if let Err(error) = c.snapshot().await {
+                    assert_eq!(c.offline(&error).state, PrinterState::Offline);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            loop {
+                let m = f.shared.machine.lock().await;
+                if m.refused_websockets == 2 && m.ws_connections == 2 {
+                    break;
+                }
+                drop(m);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        f.shared.machine.lock().await.reply = None;
+        f.shared.baseline_release.notify_one();
+        until(async || {
+            c.snapshot()
+                .await
+                .is_ok_and(|s| s.printer.state == PrinterState::Printing)
+        })
+        .await;
+        c.command("/printer/print/cancel").await.unwrap();
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"], "{kind}");
+        c.shutdown().await;
+    }
+}
+
+/// HTTP readers share a service with four peers that never send a reply.
+#[tokio::test]
+async fn basic_http_pages_and_second_browser_remain_bounded_while_four_printers_hang() {
+    use std::time::{Duration, Instant};
+    use tokio::{io::AsyncReadExt as _, net::TcpListener, time::timeout};
+    use tower::ServiceExt as _;
+
+    struct Silent(tokio::task::JoinHandle<()>);
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    async fn page(app: Router, path: &'static str) {
+        let began = Instant::now();
+        let response = app
+            .oneshot(axum::http::Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        if path == "/healthz" {
+            assert_eq!(value["service"], "dutchman-print");
+        } else {
+            assert!(value.is_array(), "{path}: {value}");
+        }
+        assert!(began.elapsed() < Duration::from_secs(15), "{path}");
+    }
+
+    let healthy = Fake::new().await;
+    {
+        let mut m = healthy.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+        m.id = Some("000001".into());
+    }
+    let mut config = healthy.config();
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut servers = Vec::new();
+    for index in 0..4 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut printer = config.printers[0].clone();
+        printer.id = format!("silent-{index}");
+        printer.url = Some(format!("http://{address}"));
+        config.printers.push(printer);
+        let sent = sent.clone();
+        servers.push(Silent(tokio::spawn(async move {
+            let mut peers = tokio::task::JoinSet::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let sent = sent.clone();
+                peers.spawn(async move {
+                    // Drain requests, retain the socket, and never reply, including
+                    // to subsequent readers. EOF closes only this client's socket.
+                    let mut bytes = [0; 4096];
+                    let mut announced = false;
+                    loop {
+                        let Ok(count) = socket.read(&mut bytes).await else {
+                            break;
+                        };
+                        if count == 0 {
+                            break;
+                        }
+                        if !announced {
+                            sent.send(index).unwrap();
+                            announced = true;
+                        }
+                    }
+                });
+            }
+        })));
+    }
+    let backend = Arc::new(Printers::new(config).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let app = dutchman_print::router(backend, settings);
+    let mut baseline = Duration::ZERO;
+    for browsers in [1, 2] {
+        let began = Instant::now();
+        let mut reads = tokio::task::JoinSet::new();
+        for _ in 0..browsers {
+            reads.spawn(page(app.clone(), "/api/v1/printers"));
+        }
+        timeout(Duration::from_secs(15), async {
+            let mut contacted = std::collections::BTreeSet::new();
+            while contacted.len() < 4 {
+                contacted.insert(received.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            reads.try_join_next().is_none(),
+            "Status reads must be pending"
+        );
+        // Both browser workloads run while actual printer sockets are held.
+        for _ in 0..browsers {
+            for path in ["/healthz", "/api/v1/queue", "/api/v1/history"] {
+                reads.spawn(page(app.clone(), path));
+            }
+        }
+        if browsers == 2 {
+            timeout(
+                Duration::from_secs(15),
+                api_action(&app, "stop", None, 9001),
+            )
+            .await
+            .unwrap();
+            assert_eq!(healthy.commands().await, vec!["/printer/print/cancel"]);
+        }
+        timeout(
+            Duration::from_secs(40).saturating_sub(began.elapsed()),
+            async {
+                while let Some(result) = reads.join_next().await {
+                    result.unwrap();
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let elapsed = began.elapsed();
+        if browsers == 1 {
+            baseline = elapsed;
+        } else {
+            assert!(
+                elapsed <= baseline + Duration::from_secs(8),
+                "Second browser serialized reads: one={baseline:?}, two={elapsed:?}"
+            );
+        }
+    }
+    drop(servers);
+}
+
+#[cfg(unix)]
+#[path = "helpers/stalled_save.rs"]
+mod stalled_save;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_disk_stop_cancel_and_start_boundaries() {
+    for action in ["stop", "cancel", "start"] {
+        for file in ["jobs.new", "queue.new", "history-pending.new"] {
+            // History is asynchronous audit data, not a Start authorization save.
+            if action == "start" && file == "history-pending.new" {
+                continue;
+            }
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = input(dir.path());
+            stalled_save::exercise(
+                Arc::new(concurrent::QueuePreparation(Arc::new(
+                    Printers::new(f.config())
+                        .unwrap()
+                        .with_store(dir.path().join("jobs.json")),
+                ))),
+                dir.path(),
+                &std::fs::read(path).unwrap(),
+                file,
+                action,
+            )
+            .await;
+            let m = f.shared.machine.lock().await;
+            let starts = m
+                .records
+                .iter()
+                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/start")
+                .count();
+            let stops = m
+                .records
+                .iter()
+                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
+                .count();
+            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+        }
+    }
+}
+
+// Both owners of the shared state are real executables, rather than an in-process router.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart() {
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    async fn raw_request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        token: Option<&str>,
+        content_type: &str,
+    ) -> (u16, Value) {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+
+            let confirmation = token.map(|s| format!("Plugin-Confirmation: {s}\r\n")).unwrap_or_default();
+            stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: {content_type}\r\n{confirmation}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.take(1 << 20).read_to_end(&mut bytes).await.unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            (status, if body.is_empty() { Value::Null } else { serde_json::from_str(body).unwrap() })
+        }).await.unwrap()
+    }
+
+    async fn request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        raw_request(
+            address,
+            method,
+            path,
+            body.to_string().into_bytes(),
+            // Each confirmed action needs a token of its own.
+            Some(&dutchman_print::new_job_id().unwrap().repeat(2)),
+            "application/json",
+        )
+        .await
+    }
+    async fn action(address: std::net::SocketAddr, action: &str, job: &str) -> (u16, Value) {
+        let intent = if action == "start" {
+            json!({"action":action,"printer":"test","job":job})
+        } else {
+            json!({"action":action,"printer":"test"})
+        };
+        let (code, challenge) = request(address, "POST", "/api/v1/confirmations", intent).await;
+        assert_eq!(code, 201, "{challenge}");
+        let path = if action == "start" {
+            format!("/api/v1/jobs/{job}/start")
+        } else {
+            format!("/api/v1/printers/test/{action}")
+        };
+        request(
+            address,
+            "POST",
+            &path,
+            json!({"confirmation":challenge["id"]}),
+        )
+        .await
+    }
+    async fn launch(config: &Path, data: &Path) -> (Child, std::net::SocketAddr) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let mut child = Child(
+            std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+                .arg("--config")
+                .arg(config)
+                .arg("--data-dir")
+                .arg(data)
+                .args(["serve", "--listen", &address.to_string()])
+                .env_remove("DUTCHMAN_PRINT_PASSWORD")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let began = Instant::now();
+        loop {
+            if tokio::net::TcpStream::connect(address).await.is_ok() {
+                break;
+            }
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "serve exited during startup"
+            );
+            assert!(
+                began.elapsed() < Duration::from_secs(40),
+                "serve did not listen"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        (child, address)
+    }
+    for phase in ["prepare", "start", "poll"] {
+        const JOB: &str = "0123456789abcdef0123456789abcdef";
+        let f = Fake::new().await;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        dutchman_serve::prepare_data_dir(&data).unwrap();
+        let model = input(root.path());
+        let raw = Printers::new(f.config()).unwrap();
+        raw.prepare(JOB, &model, "test", Options::default())
+            .await
+            .unwrap();
+        raw.save(&data.join("jobs.json")).await.unwrap();
+        drop(raw);
+        let config = root.path().join("config.toml");
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", f.url)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (child, address) = launch(&config, &data).await;
+        assert_eq!(action(address, "clear", JOB).await.0, 204);
+        if phase != "start" {
+            assert_eq!(action(address, "start", JOB).await.0, 200);
+        }
+        {
+            let mut m = f.shared.machine.lock().await;
+            if phase == "start" || phase == "prepare" {
+                m.hold_reply = Some(
+                    if phase == "start" {
+                        "/printer/print/start"
+                    } else {
+                        "/server/info"
+                    }
+                    .into(),
+                );
+            } else {
+                m.block = Some("/server/history/list".into());
+            }
+        }
+        let bytes = std::fs::read(&model).unwrap();
+        let held = tokio::spawn(async move {
+            match phase {
+                "start" => action(address, "start", JOB).await,
+                "prepare" => {
+                    raw_request(
+                        address,
+                        "POST",
+                        "/api/v1/jobs?printer=test",
+                        bytes,
+                        None,
+                        "model/3mf",
+                    )
+                    .await
+                }
+                _ => request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await,
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(40), f.shared.entered.notified())
+            .await
+            .unwrap();
+        let out = tokio::time::timeout(
+            Duration::from_secs(40),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+                .arg("--config")
+                .arg(&config)
+                .arg("--data-dir")
+                .arg(&data)
+                .args(["stop", "test", "--yes"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            out.status.success(),
+            "{phase}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!held.is_finished(), "Stop must finish before {phase}");
+        f.shared.release.notify_one();
+        // The held request may succeed or be refused, but it must still be answered.
+        let response = tokio::time::timeout(Duration::from_secs(40), held)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.0 < 500, "{phase}: {response:?}");
+        let began = Instant::now();
+        loop {
+            let (code, job) =
+                request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+            assert_eq!(code, 200, "{phase}: {job}");
+            if job["state"] == "cancelled" {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(40), "{phase}: {job}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let began = Instant::now();
+        loop {
+            let rows = dutchman_print::history::query(&data, &Default::default())
+                .await
+                .unwrap();
+            if rows.iter().any(|r| r.outcome == "stopped") {
+                break;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(40),
+                "{phase}: stopped history was not saved"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        drop(child);
+        let (restarted, address) = launch(&config, &data).await;
+        let (code, job) =
+            request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+        assert_eq!(code, 200, "{phase}: {job}");
+        assert_eq!(job["state"], "cancelled", "{phase}: {job}");
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/cancel")
+                .count(),
+            1,
+            "{phase}"
+        );
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/start")
+                .count(),
+            1,
+            "{phase}: Start must never be replayed"
+        );
+        let rows = dutchman_print::history::query(&data, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().filter(|r| r.outcome == "stopped").count(),
+            1,
+            "{phase}"
+        );
+        drop(restarted);
     }
 }

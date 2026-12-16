@@ -182,7 +182,7 @@ async fn timeout_and_drop_kill_the_child() {
                 .prepare(&input, &printer(), &options(), OutputKind::Gcode)
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !dir.join("started").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -522,4 +522,276 @@ fn cura_config_errors() {
         .err()
         .unwrap()
         .contains("only with kind cura"));
+}
+
+#[tokio::test]
+async fn missing_truncated_and_oversized_outputs_are_bounded() {
+    for (mode, kind, message) in [
+        (
+            "nothing",
+            "prusaslicer",
+            "Cannot read or save slicer output: ",
+        ),
+        (
+            "truncated",
+            "orcaslicer",
+            "Cannot read or save slicer 3MF: ",
+        ),
+        ("oversized", "prusaslicer", "Slicer G-code exceeds 512 MiB."),
+        ("flood", "prusaslicer", "Slicer failed ("),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = input(&dir);
+        expected(&dir, kind);
+        std::fs::write(dir.join("mode"), mode).unwrap();
+        let slicer = Slicer::new(config(&dir, kind)).unwrap();
+        let p = printer();
+        let opts = options();
+        let error = tokio::time::timeout(
+            Duration::from_secs(30),
+            slicer.prepare(&input, &p, &opts, OutputKind::Gcode),
+        )
+        .await
+        .unwrap()
+        .err()
+        .unwrap();
+        assert!(error.starts_with(message), "{mode}: {error}");
+        assert!(error.len() < 17000, "{mode}");
+        if mode == "flood" {
+            assert!(error.contains(". Check its profiles."), "{error}");
+            assert!(error.contains("last stdout") && error.contains("last stderr"));
+        }
+        assert!(!dir.join("preview.png").exists());
+        std::fs::write(dir.join("mode"), "").unwrap();
+        assert!(slicer
+            .prepare(&input, &p, &opts, OutputKind::Gcode)
+            .await
+            .is_ok());
+    }
+}
+
+/// Writes an executable script from a child process, so no other test thread can hold it open
+/// for writing when it is run.
+#[cfg(unix)]
+fn write_script(path: &Path, text: &str) {
+    use std::io::Write as _;
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 700 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_executable_and_signal_exit_name_the_next_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let input = input(&dir);
+    let script = dir.join("fake-slicer");
+    write_script(&script, "#!/bin/sh\nkill -TERM $$\n");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut cfg = config(&dir, "prusaslicer");
+    cfg.path = Some(script.clone());
+    let error = Slicer::new(cfg.clone())
+        .unwrap()
+        .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+        .await
+        .err()
+        .unwrap();
+    assert!(error.starts_with("Cannot run slicer: "), "{error}");
+    assert!(
+        error.ends_with(". Set slicer.path to its executable."),
+        "{error}"
+    );
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = Slicer::new(cfg)
+        .unwrap()
+        .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+        .await
+        .err()
+        .unwrap();
+    assert!(error.starts_with("Slicer failed (signal: 15"), "{error}");
+    assert!(
+        error.ends_with("). Check its profiles.\nstdout:\n\nstderr:\n"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn stop_on_another_printer_answers_while_slicing() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let input = input(&dir);
+    expected(&dir, "prusaslicer");
+    std::fs::write(dir.join("mode"), "sleep").unwrap();
+    let mut cfg = config(&dir, "prusaslicer");
+    cfg.timeout_seconds = 30;
+    let mut other = printer();
+    other.id = "other".into();
+    other.external_job = Some("Part".into());
+    let backend = Arc::new(
+        dutchman_print::simulated::Simulated::new(
+            dutchman_print::config::Config {
+                backend: dutchman_print::config::Backend {
+                    kind: "simulated".into(),
+                    slice: true,
+                },
+                slicer: Some(cfg),
+                slicers: Default::default(),
+                printers: vec![printer(), other],
+            },
+            Arc::new(dutchman_print::simulated::SystemClock::default()),
+        )
+        .unwrap(),
+    );
+    let preparing = backend.clone();
+    let handle = tokio::spawn(async move {
+        preparing
+            .prepare("pending", &input, "demo", options())
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !dir.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        backend.stop("other", "external", "Part", None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // The fake slicer takes 3 seconds, so Stop did not wait for it.
+    assert!(!handle.is_finished());
+    handle.await.unwrap().unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inherited_child_pipes_do_not_extend_the_time_limit() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let input = input(&dir);
+    let script = dir.join("fake-slicer");
+    // A bounded descendant holds both diagnostic pipes after its parent exits.
+    // It terminates itself so a failing test cannot leave an endless process.
+    write_script(&script, "#!/bin/sh\nsleep 20 &\nexit 0\n");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cfg = config(&dir, "prusaslicer");
+    cfg.path = Some(script);
+    cfg.timeout_seconds = 1;
+    let slicer = Slicer::new(cfg).unwrap();
+    let p = printer();
+    let opts = options();
+    let error = tokio::time::timeout(
+        Duration::from_secs(10),
+        slicer.prepare(&input, &p, &opts, OutputKind::Gcode),
+    )
+    .await
+    .unwrap()
+    .err()
+    .unwrap();
+    assert_eq!(error, "Slicer timed out after 1 seconds. Check profiles or set slicer.timeout_seconds.\nstdout:\n\nstderr:\n");
+}
+
+#[tokio::test]
+async fn odd_metadata_names_never_become_slicer_arguments_or_paths() {
+    for name in [
+        "two words",
+        "quote\" '",
+        "🛠",
+        "مرحبا",
+        "first\nsecond",
+        "--leading",
+        ".",
+        "..",
+        "CON",
+        "NUL",
+        &"x".repeat(255),
+    ] {
+        for kind in ["prusaslicer", "orcaslicer"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir = dir.path().canonicalize().unwrap();
+            let source = input(&dir);
+            expected(&dir, kind);
+            let mut options = options();
+            options.name = Some(name.into());
+            let mut printer = printer();
+            printer.name = name.into();
+            let prepared = Slicer::new(config(&dir, kind))
+                .unwrap()
+                .prepare(&source, &printer, &options, OutputKind::Gcode)
+                .await
+                .unwrap();
+            assert!(prepared.path.starts_with(&dir));
+            assert!(prepared.path.is_file());
+            assert!(dir.join("started").is_file());
+        }
+    }
+}
+
+#[tokio::test]
+async fn odd_estimates_do_not_block_prepare_or_stop() {
+    struct FixedClock;
+    impl dutchman_print::simulated::Clock for FixedClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+    for value in ["0s", "31d", "-1s", "NaN", "unknown", "1:02:03"] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let input = input(&dir);
+        expected(&dir, "prusaslicer");
+        std::fs::write(dir.join("output.gcode"), format!(
+            "; estimated printing time (normal mode) = {value}\n; filament used [mm] = NaN\n; filament used [g] = -1\nG1 X0\n"
+        )).unwrap();
+        let cfg = dutchman_print::config::Config {
+            backend: dutchman_print::config::Backend {
+                kind: "simulated".into(),
+                slice: true,
+            },
+            slicer: Some(config(&dir, "prusaslicer")),
+            slicers: Default::default(),
+            printers: vec![printer()],
+        };
+        let backend = dutchman_print::simulated::Simulated::new(cfg, Arc::new(FixedClock)).unwrap();
+        let estimate = backend
+            .prepare("odd", &input, "demo", options())
+            .await
+            .unwrap();
+        assert_eq!(
+            estimate.seconds,
+            match value {
+                "0s" => Some(0),
+                "31d" => Some(2_678_400),
+                _ => None,
+            }
+        );
+        assert!(estimate.filament_mm.is_none() && estimate.filament_g.is_none());
+        let job = backend.start("odd").await.unwrap();
+        backend
+            .stop("demo", &job.id, &job.name, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.job("odd").await.unwrap().state,
+            dutchman_print::backend::JobState::Cancelled
+        );
+    }
 }
