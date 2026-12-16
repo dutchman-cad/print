@@ -55,6 +55,8 @@ pub struct Machine {
     pub active_tool: String,
     pub websocket: bool,
     pub ws_connections: usize,
+    pub refuse_websockets: usize,
+    pub refused_websockets: usize,
     pub ws_closed: usize,
     pub subscriptions: Vec<Value>,
     pub hold_baseline: bool,
@@ -304,6 +306,11 @@ fn status(m: &mut Machine, shared: &Shared) -> Value {
 async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
     use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
     let mut m = shared.machine.lock().await;
+    if m.refuse_websockets > 0 {
+        m.refuse_websockets -= 1;
+        m.refused_websockets += 1;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if !m.websocket {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -435,6 +442,8 @@ impl Fake {
                 active_tool: "extruder".into(),
                 websocket: false,
                 ws_connections: 0,
+                refuse_websockets: 0,
+                refused_websockets: 0,
                 ws_closed: 0,
                 subscriptions: vec![],
                 hold_baseline: false,

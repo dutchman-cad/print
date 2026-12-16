@@ -13,6 +13,8 @@ use tokio::sync::{broadcast, Mutex};
 
 #[allow(dead_code)]
 pub struct Fake {
+    pub refuse_connections: Arc<AtomicUsize>,
+    pub refused_connections: Arc<AtomicUsize>,
     pub port: u16,
     pub server: rustls::ServerConfig,
     pub authorization: Arc<AtomicBool>,
@@ -85,7 +87,11 @@ impl Fake {
         ));
         let tasks = Arc::new(Mutex::new(Vec::new()));
         let repeat_report = Arc::new(AtomicBool::new(false));
+        let refuse_connections = Arc::new(AtomicUsize::new(0));
+        let refused_connections = Arc::new(AtomicUsize::new(0));
         let task = {
+            let refuse_connections = refuse_connections.clone();
+            let refused_connections = refused_connections.clone();
             let stall_reply = stall_reply.clone();
             let repeat_report = repeat_report.clone();
             let wrong_sequence = wrong_sequence.clone();
@@ -108,6 +114,14 @@ impl Fake {
             tokio::spawn(async move {
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
+                    if refuse_connections
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_ok()
+                    {
+                        refused_connections.fetch_add(1, Ordering::SeqCst);
+                        drop(socket);
+                        continue;
+                    }
                     connections.fetch_add(1, Ordering::SeqCst);
                     let broadcast = reports.clone();
                     let processing = processing.clone();
@@ -228,6 +242,8 @@ impl Fake {
             })
         };
         Self {
+            refuse_connections,
+            refused_connections,
             server,
             authorization,
             lose_reply,

@@ -1012,3 +1012,37 @@ async fn ipv6_literal_http_status_read() {
     assert!(f.count("/api/v1/status").await > 0);
     c.shutdown().await;
 }
+
+#[tokio::test]
+async fn j1_two_failed_reconnects_recover_without_any_control_packets() {
+    let f = FakeJ1::new(&[0]).await;
+    let c = j1(&f);
+    assert_eq!(c.snapshot().await.state, PrinterState::Busy);
+    {
+        let mut m = f.machine.lock().await;
+        m.refuse_connections = 2;
+        m.mode = Mode::Silent;
+    }
+    f.drop_connections();
+    until("offline", || async {
+        c.snapshot().await.state == PrinterState::Offline
+    })
+    .await;
+    until("two refused connections then recovery", || async {
+        let m = f.machine.lock().await;
+        m.refused_connections == 2 && m.connections == 2
+    })
+    .await;
+    f.set_mode(Mode::Answer).await;
+    until("fresh monitor", || async {
+        c.snapshot().await.state == PrinterState::Busy
+    })
+    .await;
+    // SACP is monitoring-only: recovery must not invent a supported Stop command.
+    let b = Printers::new(f.config()).unwrap();
+    refused(
+        b.stop("test", "job", "part.gcode", None).await,
+        MONITORING_J1,
+    );
+    only_info_requests(&f).await;
+}
