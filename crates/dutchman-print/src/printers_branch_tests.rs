@@ -5178,7 +5178,7 @@ async fn snapmaker_u1_stop_bypasses_pending_machine_command() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn snapmaker_monitoring_stop_refuses_before_shared_locks_or_network() {
     for kind in ["snapmaker-2", "snapmaker-j1"] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -6874,4 +6874,110 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
             clock.abort();
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn repetier_cancel_slow_status_preserves_history_and_bed_check() {
+    let clock = stop_clock_driver();
+    let (backend, mock, server) = mock().await;
+    let mut job = target();
+    job.attempted = true;
+    job.job.state = JobState::Printing;
+    job.remote = Some("9".into());
+    job.history = json!({"job":9,"unknown":"preserved"});
+    let history = job.history.clone();
+    backend.jobs.lock().await.insert("one".into(), job.clone());
+    let bed = backend.bed_ready("test", Some("READY"));
+    let held = mock.live.lock().await;
+    let backend = Arc::new(backend);
+    let cancel = tokio::spawn({
+        let backend = backend.clone();
+        async move { backend.cancel("one").await }
+    });
+    stop_pump_until(|| mock.requests.try_lock().is_ok_and(|r| !r.is_empty())).await;
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    stop_pump_until(|| cancel.is_finished()).await;
+    not_sent(cancel.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+    drop(held);
+    let after = backend.tracked("one").await.unwrap();
+    assert_eq!(after.history, history);
+    assert_eq!(after.job.state, JobState::Printing);
+    assert_eq!(after.remote, job.remote);
+    assert!(!after.cancelling);
+    assert_eq!(backend.bed_ready("test", Some("READY")), bed);
+    assert!(mock
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|a| a == "listPrinter"));
+    server.abort();
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitoring_cancel_preserves_history_without_dispatch() {
+    for kind in ["snapmaker-2", "snapmaker-j1", "elegoo-sdcp"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut backend = empty();
+        let config = crate::config::Printer {
+            id: "test".into(),
+            kind: Some(kind.into()),
+            host: Some("127.0.0.1".into()),
+            port: Some(listener.local_addr().unwrap().port()),
+            profile: Some("centauri".into()),
+            ..Default::default()
+        };
+        if kind == "elegoo-sdcp" {
+            backend.sdcp.insert(
+                "test".into(),
+                Arc::new(crate::elegoo_sdcp::Client::new(config.clone()).unwrap()),
+            );
+        } else {
+            backend.snapmaker.insert(
+                "test".into(),
+                Arc::new(crate::snapmaker::Client::new(config.clone()).unwrap()),
+            );
+        }
+        backend.configs.push(config);
+        let mut job = target();
+        job.attempted = true;
+        job.job.state = JobState::Printing;
+        job.history = json!({"unknown":"preserved"});
+        backend.jobs.lock().await.insert("one".into(), job.clone());
+        let bed = backend.bed_ready("test", Some("READY"));
+        let lock = Arc::new(Mutex::new(()));
+        backend.stop_commands.insert("test".into(), lock.clone());
+        let held = lock.lock().await;
+        assert!(
+            matches!(backend.cancel("one").await, Err(Error::NotSent(_))),
+            "{kind}"
+        );
+        drop(held);
+        let after = backend.tracked("one").await.unwrap();
+        assert_eq!(after.history, job.history, "{kind}");
+        assert_eq!(after.job.state, job.job.state, "{kind}");
+        assert!(!after.cancelling, "{kind}");
+        assert_eq!(backend.bed_ready("test", Some("READY")), bed, "{kind}");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept())
+                .await
+                .is_err(),
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn repetier_external_stop_is_not_sent_without_status_or_command() {
+    let (backend, mock, server) = mock().await;
+    let bed = backend.bed_ready("test", Some("READY"));
+    not_sent(
+        backend.stop_live("test", "9", "external.gcode", None).await,
+        crate::repetier::STOP,
+    );
+    assert!(mock.requests.lock().await.is_empty());
+    assert!(backend.jobs.lock().await.is_empty());
+    assert_eq!(backend.bed_ready("test", Some("READY")), bed);
+    server.abort();
 }

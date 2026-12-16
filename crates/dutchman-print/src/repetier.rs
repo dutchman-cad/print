@@ -708,6 +708,50 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn cancel_connection_refused_before_write_is_not_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        drop(listener);
+        let result =
+            crate::stop_deadline::run(client.command("stopJob", serde_json::json!({}), true)).await;
+        assert!(matches!(result, Err(Error::NotSent(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn cancel_connection_lost_after_write_is_uncertain_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            crate::stop_deadline::run(client.command("stopJob", serde_json::json!({}), true)).await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let header = String::from_utf8(header).unwrap();
+        assert!(header.starts_with("POST /printer/api/bench?a=stopJob&"));
+        assert!(header.to_ascii_lowercase().contains("content-length: 0"));
+        drop(socket);
+        let result = tokio::time::timeout(Duration::from_secs(60), request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
+        tokio::time::pause();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn silent_upload_reply_expires_and_closes_without_retry() {
         use tokio::io::AsyncReadExt;
