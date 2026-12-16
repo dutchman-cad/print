@@ -4557,7 +4557,9 @@ async fn newline_metadata_keeps_existing_refusals_and_leaves_no_job_folder() {
         .is_dir()));
     let text = CONFIG.replace("Demo printer", "first\\nsecond");
     assert_eq!(
-        Config::load(&private_config(dir.path(), &text)).unwrap_err(),
+        Config::load(&private_config(dir.path(), &text))
+            .err()
+            .unwrap(),
         "Give each printer a plain name of at most 256 bytes."
     );
 }
