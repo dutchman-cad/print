@@ -1312,11 +1312,16 @@ mod cross_printer_tests {
             // successfully without acquiring the queue mutex at any stage.
             tokio::time::timeout(Duration::from_secs(1), async {
                 if action == "stop" {
-                    super::super::stop(State(app.clone()), Path("demo".into()), headers, request)
-                        .await
-                        .unwrap();
+                    let _ = super::super::stop(
+                        State(app.clone()),
+                        Path("demo".into()),
+                        headers,
+                        request,
+                    )
+                    .await
+                    .unwrap();
                 } else {
-                    super::super::cancel(State(app.clone()), Path(id), headers, request)
+                    let _ = super::super::cancel(State(app.clone()), Path(id), headers, request)
                         .await
                         .unwrap();
                 }

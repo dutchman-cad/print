@@ -6450,6 +6450,9 @@ impl Backend for DeliveryMatrixBackend {
             self.inner.stop(printer, identity, name, path).await
         })
     }
+    fn forget<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.forget(id)
+    }
 }
 
 #[tokio::test]
