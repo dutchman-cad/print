@@ -231,6 +231,10 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
             .filter(|id| {
                 !id.is_empty()
                     && id.len() <= 64
+                    && !["api_key", "password", "access_code", "proxy", "url", "host"]
+                        .iter()
+                        .filter_map(|field| value.get(*field).and_then(toml::Value::as_str))
+                        .any(|private| !private.is_empty() && id.contains(private))
                     && id
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -257,7 +261,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
             }
             probe.insert(field.clone(), value.clone());
             if let Err(error) = toml::Value::Table(probe).try_into::<Printer>() {
-                if error.message().starts_with("unknown field") {
+                if error.message().starts_with("unknown field") && field != "start_profile" {
                     // Unknown keys can contain arbitrary private text too.
                     let field = if field.len() <= 64
                         && field.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
@@ -280,6 +284,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         "fail_after_seconds" => "Use a positive integer.",
                         "nozzle_diameter" => "Use a positive number in millimeters.",
                         "ams_mapping" => "Use a table of integer tray numbers.",
+                        "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",
                         _ => "Use a string.",
                     }
                 };
@@ -296,24 +301,24 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
         if !connects {
             continue;
         }
+        let kind = table.get("kind").and_then(toml::Value::as_str);
         for field in ["port", "ftps_port"] {
-            if table.get(field).and_then(toml::Value::as_integer) == Some(0) {
+            // HTTP kinds use the port in url and ignore these settings.
+            let used = kind == Some("bambu")
+                || (field == "port"
+                    && matches!(kind, Some("elegoo-sdcp" | "snapmaker-2" | "snapmaker-j1")));
+            if used && table.get(field).and_then(toml::Value::as_integer) == Some(0) {
                 return Err(format!(
                     "{label}: {field} cannot be 0. Use an integer between 1 and 65535."
                 ));
             }
         }
-        if value
-            .get("kind")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|kind| !PRINTER_KINDS.contains(&kind))
-        {
+        if kind.is_none_or(|kind| !PRINTER_KINDS.contains(&kind)) {
             return Err(format!(
                 "{label}: kind is missing or not supported yet. Set kind to one of: {}.",
                 PRINTER_KINDS.join(", ")
             ));
         }
-        let kind = table.get("kind").and_then(toml::Value::as_str);
         if let Some(host) = table.get("host").and_then(toml::Value::as_str) {
             // Accept exactly what each kind's own check accepts.
             let accepted = match kind {

@@ -843,3 +843,8 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, and reconciliation after restart.
+
+Config diagnostics preserve the loader’s acceptance of unused printer port settings.
+HTTP printer kinds use the port in `url`; separate `port` and `ftps_port` values do
+not select their connection port. Missing kind settings and malformed
+start-profile tables receive printer-specific correction advice before connections.
