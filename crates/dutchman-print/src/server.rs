@@ -368,7 +368,7 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         app.backend
             .restore(&app.config.storage.data_dir.join("safety.json"))
             .await
-            .map_err(internal)?;
+            .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message))?;
         match crate::safety::read_state(&app.config.storage.data_dir.join("saved.json")).await {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =

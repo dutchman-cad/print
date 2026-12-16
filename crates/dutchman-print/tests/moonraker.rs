@@ -2555,6 +2555,9 @@ async fn cli_stop_beside_service_prepare_start_and_poll() {
             1
         );
         assert_eq!(f.shared.machine.lock().await.state, "cancelled");
+        // Repeated polling must keep the CLI Stop outcome and never duplicate it.
+        service.poll_history_best_effort(false).await;
+        service.flush_history().await;
         let rows = dutchman_print::history::query(&data, &Default::default())
             .await
             .unwrap();

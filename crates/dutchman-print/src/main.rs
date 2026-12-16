@@ -901,14 +901,14 @@ async fn saved_state_readable(config: config::Config, state: &Path) -> bool {
 
 /// Stop must go out while another command is still running, and when the data folder cannot be
 /// used. It reads the live job from the printer, so it needs none of the saved state and leaves
-/// that state, and the history record, to the command that owns them.
+/// that state to its owner. A separate best-effort receipt preserves the Stop outcome.
 async fn stop_without_state(
     cmd: Command,
     config: config::Config,
     data: &Path,
 ) -> Result<(), String> {
     let backend = Arc::new(dutchman_print::printers::Printers::one_shot(config)?);
-    let safety = dutchman_print::safety::Safety::new(backend.clone());
+    let safety = dutchman_print::safety::Safety::new(backend.clone()).with_history(data.into());
     let result = command(cmd, &safety, data).await;
     shutdown_backend(backend.as_ref()).await;
     result

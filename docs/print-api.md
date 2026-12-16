@@ -541,7 +541,7 @@ Authentication and no-store policy match the history route.
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
-`cancelled`. `ended` means the printer could not establish the outcome.
+`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the service checkpoints; history uses it only for a matching cancelled file execution started before the receipt. Missing or damaged receipts do not block actions. `ended` means the printer could not establish the outcome.
 `unresolved_after_restart` means an attempted job could not be reconciled during a bounded
 startup read (including a missing expired snapshot), except that a tracked job already
 marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
