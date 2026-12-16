@@ -140,3 +140,133 @@ fn simulated_check_json_and_saved_reads_are_complete_and_redacted() {
         );
     }
 }
+
+fn private_config(path: &std::path::Path, text: &str) {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+fn run_check(config: &std::path::Path, id: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(config)
+        .args(["check", id, "--json"])
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn network_config(url: &str) -> String {
+    format!(
+        "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='bad'\nname='Bad'\nmodel='Synthetic'\nkind='octoprint'\nurl='{url}'\napi_key='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n",
+        SECRETS[0]
+    )
+}
+
+#[test]
+fn http_check_names_login_html_wrong_kind_and_stalled_reply_without_writes() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    for (scenario, reply, message) in [
+        ("login", Some(("401 Unauthorized", SECRETS[0])), "Authentication failed. Check OctoPrint API key permissions."),
+        ("html", Some(("200 OK", "<html>check-fake-api-key-98ac</html>")), "Printer returned invalid JSON. Check the API URL; an HTML login page is not a printer API."),
+        ("kind", Some(("200 OK", "{}")), "Reply is missing required printer telemetry. Check the configured printer kind and API URL."),
+        ("stall", None, "Printer reply timed out. Check connectivity and the printer API."),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut requests = Vec::new();
+            while requests.len() < 2 && Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 16384);
+                    assert_eq!(stream.read(&mut byte).unwrap(), 1);
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8(request).unwrap();
+                assert!(request.starts_with("GET /api/connection HTTP/1.1\r\n"));
+                requests.push(request);
+                if let Some((code, body)) = reply {
+                    write!(stream, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    stream.flush().unwrap();
+                }
+                // Drain before closing, including the client disconnect after a timeout.
+                let mut rest = Vec::new();
+                stream.read_to_end(&mut rest).unwrap();
+                assert!(rest.is_empty());
+            }
+            assert_eq!(requests.len(), 2);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        private_config(&path, &network_config(&format!("http://{address}")));
+        let output = run_check(&path, "bad");
+        server.join().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{scenario}");
+        assert_redacted(&output.stdout);
+        assert_redacted(&output.stderr);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&address.to_string()));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        for read in report["reads"].as_array().unwrap() {
+            assert_eq!(read["status"]["state"], "offline");
+            assert_eq!(read["status"]["detail"], message, "{scenario}");
+        }
+    }
+}
+
+#[test]
+fn refused_connection_reports_both_configured_bad_printers() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = network_config(&format!("http://{address}"));
+    let second = config
+        .split("[[printers]]")
+        .nth(1)
+        .unwrap()
+        .replace("id='bad'", "id='other'");
+    config.push_str(&format!("\n[[printers]]{second}"));
+    private_config(&path, &config);
+    for id in ["bad", "other"] {
+        let output = run_check(&path, id);
+        assert_eq!(output.status.code(), Some(0));
+        assert_redacted(&output.stdout);
+        assert_redacted(&output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["printer"], id);
+        for read in report["reads"].as_array().unwrap() {
+            assert_eq!(
+                read["status"]["detail"],
+                "Printer connection was refused. Check its port and enable the printer API."
+            );
+        }
+    }
+}

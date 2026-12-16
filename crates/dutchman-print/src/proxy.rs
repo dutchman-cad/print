@@ -102,7 +102,8 @@ fn validate_transport(config: &Printer, allow_http: bool) -> Result<(), String> 
     }
     Ok(())
 }
-fn refused(message: &str) -> Error {
+fn refused(message: &'static str) -> Error {
+    crate::status_detail::proxy(message);
     Error::Refused(message.into())
 }
 pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<Tunnel, Error> {
@@ -123,12 +124,19 @@ async fn connect_with_trust(
             80
         });
     let Some(value) = &config.proxy else {
-        return tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+        let host = host.trim_matches(['[', ']']);
+        let addresses = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| crate::status_detail::host_not_found())?;
+        return tokio::net::TcpStream::connect(addresses.take(64).collect::<Vec<_>>().as_slice())
             .await
             .map(|stream| Box::new(stream) as Tunnel)
-            .map_err(|_| Error::Unavailable);
+            .map_err(|error| {
+                crate::status_detail::connection(&error);
+                Error::Unavailable
+            });
     };
-    let proxy = parse(value).map_err(|_| refused(&invalid()))?;
+    let proxy = parse(value).map_err(|_| Error::Refused(invalid()))?;
     let operation = async {
         let socket = tokio::net::TcpStream::connect((proxy.host.as_str(), proxy.port))
             .await
@@ -235,7 +243,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let config = Printer {
-            proxy: Some(format!("http://{address}")),
+            proxy: Some(format!("http://proxy-user:proxy-password@{address}")),
             ..Default::default()
         };
         let error = connect(&config, &"https://localhost:443".parse().unwrap())
@@ -248,6 +256,8 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains(&address.to_string()));
+        assert!(!error.contains("proxy-user"));
+        assert!(!error.contains("proxy-password"));
     }
 
     #[tokio::test]
@@ -335,6 +345,24 @@ mod tests {
                 b"HTTP/1.1 200 \xff\r\n\r\n".to_vec(),
                 Some("Invalid proxy reply. Check proxy configuration."),
             ),
+            (
+                {
+                    let mut reply = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                    reply.resize(8192 - 4, b'x');
+                    reply.extend_from_slice(b"\r\n\r\ntunnel");
+                    reply
+                },
+                None,
+            ),
+            (
+                {
+                    let mut reply = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                    reply.resize(8193 - 4, b'x');
+                    reply.extend_from_slice(b"\r\n\r\n");
+                    reply
+                },
+                Some("Proxy reply is too large. Check proxy configuration."),
+            ),
             (b"HTTP/1.0 200 OK\r\n\r\ntunnel".to_vec(), None),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -385,10 +413,26 @@ mod tests {
     #[tokio::test]
     async fn refusal_and_timeout_redact_credentials() {
         for (status, stall, expected) in [
-            (407, false, "authentication"),
-            (403, false, "refused"),
-            (502, false, "cannot reach"),
-            (200, true, "timed out"),
+            (
+                407,
+                false,
+                "Proxy requires authentication. Check proxy credentials.",
+            ),
+            (
+                403,
+                false,
+                "Proxy refused the tunnel. Check proxy access rules.",
+            ),
+            (
+                502,
+                false,
+                "Proxy cannot reach the printer. Check printer availability.",
+            ),
+            (
+                200,
+                true,
+                "Proxy connection timed out. Check proxy availability.",
+            ),
         ] {
             let config = Printer {
                 proxy: Some(super::test_proxy::spawn(None, status, stall).await),

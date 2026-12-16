@@ -53,13 +53,18 @@ of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapma
 list. Every printer that can start a job also asks for the bed check.
 Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
-nonempty plain text, at most 256 bytes; model descriptions are free text up to 256 bytes.
+nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
+Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
+to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
+`resume_commissioned`, `offline`, and `bed_sensor` default to false;
+`ams_mapping` defaults to an empty map. Named slicers are limited to 64.
 
 Without `--config`, the config path is:
 
 | Platform | Path |
 |---|---|
-| Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml`, or `~/.config/dutchman-print/config.toml` |
+| Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml` when XDG_CONFIG_HOME is absolute, otherwise `~/.config/dutchman-print/config.toml` |
 | macOS | `~/Library/Application Support/dutchman-print/config.toml` |
 | Windows | `%APPDATA%\dutchman-print\config.toml` |
 
@@ -99,7 +104,7 @@ CLI flags, and both API upload forms; refusal says "Profile names can't start wi
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
 Unknown slicer kinds produce an error naming the kind.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
-optional `datadir`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
+optional `datadir`, optional Cura `definition` and `settings`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
 one. Without a name, Dutchman selects the only slicer of the required kind: PrusaLink needs
 `prusaslicer`, Bambu needs `orcaslicer`. Missing or ambiguous choices are refused.
 OctoPrint, Moonraker, Snapmaker U1, Duet, and Repetier-Server accept all three kinds; select a named slicer when more than one is configured.
@@ -127,6 +132,8 @@ For other locations, including AppImages, set `slicer.path` to the executable fi
 A missing executable error tells you to set that field. Relative paths use the companion's
 working folder. `datadir` selects the slicer's data folder; otherwise the slicer uses its
 normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
+When the time runs out, or you press Ctrl-C while `print` is slicing, Linux and macOS also
+end the programs a wrapper script started. Windows ends only the program in `slicer.path`.
 
 For CuraEngine, configure the public command line directly (or a local wrapper):
 
@@ -179,7 +186,10 @@ in g, and layer count when present. Unavailable values remain absent in JSON and
 as `unavailable` on the command line. A plate PNG or G-code PNG thumbnail is kept for the
 preview route. Only the first and last 256 KiB of G-code are inspected for comments and
 thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
-5,000 entries. Large thumbnails outside those comment regions are omitted.
+5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
+corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
+plate preview path is inspected; malformed G-code thumbnails do not hide later valid
+thumbnails. PNG recognition checks the signature without decoding pixels.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
@@ -265,6 +275,17 @@ written as monitoring only, without a slicer.
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
+JSON output has exactly one document on stdout, including failures. This applies to
+`printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
+and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
+subcommand. Successful responses retain their command-specific fields. Failures return
+`{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
+Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
+Declining an interactive confirmation returns JSON `null` and status 0 without acting;
+`print` returns the prepared job instead. If saving fails after the command acted, stdout
+has the command's result, stderr has the error, and the exit status is 1.
+Help and version requests print plain text and exit 0, even alongside `--json`.
+
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
@@ -273,6 +294,8 @@ Without a terminal it refuses to start unless `--yes` is present. `--json` never
 without `--yes` it prepares only and returns the ready job and estimate; with `--yes` it
 starts and returns the printing job. Estimates go to stderr in plain mode; job JSON goes
 to stdout. `status`, `pause`, `resume`, and confirmed `cancel` return job JSON.
+`status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids.
+`pause PRINTER_ID` and `resume PRINTER_ID` take configured printer ids.
 `cancel`, `pause`, and `resume` ask for confirmation on a terminal unless given `--yes`.
 Scripts must pass `print ... --bed-clear --yes` after checking the bed.
 `clear <printer> [--yes]` only prints what would be acknowledged and explains that clearance
@@ -321,9 +344,11 @@ that an uncertain start is never retried apply as usual.
 CLI simulation state is saved in the private data folder, separately for each config path,
 so later commands can read and control it. Jobs older than one hour are removed on the
 next command. One CLI command at a time may change that state.
-If a command is killed while holding a `.lock` folder, remove that folder once it has stopped.
+With real printers, `stop` goes out even while another command is running or when the data
+folder cannot be used; it then adds no history record of its own.
 The service persists its separate job state in its private data folder. Only one server may
-use a data folder at once; after a killed process, remove `serve.lock` only once it has stopped. Tracked jobs are
+use a data folder at once. Locks end with the process that holds them, so a killed command or a
+power cut leaves nothing to clean up. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
 If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
 error names the file. Stop Print, check the folder's permissions and free space, then restore
@@ -386,7 +411,7 @@ TOTAL    3     2     1       0          0        0      0           66.7%    0h0
 `ended_at`, `duration_seconds`, `estimate`. Fields containing commas, quotes or line breaks
 are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps are as
 stored, and `estimate` holds its JSON text. `--csv` cannot be combined with `--json` or
-`--summary`. JSON stays the default output.
+`--summary`. Without an output flag, history uses readable text.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
 size in bytes (the input file for simulation), source input label when known, estimates,
@@ -421,6 +446,8 @@ Startup reloads the pending file and migrates a legacy `history` map from older 
 state. The legacy payload remains recoverable until the new file is synced, then the next
 safety checkpoint omits it. An existing pending file is authoritative, including an empty
 one, so old safety snapshots cannot resurrect finished jobs.
+A damaged pending file is copied to `history-pending.damaged.json` and the service starts
+without it, so damaged history never blocks printer actions.
 
 The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
@@ -524,8 +551,10 @@ and `--yes` create and consume the same observation-bound challenges internally.
 Only one Start per printer runs at a time, rechecking fresh status after waiting; Stop never waits for it.
 Printer commands are serialized separately for each printer. Uploads and command outcome
 waits on one printer do not block another printer's status, confirmation review, or Stop.
-Stop can also overtake its own printer's pending Start, pause, or resume outcome wait;
+Stop uses a separate command lock and can overtake its own printer's pending Start,
+pause, or resume reply as well as its outcome wait;
 the earlier request reconciles to the confirmed cancellation without resending a command.
+A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
@@ -617,8 +646,9 @@ your own data folder.
 The installed legacy Orca Flatpak reports 2.0.0 in its package metadata and
 `OrcaSlicer-01.10.01.50` in CLI help. Its bundled `Bambu Lab A1 0.4 nozzle`,
 `0.20mm Standard @BBL A1`, and `Generic PLA @BBL A1` presets fail validation: relative
-extrusion is enabled, but `before_layer_change_gcode` is empty. The CLI asks for `G92 E0`
-to reset extrusion at every layer and exits with status 205 before slicing.
+extrusion is enabled, but `before_layer_change_gcode` is empty. Orca asks for `G92 E0`
+to reset extrusion at every layer and exits with status 205 before slicing; Dutchman
+reports this slicer failure with exit status 1.
 
 To use that installation, save an A1 printer preset with `G92 E0` in its before-layer-change
 G-code, and select the saved preset's name. The manual test can verify this correction by
@@ -959,7 +989,7 @@ host = "printer.local"
 # port = 8883 # Optional MQTT TLS port; defaults to 8883.
 # ftps_port = 990 # Optional implicit FTPS port.
 lan_control = false # Change only after confirming control permission.
-serial = "REPLACE_WITH_PRINTER_SERIAL"
+serial = "REPLACE-WITH-PRINTER-SERIAL"
 access_code = "REPLACE_WITH_LAN_ACCESS_CODE"
 ca_file = "/path/to/trusted-bambu-ca.pem"
 # Alternatively remove ca_file and set cert_sha256 to 64 hexadecimal digits.
@@ -2053,7 +2083,83 @@ The offline `docs_links` integration test checks relative links and heading anch
 README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
 
+The [HTTP API specification](print-api.md#request-rejection-details) lists request schema
+rejections and body limits. Its route tables are checked against the
+server declarations by `tests/api_docs.rs`.
+
 The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+## Exit codes
+
+Every subcommand (including each `queue` operation) follows this table:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success, including `--help` and `--version`. |
+| 1 | Refused: safety checks, unsupported actions, missing jobs or printers, or required confirmation. |
+| 1 | Printer unavailable: a requested operation could not reach or use the printer. |
+| 2 | Usage error: unknown command or option, missing required argument, invalid argument value, or conflicting flags detected by the argument parser. |
+| 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
+| 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
+
+Runtime error classes intentionally share code 1. Read stderr for the reason and
+next step; scripts should not infer a class by matching error text. Validation
+performed after argument parsing also returns 1. Commands that do not load a
+config (`init` and `queue`) cannot fail because the global config file is missing.
+Not every class applies to every command: for example, `init` contacts no printer.
+
+Success means the requested command completed, rather than that a physical print
+finished. Listing can succeed with offline printers in its report. Declining an
+interactive confirmation is a successful no-op; `print --json` without `--yes`
+successfully prepares without starting. A noninteractive action requiring
+confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
+cannot start or stops with an error. These codes describe the CLI, not HTTP status
+codes or job outcomes in the API.
+
+### Damaged private state
+
+A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
+or `confirmations.json` is refused with the file's name and left unchanged. Restore a valid
+backup of that file instead of deleting it, so used confirmations stay used. Fields written
+by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
+
+When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
+reply names the action sent before reporting that the job files could not be kept. Check
+the private data folder and the printer's status. If the action itself failed, its error
+takes precedence over a save failure. Other
+confirmed actions are refused until Print can save again.
+
+Config mistakes are refused before printer connections are created. Diagnostics name
+the printer ID (or its numbered entry when the ID is absent or malformed), the field,
+and a correction. Fix the first reported mistake and run the command again to find the
+next one. Field type and unknown-setting errors never quote configured values.
+Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
+without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
+printer's connection.
+
+## Service shutdown
+
+Stopping the service accepts no new requests and gives those already being answered, such as
+a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause, cancel or
+Start. A Start already sent can still have reached the printer; the next start of the service
+reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
+history is written within the same three seconds, and a history problem never blocks shutdown.
+
+Offline HTTP printer status includes a redacted cause when available: connection refused,
+hostname lookup failed, reply timed out, invalid JSON, missing required telemetry, or an HTTPS
+certificate verification failure. An untrusted, expired, or wrong-host certificate reports:
+"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
+Install a certificate trusted by the system, renew an expired certificate, or correct the
+configured hostname to match the certificate. Certificate checking stays enabled.
+Check the configured API URL, printer kind and connectivity as directed by the detail.
+These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
+machine command errors and uncertain Start handling remain unchanged.
+
+Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
+authentication, tunnel refusal and inability to reach the printer using the fixed
+proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier-Server. These messages contain no proxy address or login; command
+errors are unchanged.

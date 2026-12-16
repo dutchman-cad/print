@@ -103,8 +103,8 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
 - **Data folder.** `--data-dir` (or `DUTCHMAN_PRINT_DATA`) holds the queue, tracked jobs,
   challenges, and `history.jsonl`. The default is in the system temporary folder, which
   system cleanup can remove, so choose a persistent private folder and use the same one
-  every time. Only one server may use a folder at once. After a killed process, remove
-  `serve.lock` in it only once the process has stopped.
+  every time. Only one server may use a folder at once. Its lock ends with the process, so
+  after a power cut the server starts again without any cleanup.
 - **Access.** `serve` listens on `127.0.0.1:8730` by default. Set
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
@@ -180,7 +180,8 @@ A successful dispatch removes the entry from the queue and returns the tracked j
 `dutchman-print --config config.toml printers` shows each printer's state. The same
 information is in `GET /api/v1/printers`, and a tracked job is in
 `GET /api/v1/jobs/{id}`; for a queue entry, use its `prepared` job id. The CLI commands
-`status`, `pause`, `resume`, and `cancel` act on jobs started by the CLI, which keeps its
+`status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids; `pause PRINTER_ID` and
+`resume PRINTER_ID` take configured printer ids. They act on jobs started by the CLI, which keeps its
 own state separate from the service. For service jobs use the API or SolidCraft, and for
 pause and resume each action needs a fresh confirmation challenge
 ([Confirmation](print-api.md#confirmation-for-machine-actions)).

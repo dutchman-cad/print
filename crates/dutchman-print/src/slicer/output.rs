@@ -34,21 +34,20 @@ pub(super) fn finish(
                 .map_err(|_| "Slicer 3MF has no Metadata/plate_1.gcode.")?;
             copy_bounded(plate, gcode, MAX_GCODE)?;
         }
-        match zip.by_name("Metadata/plate_1.png") {
-            Ok(png) => {
-                copy_bounded(png, &preview, MAX_PNG)?;
-                have_preview = png_file(&preview)?;
+        // Preview metadata is optional. Check the declared size before decompression,
+        // and cap actual output independently (ZIP sizes are untrusted).
+        if let Ok(png) = zip.by_name("Metadata/plate_1.png") {
+            if png.size() <= MAX_PNG {
+                have_preview = copy_bounded(png, &preview, MAX_PNG).is_ok()
+                    && png_file(&preview).unwrap_or(false);
             }
-            Err(zip::result::ZipError::FileNotFound) => (),
-            Err(e) => return Err(format!("Cannot read plate preview: {e}")),
         };
     }
     let regions = comment_regions(gcode)?;
     let mut estimate = parse(&regions);
     if !have_preview {
         if let Some(png) = thumbnail(&regions) {
-            std::fs::write(&preview, png).map_err(|e| format!("Cannot save preview: {e}"))?;
-            have_preview = true;
+            have_preview = std::fs::write(&preview, png).is_ok();
         }
     }
     if have_preview {
@@ -252,15 +251,19 @@ fn thumbnail(text: &str) -> Option<Vec<u8>> {
             encoded.clear();
             active = true;
         } else if line == "thumbnail end" && active {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&encoded)
-                .ok()?;
-            if bytes.starts_with(PNG) {
-                return Some(bytes);
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&encoded) {
+                if bytes.starts_with(PNG) {
+                    return Some(bytes);
+                }
             }
             active = false;
         } else if active {
-            encoded.push_str(line);
+            if encoded.len().saturating_add(line.len()) > (MAX_PNG as usize * 4 / 3 + 4) {
+                active = false;
+                encoded.clear();
+            } else {
+                encoded.push_str(line);
+            }
         }
     }
     None
@@ -308,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_preview_local_header_is_reported() {
+    fn corrupt_preview_local_header_does_not_block_preparation() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("input.3mf");
         let gcode = dir.path().join("output.gcode");
@@ -330,15 +333,116 @@ mod tests {
             .0;
         bytes[local] = 0;
         std::fs::write(&output, bytes).unwrap();
-        let mut zip = open_zip(&output).unwrap();
-        let error = zip.by_name("Metadata/plate_1.png").err().unwrap();
-        assert_eq!(
-            finish(&input, &gcode, &output, OutputKind::Gcode, true)
-                .err()
-                .unwrap(),
-            format!("Cannot read plate preview: {error}")
-        );
+        let prepared = finish(&input, &gcode, &output, OutputKind::Gcode, true).unwrap();
+        assert_eq!(prepared.estimate.seconds, Some(17));
+        assert!(prepared.estimate.preview.is_none());
         assert!(!dir.path().join("preview.png").exists());
+    }
+
+    #[test]
+    fn synthetic_preview_matrix_keeps_jobs_prepared() {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
+        let valid = format!("; thumbnail begin 32x32 12\n; {encoded}\n; thumbnail end\n");
+        let multiple = format!("; thumbnail begin 16x16 1\n; !\n; thumbnail end\n{valid}");
+        let huge =
+            "; thumbnail begin 4294967295x4294967295 18446744073709551615\n; !\n; thumbnail end\n";
+        for (name, text, image, expected) in [
+            ("none", "", None, false),
+            ("small", valid.as_str(), Some(PNG), true),
+            ("several", multiple.as_str(), None, true),
+            (
+                "truncated",
+                "; thumbnail begin 1x1\n; iVBORw==",
+                Some(&PNG[..4]),
+                false,
+            ),
+            (
+                "wrong_type",
+                "; thumbnail begin 1x1\n; YQ==\n; thumbnail end",
+                Some(b"GIF89a".as_slice()),
+                false,
+            ),
+            ("huge_declared", huge, None, false),
+            ("odd_path", "", None, false),
+        ] {
+            for orca in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = dir.path().join("input.3mf");
+                let gcode = dir.path().join("output.gcode");
+                let output = dir.path().join("output.3mf");
+                let text = format!(";TIME:17\n{text}\nG1 X0");
+                if orca {
+                    let mut entries = vec![("Metadata/plate_1.gcode", text.as_bytes())];
+                    if let Some(image) = image {
+                        entries.push(("Metadata/plate_1.png", image));
+                    }
+                    if name == "odd_path" {
+                        entries.push(("Metadata/../plate_1.png", PNG));
+                    }
+                    archive(&output, &entries);
+                } else {
+                    std::fs::write(&gcode, &text).unwrap();
+                }
+                let prepared = finish(&input, &gcode, &output, OutputKind::Gcode, orca).unwrap();
+                assert_eq!(prepared.estimate.seconds, Some(17), "{name}");
+                assert_eq!(
+                    prepared.estimate.preview.is_some(),
+                    expected,
+                    "{name}: orca={orca}"
+                );
+                if let Some(path) = prepared.estimate.preview {
+                    assert_eq!(std::fs::read(path).unwrap(), PNG);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_plate_preview_is_optional_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.3mf");
+        let gcode = dir.path().join("output.gcode");
+        let output = dir.path().join("output.3mf");
+        // Highly compressible synthetic data must be rejected by declared size
+        // before any preview output is created.
+        let bytes = vec![0; MAX_PNG as usize + 1];
+        archive(
+            &output,
+            &[
+                ("Metadata/plate_1.gcode", b";TIME:17"),
+                ("Metadata/plate_1.png", &bytes),
+            ],
+        );
+        let prepared = finish(&input, &gcode, &output, OutputKind::Gcode, true).unwrap();
+        assert_eq!(prepared.estimate.seconds, Some(17));
+        assert!(prepared.estimate.preview.is_none());
+        assert!(!dir.path().join("preview.png").exists());
+        archive(
+            &output,
+            &[
+                ("Metadata/plate_1.gcode", b";TIME:17"),
+                ("Metadata/plate_1.png", PNG),
+            ],
+        );
+        let mut bytes = std::fs::read(&output).unwrap();
+        let central = bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, signature)| *signature == b"PK\x01\x02")
+            .nth(1)
+            .unwrap()
+            .0;
+        // Huge uncompressed size declaration, without allocating gigabytes.
+        bytes[central + 24..central + 28].copy_from_slice(&0xffff_fffeu32.to_le_bytes());
+        std::fs::write(&output, bytes).unwrap();
+        let prepared = finish(&input, &gcode, &output, OutputKind::Gcode, true).unwrap();
+        assert!(prepared.estimate.preview.is_none());
+        assert!(!dir.path().join("preview.png").exists());
+        let encoded = "A".repeat(MAX_PNG as usize * 4 / 3 + 5);
+        assert!(thumbnail(&format!(
+            "; thumbnail begin 1x1\n; {encoded}\n; thumbnail end"
+        ))
+        .is_none());
     }
 
     #[test]
@@ -529,5 +633,82 @@ mod tests {
         assert!(copy_bounded(std::io::Cursor::new(b""), dir.path(), 1)
             .unwrap_err()
             .starts_with("Cannot read or save slicer output:"));
+    }
+}
+
+#[cfg(test)]
+mod exact_limit_tests {
+    use super::*;
+    #[test]
+    fn copied_output_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output");
+        for limit in [0, 8, MAX_PNG] {
+            assert!(copy_bounded(std::io::repeat(0).take(limit), &path, limit).is_ok());
+            assert_eq!(
+                copy_bounded(std::io::repeat(0).take(limit + 1), &path, limit).unwrap_err(),
+                format!("Slicer output exceeds {limit} bytes.")
+            );
+        }
+    }
+    #[test]
+    fn gcode_size_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.gcode");
+        let file = File::create(&path).unwrap();
+        file.set_len(MAX_GCODE).unwrap();
+        assert!(comment_regions(&path).is_ok());
+        file.set_len(MAX_GCODE + 1).unwrap();
+        assert_eq!(
+            comment_regions(&path).unwrap_err(),
+            "Slicer G-code exceeds 512 MiB."
+        );
+    }
+    #[test]
+    fn archive_byte_limit_and_one_past() {
+        use std::io::Seek as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.3mf");
+        // Padding before an empty archive keeps the archive valid without allocating 512 MiB.
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        zip::ZipWriter::new(&mut cursor).finish().unwrap();
+        let empty = cursor.into_inner();
+        for size in [MAX_GCODE, MAX_GCODE + 1] {
+            let mut file = File::create(&path).unwrap();
+            file.seek(SeekFrom::Start(size - empty.len() as u64))
+                .unwrap();
+            file.write_all(&empty).unwrap();
+            if size == MAX_GCODE {
+                assert!(open_zip(&path).is_ok());
+            } else {
+                assert_eq!(
+                    open_zip(&path).err().unwrap(),
+                    "Slicer 3MF exceeds 512 MiB."
+                );
+            }
+        }
+    }
+    #[test]
+    fn archive_entry_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.3mf");
+        for count in [5000, 5001] {
+            let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+            for i in 0..count {
+                writer
+                    .start_file(
+                        format!("entry{i}"),
+                        zip::write::SimpleFileOptions::default(),
+                    )
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            let result = open_zip(&path);
+            if count == 5000 {
+                assert_eq!(result.unwrap().len(), count);
+            } else {
+                assert_eq!(result.err().unwrap(), "Slicer 3MF exceeds 5,000 entries.");
+            }
+        }
     }
 }

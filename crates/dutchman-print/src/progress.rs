@@ -115,7 +115,7 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn progressing_transfer_outlasts_idle_budget_and_stall_expires() {
         let (socket, mut peer) = tokio::io::duplex(16);
         let (tx, rx) = channel();
@@ -146,7 +146,7 @@ mod tests {
         .is_err());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reply_after_the_whole_body_gets_its_own_budget() {
         let (socket, mut peer) = tokio::io::duplex(1 << 16);
         let (tx, rx) = channel();
