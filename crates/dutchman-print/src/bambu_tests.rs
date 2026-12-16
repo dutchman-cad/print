@@ -1483,3 +1483,155 @@ async fn disabled_controls_send_no_request() {
     assert!(fake.commands.lock().await.is_empty());
     assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn pause_budget_expires_during_bambu_identity_read_without_sending() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    let held = c.worker.lock().await;
+    let result = crate::stop_deadline::control(async {
+        let live = c.snapshot().await;
+        c.command(
+            json!({"print":{"command":"pause"}}),
+            "Test cube",
+            "PAUSE",
+            live.job_id.as_deref(),
+            &mut None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_sent_just_before_bambu_deadline_keeps_held_reply() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"pause"}}),
+                    "Test cube",
+                    "PAUSE",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    fake.release.notify_waiters();
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    stop.await.unwrap().unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_budget_expires_during_bambu_identity_read_without_sending() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    let held = c.worker.lock().await;
+    let result = crate::stop_deadline::control(async {
+        let live = c.snapshot().await;
+        c.command(
+            json!({"print":{"command":"resume"}}),
+            "Test cube",
+            "RUNNING",
+            live.job_id.as_deref(),
+            &mut None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_sent_just_before_bambu_deadline_keeps_held_reply() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"resume"}}),
+                    "Test cube",
+                    "RUNNING",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    fake.release.notify_waiters();
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    stop.await.unwrap().unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}

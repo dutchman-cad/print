@@ -611,6 +611,18 @@ async fn prusa_reply(
             return Json(json!({"type":"PRINT_FILE", "size":*m.uploaded.lock().await, "display_name":m.name})).into_response();
         }
     }
+    if method == Method::PUT && (path.ends_with("/pause") || path.ends_with("/resume")) {
+        let code = *m.delete_code.lock().await;
+        if code == StatusCode::NO_CONTENT {
+            *m.detail.lock().await = if path.ends_with("/pause") {
+                "PAUSED"
+            } else {
+                "PRINTING"
+            }
+            .into();
+        }
+        return code.into_response();
+    }
     if method == Method::DELETE {
         let code = *m.delete_code.lock().await;
         if code == StatusCode::NO_CONTENT {
@@ -1601,10 +1613,22 @@ async fn duet_dispatch_reply(
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     m.requests.lock().await.push((method.clone(), path.clone()));
+    let Query(query) =
+        Query::<std::collections::BTreeMap<String, String>>::try_from_uri(request.uri()).unwrap();
     let bytes = axum::body::to_bytes(request.into_body(), 4096)
         .await
         .unwrap();
     Json(match path.as_str() {
+        "/rr_connect" => json!({"err":0}),
+        "/rr_model" => {
+            let key = query.get("key").unwrap();
+            json!({"key":key,"result":m.model.lock().await.pointer(&format!("/{}", key.replace('.', "/"))).cloned()})
+        }
+        "/rr_gcode" => {
+            let _reply = m.command_mode.lock().await;
+            m.model.lock().await["state"]["status"] = json!(if query.get("gcode").is_some_and(|code| code == "M25") { "paused" } else { "processing" });
+            json!({"buff":200})
+        }
         "/machine/connect" => json!({"sessionKey":format!("synthetic-{}", std::process::id())}),
         "/machine/model" => m
             .snapshots
@@ -1642,6 +1666,11 @@ async fn duet_dispatch_reply(
     .into_response()
 }
 async fn duet_dispatch_mock() -> (Printers, Arc<DuetDispatchMock>, tokio::task::JoinHandle<()>) {
+    duet_dispatch_mock_kind("duet-sbc").await
+}
+async fn duet_dispatch_mock_kind(
+    kind: &str,
+) -> (Printers, Arc<DuetDispatchMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let m = Arc::new(DuetDispatchMock {
         snapshots: Mutex::new(Default::default()),
@@ -1661,7 +1690,7 @@ async fn duet_dispatch_mock() -> (Printers, Arc<DuetDispatchMock>, tokio::task::
         id: "test".into(),
         name: "Test".into(),
         model: "Test".into(),
-        kind: Some("duet-sbc".into()),
+        kind: Some(kind.into()),
         url: Some(format!("http://{}", listener.local_addr().unwrap())),
         printer_profile: Some("Printer".into()),
         print_profile: Some("Print".into()),
@@ -6188,5 +6217,491 @@ async fn read_only_control_preflight_refusals_never_reach_the_printer() {
                 .await
                 .is_err()
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn prusalink_pause_resume_identity_and_send_deadlines() {
+    for action in ["pause", "resume"] {
+        for slow_identity in [true, false] {
+            let clock = stop_clock_driver();
+            let (backend, m, server) = prusa_mock().await;
+            let mut p = target();
+            p.attempted = true;
+            p.job.state = if action == "pause" {
+                JobState::Printing
+            } else {
+                JobState::Paused
+            };
+            *m.identity.lock().await = Some(7);
+            p.remote = Some("7".into());
+            *m.detail.lock().await = if action == "pause" {
+                "PRINTING"
+            } else {
+                "PAUSED"
+            }
+            .into();
+            backend.jobs.lock().await.insert("one".into(), p.clone());
+            let identity = if slow_identity {
+                Some(m.detail.lock().await)
+            } else {
+                None
+            };
+            let reply = if slow_identity {
+                None
+            } else {
+                Some(m.delete_code.lock().await)
+            };
+            let operation = tokio::spawn(async move {
+                crate::stop_deadline::control(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(3999)).await;
+                    backend.dispatch_control(&mut p, action, &mut None).await
+                })
+                .await
+            });
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+            let boundary = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let reached = if slow_identity {
+                    !m.requests.lock().await.is_empty()
+                } else {
+                    m.requests
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|(method, path)| {
+                            let _ = (method, path);
+                            *method == Method::PUT
+                        })
+                        .count()
+                        == 1
+                };
+                if reached {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < boundary,
+                    "{action} peer boundary"
+                );
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            if slow_identity {
+                stop_pump_until(|| operation.is_finished()).await;
+                not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                assert_eq!(
+                    m.requests
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|(method, path)| {
+                            let _ = (method, path);
+                            *method == Method::PUT
+                        })
+                        .count(),
+                    0
+                );
+            } else {
+                assert!(!operation.is_finished());
+                drop(reply);
+                stop_pump_until(|| operation.is_finished()).await;
+                assert_eq!(
+                    operation.await.unwrap().unwrap().state,
+                    if action == "pause" {
+                        JobState::Paused
+                    } else {
+                        JobState::Printing
+                    }
+                );
+                assert_eq!(
+                    m.requests
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|(method, path)| {
+                            let _ = (method, path);
+                            *method == Method::PUT
+                        })
+                        .count(),
+                    1
+                );
+            }
+            drop(identity);
+            server.abort();
+            clock.abort();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn duet_pause_resume_identity_and_send_deadlines() {
+    for kind in ["duet", "duet-sbc"] {
+        for action in ["pause", "resume"] {
+            for slow_identity in [true, false] {
+                let clock = stop_clock_driver();
+                let (backend, m, server) = duet_dispatch_mock_kind(kind).await;
+                let mut p = target();
+                p.attempted = true;
+                p.job.state = if action == "pause" {
+                    JobState::Printing
+                } else {
+                    JobState::Paused
+                };
+                m.model.lock().await["job"] =
+                    json!({"file":{"fileName":crate::duet::staged_path(&p.filename)}});
+                m.model.lock().await["state"]["status"] = json!(if action == "pause" {
+                    "processing"
+                } else {
+                    "paused"
+                });
+                backend.jobs.lock().await.insert("one".into(), p.clone());
+                let identity = if slow_identity {
+                    Some(m.model.lock().await)
+                } else {
+                    None
+                };
+                let reply = if slow_identity {
+                    None
+                } else {
+                    Some(m.command_mode.lock().await)
+                };
+                let operation = tokio::spawn(async move {
+                    crate::stop_deadline::control(async {
+                        tokio::time::sleep(std::time::Duration::from_millis(3999)).await;
+                        backend.dispatch_control(&mut p, action, &mut None).await
+                    })
+                    .await
+                });
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+                let boundary = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    let reached = if slow_identity {
+                        !m.requests.lock().await.is_empty()
+                    } else {
+                        m.requests
+                            .lock()
+                            .await
+                            .iter()
+                            .filter(|(method, path)| {
+                                let _ = (method, path);
+                                path == "/machine/code" || path == "/rr_gcode"
+                            })
+                            .count()
+                            == 1
+                    };
+                    if reached {
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < boundary,
+                        "{action} peer boundary"
+                    );
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(std::time::Duration::from_secs(1)).await;
+                if slow_identity {
+                    stop_pump_until(|| operation.is_finished()).await;
+                    not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                    assert_eq!(
+                        m.requests
+                            .lock()
+                            .await
+                            .iter()
+                            .filter(|(method, path)| {
+                                let _ = (method, path);
+                                path == "/machine/code" || path == "/rr_gcode"
+                            })
+                            .count(),
+                        0
+                    );
+                } else {
+                    assert!(!operation.is_finished());
+                    drop(reply);
+                    stop_pump_until(|| operation.is_finished()).await;
+                    assert_eq!(
+                        operation.await.unwrap().unwrap().state,
+                        if action == "pause" {
+                            JobState::Paused
+                        } else {
+                            JobState::Printing
+                        }
+                    );
+                    assert_eq!(
+                        m.requests
+                            .lock()
+                            .await
+                            .iter()
+                            .filter(|(method, path)| {
+                                let _ = (method, path);
+                                path == "/machine/code" || path == "/rr_gcode"
+                            })
+                            .count(),
+                        1
+                    );
+                }
+                drop(identity);
+                server.abort();
+                clock.abort();
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn octoprint_pause_resume_identity_and_send_deadlines() {
+    for action in ["pause", "resume"] {
+        for slow_identity in [true, false] {
+            let clock = stop_clock_driver();
+            let (backend, m, server) = stop_octo_mock().await;
+            let mut p = target();
+            p.attempted = true;
+            p.job.state = if action == "pause" {
+                JobState::Printing
+            } else {
+                JobState::Paused
+            };
+            p.remote = Some(format!("local/{}", p.filename));
+            *m.state.lock().await = if action == "pause" {
+                "Printing"
+            } else {
+                "Paused"
+            }
+            .into();
+            *m.after_cancel.lock().await = Some((
+                if action == "pause" {
+                    "Paused"
+                } else {
+                    "Printing"
+                }
+                .into(),
+                json!({}),
+            ));
+            backend.jobs.lock().await.insert("one".into(), p.clone());
+            let identity = if slow_identity {
+                Some(m.state.lock().await)
+            } else {
+                None
+            };
+            let reply = if slow_identity {
+                None
+            } else {
+                Some(m.after_cancel.lock().await)
+            };
+            let operation = tokio::spawn(async move {
+                crate::stop_deadline::control(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(3999)).await;
+                    backend.dispatch_control(&mut p, action, &mut None).await
+                })
+                .await
+            });
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+            let boundary = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                let reached = if slow_identity {
+                    !m.requests.lock().await.is_empty()
+                } else {
+                    m.requests
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|method| **method == Method::POST)
+                        .count()
+                        == 1
+                };
+                if reached {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < boundary,
+                    "{action} peer boundary"
+                );
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            if slow_identity {
+                stop_pump_until(|| operation.is_finished()).await;
+                not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                assert_eq!(
+                    m.requests
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|method| **method == Method::POST)
+                        .count(),
+                    0
+                );
+            } else {
+                assert!(!operation.is_finished());
+                drop(reply);
+                stop_pump_until(|| operation.is_finished()).await;
+                assert_eq!(
+                    operation.await.unwrap().unwrap().state,
+                    if action == "pause" {
+                        JobState::Paused
+                    } else {
+                        JobState::Printing
+                    }
+                );
+                assert_eq!(
+                    m.requests
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|method| **method == Method::POST)
+                        .count(),
+                    1
+                );
+            }
+            drop(identity);
+            server.abort();
+            clock.abort();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn moonraker_and_u1_pause_resume_transport_deadlines() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    for kind in ["moonraker", "snapmaker-u1"] {
+        for action in ["pause", "resume"] {
+            for slow_identity in [true, false] {
+                let clock = stop_clock_driver();
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let config = crate::config::Printer {
+                    id: "test".into(),
+                    kind: Some(kind.into()),
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    ..Default::default()
+                };
+                let client = crate::moonraker::Client::new(config).unwrap();
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let release = Arc::new(tokio::sync::Notify::new());
+                let commands = Arc::new(AtomicUsize::new(0));
+                let changed = Arc::new(AtomicBool::new(false));
+                let m = Arc::new(StopMoon {
+                    phase: Mutex::new(0),
+                    scenario: "confirmed",
+                    commands: Mutex::new(0),
+                });
+                let app = Router::new()
+                    .fallback(any({
+                        let entered = entered.clone();
+                        let release = release.clone();
+                        let commands = commands.clone();
+                        let changed = changed.clone();
+                        move |state: State<Arc<StopMoon>>, request: axum::extract::Request| {
+                            let entered = entered.clone();
+                            let release = release.clone();
+                            let commands = commands.clone();
+                            let changed = changed.clone();
+                            async move {
+                                let path = request.uri().path().to_owned();
+                                if path == format!("/printer/print/{action}") {
+                                    let _ = axum::body::to_bytes(request.into_body(), 4096)
+                                        .await
+                                        .unwrap();
+                                    commands.fetch_add(1, Ordering::SeqCst);
+                                    entered.notify_one();
+                                    release.notified().await;
+                                    changed.store(true, Ordering::SeqCst);
+                                    return Json(json!({"result":"ok"}));
+                                }
+                                if slow_identity {
+                                    entered.notify_one();
+                                    release.notified().await;
+                                }
+                                let Json(mut value) = stop_moon_reply(state, request).await;
+                                if path == "/printer/objects/query" {
+                                    let paused =
+                                        (action == "resume") != changed.load(Ordering::SeqCst);
+                                    value["result"]["status"]["print_stats"]["state"] =
+                                        json!(if paused { "paused" } else { "printing" });
+                                    value["result"]["status"]["virtual_sdcard"]["is_active"] =
+                                        json!(!paused);
+                                }
+                                Json(value)
+                            }
+                        }
+                    }))
+                    .with_state(m);
+                let server = tokio::spawn(async move {
+                    axum::serve(listener, app).await.unwrap();
+                });
+                let operation = tokio::spawn(async move {
+                    crate::stop_deadline::control(async {
+                        tokio::time::sleep(std::time::Duration::from_millis(3999)).await;
+                        client.snapshot().await?;
+                        client.command(&format!("/printer/print/{action}")).await?;
+                        client.snapshot().await
+                    })
+                    .await
+                });
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(std::time::Duration::from_millis(3999)).await;
+                entered.notified().await;
+                tokio::time::advance(std::time::Duration::from_secs(1)).await;
+                if slow_identity {
+                    stop_pump_until(|| operation.is_finished()).await;
+                    not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                    assert_eq!(commands.load(Ordering::SeqCst), 0);
+                } else {
+                    assert!(!operation.is_finished());
+                    release.notify_one();
+                    stop_pump_until(|| operation.is_finished()).await;
+                    assert_eq!(
+                        operation.await.unwrap().unwrap().printer.state,
+                        if action == "pause" {
+                            PrinterState::Paused
+                        } else {
+                            PrinterState::Printing
+                        }
+                    );
+                    assert_eq!(commands.load(Ordering::SeqCst), 1);
+                }
+                server.abort();
+                clock.abort();
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_resume_held_machine_lock_never_reaches_http_peer() {
+    for action in ["pause", "resume"] {
+        let (mut prusa, p, ps) = prusa_mock().await;
+        let (mut octo, o, os) = stop_octo_mock().await;
+        let (mut duet, d, ds) = duet_dispatch_mock().await;
+        for backend in [&mut prusa, &mut octo, &mut duet] {
+            backend.transitions.insert("test".into(), Mutex::new(()));
+            let lock = backend.machines["test"].clone();
+            let held = lock.lock().await;
+            let result = if action == "pause" {
+                backend.pause("test").await
+            } else {
+                backend.resume("test").await
+            };
+            not_sent(result, "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+            drop(held);
+        }
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(p.requests.lock().await.is_empty());
+        assert!(o.requests.lock().await.is_empty());
+        assert!(d.requests.lock().await.is_empty());
+        ps.abort();
+        os.abort();
+        ds.abort();
     }
 }
