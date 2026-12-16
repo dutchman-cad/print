@@ -392,18 +392,30 @@ async fn mqtt_command(partial: bool) {
     let c = dutchman_print::bambu::Client::new(p, false).unwrap();
     assert_ne!(c.snapshot().await.state, PrinterState::Offline);
     let started = Instant::now();
-    let result = tokio::time::timeout(
+    let mut dispatch = None;
+    let request = tokio::time::timeout(
         Duration::from_secs(30),
         c.command(
             serde_json::json!({"print":{"command":"pause"}}),
             "Test cube",
             "PAUSE",
             None,
-            &mut None,
+            &mut dispatch,
         ),
-    )
-    .await
-    .unwrap();
+    );
+    tokio::pin!(request);
+    tokio::select! {
+        _ = async {
+            while fake.commands.lock().await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+        _ = &mut request => panic!("Command completed before the peer stalled"),
+    }
+    let clock = frozen_time::FrozenTime::new();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let result = request.await.unwrap();
+    drop(clock);
     assert_eq!(result.unwrap_err().to_string(), "Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.");
     assert!(started.elapsed() >= Duration::from_secs(10));
     assert_eq!(fake.commands.lock().await.len(), 1);
@@ -416,9 +428,20 @@ async fn sdcp_command(partial: bool) {
     let live = c.snapshot().await;
     assert_eq!(live.state, PrinterState::Printing);
     fake.machine.lock().await.stall_reply = Some(partial);
-    let result = tokio::time::timeout(Duration::from_secs(45), c.stop("task", "part.ctb"))
-        .await
-        .unwrap();
+    let request = tokio::time::timeout(Duration::from_secs(45), c.stop("task", "part.ctb"));
+    tokio::pin!(request);
+    tokio::select! {
+        _ = async {
+            while fake.commands(130).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+        _ = &mut request => panic!("Stop completed before the peer stalled"),
+    }
+    let clock = frozen_time::FrozenTime::new();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let result = request.await.unwrap();
+    drop(clock);
     assert_eq!(result.unwrap_err().to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
     assert_eq!(fake.commands(130).await.len(), 1);
     c.shutdown().await;

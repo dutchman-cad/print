@@ -15,7 +15,7 @@ use dutchman_print::{
 };
 use fake::{centauri, resin, Fake, BRAND, MAINBOARD};
 use serde_json::{json, Value};
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 
 fn quick() -> Timing {
@@ -27,19 +27,9 @@ fn quick() -> Timing {
         backoff: Duration::from_millis(50),
     }
 }
-async fn until<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while !check().await {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
-}
+#[path = "helpers/ready.rs"]
+mod ready;
+use ready::until;
 fn refused(result: Result<impl std::fmt::Debug, Error>, message: &str) {
     match result {
         Err(Error::Refused(text)) => assert!(text.contains(message), "{text}"),
