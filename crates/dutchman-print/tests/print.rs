@@ -5801,3 +5801,126 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         );
     }
 }
+
+#[test]
+fn every_command_family_reports_json_and_plain_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_config = dir.path().join("missing.toml");
+    let commands = [
+        vec!["printers"],
+        vec!["history"],
+        vec!["history", "--summary"],
+        vec!["check", "demo"],
+        vec!["fingerprint", "demo"],
+        vec!["print", "missing.3mf", "--printer", "demo"],
+        vec!["status", "missing"],
+        vec!["cancel", "missing"],
+        vec!["stop", "demo"],
+        vec!["clear", "demo"],
+        vec!["pause", "demo"],
+        vec!["resume", "demo"],
+        vec!["serve"],
+        vec!["init", "--kind", "unsupported"],
+        vec!["queue", "--server", "https://127.0.0.1", "list"],
+        vec!["queue", "--server", "https://127.0.0.1", "proposals"],
+        vec![
+            "queue",
+            "--server",
+            "https://127.0.0.1",
+            "remove",
+            "missing",
+        ],
+        vec![
+            "queue",
+            "--server",
+            "https://127.0.0.1",
+            "move",
+            "missing",
+            "0",
+        ],
+        vec![
+            "queue",
+            "--server",
+            "https://127.0.0.1",
+            "dispatch",
+            "missing",
+            "--printer",
+            "demo",
+        ],
+        vec!["queue", "add", "missing.3mf", "--printer", "demo"],
+    ];
+    for command in commands {
+        for json in [false, true] {
+            let mut args = command.clone();
+            if json {
+                args.push("--json");
+            }
+            let result = cli(&missing_config, &args);
+            assert_eq!(result.status.code(), Some(1), "{args:?}: {result:?}");
+            if json {
+                let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+                assert_eq!(value.as_object().unwrap().len(), 1);
+                assert!(value["error"].as_str().is_some_and(|s| !s.is_empty()));
+            } else {
+                assert!(result.stdout.is_empty(), "{args:?}");
+            }
+            args.push("--not-an-option");
+            let usage = cli(&missing_config, &args);
+            assert_eq!(usage.status.code(), Some(2), "{args:?}");
+            if json {
+                let value: Value = serde_json::from_slice(&usage.stdout).unwrap();
+                assert!(value["error"].is_string());
+            } else {
+                assert!(usage.stdout.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn save_failure_discards_success_output_in_json_and_plain_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = private_config(dir.path(), CONFIG);
+    let input = dir.path().join("part.3mf");
+    std::fs::write(&input, model()).unwrap();
+    let prepared = cli(
+        &config,
+        &[
+            "print",
+            input.to_str().unwrap(),
+            "--printer",
+            "demo",
+            "--json",
+        ],
+    );
+    assert!(prepared.status.success(), "{prepared:?}");
+    let job: Value = serde_json::from_slice(&prepared.stdout).unwrap();
+    let state = std::fs::read_dir(dir.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("simulation-")
+                && path.extension().is_some_and(|ext| ext == "json")
+                && !path.to_string_lossy().contains("safety")
+        })
+        .unwrap();
+    // Block the atomic save while leaving the readable state intact.
+    std::fs::create_dir(state.with_extension("new")).unwrap();
+    for json in [false, true] {
+        let mut args = vec!["status", job["id"].as_str().unwrap()];
+        if json {
+            args.push("--json");
+        }
+        let result = cli(&config, &args);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        if json {
+            let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(error, json!({"error":"Cannot save simulated jobs."}));
+        } else {
+            assert!(result.stdout.is_empty());
+        }
+    }
+}

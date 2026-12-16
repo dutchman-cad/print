@@ -23,8 +23,8 @@ use std::io::IsTerminal as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use clap::{Parser, Subcommand};
@@ -39,6 +39,9 @@ use dutchman_print::{config, terminal_json, terminal_line, terminal_text, Server
     about = "Prepare and control print jobs for SolidCraft"
 )]
 struct Args {
+    /// Report failures as one JSON object on stdout.
+    #[arg(long, global = true)]
+    json: bool,
     /// Private printer configuration.
     #[arg(long, env = "DUTCHMAN_PRINT_CONFIG", global = true)]
     config: Option<PathBuf>,
@@ -57,14 +60,14 @@ enum Command {
         prepare: Option<PathBuf>,
         #[arg(long)]
         out: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(skip)]
         json: bool,
     },
     /// List persistent finished-job and bed-clear history.
     History {
         #[command(flatten)]
         filter: dutchman_print::history::Filter,
-        #[arg(long)]
+        #[arg(skip)]
         json: bool,
         /// Show counts, success rate and print time per printer instead of records.
         #[arg(long, conflicts_with = "csv")]
@@ -79,13 +82,13 @@ enum Command {
     Queue(queue_cli::Flags),
     /// List printers.
     Printers {
-        #[arg(long)]
+        #[arg(skip)]
         json: bool,
     },
     /// Read a Bambu TLS certificate without MQTT login or changing config.
     Fingerprint {
         printer: String,
-        #[arg(long)]
+        #[arg(skip)]
         json: bool,
     },
     /// Prepare a 3MF and ask before starting it.
@@ -104,7 +107,7 @@ enum Command {
         bed_clear: bool,
         #[arg(long)]
         yes: bool,
-        #[arg(long)]
+        #[arg(skip)]
         json: bool,
     },
     /// Show a tracked CLI job.
@@ -225,48 +228,61 @@ async fn main() -> ExitCode {
         Err(err) => {
             let code = err.exit_code();
             if code != 0 && json {
-                let _ = output(
-                    &serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."}),
+                println!(
+                    "{}",
+                    serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."})
                 );
             }
             let _ = err.print();
             return ExitCode::from(u8::try_from(code).unwrap_or(2));
         }
     };
+    let json = args.json;
     match run(args).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if let Ok(mut pending) = PENDING_OUTPUT.lock() {
+                if let Some(text) = pending.take() {
+                    print!("{text}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(err) => {
-            // A save can fail after the command wrote its result. Stdout stays one document,
-            // so that failure is reported on stderr and by the exit status only.
-            if json && !WROTE_OUTPUT.load(Ordering::Relaxed) {
-                let _ = output(&serde_json::json!({"error": err}));
+            if json {
+                println!(
+                    "{}",
+                    terminal_json(&serde_json::json!({"error": err}).to_string())
+                );
             }
             eprintln!("dutchman-print: {}", terminal_text(&err));
             ExitCode::FAILURE
         }
     }
 }
-// Recognize the output contract even when clap cannot construct Args. Skip global
-// option values so a config path named like a command cannot select a contract.
+// Skip option values and positional arguments after `--` when recognizing parse failures.
 fn json_requested(raw: &[std::ffi::OsString]) -> bool {
     let mut values = raw.iter().skip(1);
     while let Some(value) = values.next() {
+        if value == "--" {
+            break;
+        }
         if value == "--config" || value == "--data-dir" {
             let _ = values.next();
-            continue;
+        } else if value == "--json" {
+            return true;
         }
-        if value.to_string_lossy().starts_with('-') {
-            continue;
-        }
-        return match value.to_str() {
-            Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
-            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
-            _ => false,
-        };
     }
     false
 }
-async fn run(args: Args) -> Result<(), String> {
+async fn run(mut args: Args) -> Result<(), String> {
+    match &mut args.command {
+        Command::Check { json, .. }
+        | Command::History { json, .. }
+        | Command::Printers { json }
+        | Command::Fingerprint { json, .. }
+        | Command::Print { json, .. } => *json |= args.json,
+        _ => {}
+    }
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config);
     }
@@ -360,7 +376,7 @@ async fn run(args: Args) -> Result<(), String> {
             if json {
                 output(&report)?;
             } else {
-                print!("{}", report.summary());
+                output_text(&report.summary())?;
             }
             Ok(())
         }
@@ -411,7 +427,7 @@ async fn run(args: Args) -> Result<(), String> {
         if json {
             output(&reports)?;
         } else {
-            print!("{}", dutchman_print::text_report(&reports));
+            output_text(&dutchman_print::text_report(&reports))?;
         }
         return Ok(());
     }
@@ -488,16 +504,21 @@ fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     config.hash(&mut hash);
     Ok(data_dir.join(format!("simulation-{:016x}.json", hash.finish())))
 }
-/// Whether this command already wrote its JSON document.
-static WROTE_OUTPUT: AtomicBool = AtomicBool::new(false);
+// Commit stdout only after command execution and persistence both succeed.
+static PENDING_OUTPUT: Mutex<Option<String>> = Mutex::new(None);
 
-fn output(value: &impl serde::Serialize) -> Result<(), String> {
-    println!(
-        "{}",
-        terminal_json(&serde_json::to_string(value).map_err(|_| "Cannot write JSON output.")?)
-    );
-    WROTE_OUTPUT.store(true, Ordering::Relaxed);
+fn output_text(text: &str) -> Result<(), String> {
+    let mut pending = PENDING_OUTPUT
+        .lock()
+        .map_err(|_| "Cannot buffer command output.")?;
+    pending.get_or_insert_with(String::new).push_str(text);
     Ok(())
+}
+fn output(value: &impl serde::Serialize) -> Result<(), String> {
+    output_text(&format!(
+        "{}\n",
+        terminal_json(&serde_json::to_string(value).map_err(|_| "Cannot write JSON output.")?)
+    ))
 }
 fn confirm(prompt: &str, yes: bool) -> Result<bool, String> {
     if yes {
@@ -585,15 +606,15 @@ async fn command(
                     }
                     let filter = dutchman_print::history::SummaryFilter { printer: filter.printer, since: filter.since };
                     let summary = dutchman_print::history::summary(data, &filter).await?;
-                    if json { output(&summary).map_err(dutchman_print::backend::Error::Failed)?; } else { println!("{}", terminal_text(&summary.table())); }
+                    if json { output(&summary).map_err(dutchman_print::backend::Error::Failed)?; } else { output_text(&format!("{}\n", terminal_text(&summary.table()))).map_err(dutchman_print::backend::Error::Failed)?; }
                 } else {
                 let records = dutchman_print::history::query(data, &filter).await?;
                 if csv {
-                    print!("{}", dutchman_print::history::csv(&records));
+                    output_text(&dutchman_print::history::csv(&records)).map_err(dutchman_print::backend::Error::Failed)?;
                 } else if json { output(&records).map_err(dutchman_print::backend::Error::Failed)?; } else {
                     for record in records {
-                        println!("{}", terminal_line(&format!("{} {} {} {}", record.ended_at, record.printer, record.outcome,
-                            record.job_name.as_deref().unwrap_or("Bed clear"))));
+                        output_text(&format!("{}\n", terminal_line(&format!("{} {} {} {}", record.ended_at, record.printer, record.outcome,
+                            record.job_name.as_deref().unwrap_or("Bed clear"))))).map_err(dutchman_print::backend::Error::Failed)?;
                     }
                 }
                 }
@@ -704,7 +725,7 @@ async fn command(
             }
             Command::Clear { printer, yes: _ } => {
                 let challenge = confirmations.issue(backend, dutchman_print::confirmation::Intent { action: "clear".into(), printer, job: None }, WallClock.now(), Duration::from_secs(60)).await?;
-                println!("{}\nClearance is only kept by a running server. Use print with --bed-clear --yes or confirm both questions interactively.", terminal_text(&challenge.summary));
+                output_text(&format!("{}\nClearance is only kept by a running server. Use print with --bed-clear --yes or confirm both questions interactively.\n", terminal_text(&challenge.summary))).map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Pause { printer, yes } => {
                 if !confirm_action(backend, &confirmations, "pause", &printer, None, yes).await?
@@ -961,7 +982,7 @@ async fn real_command(
         if json {
             output(&reports)?;
         } else {
-            print!("{}", dutchman_print::text_report(&reports));
+            output_text(&dutchman_print::text_report(&reports))?;
         }
         return Ok(());
     }
@@ -1048,6 +1069,7 @@ mod tests {
             let lock = state.with_extension("lock");
             std::fs::create_dir(&lock).unwrap();
             let error = run(Args {
+                json: false,
                 config: Some(config.clone()),
                 data_dir: Some(data),
                 command: Command::Printers { json: true },
@@ -1067,6 +1089,7 @@ mod tests {
             );
             assert!(lock.is_dir());
             let error = run(Args {
+                json: false,
                 config: Some(config),
                 data_dir: None,
                 command: Command::Check {

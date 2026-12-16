@@ -288,15 +288,19 @@ written as monitoring only, without a slicer.
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
-JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
-and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
-subcommand. Successful responses retain their command-specific fields. Failures return
-`{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
-Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
-Declining an interactive confirmation returns JSON `null` and status 0 without acting;
-`print` returns the prepared job instead. If saving fails after the command acted, stdout
-has the command's result, stderr has the error, and the exit status is 1.
+Every command and `queue` subcommand accepts `--json`. With it, a failure writes
+exactly one object, `{"error":"message"}`, on stdout. Without it, failures leave
+stdout empty. Diagnostics, usage, progress, and confirmation hints go to stderr;
+a runtime diagnostic repeats the same error as the JSON object.
+`printers`, `history` (including `--summary`), `check`, and `fingerprint` select JSON
+success output with this flag. `print`, `status`, `cancel`, `stop`, `pause`, `resume`,
+and every `queue` subcommand always return JSON on success. Other commands retain
+their usual success output. Exit status is 0 on success, 1 on a runtime error or
+refusal, and 2 on invalid arguments. Declining an interactive confirmation returns
+JSON `null` and status 0 without acting; `print` returns the prepared job instead.
+Results are written only after command execution and persistence succeed. If saving
+fails after an action, the failure output does not mean the action was undone;
+read status before deciding what to do next. Never repeat an uncertain Start.
 Help and version requests print plain text and exit 0, even alongside `--json`.
 
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
@@ -2167,7 +2171,8 @@ Every subcommand (including each `queue` operation) follows this table:
 | 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
 | 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
 
-Runtime error classes intentionally share code 1. Read stderr for the reason and
+Runtime error classes intentionally share code 1. Read the JSON `error` with `--json`,
+or stderr, for the reason and
 next step; scripts should not infer a class by matching error text. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init` and `queue`) cannot fail because the global config file is missing.

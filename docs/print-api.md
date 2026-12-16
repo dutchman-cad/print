@@ -844,8 +844,10 @@ credentials or authentication values obtained from a printer.
 ## Standalone command line JSON
 
 See [Commands](print.md#commands) for JSON command selection, success and error
-output, declined confirmations, and the result retained after a post-action save
-failure. [Exit codes](print.md#exit-codes) defines process status codes.
+output and declined confirmations. Every command accepts `--json` for failures:
+stdout contains one `{"error":"message"}` object, including a post-action save
+failure. Without the flag, failures leave stdout empty. A save failure does not undo
+a machine action; read status before proceeding. [Exit codes](print.md#exit-codes) defines process status codes.
 
 ## Service shutdown
 
