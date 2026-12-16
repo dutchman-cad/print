@@ -539,7 +539,10 @@ impl Backend for Safety {
         self.inner.check_action(printer, action)
     }
     fn shutdown(&self) -> Reply<'_, ()> {
-        self.inner.shutdown()
+        Box::pin(async move {
+            let (result, ()) = tokio::join!(self.inner.shutdown(), self.flush_history());
+            result
+        })
     }
 
     fn review_action<'a>(

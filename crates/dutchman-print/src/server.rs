@@ -121,6 +121,14 @@ fn backend_error(error: Error) -> Problem {
 
 /// The caller prepares the private data folder before serving.
 pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
+    router_with_shutdown(backend, config).0
+}
+
+/// Returns the safety owner so service shutdown can drain its audit writer.
+pub fn router_with_shutdown(
+    backend: Arc<dyn Backend>,
+    config: ServerConfig,
+) -> (Router, Arc<crate::safety::Safety>) {
     let limit = usize::try_from(config.storage.max_upload)
         .unwrap_or(usize::MAX)
         .saturating_add(1 << 20);
@@ -142,7 +150,7 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
-        backend: safety,
+        backend: safety.clone(),
         raw: backend,
         initialized: Mutex::new(false),
         actions: Mutex::new(()),
@@ -167,7 +175,7 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
             }
         }
     });
-    Router::new()
+    let router = Router::new()
         .route(
             "/healthz",
             get(|| async { Json(serde_json::json!({"service": "dutchman-print", "api": 1})) }),
@@ -209,7 +217,8 @@ pub fn router(backend: Arc<dyn Backend>, config: ServerConfig) -> Router {
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
-        .with_state(app)
+        .with_state(app);
+    (router, safety)
 }
 
 async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Response {

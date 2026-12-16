@@ -804,3 +804,11 @@ JSON commands return one document on stdout even on failure: `{"error":"message"
 with exit status 1 for runtime errors or refusals, or 2 for invalid arguments.
 Diagnostics and usage are written to stderr. Declined interactive actions return `null`
 (`print` returns the prepared job) with status 0 and do not act. See docs/print.md for the command list and text modes.
+
+## Service shutdown
+
+Stopping the service accepts no new requests and gives those already being answered, such as
+a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause, cancel or
+Start. A Start already sent can still have reached the printer; the next start of the service
+reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
+history is written within the same three seconds, and a history problem never blocks shutdown.

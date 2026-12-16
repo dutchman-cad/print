@@ -1979,3 +1979,121 @@ async fn restart_saved_point_live_state_matrix() {
         }
     }
 }
+
+/// Exercise the same HTTP shutdown boundary used by the executable.
+#[tokio::test]
+async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::time::timeout;
+    for moment in [
+        "idle",
+        "upload",
+        "start_reply",
+        "pause_reply",
+        "cancel_reply",
+    ] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("jobs.json");
+        let raw = Arc::new(
+            Printers::new(fake.config())
+                .unwrap()
+                .with_store(state.clone()),
+        );
+        let backend = Arc::new(Safety::new(raw.clone()));
+        backend
+            .prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        backend.clear("test").await.unwrap();
+        if matches!(moment, "pause_reply" | "cancel_reply") {
+            backend.start("one").await.unwrap();
+        }
+        {
+            let mut machine = fake.shared.machine.lock().await;
+            machine.block_upload = moment == "upload";
+            machine.block = matches!(moment, "start_reply" | "pause_reply" | "cancel_reply");
+        }
+        let app = Router::new().route(
+            "/action",
+            axum::routing::post({
+                let backend = backend.clone();
+                move || {
+                    let backend = backend.clone();
+                    async move {
+                        if moment == "pause_reply" {
+                            let _ = backend.pause("test").await;
+                        } else if moment == "cancel_reply" {
+                            let _ = backend.cancel("one").await;
+                        } else {
+                            let _ = backend.start("one").await;
+                        }
+                        StatusCode::OK
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn({
+            let backend = backend.clone();
+            async move {
+                dutchman_print::service::serve_until(listener, app, backend.as_ref(), async {
+                    let _ = stopped.await;
+                })
+                .await
+            }
+        });
+        let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        if moment != "idle" {
+            socket.write_all(b"POST /action HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            timeout(Duration::from_secs(15), fake.shared.entered.notified())
+                .await
+                .unwrap();
+        }
+        let before = fake.commands().await;
+        stop.send(()).unwrap();
+        if moment == "cancel_reply" {
+            // A Cancel in flight must get its answer while the service stops.
+            fake.shared.machine.lock().await.block = false;
+            fake.shared.release.notify_one();
+        }
+        timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if moment != "cancel_reply" {
+            // Shutdown itself sent nothing to the printer.
+            assert_eq!(fake.commands().await, before, "{moment}");
+            let mut machine = fake.shared.machine.lock().await;
+            machine.block_upload = false;
+            machine.block = false;
+            drop(machine);
+            fake.shared.release.notify_one();
+        }
+        if moment != "idle" {
+            let mut response = Vec::new();
+            timeout(Duration::from_secs(15), socket.read_to_end(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&response).contains("200 OK"),
+                "{moment}"
+            );
+        }
+        raw.save(&state).await.unwrap();
+        let restored = Printers::new(fake.config()).unwrap();
+        restored.restore(&state).await.unwrap();
+        let replay = dir.path().join("reloaded.json");
+        restored.save(&replay).await.unwrap();
+        let saved: Value = serde_json::from_slice(&tokio::fs::read(&state).await.unwrap()).unwrap();
+        let reloaded: Value =
+            serde_json::from_slice(&tokio::fs::read(replay).await.unwrap()).unwrap();
+        assert_eq!(saved, reloaded, "{moment}");
+        assert!(saved.as_object().unwrap().contains_key("one"), "{moment}");
+    }
+}

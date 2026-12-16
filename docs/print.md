@@ -2126,3 +2126,11 @@ next one. Field type and unknown-setting errors never quote configured values.
 Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
 without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
 printer's connection.
+
+## Service shutdown
+
+Stopping the service accepts no new requests and gives those already being answered, such as
+a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause, cancel or
+Start. A Start already sent can still have reached the printer; the next start of the service
+reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
+history is written within the same three seconds, and a history problem never blocks shutdown.

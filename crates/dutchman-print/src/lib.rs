@@ -43,7 +43,7 @@ pub mod slicer;
 pub mod snapmaker;
 pub mod upload;
 
-pub use server::{router, ServerConfig, StorageConfig};
+pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};
 
 use backend::Printer;
 
@@ -253,3 +253,5 @@ mod ipv6_tests {
 
 #[cfg(test)]
 mod damaged_state_tests;
+
+pub mod service;
