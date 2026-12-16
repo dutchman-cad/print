@@ -452,6 +452,7 @@ fn start(root: &Path, config: &Path) -> String {
             "--json",
         ],
     );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let job = json(out);
     assert_eq!(job["state"], "printing");
     job["id"].as_str().unwrap().into()
@@ -1709,6 +1710,34 @@ fn simulated_external_stop_scenario_requires_confirmation_and_reports_idle() {
     let out = run(root.path(), &cfg, &["stop", "demo", "--yes", "--json"]);
     assert!(stderr(&out).contains("Stop printing 'Part' on Demo"));
     assert_eq!(json(out)["state"], "idle");
+}
+
+// Pin process codes independently of error wording and the success-only JSON helper.
+#[test]
+fn control_delivery_outcomes_share_failure_code() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}pause_uncertain = true\n"));
+    let id = start(root.path(), &cfg);
+    let uncertain = run(root.path(), &cfg, &["pause", "demo", "--yes", "--json"]);
+    assert_eq!(uncertain.status.code(), Some(1), "{}", stderr(&uncertain));
+    let reply: Value = serde_json::from_slice(&uncertain.stdout).unwrap();
+    assert_eq!(
+        reply["error"],
+        "The simulated pause outcome is uncertain. Read fresh status before another action."
+    );
+    assert!(reply.get("sent").is_none());
+
+    let success = run(root.path(), &cfg, &["cancel", &id, "--yes", "--json"]);
+    assert_eq!(success.status.code(), Some(0), "{}", stderr(&success));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&success.stdout).unwrap()["state"],
+        "cancelled"
+    );
+
+    let not_sent = run(root.path(), &cfg, &["pause", "demo", "--yes", "--json"]);
+    assert_eq!(not_sent.status.code(), Some(1), "{}", stderr(&not_sent));
+    let reply: Value = serde_json::from_slice(&not_sent.stdout).unwrap();
+    assert_eq!(reply["sent"], false, "{reply}");
 }
 
 #[test]

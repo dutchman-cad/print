@@ -398,6 +398,18 @@ and the delivery marker; truncation preserves `sent: false`. There is no truncat
 field. Invalid arguments return `{"error":"Invalid command arguments. Read stderr for usage."}`
 without `sent`.
 Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
+For `stop`, `cancel`, `pause`, `resume`, and Start (`print --bed-clear --yes`):
+
+| Result | Exit status |
+|---|---|
+| Success | 0 |
+| Nothing sent (`"sent": false`) | 1 |
+| Uncertain outcome | 1 |
+
+Scripts distinguish the two failures by the JSON `sent` field: only `"sent": false`
+establishes that nothing was sent. An omitted field does not establish delivery;
+read fresh status to reconcile an uncertain outcome, and never automatically repeat Start.
+
 Declining an interactive confirmation returns JSON `null` and status 0 without acting;
 `print` returns the prepared job instead. If saving fails after the command acted, stdout
 has the command's result, stderr has the error, and the exit status is 1.
