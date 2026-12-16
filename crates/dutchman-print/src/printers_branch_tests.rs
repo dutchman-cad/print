@@ -6024,6 +6024,8 @@ async fn unsupported_pause_resume_do_not_wait_for_command_locks() {
         );
         assert_eq!(began.elapsed(), std::time::Duration::ZERO, "{kind}");
         drop(held);
+    }
+}
 
 // A shared response refusal is local only at the read-only preflight boundary.
 // The same response after dispatch must retain its uncertain-delivery type.
