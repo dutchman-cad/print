@@ -2338,6 +2338,7 @@ mod tests {
 
         fn pause<'a>(&'a self, _printer: &'a str) -> Reply<'a, Job> {
             Box::pin(async {
+                self.command_guard().await?;
                 self.actions.fetch_add(1, Ordering::SeqCst);
                 Err(Error::Busy)
             })
@@ -2345,6 +2346,7 @@ mod tests {
 
         fn resume<'a>(&'a self, _printer: &'a str) -> Reply<'a, Job> {
             Box::pin(async {
+                self.command_guard().await?;
                 self.actions.fetch_add(1, Ordering::SeqCst);
                 Err(Error::Busy)
             })
@@ -2730,6 +2732,91 @@ mod tests {
             safety.start("job0").await.unwrap().state,
             JobState::Printing
         );
+    }
+
+    #[tokio::test]
+    async fn restart_immediately_after_unsent_controls_never_grants_permission() {
+        for action in [
+            "start",
+            "start_backend",
+            "stop",
+            "cancel",
+            "pause",
+            "resume",
+        ] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let store = dir.path().join("safety.json");
+            let safety = safety
+                .with_history(dir.path().to_path_buf())
+                .with_store(store.clone());
+            safety
+                .prepare(
+                    "job0",
+                    &dir.path().join("reviewed.3mf"),
+                    "one",
+                    Options::default(),
+                )
+                .await
+                .unwrap();
+            backend.manual_bed_check.store(true, Ordering::SeqCst);
+            safety.clear("one").await.unwrap();
+            let job_state = match action {
+                "start" | "start_backend" => JobState::Ready,
+                "resume" => JobState::Paused,
+                _ => JobState::Printing,
+            };
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = job_state;
+            // Establish a durable baseline, then do no shutdown/save after refusal.
+            safety.flush_history().await;
+            let history =
+                serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap();
+            if action == "start_backend" {
+                backend.start_error.store(1, Ordering::SeqCst);
+                backend.release.add_permits(1);
+            } else {
+                backend.reword_unsent.store(true, Ordering::SeqCst);
+            }
+            let result = match action {
+                "start" | "start_backend" => safety.start("job0").await.map(|_| ()),
+                "stop" => safety.stop("one", "job0", "job0", None).await.map(|_| ()),
+                "cancel" => safety.cancel("job0").await.map(|_| ()),
+                "pause" => safety.pause("one").await.map(|_| ()),
+                _ => safety.resume("one").await.map(|_| ()),
+            };
+            assert!(matches!(result, Err(Error::NotSent(_))), "{action}");
+            drop(safety);
+            let restarted = Safety::new(backend.clone())
+                .with_history(dir.path().to_path_buf())
+                .with_store(store.clone());
+            restarted.restore(&store).await.unwrap();
+            assert_eq!(
+                restarted.printer("one").await.unwrap().needs_clearing,
+                Some(true),
+                "{action}"
+            );
+            assert!(restarted.stops.lock().await.is_empty(), "{action}");
+            assert_eq!(
+                restarted.job("job0").await.unwrap().state,
+                job_state,
+                "{action}"
+            );
+            assert_eq!(
+                serde_json::to_value(&*restarted.history_pending.records.lock().await).unwrap(),
+                history,
+                "{action}"
+            );
+            assert!(!restarted.stop_receipt_path("one").unwrap().exists());
+            assert!(backend.controls.lock().await.is_empty());
+            assert_eq!(backend.actions.load(Ordering::SeqCst), 1); // Only Clear.
+            assert_eq!(
+                backend.calls.load(Ordering::SeqCst),
+                usize::from(action == "start_backend")
+            );
+            if job_state == JobState::Ready {
+                backend.reword_unsent.store(false, Ordering::SeqCst);
+                assert_bed_check_refusal(&restarted, &backend, "job0").await;
+            }
+        }
     }
 
     #[tokio::test]

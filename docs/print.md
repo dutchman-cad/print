@@ -361,6 +361,10 @@ Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing wa
 to the printer. A Cancel that was not sent leaves no cancellation mark of its own;
 later status reads do not send Cancel because of that refusal, and a fresh confirmed
 Start or Cancel remains available. Concurrent Cancels retain their own marks.
+After a service restart following a not-sent Start, Stop, Cancel, Pause, or Resume,
+reviewed jobs require a fresh bed-clear acknowledgement, even if the refusal
+preserved it in memory. Restart does not retry the refused control or create a
+cancellation mark. History recovery uses the last durable pending snapshot.
 For example, an unsupported Stop returns:
 
 ```json
@@ -2252,7 +2256,9 @@ An explicit backend refusal before sending reports
 `sent: false` in API and queue CLI JSON errors and clears the attempt marker,
 releasing the printer reservation. Read fresh status and request a new confirmation
 before dispatching again. If the cleared marker cannot be saved, restart retains the
-reservation. Otherwise, once a backend Start attempt begins, dispatch is durably
+reservation. Restart never dispatches that reserved entry automatically; a saved
+not-sent refusal still requires fresh confirmation and a new bed check.
+Otherwise, once a backend Start attempt begins, dispatch is durably
 blocked from retrying that entry, even after failure or restart. Read its `prepared`
 job's status and reconcile any uncertain result before deciding what to do next.
 The service retains queued job files beyond normal expiry; removing or successfully
