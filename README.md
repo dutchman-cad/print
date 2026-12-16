@@ -8,7 +8,8 @@ Not released yet. Tested against simulated printers.
 
 ## Features
 
-- Prepare and estimate jobs with separately installed slicers.
+- Prepare and estimate jobs with separately installed slicers; on Unix, timeouts and
+  cancelled slicing requests also terminate wrapper children in the slicer process group.
 - Review and confirm each machine action, with a bed check before every start.
   Only one Start per printer runs at a time; Stop never waits for it.
 - Keep persistent print history and bed-clear acknowledgements; filter them through

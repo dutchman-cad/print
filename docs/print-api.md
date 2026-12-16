@@ -728,3 +728,6 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+On Unix, timed out or dropped slicing requests terminate the slicer process group,
+including wrapper children in that group. Windows retains direct-process cleanup.
