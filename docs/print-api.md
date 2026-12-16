@@ -459,6 +459,9 @@ the signature only; pixel decoding is left to the viewer.
 A prepared job is `ready`; start moves it to `printing`. Pause moves a printing job to
 `paused`, and resume moves it back to `printing`. Completion yields `done`. Cancel accepts
 ready, printing, or paused jobs and yields `cancelled`. Backend failures may yield `failed`.
+The CLI tracked-job status report labels `ended` as “unresolved” without `--json`;
+JSON and saved state retain `ended`. Other state labels keep their existing words.
+
 `ended` is terminal: the execution ended, but its outcome is unresolved. PrusaLink uses it when a tracked execution disappears from idle
 telemetry without an observed terminal result; observed FINISHED and STOPPED remain
 `done` and `cancelled`. Duet uses it for every ending not caused by this companion's

@@ -715,10 +715,18 @@ async fn command(
                 };
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Status { job, .. } => {
+            Command::Status { job, json, .. } => {
                 let job = job.ok_or_else(|| dutchman_print::backend::Error::Refused("Choose a job or use --server.".into()))?;
                 let mut report = serde_json::to_value(backend.job(&job).await?).map_err(|_| dutchman_print::backend::Error::Failed("Cannot format job status.".into()))?;
                 health.annotate(&mut report);
+                if !json {
+                    if let Some(state) = report.get("state").and_then(serde_json::Value::as_str) {
+                        let label = dutchman_print::history::outcome_label(state).to_owned();
+                        if let Some(state) = report.get_mut("state") {
+                            *state = serde_json::Value::String(label);
+                        }
+                    }
+                }
                 output(&report)
                     .map_err(dutchman_print::backend::Error::Failed)?;
             }

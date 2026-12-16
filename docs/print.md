@@ -562,7 +562,8 @@ opening printer connections. Text output says "The service could not save its st
 <local time>. Check the private data folder's free space and write access." Use `--json`
 to retain `last_save_failed_at` in Unix seconds. If the local time zone cannot be determined,
 the displayed time uses UTC. `status JOB_ID` keeps its JSON job report and adds the same
-field when a save failed during that command.
+field when a save failed during that command. Without `--json`, its state label uses
+“unresolved” for `ended`, matching text history; `--json` retains the `ended` code.
 
 For a failure at Unix second 1700000000, text output includes this line when the local
 time zone is UTC (the timestamp uses your local offset otherwise):
