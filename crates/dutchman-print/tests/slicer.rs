@@ -688,3 +688,39 @@ async fn inherited_child_pipes_do_not_extend_the_time_limit() {
     .unwrap();
     assert_eq!(error, "Slicer timed out after 1 seconds. Check profiles or set slicer.timeout_seconds.\nstdout:\n\nstderr:\n");
 }
+
+#[tokio::test]
+async fn odd_metadata_names_never_become_slicer_arguments_or_paths() {
+    for name in [
+        "two words",
+        "quote\" '",
+        "🛠",
+        "مرحبا",
+        "first\nsecond",
+        "--leading",
+        ".",
+        "..",
+        "CON",
+        "NUL",
+        &"x".repeat(255),
+    ] {
+        for kind in ["prusaslicer", "orcaslicer"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir = dir.path().canonicalize().unwrap();
+            let source = input(&dir);
+            expected(&dir, kind);
+            let mut options = options();
+            options.name = Some(name.into());
+            let mut printer = printer();
+            printer.name = name.into();
+            let prepared = Slicer::new(config(&dir, kind))
+                .unwrap()
+                .prepare(&source, &printer, &options, OutputKind::Gcode)
+                .await
+                .unwrap();
+            assert!(prepared.path.starts_with(&dir));
+            assert!(prepared.path.is_file());
+            assert!(dir.join("started").is_file());
+        }
+    }
+}

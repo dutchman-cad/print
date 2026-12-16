@@ -4454,3 +4454,155 @@ async fn queue_start_names_the_sent_action_when_saving_fails() {
         );
     }
 }
+
+fn odd_names() -> Vec<String> {
+    vec![
+        "two words",
+        "quote\" and 'apostrophe'",
+        "part 🛠",
+        "مرحبا بالعالم",
+        "--leading-dash",
+        ".",
+        "..",
+        "CON",
+        "NUL",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain(["x".repeat(255)])
+    .collect()
+}
+
+#[tokio::test]
+async fn odd_job_and_printer_names_preserve_live_stop_and_history() {
+    for name in odd_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let mut config: Config = toml::from_str(CONFIG).unwrap();
+        config.printers[0].name = name.clone();
+        let backend = Arc::new(Simulated::new(config, clock.clone()).unwrap());
+        let app = router(backend, settings(dir.path(), clock));
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        let clear = confirmed(&app, "/api/v1/printers/demo/clear", &token()).await;
+        assert_eq!(send(&app, clear).await.0, StatusCode::NO_CONTENT);
+        let filename =
+            format!("{}.3mf", name.chars().take(251).collect::<String>()).replace('"', "%22");
+        let job = accepted(
+            &app,
+            upload(
+                &[(&filename, &model())],
+                &[("printer", "demo"), ("name", &name)],
+            ),
+            201,
+        )
+        .await;
+        assert_eq!(job["name"], name);
+        let id = job["id"].as_str().unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            model()
+        );
+        accepted(
+            &app,
+            confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+            200,
+        )
+        .await;
+        let printers = accepted(&app, get("/api/v1/printers"), 200).await;
+        assert_eq!(printers[0]["name"], name);
+        assert_eq!(printers[0]["job_name"], name);
+        assert_eq!(
+            send(&app, action("/api/v1/printers/demo/stop", None))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        let c = challenge(&app, "stop", None).await;
+        assert!(c["summary"].as_str().unwrap().contains(&name));
+        let path = format!(
+            "/api/v1/printers/demo/stop?confirmation={}",
+            c["id"].as_str().unwrap()
+        );
+        let stopped = accepted(&app, action(&path, Some(&token())), 200).await;
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(stopped["needs_clearing"], true);
+        let job = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        assert_eq!(job["state"], "cancelled");
+        let rows = accepted(&app, get("/api/v1/history?outcome=cancelled"), 200).await;
+        assert_eq!(rows[0]["job_name"], name);
+        assert!(rows[0]["file_name"].as_str().unwrap().ends_with(".3mf"));
+        assert!(dir.path().join(id).join("input.3mf").is_file());
+    }
+}
+
+#[tokio::test]
+async fn newline_metadata_keeps_existing_refusals_and_leaves_no_job_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let (status, _, body) = send(
+        &app,
+        upload(
+            &[("part.3mf", &model())],
+            &[("printer", "demo"), ("name", "first\nsecond")],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("Use nonempty plain text job fields."));
+    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|e| e
+        .unwrap()
+        .file_type()
+        .unwrap()
+        .is_dir()));
+    let text = CONFIG.replace("Demo printer", "first\\nsecond");
+    assert_eq!(
+        Config::load(&private_config(dir.path(), &text)).unwrap_err(),
+        "Give each printer a plain name of at most 256 bytes."
+    );
+}
+
+#[test]
+fn odd_file_names_prepare_and_round_trip_cli_history() {
+    for name in odd_names().into_iter().chain(["first\nsecond".into()]) {
+        // Native Windows files cannot contain quotes or reserved device names.
+        // Those names are covered as upload metadata above.
+        if cfg!(windows)
+            && (name.contains('"') || name == "CON" || name == "NUL" || name.contains('\n'))
+        {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = private_config(dir.path(), CONFIG);
+        let filename = format!("{}.3mf", name.chars().take(251).collect::<String>());
+        let input = dir.path().join(&filename);
+        std::fs::write(&input, model()).unwrap();
+        let result = cli(
+            &path,
+            &[
+                "print",
+                input.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--json",
+            ],
+        );
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let job: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let id = job["id"].as_str().unwrap();
+        assert!(cli(&path, &["cancel", id, "--yes"]).status.success());
+        let rows = cli(&path, &["history", "--json"]);
+        assert!(rows.status.success(), "case {name:?}");
+        let rows: Value = serde_json::from_slice(&rows.stdout).unwrap();
+        assert!(rows[0]["file_name"].as_str().unwrap().ends_with(".3mf"));
+        let text = cli(&path, &["history"]);
+        assert!(text.status.success());
+        assert!(
+            String::from_utf8_lossy(&text.stdout).contains(rows[0]["job_name"].as_str().unwrap())
+        );
+    }
+}
