@@ -177,7 +177,12 @@ impl Client {
         self.request(
             method,
             path,
-            serde_json::to_vec(&value).map_err(|_| "Cannot encode queue fields.")?,
+            // A request without fields has no body.
+            if value.is_null() {
+                Vec::new()
+            } else {
+                serde_json::to_vec(&value).map_err(|_| "Cannot encode queue fields.")?
+            },
             false,
             confirmed,
         )

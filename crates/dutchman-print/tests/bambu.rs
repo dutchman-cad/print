@@ -1405,6 +1405,22 @@ async fn rejected_bambu_credentials_stay_out_of_public_diagnostics() {
     assert!(fake.credentials.load(Ordering::SeqCst) > 0);
 }
 
+/// The printer's status once it reports a live job; the first reads may predate the command.
+async fn live_job(safety: &Safety, printer: &str) -> dutchman_print::backend::Printer {
+    let began = std::time::Instant::now();
+    loop {
+        let live = safety.printer(printer).await.unwrap();
+        if live.job_id.is_some() && live.job_name.is_some() {
+            return live;
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "No live job: {live:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn safety_stop_precedes_held_bambu_start_pause_and_resume_replies() {
     use dutchman_print::backend::JobState;
@@ -1433,7 +1449,7 @@ async fn safety_stop_precedes_held_bambu_start_pause_and_resume_replies() {
         timeout(Duration::from_secs(30), c.fake.entered.notified())
             .await
             .unwrap();
-        let live = c.safety.printer("bambu").await.unwrap();
+        let live = live_job(&c.safety, "bambu").await;
         timeout(
             Duration::from_secs(30),
             c.safety.stop(

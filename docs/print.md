@@ -393,8 +393,8 @@ takes precedence over a save failure. Actions that require a successful checkpoi
 
 Each private state read or save has a three-second deadline. On a disk that stops answering, an
 action that needs the save is refused and nothing is sent to the printer. Stop and
-Cancel wait at most a quarter of a second for each confirmation save, and at most one
-second after the printer answered; then the reply says the action was sent and asks you
+Cancel wait at most a quarter of a second for each confirmation save, and at most three
+seconds after the printer answered; then the reply says the action was sent and asks you
 to check storage and the printer's status. A confirmation still works only once.
 
 ### Why a printer is offline

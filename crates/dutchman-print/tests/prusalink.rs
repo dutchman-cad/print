@@ -2182,6 +2182,22 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
     tokio::join!(case(false), case(true));
 }
 
+/// The printer's status once it reports a live job; the first reads may predate the command.
+async fn live_job(safety: &Safety, printer: &str) -> dutchman_print::backend::Printer {
+    let began = std::time::Instant::now();
+    loop {
+        let live = safety.printer(printer).await.unwrap();
+        if live.job_id.is_some() && live.job_name.is_some() {
+            return live;
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "No live job: {live:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test]
 async fn stop_precedes_held_prusalink_start_pause_and_resume_replies() {
     use std::time::Duration;
@@ -2212,7 +2228,7 @@ async fn stop_precedes_held_prusalink_start_pause_and_resume_replies() {
             .await
             .unwrap();
         assert!(!held.is_finished());
-        let live = b.printer("test").await.unwrap();
+        let live = live_job(b.as_ref(), "test").await;
         timeout(
             Duration::from_secs(30),
             b.stop(
@@ -2524,7 +2540,16 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
         .unwrap()
         .unwrap();
         assert_eq!(stopped.state, PrinterState::Idle);
-        assert_eq!(direct.count(Method::DELETE).await, 1);
+        let stops = direct
+            .shared
+            .machine
+            .lock()
+            .await
+            .records
+            .iter()
+            .filter(|r| r.method == Method::DELETE && r.path == "/api/v1/job/41")
+            .count();
+        assert_eq!(stops, 1);
         assert!(!poll.is_finished());
         release.send(()).unwrap();
         let offline = timeout(Duration::from_secs(30), poll)

@@ -623,10 +623,13 @@ fn exit_code_one_for_storage_errors_across_commands() {
         let cfg = config(root.path(), &format!("[backend]\nkind = \"{backend}\"\n"));
         std::fs::write(root.path().join("data"), b"keep").unwrap();
         for args in commands {
-            refused(
-                run(root.path(), &cfg, args),
-                "Cannot use the private data folder.",
-            );
+            // Stop on a real printer needs no saved files, so it goes on to look for the printer.
+            let message = if backend == "printers" && args.first() == Some(&"stop") {
+                "Printer or job not found. Check its id."
+            } else {
+                "Cannot use the private data folder."
+            };
+            refused(run(root.path(), &cfg, args), message);
         }
     }
 }

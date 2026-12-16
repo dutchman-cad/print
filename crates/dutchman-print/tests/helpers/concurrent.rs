@@ -199,6 +199,15 @@ pub async fn queue_pair(backend: std::sync::Arc<dyn Backend>, model: &[u8]) {
 /// Install the fake slicer's exact argv fixture in API-created job folders.
 pub struct QueuePreparation(pub std::sync::Arc<dyn Backend>);
 impl Backend for QueuePreparation {
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        self.0.stop(printer, identity, name, path)
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, dutchman_print::backend::Options)> {
         self.0.queue_profile(printer)
     }

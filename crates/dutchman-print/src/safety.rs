@@ -35,7 +35,8 @@ struct Review {
 enum HistoryTask {
     Job(Job, Option<&'static str>),
     Clear(crate::history::Record),
-    Stop(Vec<String>),
+    /// The jobs a Stop ended, and whether the printer took it.
+    Stop(Vec<String>, bool),
     Poll(bool, Vec<crate::history::Record>),
     Started(String, String),
 }
@@ -273,9 +274,13 @@ impl Safety {
                         }
                         Ok(())
                     }
-                    HistoryTask::Stop(ids) => {
+                    HistoryTask::Stop(ids, sent) => {
                         for id in ids {
-                            let job = safety.inner.job(&id).await?;
+                            let job = match safety.inner.job(&id).await {
+                                // An old job may be gone once Stop has ended it.
+                                Err(Error::NotFound) if sent => ended_job(&id, JobState::Cancelled),
+                                job => job?,
+                            };
                             safety.record_job(&job, None).await?;
                         }
                         Ok(())
@@ -443,16 +448,7 @@ impl Safety {
                     }
                 }
                 _ if restarting && record.started_at.is_some() => {
-                    let job = Job {
-                        id: id.into(),
-                        printer: record.printer,
-                        name: String::new(),
-                        state: JobState::Ended,
-                        estimate: Estimate::default(),
-                        progress: None,
-                        seconds_left: None,
-                        detail: None,
-                    };
+                    let job = ended_job(id, JobState::Ended);
                     self.record_job(&job, Some("unresolved_after_restart"))
                         .await?;
                 }
@@ -978,7 +974,7 @@ impl Backend for Safety {
                 }
                 ids
             };
-            self.queue_history(HistoryTask::Stop(ids));
+            self.queue_history(HistoryTask::Stop(ids, result.is_ok()));
             let mut sent = result?;
             // Read status only after the stop has been sent, so the reply carries the
             // printer's state and its bed-check requirement. A Stop that reached the
@@ -1059,6 +1055,20 @@ impl Backend for Safety {
             self.stops.lock().await.remove(id);
             Ok(())
         })
+    }
+}
+
+/// A job the backend no longer knows. Its history record already holds the rest.
+fn ended_job(id: &str, state: JobState) -> Job {
+    Job {
+        id: id.into(),
+        printer: String::new(),
+        name: String::new(),
+        state,
+        estimate: Estimate::default(),
+        progress: None,
+        seconds_left: None,
+        detail: None,
     }
 }
 

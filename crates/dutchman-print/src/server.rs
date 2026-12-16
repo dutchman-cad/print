@@ -416,7 +416,7 @@ async fn checkpoint(app: &App) -> Result<(), Problem> {
 // hide their outcome from the caller indefinitely.
 async fn action_checkpoint(app: &App, action: &str) -> Result<(), Problem> {
     if matches!(action, "stop" | "cancel") {
-        tokio::time::timeout(std::time::Duration::from_secs(1), checkpoint(app))
+        tokio::time::timeout(std::time::Duration::from_secs(3), checkpoint(app))
             .await
             .map_err(internal)?
     } else {
@@ -607,6 +607,15 @@ fn job_field(
     Ok(())
 }
 
+/// An upload that breaks off is the sender's problem, never a fault in this service.
+fn upload_error(error: &axum::extract::multipart::MultipartError, message: &str) -> Problem {
+    let status = match error.status() {
+        status if status.is_server_error() => StatusCode::BAD_REQUEST,
+        status => status,
+    };
+    (status, message.into())
+}
+
 /// The shared name cleanup cuts long names, which would drop the ending too. Shorten the
 /// name in front of the ending instead.
 fn upload_name(original: &str) -> String {
@@ -683,7 +692,7 @@ async fn create_in(
         while let Some(mut field) = form
             .next_field()
             .await
-            .map_err(|err| (err.status(), "Cannot read the multipart upload.".into()))?
+            .map_err(|err| upload_error(&err, "Cannot read the multipart upload."))?
         {
             let key = field.name().unwrap_or_default().to_owned();
             if key == "file" {
@@ -706,7 +715,7 @@ async fn create_in(
                 while let Some(chunk) = field
                     .chunk()
                     .await
-                    .map_err(|err| (err.status(), "Cannot read the file upload.".into()))?
+                    .map_err(|err| upload_error(&err, "Cannot read the file upload."))?
                 {
                     total = total.saturating_add(chunk.len() as u64);
                     if total > app.config.storage.max_upload {

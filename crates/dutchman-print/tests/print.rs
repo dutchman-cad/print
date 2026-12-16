@@ -948,11 +948,18 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
         std::fs::create_dir(&data).unwrap();
         let clock = Arc::new(TestClock::default());
         let app = router(simulation(clock.clone()), settings(&data, clock));
-        // Preserve the shared filename guard's existing acceptance policy.
-        let sanitized = dutchman_serve::upload::safe_name(&name);
-        let allowed = Path::new(&sanitized)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"));
+        // A control character breaks the form itself; a long name keeps its ending.
+        let control = name.chars().any(char::is_control);
+        let long = name.chars().count() > 200;
+        let sanitized = if long {
+            format!("{}.3mf", "a".repeat(196))
+        } else {
+            dutchman_serve::upload::safe_name(&name)
+        };
+        let allowed = !control
+            && Path::new(&sanitized)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"));
         let status = if allowed { 201 } else { 400 };
         let reply = accepted(
             &app,
@@ -966,7 +973,12 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
             assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), model());
             assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
         } else {
-            assert_eq!(reply, json!({"error":"Choose one .3mf file."}));
+            let message = if control {
+                "Cannot read the multipart upload."
+            } else {
+                "Choose one .3mf file."
+            };
+            assert_eq!(reply, json!({"error":message}));
         }
         assert_upload_sandbox(root.path(), &data, !allowed);
     }
@@ -2639,7 +2651,12 @@ fn large_history_cli_counts_retained_records_and_reports_overflow() {
         assert!(String::from_utf8_lossy(&result.stderr).contains(
             "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder."
         ));
-        assert!(result.stdout.is_empty());
+        if args.contains(&"--json") {
+            let error: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert!(error["error"].is_string(), "{error}");
+        } else {
+            assert!(result.stdout.is_empty());
+        }
     }
     // Retain the newest 10,000 of the 20,000 synthetic records.
     let boundary = bytes
@@ -4354,6 +4371,9 @@ impl DiskBackend {
     }
 }
 impl Backend for DiskBackend {
+    fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
+        self.inner.queue_profile(printer)
+    }
     fn restore_jobs<'a>(&'a self, path: &'a Path) -> dutchman_print::backend::Reply<'a, ()> {
         self.inner.restore_jobs(path)
     }
@@ -4637,7 +4657,13 @@ async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_proc
         exact_problem(&app, get("/api/v1/history"), 500, "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.").await;
         std::fs::remove_dir(&history).unwrap();
         std::fs::rename(&backup, &history).unwrap();
-        let rows = accepted(&app, get("/api/v1/history?outcome=cancelled"), 200).await;
+        let outcome = if stop { "stopped" } else { "cancelled" };
+        let rows = accepted(
+            &app,
+            get(&format!("/api/v1/history?outcome={outcome}")),
+            200,
+        )
+        .await;
         assert!(rows
             .as_array()
             .unwrap()
@@ -4969,7 +4995,7 @@ async fn odd_job_and_printer_names_preserve_live_stop_and_history() {
         assert_eq!(stopped["needs_clearing"], true);
         let job = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
         assert_eq!(job["state"], "cancelled");
-        let rows = accepted(&app, get("/api/v1/history?outcome=cancelled"), 200).await;
+        let rows = accepted(&app, get("/api/v1/history?outcome=stopped"), 200).await;
         assert_eq!(rows[0]["job_name"], name);
         assert!(rows[0]["file_name"].as_str().unwrap().ends_with(".3mf"));
         assert!(dir.path().join(id).join("input.3mf").is_file());
@@ -5524,10 +5550,7 @@ async fn queue_removal_reopens_one_place_for_concurrent_adds() {
     };
     let added: Value = serde_json::from_slice(&winner.2).unwrap();
     let problem: Value = serde_json::from_slice(&loser.2).unwrap();
-    assert_eq!(
-        problem["detail"],
-        "The queue is full. Remove entries first."
-    );
+    assert_eq!(problem["error"], "The queue is full. Remove entries first.");
     let entries = accepted(&app, get("/api/v1/queue"), 200).await;
     let entries = entries.as_array().unwrap();
     assert_eq!(entries.len(), 5000);
