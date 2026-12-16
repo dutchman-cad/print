@@ -5341,10 +5341,13 @@ impl StalledSave {
 #[cfg(unix)]
 impl Drop for StalledSave {
     fn drop(&mut self) {
-        let _ = std::fs::OpenOptions::new()
+        // Release the waiting save, then remove the file so a later save cannot stall on it.
+        let open = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&self.0);
+        let _ = std::fs::remove_file(&self.0);
+        drop(open);
     }
 }
 

@@ -2559,3 +2559,48 @@ async fn optional_status_leaves_never_hide_a_printing_printer() {
         }
     }
 }
+
+#[cfg(unix)]
+#[path = "helpers/stalled_save.rs"]
+mod stalled_save;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_disk_stop_cancel_and_start_boundaries() {
+    for action in ["stop", "cancel", "start"] {
+        for file in ["jobs.new", "queue.new", "history-pending.new"] {
+            // History is asynchronous audit data, not a Start authorization save.
+            if action == "start" && file == "history-pending.new" {
+                continue;
+            }
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = slicer_input(dir.path());
+            stalled_save::exercise(
+                Arc::new(concurrent::QueuePreparation(Arc::new(
+                    Printers::new(f.config())
+                        .unwrap()
+                        .with_store(dir.path().join("jobs.json")),
+                ))),
+                dir.path(),
+                &std::fs::read(path).unwrap(),
+                file,
+                action,
+            )
+            .await;
+            let m = f.shared.machine.lock().await;
+            let starts = m
+                .records
+                .iter()
+                .filter(|r| r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+                .count();
+            let stops = m
+                .records
+                .iter()
+                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+                .count();
+            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+        }
+    }
+}

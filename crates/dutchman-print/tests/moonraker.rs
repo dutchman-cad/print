@@ -2877,3 +2877,187 @@ async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop(
         c.shutdown().await;
     }
 }
+
+/// HTTP readers share a service with four peers that never send a reply.
+#[tokio::test]
+async fn basic_http_pages_and_second_browser_remain_bounded_while_four_printers_hang() {
+    use std::time::{Duration, Instant};
+    use tokio::{io::AsyncReadExt as _, net::TcpListener, time::timeout};
+    use tower::ServiceExt as _;
+
+    struct Silent(tokio::task::JoinHandle<()>);
+    impl Drop for Silent {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    async fn page(app: Router, path: &'static str) {
+        let began = Instant::now();
+        let response = app
+            .oneshot(axum::http::Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        if path == "/healthz" {
+            assert_eq!(value["service"], "dutchman-print");
+        } else {
+            assert!(value.is_array(), "{path}: {value}");
+        }
+        assert!(began.elapsed() < Duration::from_secs(15), "{path}");
+    }
+
+    let healthy = Fake::new().await;
+    {
+        let mut m = healthy.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+        m.id = Some("000001".into());
+    }
+    let mut config = healthy.config();
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let mut servers = Vec::new();
+    for index in 0..4 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut printer = config.printers[0].clone();
+        printer.id = format!("silent-{index}");
+        printer.url = Some(format!("http://{address}"));
+        config.printers.push(printer);
+        let sent = sent.clone();
+        servers.push(Silent(tokio::spawn(async move {
+            let mut peers = tokio::task::JoinSet::new();
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let sent = sent.clone();
+                peers.spawn(async move {
+                    // Drain requests, retain the socket, and never reply, including
+                    // to subsequent readers. EOF closes only this client's socket.
+                    let mut bytes = [0; 4096];
+                    let mut announced = false;
+                    loop {
+                        let Ok(count) = socket.read(&mut bytes).await else {
+                            break;
+                        };
+                        if count == 0 {
+                            break;
+                        }
+                        if !announced {
+                            sent.send(index).unwrap();
+                            announced = true;
+                        }
+                    }
+                });
+            }
+        })));
+    }
+    let backend = Arc::new(Printers::new(config).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let app = dutchman_print::router(backend, settings);
+    let mut baseline = Duration::ZERO;
+    for browsers in [1, 2] {
+        let began = Instant::now();
+        let mut reads = tokio::task::JoinSet::new();
+        for _ in 0..browsers {
+            reads.spawn(page(app.clone(), "/api/v1/printers"));
+        }
+        timeout(Duration::from_secs(15), async {
+            let mut contacted = std::collections::BTreeSet::new();
+            while contacted.len() < 4 {
+                contacted.insert(received.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            reads.try_join_next().is_none(),
+            "Status reads must be pending"
+        );
+        // Both browser workloads run while actual printer sockets are held.
+        for _ in 0..browsers {
+            for path in ["/healthz", "/api/v1/queue", "/api/v1/history"] {
+                reads.spawn(page(app.clone(), path));
+            }
+        }
+        if browsers == 2 {
+            timeout(
+                Duration::from_secs(15),
+                api_action(&app, "stop", None, 9001),
+            )
+            .await
+            .unwrap();
+            assert_eq!(healthy.commands().await, vec!["/printer/print/cancel"]);
+        }
+        timeout(
+            Duration::from_secs(40).saturating_sub(began.elapsed()),
+            async {
+                while let Some(result) = reads.join_next().await {
+                    result.unwrap();
+                }
+            },
+        )
+        .await
+        .unwrap();
+        let elapsed = began.elapsed();
+        if browsers == 1 {
+            baseline = elapsed;
+        } else {
+            assert!(
+                elapsed <= baseline + Duration::from_secs(8),
+                "Second browser serialized reads: one={baseline:?}, two={elapsed:?}"
+            );
+        }
+    }
+    drop(servers);
+}
+
+#[cfg(unix)]
+#[path = "helpers/stalled_save.rs"]
+mod stalled_save;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stalled_disk_stop_cancel_and_start_boundaries() {
+    for action in ["stop", "cancel", "start"] {
+        for file in ["jobs.new", "queue.new", "history-pending.new"] {
+            // History is asynchronous audit data, not a Start authorization save.
+            if action == "start" && file == "history-pending.new" {
+                continue;
+            }
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = input(dir.path());
+            stalled_save::exercise(
+                Arc::new(concurrent::QueuePreparation(Arc::new(
+                    Printers::new(f.config())
+                        .unwrap()
+                        .with_store(dir.path().join("jobs.json")),
+                ))),
+                dir.path(),
+                &std::fs::read(path).unwrap(),
+                file,
+                action,
+            )
+            .await;
+            let m = f.shared.machine.lock().await;
+            let starts = m
+                .records
+                .iter()
+                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/start")
+                .count();
+            let stops = m
+                .records
+                .iter()
+                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
+                .count();
+            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+        }
+    }
+}
