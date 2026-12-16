@@ -2436,7 +2436,7 @@ async fn cli_stop_beside_service_prepare_start_and_poll() {
         let data = dir.path().join("data");
         dutchman_serve::prepare_data_dir(&data).unwrap();
         let config = dir.path().join("config.toml");
-        std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -3343,7 +3343,7 @@ async fn cli_damaged_safety_refuses_actions_but_stop_still_reaches_printer() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;

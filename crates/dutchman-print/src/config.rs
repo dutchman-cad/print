@@ -207,7 +207,8 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     if text.len() as u64 > MAX_CONFIG_BYTES {
         return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
     }
-    let Ok(value) = text.parse::<toml::Value>() else {
+    // Parsing a toml::Value reads a single value, not a whole file.
+    let Ok(value) = text.parse::<toml::Table>() else {
         return Ok(());
     };
     let Some(printers) = value.get("printers").and_then(toml::Value::as_array) else {

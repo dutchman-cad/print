@@ -34,7 +34,7 @@ pub(super) async fn check() {
                 machine.state = "Printing".into();
                 machine.name = Some("external.gcode".into());
             }
-            let settings = format!("[backend]\nkind='printers'\n[[printers]]\nkind='octoprint'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n", serde_json::to_string(&f.url).unwrap());
+            let settings = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='octoprint'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n", serde_json::to_string(&f.url).unwrap());
             let (_child, address) = service::start_config(root.path(), Some(settings)).await;
             let (code, printers) =
                 service::request(&address, "GET", "/api/v1/printers", Value::Null).await;

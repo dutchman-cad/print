@@ -1127,7 +1127,7 @@ async fn terminal_check_handles_hostile_synthetic_printer_detail() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let root = tempfile::tempdir().unwrap();
     let cfg = config(root.path(), &format!(
-        "[backend]\nkind = \"printers\"\n[[printers]]\nid = \"demo\"\nname = \"Synthetic\"\nmodel = \"Synthetic\"\nkind = \"moonraker\"\nurl = \"http://{address}\"\n"
+        "[backend]\nkind = \"printers\"\n[slicer]\nkind = \"prusaslicer\"\n[[printers]]\nprinter_profile = \"Machine\"\nprint_profile = \"Draft\"\nfilament_profile = \"PLA\"\nid = \"demo\"\nname = \"Synthetic\"\nmodel = \"Synthetic\"\nkind = \"moonraker\"\nurl = \"http://{address}\"\n"
     ));
     for json in [false, true] {
         let mut command = cli(root.path(), &cfg);

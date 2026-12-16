@@ -1293,7 +1293,7 @@ fn diagnostics_keep_accepting_working_configs() {
         // Simulated printers ignore connection settings.
         format!("[backend]\nkind='simulated'\n{printer}kind='other'\nhost='http://x/'\nport=0\n"),
         // The certificate is public and may not exist yet, for example while init runs.
-        format!("[backend]\nkind='printers'\n{printer}kind='bambu'\nhost='my_printer'\nserial='SERIAL'\naccess_code='secret'\nca_file='not-created-yet.pem'\n"),
+        format!("[backend]\nkind='printers'\n[slicer]\nkind='orcaslicer'\n{printer}printer_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='bambu'\nhost='my_printer'\nserial='SERIAL'\naccess_code='secret'\nca_file='not-created-yet.pem'\n"),
     ] {
         assert_eq!(Config::from_text(&text, None).err(), None, "{text}");
     }

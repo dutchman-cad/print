@@ -27,7 +27,9 @@ if case == 'prompt':
     text += 'external_job="synthetic.gcode"\n'
 marker = root / 'slicer-entered'
 if case == 'status':
-    text = '[backend]\nkind="printers"\n' + printer + 'kind="moonraker"\nurl="' + url + '"\n'
+    text = ('[backend]\nkind="printers"\n[slicer]\nkind="prusaslicer"\n' + printer
+            + 'printer_profile="Machine"\nprint_profile="Draft"\nfilament_profile="PLA"\n'
+            + 'kind="moonraker"\nurl="' + url + '"\n')
 if case == 'prepare':
     slicer = root / 'slicer.sh'
     slicer.write_text(

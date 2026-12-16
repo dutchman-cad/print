@@ -255,6 +255,9 @@ async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
     config
         .machines
         .insert("test".into(), Arc::new(Mutex::new(())));
+    config
+        .stop_commands
+        .insert("test".into(), Arc::new(Mutex::new(())));
     let app = Router::new().fallback(any(reply)).with_state(state.clone());
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -657,6 +660,9 @@ async fn prusa_mock() -> (Printers, Arc<PrusaMock>, tokio::task::JoinHandle<()>)
     backend.configs.push(p);
     backend
         .machines
+        .insert("test".into(), Arc::new(Mutex::new(())));
+    backend
+        .stop_commands
         .insert("test".into(), Arc::new(Mutex::new(())));
     let app = Router::new()
         .fallback(any(prusa_reply))
@@ -1302,6 +1308,9 @@ async fn octo_mock() -> (Printers, Arc<OctoMock>, tokio::task::JoinHandle<()>) {
     backend
         .machines
         .insert("test".into(), Arc::new(Mutex::new(())));
+    backend
+        .stop_commands
+        .insert("test".into(), Arc::new(Mutex::new(())));
     let app = Router::new()
         .fallback(any(octo_reply))
         .with_state(m.clone());
@@ -1652,6 +1661,9 @@ async fn duet_dispatch_mock() -> (Printers, Arc<DuetDispatchMock>, tokio::task::
     backend.configs.push(config);
     backend
         .machines
+        .insert("test".into(), Arc::new(Mutex::new(())));
+    backend
+        .stop_commands
         .insert("test".into(), Arc::new(Mutex::new(())));
     let app = Router::new()
         .fallback(any(duet_dispatch_reply))
@@ -2333,6 +2345,9 @@ async fn stop_octo_mock() -> (Printers, Arc<StopOctoMock>, tokio::task::JoinHand
     backend
         .machines
         .insert("test".into(), Arc::new(Mutex::new(())));
+    backend
+        .stop_commands
+        .insert("test".into(), Arc::new(Mutex::new(())));
     let app = Router::new()
         .fallback(any(stop_octo_reply))
         .with_state(m.clone());
@@ -2605,6 +2620,9 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
         backend.configs.push(p);
         backend
             .machines
+            .insert("test".into(), Arc::new(Mutex::new(())));
+        backend
+            .stop_commands
             .insert("test".into(), Arc::new(Mutex::new(())));
         let app = Router::new()
             .fallback(any(stop_moon_reply))
@@ -4680,6 +4698,7 @@ async fn moonraker_dispatch_refuses_existing_staging_after_review() {
         backend.moonraker.insert("test".into(), Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()));
         backend.configs.push(config);
         backend.machines.insert("test".into(), Arc::new(Mutex::new(())));
+        backend.stop_commands.insert("test".into(), Arc::new(Mutex::new(())));
         let task = tokio::spawn(async move {
             axum::serve(listener, Router::new().fallback(any(moon_start_collision_reply))).await.unwrap();
         });

@@ -135,7 +135,7 @@ async fn moonraker_fifo(file: &str, repaired: Value) {
         machine.name = "synthetic.gcode".into();
     }
     let settings = format!(
-        "[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n",
+        "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n",
         serde_json::to_string(&printer.url).unwrap()
     );
     let (_service, address) = start_config(dir.path(), Some(settings)).await;
