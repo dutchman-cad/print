@@ -1442,11 +1442,12 @@ mod command_delivery_tests {
         tokio::time::timeout(Duration::from_secs(30), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
+            let (drain, held) = oneshot::channel();
             let peer = tokio::spawn(async move {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-                // Hold the peer without reading frames until the writer closes.
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                // Do not drain until the write deadline has actually fired.
+                held.await.unwrap();
                 let mut bytes = Vec::new();
                 ws.get_mut().read_to_end(&mut bytes).await.unwrap();
             });
@@ -1458,6 +1459,7 @@ mod command_delivery_tests {
                 .await
                 .is_err());
             drop(socket);
+            drain.send(()).unwrap();
             peer.await.unwrap();
         })
         .await
