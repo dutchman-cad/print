@@ -1,4 +1,9 @@
 //! A Stop budget ends at the send boundary or dispatch completion, never during saving.
+//! States: 0 waiting, 1 final send begun, 2 expired, 3 intermediate send in flight,
+//! 4 dispatch returned. Only waiting may begin a send; repeated final-send checks
+//! in state 1 preserve reconciliation. Dropping an intermediate send restores
+//! waiting only from 3, never reopening expiry or dispatch completion. The deadline
+//! waits for states 1 and 3; state 4 lets saving and cleanup finish without sending.
 use crate::backend::Error;
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -60,9 +65,9 @@ pub(crate) fn intermediate() -> Result<InFlight, Error> {
         if Instant::now() >= b.deadline {
             return Err(expired());
         }
-        let _ = b
-            .state
-            .compare_exchange(0, 3, Ordering::SeqCst, Ordering::SeqCst);
+        b.state
+            .compare_exchange(0, 3, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| expired())?;
     }
     Ok(InFlight(budget))
 }
@@ -144,5 +149,143 @@ mod tests {
         })
         .await;
         assert!(token.lock().unwrap().as_ref().unwrap().sending().is_err());
+    }
+
+    // Exercise both linearizations of every event pair from every reachable state,
+    // both before and at the deadline. The worker uses a cloned token, without
+    // relying on the task-local context being present in its eventual queue.
+    #[tokio::test(start_paused = true)]
+    async fn ordered_event_pairs_preserve_send_boundaries() {
+        #[derive(Clone, Copy, Debug)]
+        enum Event {
+            Deadline,
+            Sending,
+            Intermediate,
+            DropIntermediate,
+            Dispatched,
+            WorkerSending,
+        }
+        let events = [
+            Event::Deadline,
+            Event::Sending,
+            Event::Intermediate,
+            Event::DropIntermediate,
+            Event::Dispatched,
+            Event::WorkerSending,
+        ];
+        for initial in 0..=4 {
+            for at_deadline in [false, true] {
+                for first in events {
+                    for second in events {
+                        let budget = Budget {
+                            deadline: Instant::now() + Duration::from_secs(4),
+                            state: Arc::new(AtomicU8::new(initial)),
+                        };
+                        let worker = budget.clone();
+                        let mut guard = (initial == 3).then(|| InFlight(Some(budget.clone())));
+                        let mut expected = initial;
+                        let mut elapsed = at_deadline;
+                        if at_deadline {
+                            tokio::time::advance(Duration::from_secs(4)).await;
+                        }
+                        CURRENT.scope(budget.clone(), async {
+                            for event in [first, second] {
+                                let context = format!("{initial}, {at_deadline}, {first:?}, {second:?}, {event:?}");
+                                match event {
+                                    Event::Deadline => {
+                                        tokio::time::advance(Duration::from_secs(4)).await;
+                                        elapsed = true;
+                                    }
+                                    Event::Sending | Event::WorkerSending => {
+                                        let allowed = expected == 1 || (expected == 0 && !elapsed);
+                                        if expected == 0 {
+                                            expected = if elapsed { 2 } else { 1 };
+                                        }
+                                        let result = if matches!(event, Event::Sending) {
+                                            sending()
+                                        } else {
+                                            worker.sending()
+                                        };
+                                        assert_eq!(result.is_ok(), allowed, "{context}");
+                                    }
+                                    Event::Intermediate => {
+                                        let allowed = expected == 0 && !elapsed;
+                                        let result = intermediate();
+                                        assert_eq!(result.is_ok(), allowed, "{context}");
+                                        if let Ok(new_guard) = result {
+                                            assert!(guard.is_none(), "{context}");
+                                            guard = Some(new_guard);
+                                            expected = 3;
+                                        }
+                                    }
+                                    Event::DropIntermediate => {
+                                        if guard.take().is_some() && expected == 3 {
+                                            expected = 0;
+                                        }
+                                    }
+                                    Event::Dispatched => {
+                                        dispatched();
+                                        expected = 4;
+                                    }
+                                }
+                                assert_eq!(budget.state.load(Ordering::SeqCst), expected, "{context}");
+                            }
+                        }).await;
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn intermediate_send_finishes_but_final_send_expires() {
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let result = run(async {
+            let guard = intermediate()?;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            finished.store(true, Ordering::SeqCst);
+            drop(guard);
+            sending()?;
+            Ok(())
+        })
+        .await;
+        assert!(finished.load(Ordering::SeqCst));
+        assert!(matches!(result, Err(Error::Refused(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn saving_after_dispatch_finishes_from_every_state() {
+        for initial in 0..=3 {
+            run(async {
+                let budget = current().unwrap();
+                budget.state.store(initial, Ordering::SeqCst);
+                let guard = (initial == 3).then(|| InFlight(Some(budget.clone())));
+                dispatched();
+                drop(guard);
+                tokio::time::sleep(Duration::from_secs(25)).await;
+                assert!(sending().is_err());
+                assert!(intermediate().is_err());
+                assert!(budget.sending().is_err());
+                assert_eq!(budget.state.load(Ordering::SeqCst), 4);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn intermediate_drop_before_deadline_allows_final_send_to_finish() {
+        run(async {
+            let guard = intermediate()?;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(guard);
+            sending()?;
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            sending()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

@@ -41,7 +41,7 @@ waits and further identity checks. It takes priority over pending commands, uplo
 and saves; damaged history or unavailable private storage does not block Stop.
 This is a deadline, not a promise of delivery. Unsupported control, missing
 or changed live identity, unavailable status or an expired deadline can prevent sending.
-A send already underway is not cut off. Saving and cleanup after a refusal always finish. Stop never automatically resends, including
+A send already underway is not cut off. Duet’s preliminary pause may finish, but its final Stop must still begin within the original deadline. No queued or preliminary command may begin after dispatch returns. Saving and cleanup after a refusal always finish. Stop never automatically resends, including
 after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
 See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup).
 
