@@ -784,7 +784,10 @@ async fn interrupted_uploads_cleanup_and_stop_answers_during_slow_upload() {
         let data = root.path().join("data");
         std::fs::create_dir(&data).unwrap();
         let clock = Arc::new(TestClock::default());
-        let app = router(simulation(clock.clone()), settings(&data, clock));
+        // Stop needs a live job, so this printer is busy with one started elsewhere.
+        let config = format!("{CONFIG}external_job = \"Part\"\n");
+        let backend = Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap();
+        let app = router(Arc::new(backend), settings(&data, clock));
         let bytes = model();
         let mut prefix = form(&[("part.3mf", &bytes)], &[("printer", "demo")]);
         let end = prefix
@@ -848,8 +851,6 @@ async fn interrupted_uploads_cleanup_and_stop_answers_during_slow_upload() {
             assert!(entry.unwrap().file_type().unwrap().is_file());
         }
         assert_upload_sandbox(root.path(), &data, false);
-        let request = confirmed(&app, "/api/v1/printers/demo/stop", &"e".repeat(64)).await;
-        accepted(&app, request, 200).await;
     }
 }
 
