@@ -1734,3 +1734,11 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.commands().await.len(), 1);
     }
 }
+
+#[path = "helpers/unreadable_controls.rs"]
+mod unreadable_controls;
+
+#[tokio::test]
+async fn unreadable_saved_files_allow_only_stop_and_require_fresh_start_review() {
+    unreadable_controls::check().await;
+}
