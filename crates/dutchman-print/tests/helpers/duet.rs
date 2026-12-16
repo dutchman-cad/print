@@ -15,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub replies: BTreeMap<String, Value>,
     pub password: Option<String>,
     pub sessions_full: bool,
@@ -333,7 +334,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    axum::Json(value).into_response()
+    axum::Json(crate::controls::optional(value, &m.optional)).into_response()
 }
 impl Fake {
     pub async fn new() -> Self {
@@ -360,6 +361,7 @@ impl Fake {
                 heat: json!({"heaters":[{"current":59.0,"active":60,"standby":0,"state":"active"},{"current":201.5,"active":205,"standby":0,"state":"active"}],"bedHeaters":[0,-1,-1],"chamberHeaters":[-1]}),
                 firmware: "3.5.0".into(),
                 files: BTreeMap::new(),
+                optional: None,
                 records: vec![],
                 commands: vec![],
                 command_state: None,

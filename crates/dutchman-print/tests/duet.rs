@@ -1511,3 +1511,21 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.commands().await.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external("processing").await;
+    for (pointer, field) in [
+        ("/result/heaters/1/current", "nozzle_temperature"),
+        ("/result/heaters/0/current", "bed_temperature"),
+        ("/result/timesLeft/file", "seconds_left"),
+        ("/result/filePosition", "progress"),
+        ("/result/file/fileName", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}

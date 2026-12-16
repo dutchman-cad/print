@@ -13,6 +13,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub reply: Option<(StatusCode, String)>,
     pub path_replies: std::collections::HashMap<String, Value>,
     pub state: String,
@@ -298,7 +299,7 @@ fn status(m: &mut Machine, shared: &Shared) -> Value {
         for i in 1..m.toolheads {
             status[format!("extruder{i}")] = json!({"temperature":200.0 + i as f64});
         }
-        json!({"eventtime":1,"status":status})
+        crate::controls::optional(json!({"eventtime":1,"status":status}), &m.optional)
     }
 }
 async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
@@ -403,6 +404,7 @@ impl Fake {
                 id: None,
                 history_state: "in_progress".into(),
                 bytes: vec![],
+                optional: None,
                 records: vec![],
                 auth: false,
                 require_key: true,

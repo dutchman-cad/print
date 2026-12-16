@@ -1910,3 +1910,43 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.commands().await.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+    }
+    for (pointer, field) in [
+        ("/status/extruder/temperature", "nozzle_temperature"),
+        ("/status/heater_bed/temperature", "bed_temperature"),
+        ("/status/print_stats/filename", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn optional_progress_uses_the_documented_fallback() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+    }
+    for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+        f.shared.machine.lock().await.optional =
+            Some(("/status/display_status/progress".into(), replacement));
+        let backend = Printers::new(f.config()).unwrap();
+        let printers = backend.printers().await.unwrap();
+        assert_eq!(printers.len(), 1);
+        assert_eq!(printers[0].state, PrinterState::Printing);
+        assert_eq!(printers[0].progress, Some(0.25));
+        assert!(printers[0].controls.iter().any(|c| c == "stop"));
+    }
+}

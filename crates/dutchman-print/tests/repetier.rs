@@ -926,3 +926,18 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
     }
 }
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external().await;
+    for (pointer, field) in [
+        ("/bench_1/extruder/0/tempRead", "nozzle_temperature"),
+        ("/bench_1/heatedBed/tempRead", "bed_temperature"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}

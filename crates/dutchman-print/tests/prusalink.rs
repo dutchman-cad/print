@@ -41,6 +41,7 @@ struct Recorded {
     body: Bytes,
 }
 struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     state: String,
     progress: u64,
     id: u64,
@@ -194,9 +195,9 @@ async fn handle(
             if matches!(m.state.as_str(), "PRINTING" | "PAUSED" | "FINISHED" | "STOPPED" | "ATTENTION" | "ERROR") && !m.name.is_empty() {
                 value["job"] = json!({"id":m.id,"progress":m.progress,"time_remaining":120});
             }
-            axum::Json(value).into_response()
+            axum::Json(crate::controls::optional(value, &m.optional)).into_response()
         }
-        ("GET", "/api/v1/job") => axum::Json(json!({"id":m.id + u64::from(m.wrong_id),"state":m.state,"file":{"name":m.name}})).into_response(),
+        ("GET", "/api/v1/job") => axum::Json(controls::optional(json!({"id":m.id + u64::from(m.wrong_id),"state":m.state,"file":{"name":m.name}}), &m.optional)).into_response(),
         ("GET", "/api/v1/info") => axum::Json(m.info.clone()).into_response(),
         ("GET", "/api/version") => axum::Json(m.version.clone()).into_response(),
         ("GET", "/api/v1/storage") => axum::Json(m.storage.clone()).into_response(),
@@ -246,6 +247,7 @@ impl Fake {
                 id: 40,
                 name: String::new(),
                 file: Vec::new(),
+                optional: None,
                 records: Vec::new(),
                 digest: false,
                 username: "maker".into(),
@@ -2068,5 +2070,27 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.count(Method::POST).await, 1);
+    }
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "PRINTING".into();
+        m.name = "test.gcode".into();
+    }
+    for (pointer, field) in [
+        ("/printer/temp_nozzle", "nozzle_temperature"),
+        ("/printer/temp_bed", "bed_temperature"),
+        ("/job/progress", "progress"),
+        ("/job/time_remaining", "seconds_left"),
+        ("/file/name", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
     }
 }

@@ -1037,3 +1037,47 @@ fn empty_ams_unit_and_invalid_extruder_slot_remove_only_their_cached_material() 
     assert!(!telemetry.fields.contains_key("nozzle_temperature_0"));
     assert_eq!(telemetry.fields.get("gcode_state"), Some(&json!("IDLE")));
 }
+
+#[test]
+fn optional_full_report_fields_preserve_running_state() {
+    let config = crate::config::Printer {
+        lan_control: true,
+        ..Default::default()
+    };
+    for (wire, field) in [
+        ("nozzle_temper", "nozzle_temperature"),
+        ("bed_temper", "bed_temperature"),
+        ("mc_percent", "progress"),
+        ("mc_remaining_time", "seconds_left"),
+        ("subtask_name", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            let mut fields = json!({"gcode_state":"RUNNING", "print_error":0,
+                "subtask_name":"Synthetic", "gcode_start_time":123,
+                "nozzle_temper":210, "bed_temper":60, "mc_percent":25, "mc_remaining_time":3});
+            if let Some(value) = replacement {
+                fields[wire] = value;
+            } else {
+                fields.as_object_mut().unwrap().remove(wire);
+            }
+            let mut telemetry = Telemetry::default();
+            assert!(telemetry.report(&serde_json::to_vec(&json!({"print":fields})).unwrap()));
+            let printer = telemetry.printer(&config, FRESH);
+            assert_eq!(printer.state, PrinterState::Printing);
+            assert!(
+                serde_json::to_value(&printer).unwrap()[field].is_null(),
+                "{wire}"
+            );
+            if printer.job_id.is_some() {
+                assert!(printer.controls.iter().any(|c| c == "stop"));
+            }
+            let text = crate::text_report(&[printer]);
+            if field == "progress" {
+                assert!(!text.contains('%'));
+            }
+            if field == "seconds_left" {
+                assert!(!text.contains("s left"));
+            }
+        }
+    }
+}
