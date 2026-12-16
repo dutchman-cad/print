@@ -36,3 +36,5 @@
   shutdown now takes up to six seconds.
 - A Duet Stop whose pause already went out is no longer reported as "nothing was sent" when
   its four seconds run out, and PrusaLink no longer says so after a failed follow-up read.
+- When Print cannot connect to a printer to send Stop, Cancel, Pause, Resume or Start, the
+  reply now says nothing was sent. Status reads from an offline printer are unchanged.

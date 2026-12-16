@@ -74,6 +74,8 @@ A deadline refusal says:
 “Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.”
 Read fresh status and confirm again; use the printer's own control if Stop still cannot go out.
 Other refusals can mean unsupported control, missing or changed live identity, or unavailable status.
+On PrusaLink, OctoPrint, Moonraker, Duet and Repetier, failing to connect for the command itself
+also says nothing was sent, unless part of the same action already went out.
 See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup) for confirmation limits, backend checks and cleanup.
 
 If Start reports “The reply to Start was lost”, inspect the printer and read the tracked job to establish what happened.

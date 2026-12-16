@@ -82,6 +82,19 @@ pub(crate) fn before_send(error: Error) -> Error {
         other => other,
     }
 }
+// Use only while opening the control request, before its HTTP bytes are written.
+pub(crate) fn control_connect(error: Error, control: bool) -> Error {
+    if !control {
+        return error;
+    }
+    match error {
+        Error::Unavailable => Error::NotSent(
+            "Cannot connect to the printer. Nothing was sent; read fresh status and confirm again."
+                .into(),
+        ),
+        other => before_send(other),
+    }
+}
 fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
@@ -1562,6 +1575,7 @@ impl Printers {
         let (code, _) = match reply {
                 Ok(value) => value,
                 Err(Error::Authentication) => return Err(Error::Authentication),
+                Err(error @ Error::NotSent(_)) => return Err(error),
                 Err(_) => return Err(refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")),
             };
         if code != StatusCode::NO_CONTENT {

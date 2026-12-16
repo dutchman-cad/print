@@ -245,11 +245,12 @@ impl Http {
             let socket = crate::proxy::connect(&self.config, &self.uri)
                 .await
                 .map_err(|error| {
-                    if target.starts_with("/rr_gcode?") || target.starts_with("/machine/code?") {
-                        crate::printers::before_send(error)
-                    } else {
-                        error
-                    }
+                    crate::printers::control_connect(
+                        error,
+                        !upload
+                            && (target.starts_with("/rr_gcode?")
+                                || target.starts_with("/machine/code?")),
+                    )
                 })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
@@ -260,7 +261,12 @@ impl Http {
                         .await
                         .map_err(|error| {
                             crate::status_detail::certificate(&error);
-                            Error::Unavailable
+                            crate::printers::control_connect(
+                                Error::Unavailable,
+                                !upload
+                                    && (target.starts_with("/rr_gcode?")
+                                        || target.starts_with("/machine/code?")),
+                            )
                         })?,
                 )
             } else {
@@ -950,6 +956,76 @@ pub fn fuzz_parse(data: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            api_key: Some("synthetic-key".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .http
+            .raw(Method::GET, "/rr_gcode?gcode=M0", Bytes::new(), None, false)
+            .await
+            .is_ok());
+        server.await.unwrap();
+
+        assert!(matches!(
+            client
+                .http
+                .raw(Method::GET, "/status", Bytes::new(), None, false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .http
+                .raw(Method::GET, "/rr_gcode?gcode=M0", Bytes::new(), None, false)
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .http
+                .raw(Method::GET, "/status", Bytes::new(), None, false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        let result = crate::stop_deadline::run(async {
+            crate::stop_deadline::intermediate_writing();
+            client
+                .http
+                .raw(Method::GET, "/rr_gcode?gcode=M0", Bytes::new(), None, false)
+                .await
+                .map(|_| ())
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Refused(_))));
+    }
+
     use super::*;
 
     #[tokio::test]
