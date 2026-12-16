@@ -72,6 +72,7 @@ struct Machine {
     block_start: bool,
     hold_start: bool,
     hold_controls: bool,
+    hold_status: bool,
     hold_reply: bool,
     transition: Option<(String, usize)>,
     delayed: bool,
@@ -80,6 +81,8 @@ struct Machine {
 struct Shared {
     machine: Mutex<Machine>,
     entered: Arc<Notify>,
+    status_entered: Notify,
+    status_release: Notify,
     release: Notify,
     polled: Notify,
 }
@@ -148,6 +151,14 @@ async fn handle(
     let path = parts.uri.path().to_owned();
     let bytes = axum::body::to_bytes(body, 200 << 20).await.unwrap();
     let mut m = shared.machine.lock().await;
+    if m.hold_status && path == "/api/v1/status" {
+        m.hold_status = false;
+        drop(m);
+        shared.status_entered.notify_one();
+        shared.status_release.notified().await;
+        m = shared.machine.lock().await;
+    }
+
     m.records.push(Recorded {
         peer,
         method: parts.method.clone(),
@@ -292,6 +303,7 @@ impl Fake {
                 block_start: false,
                 hold_start: false,
                 hold_controls: false,
+                hold_status: false,
                 hold_reply: false,
                 delayed: false,
                 stale: None,
@@ -301,6 +313,8 @@ impl Fake {
                 storage: json!({"storage_list":[{"path":"/test-disk","available":true,"read_only":false,"free_space":1000000}]}),
             }),
             entered: Arc::new(Notify::new()),
+            status_entered: Notify::new(),
+            status_release: Notify::new(),
             release: Notify::new(),
             polled: Notify::new(),
         });
@@ -2955,6 +2969,61 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
                     .count(),
                 1
             );
+        }
+    }
+}
+
+#[tokio::test]
+async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for pause_pending in [false, true] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &slicer_input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let mut case =
+            shutdown_matrix::Case::new(raw.clone(), dir.path(), "test", "one", "stop").await;
+        let pause = if pause_pending {
+            f.shared.machine.lock().await.hold_reply = true;
+            let backend = raw.clone();
+            let task = tokio::spawn(async move { backend.pause("test").await });
+            timeout(Duration::from_secs(30), f.shared.entered.notified())
+                .await
+                .unwrap();
+            assert!(!task.is_finished());
+            Some(task)
+        } else {
+            None
+        };
+        case.confirm_stop("test").await;
+        f.shared.machine.lock().await.hold_status = true;
+        case.drain_live_status(&f.shared.status_entered, &f.shared.status_release)
+            .await;
+        assert_eq!(
+            f.shared
+                .machine
+                .lock()
+                .await
+                .records
+                .iter()
+                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+                .count(),
+            1
+        );
+        if let Some(pause) = pause {
+            assert!(
+                !pause.is_finished(),
+                "Pause must still hold the production command lock"
+            );
+            f.shared.release.notify_one();
+            timeout(Duration::from_secs(30), pause)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
         }
     }
 }

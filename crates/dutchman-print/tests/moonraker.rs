@@ -3704,3 +3704,55 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
         }
     }
 }
+
+#[tokio::test]
+async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for pause_pending in [false, true] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let mut case =
+            shutdown_matrix::Case::new(raw.clone(), dir.path(), "test", "one", "stop").await;
+        let pause = if pause_pending {
+            f.shared.machine.lock().await.hold_reply = Some("/printer/print/pause".into());
+            let backend = raw.clone();
+            let task = tokio::spawn(async move { backend.pause("test").await });
+            timeout(Duration::from_secs(30), f.shared.entered.notified())
+                .await
+                .unwrap();
+            assert!(!task.is_finished());
+            Some(task)
+        } else {
+            None
+        };
+        case.confirm_stop("test").await;
+        f.shared.machine.lock().await.hold_status = true;
+        case.drain_live_status(&f.shared.status_entered, &f.shared.status_release)
+            .await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|c| c.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        if let Some(pause) = pause {
+            assert!(
+                !pause.is_finished(),
+                "Pause must still hold the production command lock"
+            );
+            f.shared.release.notify_one();
+            timeout(Duration::from_secs(30), pause)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+    }
+}

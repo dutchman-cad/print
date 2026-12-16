@@ -49,6 +49,7 @@ pub struct Machine {
     pub block: Option<String>,
     pub block_info_read: Option<usize>,
     pub concurrent: bool,
+    pub hold_status: bool,
     pub hold_reply: Option<String>,
     pub hold_start: bool,
     pub hold_controls: bool,
@@ -71,6 +72,8 @@ pub struct Machine {
 pub struct Shared {
     pub machine: Mutex<Machine>,
     pub entered: Notify,
+    pub status_entered: Notify,
+    pub status_release: Notify,
     pub release: Notify,
     pub polled: Notify,
     pub ws_messages: tokio::sync::broadcast::Sender<Value>,
@@ -106,6 +109,14 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let query = parts.uri.query().unwrap_or_default();
     let body = axum::body::to_bytes(body, 201 << 20).await.unwrap();
     let mut m = shared.machine.lock().await;
+    if m.hold_status && path == "/printer/objects/query" {
+        m.hold_status = false;
+        drop(m);
+        shared.status_entered.notify_one();
+        shared.status_release.notified().await;
+        m = shared.machine.lock().await;
+    }
+
     m.records
         .push((parts.method.to_string(), path.clone(), body.clone()));
     if m.concurrent && parts.method != axum::http::Method::GET {
@@ -471,6 +482,7 @@ impl Fake {
                 block: None,
                 block_info_read: None,
                 concurrent: false,
+                hold_status: false,
                 hold_reply: None,
                 hold_start: false,
                 hold_controls: false,
@@ -491,6 +503,8 @@ impl Fake {
                 ws_eventtime: 1000.0,
             }),
             entered: Notify::new(),
+            status_entered: Notify::new(),
+            status_release: Notify::new(),
             release: Notify::new(),
             polled: Notify::new(),
             ws_messages: tokio::sync::broadcast::channel(32).0,
