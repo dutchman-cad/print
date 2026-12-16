@@ -133,8 +133,9 @@ signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120
 attempt consumes it even if the result is uncertain or fails. Bed-clear polling stops when no remote
 acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
 change cannot be detected; clearance is not proof that no physical activity occurred.
-PrusaLink `READY` is the operator's printer-side bed-clear signal and substitutes for the
-remote acknowledgement; `IDLE` still requires one. Restarting never restores remote clearance.
+PrusaLink `READY` normally substitutes for a remote bed-clear acknowledgement; `IDLE`
+still requires one. After Stop, Cancel of a started job, or service restart, check and
+acknowledge the bed again even in `READY`. Restarting never restores remote clearance.
 
 `attention` means the printer is waiting for a person; `detail` explains why when known.
 `busy` means a non-print operation is running. PrusaLink ATTENTION and BUSY map to these
@@ -217,9 +218,10 @@ commissioned behaviour and unchanged machine configuration. Completed, cancelled
 failed executions remain distinct; idle alone cannot establish completion. See
 [Moonraker configuration and checks](print.md#moonraker-klipper).
 
-Snapmaker U1 status polls do not hold the observation lock during metadata or history
-network reads. Stop uses independent HTTP connections with bounded status reads and
-retains execution reconciliation; it never repeats the cancel command automatically.
+Moonraker status polls, including Snapmaker U1 polls, do not hold up Stop while
+waiting for metadata or history. Stop uses a separate HTTP connection with bounded
+status reads, still checks the live execution, and never repeats the cancel command
+automatically.
 
 Snapmaker U1 (`kind = "snapmaker-u1"`) is a Moonraker printer and behaves exactly as above,
 except for its toolheads. The printer's tools are `configfile.settings` `extruder`,
@@ -334,12 +336,6 @@ nonzero result, or one that cannot be read, is `error`. Both kinds are `offline`
 reply in the last 30 seconds. See
 [Snapmaker 2.0 and J1/Artisan](print.md#snapmaker-20-and-j1artisan).
 
-Asking for and using a Stop or Cancel confirmation each read the printer's identity live,
-for at most four seconds, whatever the poll interval. A printer that does not answer in time
-gets no Stop: identity checks are never skipped. Waiting for a command already being sent
-to the same printer can add to this. A timed-out Stop may still have been sent; read fresh
-status before another action and never repeat it automatically.
-
 Stop, and Cancel of a job that started, invalidate bed clearance for the whole printer,
 including sensor-ready beds. Pending operations block proposals, Start and Clear; after completion or failure,
 read fresh status and acknowledge the bed again. Restored prepared jobs require a
@@ -415,7 +411,6 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `progress` | number or null | Required; fraction from 0 to 1, null when unavailable |
 | `seconds_left` | nonnegative integer or null | Required; null when unavailable |
 
-
 ### Estimate fields
 
 | Field | Type | Meaning |
@@ -425,9 +420,8 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
 
-Estimate fields are optional and omitted when unavailable: `seconds` (nonnegative integer),
-`filament_mm` (nonnegative number), `filament_g` (nonnegative number), and `layers`
-(nonnegative integer). Preview paths are never included in JSON; use the preview route.
+Unavailable estimate fields are omitted. Preview paths are never included in JSON;
+use the preview route.
 Optional preview failures do not fail job preparation. Missing, unreadable, oversized,
 or non-PNG backend previews are omitted; the route returns 404 with exactly
 `This job has no preview.` when omitted. Backend preview reads are capped at 16 MiB
@@ -484,14 +478,12 @@ that have one, and `average_seconds` is their mean (null when none). `last_finis
 is the latest `ended_at` among jobs (null when none). Printers are sorted by id.
 Authentication and no-store policy match the history route.
 
-
 ### History summary fields
 
 | Field | Type | Meaning |
 |---|---|---|
 | `total` | object | Totals across matching records |
 | `printers` | array of objects | Per-printer totals, sorted by printer id |
-
 
 ### History totals fields
 
@@ -511,7 +503,6 @@ Authentication and no-store policy match the history route.
 | `average_seconds` | number or null | Mean recorded duration; null when none |
 | `last_finished_at` | string or null | Latest job end time in UTC RFC 3339; null when none |
 | `bed_clears` | integer | Bed-clear acknowledgements |
-
 
 ### Per-printer history totals fields
 
@@ -591,7 +582,6 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
-
 ### Confirmation challenge fields
 
 | Field | Type | Meaning |
@@ -603,7 +593,6 @@ percent), and `needs_clearing`.
 | `summary` | string | Question to show verbatim before approval |
 | `observed` | object | Fresh normalized printer observation |
 | `expires_at` | integer | Expiry display hint in Unix seconds |
-
 
 ### Confirmation observation fields
 
@@ -729,8 +718,8 @@ replaces the file later. Actions that need the save get the 503 "could not save 
 state" refusal. Stop and Cancel wait at most 250 milliseconds per confirmation save and
 three seconds for the save after the action; a timeout there uses the existing 500 "was
 sent" error. Confirmations stay single use in memory. Stop and Cancel confirmation
-checks read live identity independently of a pending Start state save. Input digests
-are checked against that save's unchanged review snapshot while it holds state.
+checks read live identity independently of a pending Start state save. Prepared input
+is still checked against the unchanged review for that save.
 
 State reads are limited to three seconds too, and the requests Stop and Cancel need wait for initialization at
 most about one second each, however many other requests are waiting. While a saved file cannot be read, requests
@@ -862,6 +851,11 @@ command to the same printer and any further identity checks. If it cannot go out
 nothing is sent, even later after a reconnect; read fresh status and confirm Stop again.
 A command already being sent is never cut off.
 
+Requesting and using a Stop or Cancel confirmation each allow at most four seconds
+to read the live printer identity, regardless of the bed-clearance polling interval.
+If that read times out, no command is sent. After a send begins, a timeout can leave
+the outcome uncertain; read fresh status and never repeat the command automatically.
+
 The same per-printer command locking and pending-wait preemption apply as for cancel.
 
 After done, cancelled, failed or ended, Dutchman deletes its recorded unique staged file
@@ -899,7 +893,6 @@ without an explicit confirmed dispatch.
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
 
-
 ### Queue entry fields
 
 | Field | Type | Meaning |
@@ -913,7 +906,6 @@ without an explicit confirmed dispatch.
 | `prepared` | string or null | Bound prepared job id |
 | `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
 
-
 ### Queue proposal fields
 
 | Field | Type | Meaning |
@@ -922,16 +914,14 @@ without an explicit confirmed dispatch.
 | `printer` | string or null | Proposed compatible printer id |
 | `reason` | string or null | Explanation when no printer is proposed |
 
-Entries contain `id`, original prepared `job`, `target` (printer id or `any`), nullable
-`profile`, nullable `kind`, nullable refusal `reason`, nullable bound `prepared` job id,
-and boolean `attempted`. Stored refusal reasons are limited to 1 KiB. Add accepts a ready job from `POST /api/v1/jobs` once; profile
+Stored refusal reasons are limited to 1 KiB. Add accepts a ready job from `POST /api/v1/jobs` once; profile
 and kind are optional filters. Filters and fields are plain text of at most 256 bytes.
 Add, move, and queue challenge bodies are limited to 4 KiB. Capacity is 5,000 entries.
 Queue mutations share the service's state-write lock and use durable private state
 replacement. Entries and their job files survive restart and normal job expiry while
 queued. Remote bed acknowledgements are still withdrawn at restart.
 
-Each proposal has `id`, nullable `printer`, and nullable `reason`. Without a match,
+Without a match,
 `reason` is the stored refusal, otherwise the first otherwise eligible, unreserved
 printer's `needs_clearing_reason` when `needs_clearing` is true, or
 `No compatible idle printer with a cleared bed is available.` if no such reason exists.
