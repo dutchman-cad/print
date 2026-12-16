@@ -2126,6 +2126,10 @@ or `confirmations.json` is refused with the file's name and left unchanged. Rest
 backup of that file instead of deleting it, so used confirmations stay used. Fields written
 by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
 
+Stop keeps working while one of these files cannot be read, because it identifies the print
+from the printer itself. The printer list then names the file to repair and offers only
+Stop. Stopping this way changes none of the saved files and adds no history record.
+
 When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
 reply names the action sent before reporting that the job files could not be kept. Check
 the private data folder and the printer's status. If the action itself failed, its error
@@ -2164,7 +2168,7 @@ proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Due
 and Repetier-Server. These messages contain no proxy address or login; command
 errors are unchanged.
 
-Every save of Print's state gets three seconds. On a disk that stops answering, an
+Every read or save of Print's state gets three seconds. On a disk that stops answering, an
 action that needs the save is refused and nothing is sent to the printer. Stop and
 Cancel wait at most a quarter of a second for each confirmation save, and at most one
 second after the printer answered; then the reply says the action was sent and asks you

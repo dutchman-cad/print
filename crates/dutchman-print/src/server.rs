@@ -10,7 +10,7 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use dutchman_serve::{hardening, upload};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Mutex, Semaphore};
@@ -81,6 +81,8 @@ struct Saved {
 }
 struct App {
     backend: Arc<crate::safety::Safety>,
+    // Stop uses this while the saved files cannot be read: it never reads or writes them.
+    stateless: Arc<crate::safety::Safety>,
     raw: Arc<dyn Backend>,
     initialized: Mutex<bool>,
     actions: Mutex<()>,
@@ -166,6 +168,7 @@ pub fn router_with_shutdown(
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
         backend: safety.clone(),
+        stateless: Arc::new(crate::safety::Safety::new(backend.clone())),
         raw: backend,
         initialized: Mutex::new(false),
         actions: Mutex::new(()),
@@ -262,7 +265,31 @@ async fn guard(State(app): State<Shared>, request: Request, next: Next) -> Respo
     );
     response
 }
-async fn guard_in(app: &App, request: Request, next: Next) -> Response {
+/// Set on every request: why the saved files could not be read, if so.
+#[derive(Clone)]
+struct Unreadable(Option<Problem>);
+impl Unreadable {
+    fn of(request: &Request) -> bool {
+        request
+            .extensions()
+            .get::<Self>()
+            .is_some_and(|state| state.0.is_some())
+    }
+}
+/// Requests that Stop needs. They work from the live printer, without saved files; the
+/// confirmation route then refuses every other action itself.
+fn stop_needs(request: &Request) -> bool {
+    let path = request.uri().path();
+    match *request.method() {
+        Method::GET => path == "/api/v1/printers",
+        Method::POST => {
+            path == "/api/v1/confirmations"
+                || path.starts_with("/api/v1/printers/") && path.ends_with("/stop")
+        }
+        _ => false,
+    }
+}
+async fn guard_in(app: &App, mut request: Request, next: Next) -> Response {
     if request.uri().path() == "/healthz" && request.method() == Method::GET {
         return next.run(request).await;
     }
@@ -291,12 +318,17 @@ async fn guard_in(app: &App, request: Request, next: Next) -> Response {
                 .into_response();
         }
     }
-    if let Err(problem) = initialize(app).await {
-        return problem.into_response();
-    }
-    if let Err(problem) = expire(app).await {
-        return problem.into_response();
-    }
+    let unreadable = match initialize(app).await {
+        Ok(()) => expire(app).await.err().map(|problem| (problem, true)),
+        Err(problem) => Some((problem, false)),
+    };
+    let unreadable = match unreadable {
+        Some((problem, _)) if !stop_needs(&request) => return problem.into_response(),
+        // The files were read; only removing an old job failed.
+        Some((_, true)) | None => None,
+        Some((problem, false)) => Some(problem),
+    };
+    request.extensions_mut().insert(Unreadable(unreadable));
     next.run(request).await
 }
 
@@ -358,12 +390,18 @@ async fn action_checkpoint(app: &App, action: &str) -> Result<(), Problem> {
 }
 async fn challenge(
     State(app): State<Shared>,
+    Extension(Unreadable(unreadable)): Extension<Unreadable>,
     Json(intent): Json<Intent>,
 ) -> Result<impl IntoResponse, Problem> {
+    let backend = match unreadable {
+        Some(_) if intent.action == "stop" => &app.stateless,
+        Some(problem) => return Err(problem),
+        None => &app.backend,
+    };
     let challenge = app
         .confirmations
         .issue(
-            &app.backend,
+            backend,
             intent,
             app.config.clock.now(),
             app.config.confirmation_ttl,
@@ -423,8 +461,19 @@ async fn expire(app: &App) -> Result<(), Problem> {
     Ok(())
 }
 
-async fn printers(State(app): State<Shared>) -> Result<impl IntoResponse, Problem> {
-    Ok(Json(app.backend.printers().await.map_err(backend_error)?))
+async fn printers(
+    State(app): State<Shared>,
+    Extension(Unreadable(unreadable)): Extension<Unreadable>,
+) -> Result<impl IntoResponse, Problem> {
+    let Some((_, problem)) = unreadable else {
+        return Ok(Json(app.backend.printers().await.map_err(backend_error)?));
+    };
+    let mut printers = app.stateless.printers().await.map_err(backend_error)?;
+    for printer in &mut printers {
+        printer.controls.retain(|control| control == "stop");
+        printer.detail = Some(format!("{problem} Until then only Stop works."));
+    }
+    Ok(Json(printers))
 }
 /// Reads the backend directly, like the command line: no safety state, locks, or actions.
 async fn checklist(
@@ -788,8 +837,13 @@ async fn confirm(
     action: &str,
     id: &str,
 ) -> Result<crate::confirmation::Observation, Problem> {
+    let backend = if Unreadable::of(&request) {
+        &app.stateless
+    } else {
+        &app.backend
+    };
     let target = if matches!(action, "start" | "cancel") {
-        app.backend
+        backend
             .job_printer(id)
             .await
             .map(|printer| (printer, Some(id.into())))
@@ -797,7 +851,7 @@ async fn confirm(
         Ok((id.into(), None))
     };
     if let Ok((printer, _)) = &target {
-        app.backend
+        backend
             .check_action(printer, action)
             .map_err(backend_error)?;
     }
@@ -825,7 +879,7 @@ async fn confirm(
     let (printer, job) = target.map_err(backend_error)?;
     app.confirmations
         .consume(
-            &app.backend,
+            backend,
             &challenge,
             &Intent {
                 action: action.into(),
@@ -920,6 +974,7 @@ async fn stop(
     headers: HeaderMap,
     request: Request,
 ) -> Result<Json<crate::backend::Printer>, Problem> {
+    let unreadable = Unreadable::of(&request);
     let observed = confirm(&app, &headers, request, "stop", &id).await?;
     let identity = observed
         .job_id
@@ -929,6 +984,14 @@ async fn stop(
         .job_name
         .as_deref()
         .ok_or_else(|| bad("Read a live job before stopping."))?;
+    if unreadable {
+        // Save nothing: that would replace the files someone has to repair.
+        let stopped = app
+            .stateless
+            .stop(&id, identity, name, observed.job_path.as_deref())
+            .await;
+        return Ok(Json(stopped.map_err(backend_error)?));
+    }
     let result = app
         .backend
         .stop(&id, identity, name, observed.job_path.as_deref())
@@ -1014,6 +1077,7 @@ mod coverage_tests {
     pub(super) fn app_with(dir: &std::path::Path, raw: Arc<dyn Backend>) -> Shared {
         Arc::new(App {
             backend: Arc::new(crate::safety::Safety::new(raw.clone())),
+            stateless: Arc::new(crate::safety::Safety::new(raw.clone())),
             raw,
             initialized: Mutex::new(true),
             actions: Mutex::new(()),
@@ -1281,8 +1345,12 @@ mod damaged_service_state_tests {
     }
 
     async fn printers(root: &std::path::Path) -> (StatusCode, String) {
+        read(root, "/api/v1/printers").await
+    }
+
+    async fn read(root: &std::path::Path, uri: &str) -> (StatusCode, String) {
         let request = Request::builder()
-            .uri("/api/v1/printers")
+            .uri(uri)
             .body(axum::body::Body::empty())
             .unwrap();
         let response = service(root).oneshot(request).await.unwrap();
@@ -1300,18 +1368,26 @@ mod damaged_service_state_tests {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join(name);
                 std::fs::write(&path, bytes).unwrap();
-                let (status, message) = printers(dir.path()).await;
+                let (status, message) = read(dir.path(), "/api/v1/queue").await;
                 assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
                 assert!(
                     message.contains("Check") || message.contains("Remove"),
                     "{name}: {message}"
                 );
+                // The printer list still answers, names the problem and offers only Stop.
+                let (status, list) = printers(dir.path()).await;
+                assert_eq!(status, StatusCode::OK, "{name}: {list}");
+                let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+                let detail = list[0]["detail"].as_str().unwrap();
+                assert!(detail.ends_with("Until then only Stop works."), "{detail}");
+                let controls = list[0]["controls"].as_array();
+                assert!(controls.is_none_or(|all| all.iter().all(|one| one == "stop")));
                 assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
             }
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join(name);
             std::fs::create_dir(&path).unwrap();
-            let (status, _) = printers(dir.path()).await;
+            let (status, _) = read(dir.path(), "/api/v1/queue").await;
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
             assert!(path.is_dir());
         }

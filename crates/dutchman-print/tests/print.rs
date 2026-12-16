@@ -5726,3 +5726,55 @@ async fn saved_shapes_open_without_dispatch_and_allow_stop() {
     let waiting = accepted(&app, get(&format!("/api/v1/jobs/{}", ids[0])), 200).await;
     assert_eq!(waiting["state"], "ready");
 }
+
+// A file Print cannot read must never keep someone from stopping a printer.
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for name in [
+        "jobs.json",
+        "saved.json",
+        "queue.json",
+        "safety.json",
+        "confirmations.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(name), b"{damaged").unwrap();
+        let clock = Arc::new(TestClock::default());
+        let config = format!("{CONFIG}external_job = \"Part\"\n");
+        let backend = Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap();
+        let app = router(Arc::new(backend), settings(dir.path(), clock));
+        let controls = demo_status(&app).await["controls"].clone();
+        if name == "confirmations.json" {
+            // Print itself started; only confirmations that must be saved are refused.
+            assert!(controls.as_array().unwrap().contains(&json!("stop")));
+        } else {
+            assert_eq!(controls, json!(["stop"]), "{name}");
+        }
+        // Anything else is still refused.
+        let clear = Request::post("/api/v1/confirmations")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"action":"clear","printer":"demo"}).to_string(),
+            ))
+            .unwrap();
+        assert!(!send(&app, clear).await.0.is_success(), "{name}");
+        // Stop still needs its own confirmation, and each one works once.
+        let stop = "/api/v1/printers/demo/stop";
+        assert_eq!(
+            send(&app, action(stop, None)).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        let c = challenge(&app, "stop", None).await;
+        let path = format!("{stop}?confirmation={}", c["id"].as_str().unwrap());
+        let stopped = accepted(&app, action(&path, Some(&token())), 200).await;
+        assert_eq!(stopped["state"], "idle", "{name}");
+        let (status, _, _) = send(&app, action(&path, Some(&token()))).await;
+        assert!(status.is_client_error(), "{name}: {status}");
+        assert_eq!(
+            std::fs::read(dir.path().join(name)).unwrap(),
+            b"{damaged",
+            "{name}"
+        );
+    }
+}

@@ -82,16 +82,22 @@ pub fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 pub(crate) async fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take((16 << 20) + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > 16 << 20 {
-        return Err(std::io::Error::other("State exceeds 16 MiB"));
-    }
-    Ok(bytes)
+    // Lazy confirmation reads hold the ledger mutex also needed by Stop.
+    // Include opening the file: a FIFO or stuck filesystem can stall there too.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(path)
+            .await?
+            .take((16 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > 16 << 20 {
+            return Err(std::io::Error::other("State exceeds 16 MiB"));
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "State read timed out"))?
 }
 /// How long one state save may take. A disk that stops answering must not keep the
 /// locks that Stop needs.

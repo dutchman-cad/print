@@ -76,6 +76,9 @@ struct Ledger {
 }
 pub struct Confirmations {
     ledger: Mutex<Option<Ledger>>,
+    // Stop and cancel confirmations while the saved ones cannot be read. Never saved, so
+    // the unreadable file stays as it is.
+    unsaved: Mutex<Option<Ledger>>,
     path: Option<PathBuf>,
 }
 fn storage_error() -> Error {
@@ -97,6 +100,7 @@ impl Confirmations {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
             ledger: Mutex::new(None),
+            unsaved: Mutex::new(None),
             path,
         }
     }
@@ -119,6 +123,33 @@ impl Confirmations {
             return Err(Error::Unavailable);
         }
         Ok(())
+    }
+    /// Locks the confirmations to use for this action, and says whether to save them.
+    async fn open(
+        &self,
+        action: &str,
+        id: Option<&str>,
+    ) -> Result<(tokio::sync::MutexGuard<'_, Option<Ledger>>, bool), Error> {
+        if let Some(id) = id.filter(|_| works_without_saving(action)) {
+            let unsaved = self.unsaved.lock().await;
+            if unsaved
+                .as_ref()
+                .is_some_and(|ledger| ledger.challenges.contains_key(id))
+            {
+                return Ok((unsaved, false));
+            }
+        }
+        let mut saved = self.ledger.lock().await;
+        match self.load(&mut saved).await {
+            Ok(()) => Ok((saved, true)),
+            Err(_) if works_without_saving(action) => {
+                drop(saved);
+                let mut unsaved = self.unsaved.lock().await;
+                unsaved.get_or_insert_default();
+                Ok((unsaved, false))
+            }
+            Err(error) => Err(error),
+        }
     }
     async fn save(&self, ledger: &Ledger) -> Result<(), Error> {
         if let Some(path) = &self.path {
@@ -263,8 +294,7 @@ impl Confirmations {
             intent,
             expires_at: now.saturating_add(ttl).as_secs(),
         };
-        let mut guard = self.ledger.lock().await;
-        self.load(&mut guard).await?;
+        let (mut guard, keep) = self.open(&challenge.intent.action, None).await?;
         let ledger = guard.as_mut().ok_or(Error::Unavailable)?;
         ledger
             .challenges
@@ -282,7 +312,9 @@ impl Confirmations {
                 job_state: job.as_ref().map(|j| j.state),
             },
         );
-        let saved = if works_without_saving(&challenge.intent.action) {
+        let saved = if !keep {
+            Ok(())
+        } else if works_without_saving(&challenge.intent.action) {
             // Consume in memory under the ledger lock even when storage stalls.
             tokio::time::timeout(Duration::from_millis(250), self.save(ledger))
                 .await
@@ -305,9 +337,8 @@ impl Confirmations {
     ) -> Result<Observation, Error> {
         safety.check_action(&intent.printer, &intent.action)?;
         let started = std::time::Instant::now();
-        let mut guard = self.ledger.lock().await;
-        self.load(&mut guard).await?;
-        let ledger = guard.as_mut().ok_or(Error::Unavailable)?;
+        let (guard, _) = self.open(&intent.action, Some(id)).await?;
+        let ledger = guard.as_ref().ok_or(Error::Unavailable)?;
         let entry = ledger.challenges.get(id).ok_or_else(refused)?.clone();
         if entry.used
             || entry.challenge.expires_at <= now.as_secs()
@@ -351,8 +382,7 @@ impl Confirmations {
         }
         // Network reads above never hold the shared ledger. Recheck single-use state
         // atomically before consuming the challenge and header.
-        let mut guard = self.ledger.lock().await;
-        self.load(&mut guard).await?;
+        let (mut guard, keep) = self.open(&intent.action, Some(id)).await?;
         let ledger = guard.as_mut().ok_or(Error::Unavailable)?;
         if now.saturating_add(started.elapsed()).as_secs() >= expiry
             || ledger.challenges.get(id).is_none_or(|entry| entry.used)
@@ -375,7 +405,9 @@ impl Confirmations {
                 .headers
                 .insert(hash, now.as_secs().saturating_add(600).max(expiry));
         }
-        let saved = if works_without_saving(&intent.action) {
+        let saved = if !keep {
+            Ok(())
+        } else if works_without_saving(&intent.action) {
             tokio::time::timeout(Duration::from_millis(250), self.save(ledger))
                 .await
                 .unwrap_or(Err(Error::NotSaved))
@@ -1228,3 +1260,46 @@ mod damaged_ledger_disk_tests {
 #[cfg(test)]
 #[path = "confirmation_races.rs"]
 mod race_tests;
+
+#[cfg(all(test, unix))]
+mod stalled_read_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stalled_ledger_read_releases_stop_confirmation_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("confirmations.json");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        // Keep a writer open without sending bytes. Dropping it also releases the
+        // blocking filesystem read if the test fails, so runtime shutdown can finish.
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let confirmations = std::sync::Arc::new(Confirmations::new(Some(path)));
+        let reader = confirmations.clone();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let mut task = tokio::spawn(async move {
+            let mut ledger = reader.ledger.lock().await;
+            entered.send(()).unwrap();
+            reader.load(&mut ledger).await
+        });
+        waiting.await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(15), &mut task).await;
+        if result.is_err() {
+            task.abort();
+        }
+        // Close the synthetic FIFO even on the pre-fix failure path.
+        drop(writer);
+        assert_eq!(result.unwrap().unwrap().unwrap_err().to_string(),
+            "Cannot read confirmations.json. Check the private data folder and restore a valid backup.");
+        // Both issue() and consume() take this mutex before loading the ledger.
+        let ledger = confirmations.ledger.try_lock().unwrap();
+        assert!(ledger.is_none());
+    }
+}
