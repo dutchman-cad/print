@@ -1,5 +1,5 @@
-//! Bounded service shutdown. Requests already being answered, above all Stop and Cancel,
-//! keep the shared deadline to finish; shutdown itself sends no machine action.
+//! Bounded service shutdown. Requests retain their printer transports while draining.
+//! Shutdown itself sends no machine action.
 use crate::backend::Backend;
 use std::time::Duration;
 
@@ -22,20 +22,14 @@ pub async fn serve_until(
         () = stop => None,
     };
     let _ = signal.send(());
-    // Durable start attempts and existing job/safety checkpoints remain intact.
-    // Drain HTTP requests alongside disconnects, sharing one overall deadline.
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(
-            async {
-                let _ = tokio::time::timeout(Duration::from_secs(3), backend.shutdown()).await;
-            },
-            async {
-                if result.is_none() {
-                    let _ = (&mut server).await;
-                }
-            }
-        );
-    })
-    .await;
+    // Disconnecting a transport while its command is in flight can lose the
+    // reply or force a reconnect. Drain first, then release printer resources.
+    // Both share the three-second shutdown limit.
+    let began = tokio::time::Instant::now();
+    if result.is_none() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), &mut server).await;
+    }
+    let left = Duration::from_secs(3).saturating_sub(began.elapsed());
+    let _ = tokio::time::timeout(left, backend.shutdown()).await;
     result.unwrap_or(Ok(()))
 }
