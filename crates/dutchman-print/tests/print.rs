@@ -556,6 +556,199 @@ async fn authentication_origin_and_security_headers_cover_routes() {
         .headers_mut()
         .insert(header::AUTHORIZATION, basic.parse().unwrap());
     assert_eq!(accepted(&app, request, 200).await["state"], "printing");
+    // Refusals must not poison a later authenticated emergency Stop.
+    for (auth, host, origin, expected) in [
+        (
+            "Basic invalid-marker",
+            "127.0.0.1:8730",
+            "",
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
+            basic.as_str(),
+            "127.0.0.1:8730",
+            "http://wrong-origin.invalid",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            basic.as_str(),
+            "wrong-host.invalid",
+            "http://127.0.0.1:8730",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let request = Request::post("/api/v1/printers/demo/stop")
+            .header(header::AUTHORIZATION, auth)
+            .header(header::HOST, host);
+        let request = if origin.is_empty() {
+            request
+        } else {
+            request.header(header::ORIGIN, origin)
+        };
+        let (status, _, body) = send(&app, request.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, expected);
+        let body = String::from_utf8_lossy(&body);
+        for private in [auth, SECRET, "wrong-origin.invalid", "wrong-host.invalid"] {
+            assert!(!body.contains(private));
+        }
+    }
+    let c = accepted(&app, auth_challenge("stop", None), 201).await;
+    let mut request = action(
+        &format!(
+            "/api/v1/printers/demo/stop?confirmation={}",
+            c["id"].as_str().unwrap()
+        ),
+        Some(&"a".repeat(64)),
+    );
+    request
+        .headers_mut()
+        .insert(header::AUTHORIZATION, basic.parse().unwrap());
+    assert_eq!(accepted(&app, request, 200).await["state"], "idle");
+}
+
+fn login_header(user: &str, password: &str) -> String {
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))
+    )
+}
+
+#[tokio::test]
+async fn login_credentials_at_the_edges_never_echo_rejected_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut config = settings(dir.path(), clock.clone());
+    config.login = Some(("user".into(), SECRET.into()));
+    let app = router(simulation(clock), config);
+    let valid = login_header("user", SECRET);
+    let long = "synthetic-long-value".repeat(1024);
+    let cases = [
+        vec![String::new()],
+        vec![login_header("user", "wrong-password-marker")],
+        vec![login_header("wrong-user-marker", SECRET)],
+        vec![login_header("user", "")],
+        vec![login_header("user", &long)],
+        vec![login_header(&long, SECRET)],
+        vec![login_header("用戶", "密碼")],
+        vec!["Bearer synthetic-token-marker".into()],
+        vec!["Basic !!!invalid-marker".into()],
+        vec![format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("missing-colon-marker")
+        )],
+        vec![format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode([0xff, b':', 0xfe])
+        )],
+        vec![valid.clone(), valid.clone()],
+        vec![valid.clone(), login_header("user", "wrong-password-marker")],
+        vec![login_header("user", "wrong-password-marker"), valid.clone()],
+    ];
+    for values in cases {
+        let mut request = get("/api/v1/printers");
+        for value in &values {
+            request
+                .headers_mut()
+                .append(header::AUTHORIZATION, value.parse().unwrap());
+        }
+        let (status, headers, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            headers[header::WWW_AUTHENTICATE],
+            "Basic realm=\"Dutchman Print\", charset=\"UTF-8\""
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"Sign in to use Dutchman Print."})
+        );
+        let response = format!("{headers:?}{}", String::from_utf8_lossy(&body));
+        for value in values {
+            if !value.is_empty() {
+                assert!(!response.contains(&value));
+            }
+        }
+        for private in [
+            SECRET,
+            "wrong-password-marker",
+            "wrong-user-marker",
+            "用戶",
+            "密碼",
+            long.as_str(),
+        ] {
+            assert!(!response.contains(private));
+        }
+    }
+    let mut request = get("/api/v1/printers");
+    request.headers_mut().insert(
+        header::AUTHORIZATION,
+        valid.replacen("Basic", "basic", 1).parse().unwrap(),
+    );
+    assert_eq!(send(&app, request).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn optional_empty_and_unicode_logins_preserve_accepted_credentials() {
+    for login in [None, Some(("user", "")), Some(("用戶", "密碼"))] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let mut config = settings(dir.path(), clock.clone());
+        config.login = login.map(|(u, p)| (u.into(), p.into()));
+        let app = router(simulation(clock), config);
+        let mut request = get("/api/v1/printers");
+        if let Some((user, password)) = login {
+            assert_eq!(
+                send(&app, get("/api/v1/printers")).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            request.headers_mut().insert(
+                header::AUTHORIZATION,
+                login_header(user, password).parse().unwrap(),
+            );
+        }
+        assert_eq!(send(&app, request).await.0, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn remaining_routes_require_login_before_processing_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut config = settings(dir.path(), clock.clone());
+    config.login = Some(("user".into(), SECRET.into()));
+    let app = router(simulation(clock), config);
+    // Other routes and the public health exception are covered by
+    // authentication_origin_and_security_headers_cover_routes.
+    for (method, path) in [
+        ("GET", "/api/v1/jobs/missing"),
+        ("GET", "/api/v1/queue"),
+        ("POST", "/api/v1/queue"),
+        ("GET", "/api/v1/queue/proposals"),
+        ("DELETE", "/api/v1/queue/missing"),
+        ("POST", "/api/v1/queue/missing/move"),
+        ("POST", "/api/v1/queue/missing/confirmations"),
+        ("POST", "/api/v1/queue/missing/dispatch"),
+        ("GET", "/api/v1/history"),
+        ("GET", "/api/v1/history/summary"),
+        ("POST", "/api/v1/confirmations"),
+        ("POST", "/api/v1/jobs/missing/start"),
+        ("POST", "/api/v1/jobs/missing/cancel"),
+        ("POST", "/api/v1/printers/demo/stop"),
+        ("POST", "/api/v1/printers/demo/pause"),
+        ("POST", "/api/v1/printers/demo/resume"),
+        ("POST", "/api/v1/printers/demo/clear"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::empty())
+            .unwrap();
+        let (status, _, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"Sign in to use Dutchman Print."})
+        );
+    }
 }
 
 #[tokio::test]
