@@ -41,6 +41,17 @@ where
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 fn refused(result: Result<impl std::fmt::Debug, Error>, message: &str) {
+    let unsent = message == MONITORING
+        || message == RESIN_PAUSE
+        || message == RESIN_FILES
+        || message == "live job changed";
+    if unsent {
+        match result {
+            Err(Error::NotSent(text)) => assert!(text.contains(message), "{text}"),
+            other => panic!("expected not sent containing {message:?}, got {other:?}"),
+        }
+        return;
+    }
     match result {
         Err(Error::Refused(text)) => assert!(text.contains(message), "{text}"),
         other => panic!("expected refusal containing {message:?}, got {other:?}"),

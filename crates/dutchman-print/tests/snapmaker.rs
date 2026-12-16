@@ -40,7 +40,7 @@ where
 }
 fn refused(result: Result<impl std::fmt::Debug, Error>, message: &str) {
     match result {
-        Err(Error::Refused(text)) => assert!(text.contains(message), "{text}"),
+        Err(Error::NotSent(text)) => assert!(text.contains(message), "{text}"),
         other => panic!("expected refusal containing {message:?}, got {other:?}"),
     }
 }

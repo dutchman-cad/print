@@ -1287,7 +1287,7 @@ async fn expired_stop_budget_reaches_mqtt_worker_without_publishing() {
         std::future::pending().await
     })
     .await;
-    assert!(matches!(result, Err(Error::Refused(_))));
+    assert!(matches!(result, Err(Error::NotSent(_))));
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;

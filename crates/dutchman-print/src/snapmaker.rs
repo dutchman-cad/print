@@ -149,7 +149,7 @@ impl Client {
         }
     }
     pub fn refusal(&self) -> Error {
-        Error::Refused(self.message().into())
+        Error::NotSent(self.message().into())
     }
 }
 

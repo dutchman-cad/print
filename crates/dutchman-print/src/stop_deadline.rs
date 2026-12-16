@@ -249,7 +249,7 @@ mod tests {
         })
         .await;
         assert!(finished.load(Ordering::SeqCst));
-        assert!(matches!(result, Err(Error::Refused(_))));
+        assert!(matches!(result, Err(Error::NotSent(_))));
     }
 
     #[tokio::test(start_paused = true)]
