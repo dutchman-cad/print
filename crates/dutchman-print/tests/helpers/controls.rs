@@ -69,20 +69,11 @@ pub async fn unsupported(app: &Router, printer: &str, actions: &[&str]) {
     }
 }
 
-/// Mutate exactly one optional leaf in an otherwise valid synthetic response.
-pub fn optional(mut value: Value, change: &Option<(String, Option<Value>)>) -> Value {
-    if let Some((pointer, replacement)) = change {
-        let (parent, key) = pointer.rsplit_once('/').unwrap();
-        if let Some(object) = value.pointer_mut(parent).and_then(Value::as_object_mut) {
-            if let Some(replacement) = replacement {
-                object.insert(key.into(), replacement.clone());
-            } else {
-                object.remove(key);
-            }
-        }
-    }
-    value
-}
+#[path = "optional.rs"]
+mod optional_response;
+// Not every test binary that loads these helpers mutates optional fields.
+#[allow(unused_imports)]
+pub use optional_response::optional;
 
 pub async fn optional_list(config: Config, field: &str) {
     use dutchman_print::backend::{Backend, PrinterState};
