@@ -833,3 +833,9 @@ failure. Untrusted, expired and wrong-host certificates use the fixed sentence
 These fixed messages contain
 no backend address, credentials or reply content. No fields or error variants change;
 uncertain machine commands retain their existing errors and HTTP status codes.
+
+Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
+authentication, tunnel refusal and inability to reach the printer using the fixed
+proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier-Server. These messages contain no proxy address or login; command
+errors are unchanged.

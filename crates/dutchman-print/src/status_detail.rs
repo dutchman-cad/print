@@ -3,11 +3,16 @@ use crate::backend::{Error, Printer, PrinterState};
 use std::cell::Cell;
 
 tokio::task_local! {
-    static CAUSE: Cell<Option<&'static str>>;
+    static CAUSE: Cell<Option<(&'static str, bool)>>;
 }
 
 pub(crate) fn record(message: &'static str) {
-    let _ = CAUSE.try_with(|cause| cause.set(Some(message)));
+    let _ = CAUSE.try_with(|cause| cause.set(Some((message, false))));
+}
+
+/// A fixed proxy refusal may replace the general offline detail, just like TLS.
+pub(crate) fn proxy(message: &'static str) {
+    let _ = CAUSE.try_with(|cause| cause.set(Some((message, true))));
 }
 
 pub(crate) fn invalid_json() -> Error {
@@ -51,7 +56,7 @@ pub(crate) fn certificate(error: &std::io::Error) {
 }
 
 /// Reads one printer's status. The recorded cause only replaces the general "telemetry
-/// unavailable" text, or PrusaLink's general HTTPS refusal when the certificate is
+/// unavailable" text, or a general refusal when a proxy or certificate is
 /// the cause: a rejected login or another exact refusal keeps its own words.
 pub(crate) async fn read<S>(
     snapshot: impl std::future::Future<Output = Result<S, Error>>,
@@ -65,11 +70,13 @@ pub(crate) async fn read<S>(
                 Err(error) => error,
             };
             let mut printer = offline(&error);
-            let certificate = CAUSE.with(Cell::get) == Some(CERTIFICATE_DETAIL);
-            if (certificate || matches!(error, Error::Unavailable))
+            let exact_cause = CAUSE
+                .with(Cell::get)
+                .is_some_and(|(message, proxy)| proxy || message == CERTIFICATE_DETAIL);
+            if (exact_cause || matches!(error, Error::Unavailable))
                 && printer.state == PrinterState::Offline
             {
-                if let Some(message) = CAUSE.with(Cell::get) {
+                if let Some((message, _)) = CAUSE.with(Cell::get) {
                     printer.detail = Some(message.into());
                 }
             }
@@ -93,6 +100,98 @@ pub(crate) fn json(bytes: &[u8]) -> Result<serde_json::Value, Error> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    #[tokio::test]
+    async fn http_clients_report_proxy_causes_without_changing_errors() {
+        for kind in ["octoprint", "moonraker", "prusalink", "repetier", "duet"] {
+            for (reply, expected) in [
+                (
+                    None,
+                    "Cannot connect to proxy. Check proxy availability and configuration.",
+                ),
+                (
+                    Some("stall"),
+                    "Proxy connection timed out. Check proxy availability.",
+                ),
+                (
+                    Some("407"),
+                    "Proxy requires authentication. Check proxy credentials.",
+                ),
+                (
+                    Some("403"),
+                    "Proxy refused the tunnel. Check proxy access rules.",
+                ),
+                (
+                    Some("502"),
+                    "Proxy cannot reach the printer. Check printer availability.",
+                ),
+            ] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let peer = if let Some(reply) = reply {
+                    Some(tokio::spawn(async move {
+                        let (mut socket, _) = listener.accept().await.unwrap();
+                        let mut header = Vec::new();
+                        while !header.ends_with(b"\r\n\r\n") {
+                            assert!(header.len() < 8192);
+                            header.push(socket.read_u8().await.unwrap());
+                        }
+                        if reply != "stall" {
+                            socket
+                                .write_all(format!("HTTP/1.1 {reply} Result\r\n\r\n").as_bytes())
+                                .await
+                                .unwrap();
+                        }
+                        let mut rest = Vec::new();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(30),
+                            socket.read_to_end(&mut rest),
+                        )
+                        .await;
+                    }))
+                } else {
+                    drop(listener);
+                    None
+                };
+                let config = crate::config::Printer {
+                    url: Some("https://127.0.0.1:443".into()),
+                    proxy: Some(format!(
+                        "http://synthetic-user:synthetic-password@{address}"
+                    )),
+                    api_key: (kind != "duet").then(|| "synthetic-key".into()),
+                    slug: Some("bench".into()),
+                    ..Default::default()
+                };
+                macro_rules! check {
+                    ($module:ident) => {{
+                        let client = crate::$module::Client::new(config).unwrap();
+                        let printer = read(
+                            client.snapshot(),
+                            |s| s.printer,
+                            |error| {
+                                assert!(matches!(error, Error::Refused(_)));
+                                client.offline(error)
+                            },
+                        )
+                        .await;
+                        assert_eq!(printer.state, PrinterState::Offline);
+                        assert_eq!(printer.detail.as_deref(), Some(expected), "{kind}");
+                    }};
+                }
+                match kind {
+                    "octoprint" => check!(octoprint),
+                    "moonraker" => check!(moonraker),
+                    "prusalink" => check!(prusalink),
+                    "repetier" => check!(repetier),
+                    "duet" => check!(duet),
+                    _ => {}
+                }
+                if let Some(peer) = peer {
+                    peer.await.unwrap();
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn http_clients_report_causes_without_changing_errors() {

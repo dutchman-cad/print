@@ -2157,3 +2157,9 @@ configured hostname to match the certificate. Certificate checking stays enabled
 Check the configured API URL, printer kind and connectivity as directed by the detail.
 These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
 machine command errors and uncertain Start handling remain unchanged.
+
+Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
+authentication, tunnel refusal and inability to reach the printer using the fixed
+proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier-Server. These messages contain no proxy address or login; command
+errors are unchanged.

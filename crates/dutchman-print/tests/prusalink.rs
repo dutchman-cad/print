@@ -2433,12 +2433,31 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
         );
         return;
     }
-    for reply in [
-        None,
-        Some(b"HTTP/1.1 200".as_slice()),
-        Some(b"<html>login</html>\r\n\r\n".as_slice()),
-        Some(b"HTTP/1.1 407 Login\r\n\r\n".as_slice()),
-        Some(b"HTTP/1.1 403 Forbidden\r\n\r\n".as_slice()),
+    for (reply, expected) in [
+        (
+            None,
+            "Proxy connection timed out. Check proxy availability.",
+        ),
+        (
+            Some(b"HTTP/1.1 200".as_slice()),
+            "Proxy reply failed. Check proxy availability.",
+        ),
+        (
+            Some(b"<html>login</html>\r\n\r\n".as_slice()),
+            "Proxy refused the tunnel. Check proxy configuration.",
+        ),
+        (
+            Some(b"HTTP/1.1 407 Login\r\n\r\n".as_slice()),
+            "Proxy requires authentication. Check proxy credentials.",
+        ),
+        (
+            Some(b"HTTP/1.1 403 Forbidden\r\n\r\n".as_slice()),
+            "Proxy refused the tunnel. Check proxy access rules.",
+        ),
+        (
+            Some(b"HTTP/1.1 502 Bad Gateway\r\n\r\n".as_slice()),
+            "Proxy cannot reach the printer. Check printer availability.",
+        ),
     ] {
         let direct = Fake::new().await;
         {
@@ -2509,10 +2528,7 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
             .unwrap()
             .unwrap();
         assert_eq!(offline.state, PrinterState::Offline);
-        assert_eq!(
-            offline.detail.as_deref(),
-            Some("Telemetry could not be reconciled. Read fresh status.")
-        );
+        assert_eq!(offline.detail.as_deref(), Some(expected));
         let output = serde_json::to_string(&offline).unwrap();
         assert!(!output.contains("edge-proxy-user"));
         assert!(!output.contains("edge-proxy-password"));

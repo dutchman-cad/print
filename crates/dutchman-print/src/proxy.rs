@@ -102,7 +102,8 @@ fn validate_transport(config: &Printer, allow_http: bool) -> Result<(), String> 
     }
     Ok(())
 }
-fn refused(message: &str) -> Error {
+fn refused(message: &'static str) -> Error {
+    crate::status_detail::proxy(message);
     Error::Refused(message.into())
 }
 pub(crate) async fn connect(config: &Printer, uri: &Uri) -> Result<Tunnel, Error> {
@@ -135,7 +136,7 @@ async fn connect_with_trust(
                 Error::Unavailable
             });
     };
-    let proxy = parse(value).map_err(|_| refused(&invalid()))?;
+    let proxy = parse(value).map_err(|_| Error::Refused(invalid()))?;
     let operation = async {
         let socket = tokio::net::TcpStream::connect((proxy.host.as_str(), proxy.port))
             .await

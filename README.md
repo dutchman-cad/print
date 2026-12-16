@@ -47,7 +47,7 @@ CLI automation: see the [exit code table](docs/print.md#exit-codes) (0 success,
 | Printer or software | `kind` | Status | Control |
 | --- | --- | --- | --- |
 | Simulated printers | `simulated` | Built in, for trying the API; can simulate an offline or faulty printer, an outside job, failing jobs, and a bed sensor | Start, pause, resume, cancel, Stop |
-| Prusa printers with PrusaLink | `prusalink` | Simulated only | Start, pause, resume, cancel, Stop |
+| Prusa printers with PrusaLink | `prusalink` | Simulated only; offline detail identifies proxy failures | Start, pause, resume, cancel, Stop |
 | OctoPrint | `octoprint` | Simulated only | Start, pause, resume, cancel, Stop |
 | Klipper with Moonraker | `moonraker` | Simulated only | Start, pause, resume, cancel, Stop |
 | Duet (RepRapFirmware, standalone) | `duet` | Simulated only | Start, pause, resume, cancel, Stop |
