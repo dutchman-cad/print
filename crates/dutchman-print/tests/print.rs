@@ -3403,11 +3403,7 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
                 &app,
                 get("/api/v1/queue"),
                 500,
-                if filename == "queue.json" {
-                    "Cannot read queue.json. Check the private data folder and restore a valid backup."
-                } else {
-                    "Cannot keep the job files. Check the private data folder."
-                },
+                &format!("Cannot read {filename}. Check the private data folder and restore a valid backup."),
             )
             .await;
             // A failed initialization is retried, rather than accepting empty state.
@@ -4409,6 +4405,52 @@ async fn clock_jumps_retain_active_files_and_allow_fresh_stop() {
             .unwrap();
         assert!(
             record["duration_seconds"].is_null() || record["duration_seconds"].as_u64().is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_start_names_the_sent_action_when_saving_fails() {
+    for file in ["saved.new", "queue.new"] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let fault = dir.path().join(file);
+        let backend = Arc::new(DiskBackend {
+            inner: inner.clone(),
+            fault: fault.clone(),
+            armed: AtomicBool::new(false),
+        });
+        let app = router(backend.clone(), settings(dir.path(), clock));
+        let entry = queue_add(&app, "any").await;
+        let id = entry["id"].as_str().unwrap();
+        queue_clear(&app, "demo").await;
+        let c = accepted(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{id}/confirmations"),
+                json!({"printer":"demo"}),
+            ),
+            201,
+        )
+        .await;
+        // Saving starts to fail only once the printer has accepted Start.
+        backend.armed.store(true, Ordering::SeqCst);
+        exact_problem(
+            &app,
+            queue_dispatch(id, &c),
+            500,
+            "Start was sent. Cannot keep the job files. Check the private data folder and the printer's status.",
+        )
+        .await;
+        let live = inner.printer("demo").await.unwrap();
+        assert_eq!(live.state, PrinterState::Printing);
+        std::fs::remove_dir(&fault).unwrap();
+        // The started job has left the queue, so it cannot be started again.
+        assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, json!([]));
+        assert_eq!(
+            send(&app, queue_dispatch(id, &c)).await.0,
+            StatusCode::NOT_FOUND
         );
     }
 }

@@ -447,13 +447,16 @@ pub(super) async fn dispatch(
     // Keep queue and command locks independent while a printer waits for its outcome.
     drop(entries);
     let result = app.backend.start(&bound).await;
-    checkpoint(&app).await?;
+    let kept = checkpoint(&app).await;
     let mut entries = app.queue.lock().await;
     match result {
         Ok(job) => {
             entries.retain(|e| e.id != id);
-            save(&app, &entries).await?;
+            // The printer accepted Start: never report a save problem as a failed Start.
+            let saved = save(&app, &entries).await;
             crate::log_action("start", &job);
+            kept.and(saved)
+                .map_err(|_| sent_action_save_error("start"))?;
             Ok(Json(job))
         }
         Err(error) => {
@@ -461,7 +464,8 @@ pub(super) async fn dispatch(
             if let Some(current) = entries.iter_mut().find(|e| e.id == id) {
                 current.reason = Some(reason(&error));
             }
-            save(&app, &entries).await?;
+            // The printer's own error matters more than a failed save.
+            let _ = save(&app, &entries).await;
             Err(error)
         }
     }
