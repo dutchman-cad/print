@@ -33,6 +33,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 IDs are opaque strings returned by the server; clients encode them as URL path segments.
 Health responses contain required `service` (string identifying the implementation) and
 `api` (integer, 1). Health is public and does not require authentication.
+The CLI `status --server URL --json` retains the optional `last_save_failed_at` Unix
+timestamp; text output displays the failure time and private storage guidance.
 
 Servers may require HTTP Basic authentication on all other routes. A 401 response includes
 `WWW-Authenticate: Basic realm="Dutchman Print", charset="UTF-8"`. Use HTTPS when authentication crosses an untrusted network.

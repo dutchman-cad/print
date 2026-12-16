@@ -108,7 +108,15 @@ enum Command {
         json: bool,
     },
     /// Show a tracked CLI job.
-    Status { job: String },
+    Status {
+        #[arg(required_unless_present = "server")]
+        job: Option<String>,
+        /// Read the running service instead of a local job.
+        #[arg(long, conflicts_with = "job")]
+        server: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Cancel a job after confirmation.
     Cancel {
         job: String,
@@ -317,6 +325,23 @@ async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await.map_err(Into::into);
     }
+    if let Command::Status {
+        server: Some(server),
+        json,
+        ..
+    } = &args.command
+    {
+        let report = queue_cli::health(server).await?;
+        if *json {
+            output(&report)?;
+        } else {
+            println!("Service is responding.");
+            if let Some(line) = dutchman_print::save_health::message(&report) {
+                println!("{line}");
+            }
+        }
+        return Ok(());
+    }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
         let config = config::Config::load_for_fingerprint(&path, printer)?;
@@ -350,6 +375,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+    let _save_health = dutchman_print::save_health::SaveHealth::register(&data_dir);
     if let Command::Check {
         printer,
         prepare,
@@ -614,6 +640,7 @@ async fn command(
     backend: &dutchman_print::safety::Safety,
     data: &Path,
 ) -> Result<(), CliError> {
+    let health = dutchman_print::save_health::SaveHealth::register(data);
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
@@ -718,8 +745,11 @@ async fn command(
                 };
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Status { job } => {
-                output(&backend.job(&job).await?)
+            Command::Status { job, .. } => {
+                let job = job.ok_or_else(|| dutchman_print::backend::Error::Refused("Choose a job or use --server.".into()))?;
+                let mut report = serde_json::to_value(backend.job(&job).await?).map_err(|_| dutchman_print::backend::Error::Failed("Cannot format job status.".into()))?;
+                health.annotate(&mut report);
+                output(&report)
                     .map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Cancel { job, yes } => {
