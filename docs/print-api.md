@@ -653,6 +653,9 @@ detail, job identity, whole percent progress, and bed clearance must still match
 observation. The tracked job state must still match for job actions.
 For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
 live name, and optional live file path must still match.
+Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
+and queue dispatch report `sent: false` in API and command line JSON errors: nothing
+was sent to the printer. Request and review a new confirmation.
 An unused challenge from before a service restart returns 409 with
 `The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with

@@ -147,6 +147,15 @@ async fn send(app: &Router, path: &str, body: Value, token: Option<&str>) -> (u1
     if status >= 400 {
         // Every refusal is {"error": "..."}; compare its words.
         let refusal: Value = serde_json::from_str(&body).unwrap();
+        if matches!(
+            refusal["error"].as_str(),
+            Some(INVALID) | Some("The service restarted. Ask for a new confirmation.")
+        ) {
+            assert_eq!(status, 409);
+            assert_eq!(refusal["sent"], false);
+            let cli = crate::error_reply::CliError::from_queue(&refusal);
+            assert_eq!(cli.document(), refusal);
+        }
         body = refusal["error"].as_str().unwrap().into();
     }
     (status, body)
@@ -496,5 +505,24 @@ async fn wall_jumps_do_not_extend_header_replay_limit() {
             .0,
             200
         );
+    }
+}
+
+#[tokio::test]
+async fn unavailable_confirmation_is_unsent_on_every_machine_route() {
+    for path in [
+        "/api/v1/printers/p/stop".to_owned(),
+        "/api/v1/printers/p/pause".to_owned(),
+        "/api/v1/printers/p/resume".to_owned(),
+        format!("/api/v1/jobs/{}/start", "b".repeat(32)),
+        format!("/api/v1/jobs/{}/cancel", "b".repeat(32)),
+    ] {
+        let (_dir, mock, app) = fixture();
+        assert_eq!(
+            stop(&app, &"c".repeat(32), &path).await,
+            (409, INVALID.into()),
+            "{path}"
+        );
+        assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
     }
 }
