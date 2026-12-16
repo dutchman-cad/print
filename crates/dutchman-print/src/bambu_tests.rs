@@ -1281,33 +1281,83 @@ async fn stop_interrupts_sixty_second_reconnect_backoff() {
 
 #[tokio::test(start_paused = true)]
 async fn expired_stop_budget_reaches_mqtt_worker_without_publishing() {
+    queued_stop_after_reply(None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_stop_after_refused_dispatch_never_publishes() {
+    queued_stop_after_reply(Some(0)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_stop_after_timed_out_dispatch_never_publishes() {
+    queued_stop_after_reply(Some(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_stop_with_live_budget_publishes_once() {
+    queued_stop_after_reply(Some(2)).await;
+}
+
+// Keep the receipt open after dispatch returns, so the budget rather than a
+// closed receipt must prevent the queued publish on the replacement connection.
+async fn queued_stop_after_reply(mode: Option<u8>) {
     let mut budget = None;
+    if mode.is_none() {
+        let result: Result<(), Error> = crate::stop_deadline::run(async {
+            budget = crate::stop_deadline::current();
+            std::future::pending().await
+        })
+        .await;
+        assert!(matches!(result, Err(Error::NotSent(_))));
+    }
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = control_client(&fake);
+    let (sent, mut received) = oneshot::channel();
     let result: Result<(), Error> = crate::stop_deadline::run(async {
-        budget = crate::stop_deadline::current();
-        std::future::pending().await
+        if mode.is_some() {
+            budget = crate::stop_deadline::current();
+        }
+        c.stops
+            .send(CommandRequest {
+                budget,
+                payload: json!({"print":{"command":"stop"}}),
+                identity: None,
+                name: "Test cube".into(),
+                sent,
+            })
+            .await
+            .unwrap();
+        if matches!(mode, Some(0 | 1)) {
+            if mode == Some(1) {
+                tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+                    .await
+                    .unwrap_err();
+            }
+            crate::stop_deadline::dispatched();
+            Err(Error::Unavailable)
+        } else {
+            Ok(())
+        }
     })
     .await;
-    assert!(matches!(result, Err(Error::Refused(_))));
+    assert_eq!(result.is_err(), matches!(mode, Some(0 | 1)));
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;
         }
     });
-    let fake = Fake::new().await;
-    fake.ready.store(true, Ordering::SeqCst);
-    let c = control_client(&fake);
-    let (sent, mut received) = oneshot::channel();
-    c.stops
-        .send(CommandRequest {
-            budget,
-            payload: json!({"print":{"command":"stop"}}),
-            identity: None,
-            name: "Test cube".into(),
-            sent,
-        })
-        .await
-        .unwrap();
-    // Start the actual TLS/MQTT worker with an expired request still queued.
+    // Exercise reconnect retention before starting the actual TLS/MQTT worker.
+    let mut stops = c.stop_rx.lock().await.take().unwrap();
+    let (_closed_tx, mut closed) = watch::channel(false);
+    let mut pending = None;
+    reconnect_wait(&mut closed, &mut stops, &mut pending, 60).await;
+    stops.close();
+    // Put the retained request into a replacement worker queue.
+    let (replacement, rx) = mpsc::channel(8);
+    replacement.send(pending.take().unwrap()).await.unwrap();
+    *c.stop_rx.lock().await = Some(rx);
     c.snapshot().await;
     let mut outcome = None;
     for _ in 0..100_000 {
@@ -1320,12 +1370,23 @@ async fn expired_stop_budget_reaches_mqtt_worker_without_publishing() {
             Err(error) => panic!("Stop receipt closed: {error}"),
         }
     }
-    assert_eq!(
-        outcome.unwrap().unwrap_err().to_string(),
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
-    );
-    assert!(fake.commands.lock().await.is_empty());
+    if mode == Some(2) {
+        outcome.unwrap().unwrap();
+        for _ in 0..100_000 {
+            if !fake.commands.lock().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    } else {
+        assert_eq!(outcome.unwrap().unwrap_err().to_string(),
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+    }
     c.shutdown().await;
+    assert_eq!(
+        fake.commands.lock().await.len(),
+        usize::from(mode == Some(2))
+    );
     clock.abort();
 }
 
