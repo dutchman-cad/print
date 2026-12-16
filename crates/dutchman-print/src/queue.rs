@@ -422,7 +422,7 @@ pub(super) async fn dispatch(
         let bound = entry.prepared.as_deref().ok_or_else(|| refused("Request a queue confirmation before dispatch."))?;
         let printer = app.backend.job_printer(bound).await.map_err(backend_error)?;
         if !propose(&app, &entries).await?.iter().any(|p| p.id == id && p.printer.as_ref() == Some(&printer)) {
-            return Err(refused("The proposal changed. Read fresh status and confirm again."));
+            return Err(refused("The proposed printer changed. Ask for a new queue confirmation."));
         }
         confirm(&app, &headers, request, "start", bound).await?;
         if let Some(saved) = app.saved.lock().await.get_mut(bound) {
@@ -660,7 +660,7 @@ mod coverage_tests {
         .unwrap_err();
         assert_eq!(
             error,
-            refused("The proposal changed. Read fresh status and confirm again.")
+            refused("The proposed printer changed. Ask for a new queue confirmation.")
         );
         let entries = load(&app).await.unwrap();
         assert_eq!(entries.len(), 1);
@@ -689,7 +689,7 @@ mod coverage_tests {
                 error,
                 (
                     StatusCode::CONFLICT,
-                    "Use queue dispatch for this job.".into()
+                    "This job belongs to the queue. Use queue dispatch.".into()
                 )
             );
         }

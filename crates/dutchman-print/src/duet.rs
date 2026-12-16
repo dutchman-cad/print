@@ -818,7 +818,7 @@ impl Client {
 }
 pub fn ready(live: &Snapshot) -> Result<(), Error> {
     if live.printer.state != PrinterState::Idle || live.status.as_deref() != Some("idle") {
-        return Err(refuse("Duet readiness is unknown or the printer is busy. Wait for fresh idle status before starting."));
+        return Err(refuse("The printer is busy or its readiness is unknown. Check printer status before starting."));
     }
     Ok(())
 }
@@ -1007,7 +1007,7 @@ mod tests {
             file: None,
             last_file: None,
         };
-        let message = "Duet readiness is unknown or the printer is busy. Wait for fresh idle status before starting.";
+        let message = "The printer is busy or its readiness is unknown. Check printer status before starting.";
         assert!(matches!(ready(&live), Err(Error::Refused(s)) if s == message));
         live.printer.state = PrinterState::Idle;
         live.status = None;

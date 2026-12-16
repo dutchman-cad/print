@@ -12,8 +12,8 @@ use std::time::Duration;
 use tokio::sync::{Barrier, Mutex};
 use tower::ServiceExt as _;
 
-const INVALID: &str = "Confirmation is invalid, used, or expired. Confirm again.";
-const CHANGED: &str = "The printer changed since you confirmed; confirm again.";
+const INVALID: &str = "This confirmation is no longer available. Ask for a new confirmation.";
+const CHANGED: &str = "The printer changed since you confirmed. Ask for a new confirmation.";
 #[derive(Default)]
 struct Time(AtomicU64, AtomicU64);
 impl Clock for Time {

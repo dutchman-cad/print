@@ -203,7 +203,7 @@ pub(super) async fn check() {
             assert_eq!(code, 409, "{filename}: {body}");
             assert_eq!(
                 body["error"],
-                "Confirmation is invalid, used, or expired. Confirm again."
+                "This confirmation is no longer available. Ask for a new confirmation."
             );
             let (code, start) = service::request(
                 &address,

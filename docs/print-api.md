@@ -143,7 +143,9 @@ resume requires paused. Start, clear, and resume are refused in attention and bu
 Cancel remains available for a matching tracked execution in attention.
 
 Start and resume require fresh telemetry. Missing, stale, contradictory, or unknown
-readiness blocks movement. Prepared file changes require a new preparation and review.
+readiness blocks movement. The shared refusal is `The printer is busy or its readiness is unknown. Check printer status before starting.`
+Prepared file changes return `Prepared file changed. Prepare and review the job again.`
+Backend-specific connection and readiness problems retain their own explanation.
 Commands with uncertain results require status reconciliation; clients must never repeat
 Start automatically. A cancellation requested while Start is pending remains pending until
 the same live job is cancelled and fresh telemetry confirms the outcome.
@@ -546,11 +548,11 @@ live name, and optional live file path must still match.
 An unused challenge from before a service restart returns 409 with
 `The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with
-"The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
+"The printer changed since you confirmed. Ask for a new confirmation." Invalid, expired, or consumed
 challenges and reused header values also return 409 with
-`Confirmation is invalid, used, or expired. Confirm again.` Issuance can refuse with
+`This confirmation is no longer available. Ask for a new confirmation.` Issuance can refuse with
 `This action is not possible now. Read fresh status and check bed clearance.`,
-`Prepare and review this job again.`, or `Resolve Bambu alerts before starting: {detail}.`
+`This job has no saved review. Prepare and review the job again.`, or `Resolve Bambu alerts before starting: {detail}.`
 (the last message includes the safe alert detail). Obtain a new challenge and confirmation;
 never automatically repeat Start after an uncertain result.
 

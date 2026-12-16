@@ -944,7 +944,7 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         .await
         .unwrap();
         assert_eq!(code, StatusCode::CONFLICT);
-        assert_eq!(error(&body), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert_eq!(error(&body), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert_eq!(
             act(&app, "start", Some("one")).await.0,
             StatusCode::CONFLICT
@@ -963,7 +963,7 @@ async fn lost_start_preserves_exact_message() {
     f.shared.machine.lock().await.start_lost = true;
     let (code, body) = act(&app, "start", Some("one")).await;
     assert_eq!(code, StatusCode::CONFLICT);
-    assert_eq!(error(&body), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+    assert_eq!(error(&body), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
     assert_eq!(job(&app).await["state"], "printing");
     let (code, _) = act(&app, "start", Some("one")).await;
     assert_eq!(code, StatusCode::CONFLICT);

@@ -4790,7 +4790,7 @@ async fn stop_and_cancel_go_out_when_confirmations_cannot_be_saved() {
             let (status, _, body) = send(&app, action(&path, Some(&token()))).await;
             assert!(status.is_client_error());
             assert!(String::from_utf8_lossy(&body)
-                .contains("Confirmation is invalid, used, or expired. Confirm again."));
+                .contains("This confirmation is no longer available. Ask for a new confirmation."));
         }
     }
 }
@@ -5444,8 +5444,9 @@ async fn slow_saves_do_not_delay_stop_or_cancel() {
                 .await
                 .unwrap();
                 assert!(status.is_client_error());
-                assert!(String::from_utf8_lossy(&body)
-                    .contains("Confirmation is invalid, used, or expired. Confirm again."));
+                assert!(String::from_utf8_lossy(&body).contains(
+                    "This confirmation is no longer available. Ask for a new confirmation."
+                ));
                 drop(late);
                 drop(early);
             }
