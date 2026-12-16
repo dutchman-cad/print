@@ -47,6 +47,34 @@ async fn failed_save_is_reported_without_blocking_stop_and_clears_after_recovery
     let (code, health) = service::request(&address, "GET", "/healthz", Value::Null).await;
     assert_eq!(code, 200, "{health}");
     assert!(health["last_save_failed_at"].is_u64(), "{health}");
+
+    // Parse the published example, so documentation keys cannot drift from the service.
+    let docs = include_str!("../../../docs/print-api.md");
+    let example = docs
+        .split_once("<!-- failed-save-health-example -->")
+        .unwrap()
+        .1
+        .split_once("```json\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    let example: Value = serde_json::from_str(example).unwrap();
+    let example_object = example.as_object().unwrap();
+    let health_object = health.as_object().unwrap();
+    assert_eq!(
+        example_object
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>(),
+        health_object
+            .keys()
+            .collect::<std::collections::BTreeSet<_>>()
+    );
+    assert_eq!(example["service"], health["service"]);
+    assert_eq!(example["api"], health["api"]);
+    assert!(example["last_save_failed_at"].is_u64());
+
     let (code, printers) = service::request(&address, "GET", "/api/v1/printers", Value::Null).await;
     assert_eq!(code, 200, "{printers}");
     assert_eq!(

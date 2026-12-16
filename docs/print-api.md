@@ -33,8 +33,20 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 IDs are opaque strings returned by the server; clients encode them as URL path segments.
 Health responses contain required `service` (string identifying the implementation) and
 `api` (integer, 1). Health is public and does not require authentication.
-The CLI `status --server URL --json` retains the optional `last_save_failed_at` Unix
-timestamp; text output displays the failure time and private storage guidance.
+After a failed or timed-out state save, health and each printer report include
+`last_save_failed_at`, a nonnegative 64-bit integer containing the most recent failure
+time in Unix seconds. It is omitted before any failure and clears after the next successful
+state save or service restart. Check the private data folder's free space and write access.
+The diagnostic does not change the health response's HTTP 200 status or printer controls.
+For example, `GET /healthz` after a failed save returns:
+
+<!-- failed-save-health-example -->
+```json
+{"service":"dutchman-print","api":1,"last_save_failed_at":1700000000}
+```
+
+The CLI `status --server URL --json` retains this field; text output displays the
+failure time and private storage guidance (see the guide's Save limits section).
 
 Servers may require HTTP Basic authentication on all other routes. A 401 response includes
 `WWW-Authenticate: Basic realm="Dutchman Print", charset="UTF-8"`. Use HTTPS when authentication crosses an untrusted network.
