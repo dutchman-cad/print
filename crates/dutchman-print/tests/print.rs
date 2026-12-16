@@ -4860,3 +4860,276 @@ fn odd_file_names_prepare_and_round_trip_cli_history() {
         );
     }
 }
+
+// Each input gets a distinct synthetic preview, making cross-job copies visible.
+struct IsolationBackend {
+    inner: Arc<Simulated>,
+}
+impl Backend for IsolationBackend {
+    fn printers(
+        &self,
+    ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
+        self.inner.printers()
+    }
+    fn prepare<'a>(
+        &'a self,
+        id: &'a str,
+        path: &'a Path,
+        printer: &'a str,
+        options: Options,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Estimate> {
+        Box::pin(async move {
+            let mut estimate = self.inner.prepare(id, path, printer, options).await?;
+            let mut preview = b"\x89PNG\r\n\x1a\n".to_vec();
+            preview.extend(std::fs::read(path).unwrap());
+            let source = path.with_extension("png");
+            std::fs::write(&source, preview).unwrap();
+            estimate.preview = Some(source);
+            Ok(estimate)
+        })
+    }
+    forward_job!(start);
+    forward_job!(cancel);
+    forward_job!(pause);
+    forward_job!(resume);
+    forward_job!(job);
+    fn forget<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.forget(id)
+    }
+    fn clear<'a>(&'a self, id: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
+        self.inner.clear(id)
+    }
+    fn stop<'a>(
+        &'a self,
+        printer: &'a str,
+        identity: &'a str,
+        name: &'a str,
+        path: Option<&'a str>,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Printer> {
+        self.inner.stop(printer, identity, name, path)
+    }
+}
+
+type IsolationChunk = Result<bytes::Bytes, std::io::Error>;
+
+// Notify only after the handler consumed a chunk and requested the next one.
+fn held_isolation_upload() -> (
+    Request<Body>,
+    tokio::sync::mpsc::Sender<IsolationChunk>,
+    Arc<tokio::sync::Notify>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::channel::<IsolationChunk>(2);
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let stream = futures_util::stream::unfold(
+        (rx, false, waiting.clone()),
+        |(mut rx, consumed, waiting)| async move {
+            if consumed {
+                waiting.notify_one();
+            }
+            rx.recv().await.map(|chunk| (chunk, (rx, true, waiting)))
+        },
+    );
+    let request = Request::post("/api/v1/jobs")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from_stream(stream))
+        .unwrap();
+    (request, tx, waiting)
+}
+
+async fn isolation_case(different: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(
+        Arc::new(IsolationBackend {
+            inner: simulation(clock.clone()),
+        }),
+        settings(dir.path(), clock),
+    );
+    let live = ready(&app).await;
+    // Each confirmed action needs a token of its own.
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+    let live_id = live["id"].as_str().unwrap();
+    accepted(
+        &app,
+        confirmed(&app, &format!("/api/v1/jobs/{live_id}/start"), &token()).await,
+        200,
+    )
+    .await;
+    let first = model();
+    let second = if different {
+        zip(&[("3D/demo.model", b"<model different='yes'/>")])
+    } else {
+        first.clone()
+    };
+    let mut uploads = Vec::new();
+    for content in [&first, &second] {
+        let bytes = form(&[("same.3mf", content)], &[("printer", "demo")]);
+        let middle = bytes.len() / 2;
+        let (request, tx, waiting) = held_isolation_upload();
+        let cloned = app.clone();
+        let task = tokio::spawn(async move { accepted(&cloned, request, 201).await });
+        tx.send(Ok(bytes::Bytes::copy_from_slice(&bytes[..middle])))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), waiting.notified())
+            .await
+            .unwrap();
+        uploads.push((tx, bytes[middle..].to_vec(), task));
+    }
+    // Neither upload can complete before this Stop returns.
+    let stopped = tokio::time::timeout(Duration::from_secs(60), async {
+        accepted(
+            &app,
+            confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+            200,
+        )
+        .await
+    })
+    .await
+    .unwrap();
+    assert_eq!(stopped["state"], "idle");
+    let mut jobs = Vec::new();
+    for (tx, rest, task) in uploads {
+        tx.send(Ok(bytes::Bytes::from(rest))).await.unwrap();
+        drop(tx);
+        jobs.push(
+            tokio::time::timeout(Duration::from_secs(60), task)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    let a = jobs[0]["id"].as_str().unwrap();
+    let b = jobs[1]["id"].as_str().unwrap();
+    assert_ne!(a, b);
+    for (id, content) in [(a, &first), (b, &second)] {
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            *content
+        );
+        let mut expected = b"\x89PNG\r\n\x1a\n".to_vec();
+        expected.extend(content);
+        let (status, _, preview) = send(&app, get(&format!("/api/v1/jobs/{id}/preview.png"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(preview, expected);
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("preview.png")).unwrap(),
+            expected
+        );
+    }
+    let before = accepted(&app, get(&format!("/api/v1/jobs/{b}")), 200).await;
+    let clear = confirmed(&app, "/api/v1/printers/demo/clear", &token()).await;
+    assert_eq!(send(&app, clear).await.0, StatusCode::NO_CONTENT);
+    let started = accepted(
+        &app,
+        confirmed(&app, &format!("/api/v1/jobs/{a}/start"), &token()).await,
+        200,
+    )
+    .await;
+    assert_eq!(started["state"], "printing");
+    assert_eq!(
+        accepted(&app, get(&format!("/api/v1/jobs/{b}")), 200).await,
+        before
+    );
+    assert_eq!(
+        accepted(&app, get(&format!("/api/v1/jobs/{live_id}")), 200).await["state"],
+        "cancelled"
+    );
+    for (id, content) in [(a, &first), (b, &second)] {
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            *content
+        );
+        let mut expected = b"\x89PNG\r\n\x1a\n".to_vec();
+        expected.extend(content);
+        assert_eq!(
+            send(&app, get(&format!("/api/v1/jobs/{id}/preview.png")))
+                .await
+                .2,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn simultaneous_identical_uploads_remain_separate_and_allow_stop() {
+    isolation_case(false).await;
+}
+
+#[tokio::test]
+async fn simultaneous_same_name_different_uploads_remain_separate_and_allow_stop() {
+    isolation_case(true).await;
+}
+
+#[tokio::test]
+async fn disconnected_half_upload_leaves_no_job_or_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let existing = ready(&app).await;
+    let before: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    let bytes = form(&[("same.3mf", &model())], &[("printer", "demo")]);
+    let (request, tx, waiting) = held_isolation_upload();
+    let cloned = app.clone();
+    let task = tokio::spawn(async move { send(&cloned, request).await });
+    tx.send(Ok(bytes::Bytes::copy_from_slice(&bytes[..bytes.len() / 2])))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(60), waiting.notified())
+        .await
+        .unwrap();
+    let during: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| !before.contains(name))
+        .collect();
+    assert_eq!(during.len(), 1);
+    let abandoned = during[0].to_str().unwrap();
+    tx.send(Err(std::io::Error::new(
+        std::io::ErrorKind::ConnectionReset,
+        "synthetic disconnect",
+    )))
+    .await
+    .unwrap();
+    drop(tx);
+    let (status, _, _) = tokio::time::timeout(Duration::from_secs(60), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!dir.path().join(abandoned).exists());
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("saved.json")).unwrap()).unwrap();
+    assert!(saved.get(abandoned).is_none());
+    assert_eq!(saved.as_object().unwrap().len(), 1);
+
+    assert_eq!(
+        send(&app, get(&format!("/api/v1/jobs/{abandoned}")))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let after: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(after, before);
+    assert_eq!(
+        accepted(
+            &app,
+            get(&format!(
+                "/api/v1/jobs/{}",
+                existing["id"].as_str().unwrap()
+            )),
+            200
+        )
+        .await,
+        existing
+    );
+}
