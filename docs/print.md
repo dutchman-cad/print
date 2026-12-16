@@ -2502,7 +2502,11 @@ Every subcommand (including each `queue` operation) follows this table:
 | 1 | Printer unavailable: a requested operation could not reach or use the printer. |
 | 2 | Usage error: unknown command or option, missing required argument, invalid argument value, or conflicting flags detected by the argument parser. |
 | 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
-| 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
+| 1 | Internal or operational error: storage, preparation, serialization, server binding, or connection to the service failed. |
+| 130 | Stopped with Ctrl-C (or SIGTERM on Unix) after the job was prepared, including while waiting for confirmation. |
+
+Ctrl-C while a job is still being prepared exits with 1. An exit code never tells you
+whether a printer action was sent: read fresh status before doing anything else.
 
 Runtime error classes intentionally share code 1. Read stderr for the reason and
 next step; scripts should not infer a class by matching error text. Plain-text errors

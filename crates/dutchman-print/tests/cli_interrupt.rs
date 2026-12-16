@@ -40,3 +40,8 @@ fn interrupt_slow_status_then_run_next_command() {
 fn interrupt_queue_then_run_next_command() {
     interrupt("queue");
 }
+
+#[test]
+fn interrupt_after_preparation_exits_130() {
+    interrupt("prepared-prompt");
+}
