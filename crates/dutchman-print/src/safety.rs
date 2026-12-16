@@ -203,14 +203,17 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let claim = SaveClaim(claimed.clone());
     let (path, bytes) = (path.to_owned(), bytes.to_vec());
-    // The writer runs on its own, so it holds the file's lock until the disk answers.
+    // Keep the whole replacement on one blocking worker. Besides avoiding a
+    // worker handoff per syscall, this keeps a paused runtime from advancing
+    // its deadline between the filesystem operations. The async caller still
+    // times out without releasing the writer's file lock.
     let writer = async move {
         // Wait before detaching: timed-out callers must not leave queued tasks
         // and copies of state behind a filesystem operation that never returns.
         let writing = file_lock(&path, FileUse::Save).lock_owned().await;
-        tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || {
             let _writing = writing;
-            replace_file(&path, &bytes, &claimed).await
+            replace_file(&path, &bytes, &claimed)
         })
         .await
     };
@@ -223,12 +226,14 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     }
 }
 
-async fn replace_file(
+fn replace_file(
     path: &Path,
     bytes: &[u8],
     claimed: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt as _;
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
     if claimed.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(std::io::ErrorKind::TimedOut.into());
     }
@@ -241,22 +246,22 @@ async fn replace_file(
             .or_default() += 1;
     }
     let temporary = path.with_extension("new");
-    let mut options = tokio::fs::OpenOptions::new();
+    let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options.open(&temporary).await?;
-    file.write_all(bytes).await?;
-    file.sync_all().await?;
+    let mut file = options.open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     drop(file);
     if !SaveClaim::take(claimed) {
-        let _ = tokio::fs::remove_file(&temporary).await;
+        let _ = std::fs::remove_file(&temporary);
         return Err(std::io::ErrorKind::TimedOut.into());
     }
-    tokio::fs::rename(&temporary, path).await?;
+    std::fs::rename(&temporary, path)?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        tokio::fs::File::open(parent).await?.sync_all().await?;
+        std::fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
 }
@@ -264,6 +269,16 @@ async fn replace_file(
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_saves_finish_before_the_virtual_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        for _ in 0..20 {
+            write_state(&path, b"saved").await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+        }
+    }
 
     #[tokio::test]
     async fn a_save_that_took_too_long_never_replaces_a_newer_one() {
@@ -288,7 +303,7 @@ mod save_tests {
         let path = dir.path().join("state.json");
         write_state(&path, b"kept").await.unwrap();
         let claimed = std::sync::atomic::AtomicBool::new(true);
-        assert!(replace_file(&path, b"refused", &claimed).await.is_err());
+        assert!(replace_file(&path, b"refused", &claimed).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"kept");
     }
 }

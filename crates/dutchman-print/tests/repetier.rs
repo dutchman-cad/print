@@ -390,7 +390,10 @@ async fn lost_start_reply_is_reconciled_and_never_resent() {
     f.shared.machine.lock().await.start_lost = true;
     let (code, body) = act(&app, "start", Some("one")).await;
     assert_eq!(code, StatusCode::CONFLICT);
-    assert!(error(&body).contains("reply was lost"), "{body}");
+    assert!(
+        error(&body).contains("The reply to Start was lost."),
+        "{body}"
+    );
     assert_eq!(job(&app).await["state"], "printing");
     let (code, _) = act(&app, "start", Some("one")).await;
     assert_eq!(code, StatusCode::CONFLICT);

@@ -596,7 +596,7 @@ async fn lost_start_reply_is_reconciled_and_never_retried() {
         .await
         .unwrap_err()
         .to_string()
-        .contains("reply was lost"));
+        .contains("The reply to Start was lost."));
     assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
     assert!(b.start("one").await.is_err());
     assert_eq!(fake.count(Method::POST).await, 1);
