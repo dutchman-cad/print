@@ -79,7 +79,7 @@ struct Machine {
 }
 struct Shared {
     machine: Mutex<Machine>,
-    entered: Notify,
+    entered: Arc<Notify>,
     release: Notify,
     polled: Notify,
 }
@@ -158,8 +158,8 @@ async fn handle(
 
     if m.concurrent && parts.method != axum::http::Method::GET {
         drop(m);
-        // Hold the first reply while the other future is polled, with a bounded wait.
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        // Let the competing future run while this command is in flight.
+        tokio::task::yield_now().await;
         m = shared.machine.lock().await;
     }
     let authenticated = if m.digest {
@@ -199,6 +199,7 @@ async fn handle(
     }
     match (parts.method.as_str(), path.as_str()) {
         ("GET", "/api/v1/status") => {
+            if m.state == "BUSY" { shared.polled.notify_one(); }
             if m.hold_start && m.state == "PAUSED" { shared.polled.notify_one(); }
             if let Some((state, remaining)) = m.transition.take() {
                 if remaining == 0 { m.state = state; }
@@ -227,7 +228,7 @@ async fn handle(
             if m.block_start { drop(m); shared.entered.notify_one(); shared.release.notified().await; m = shared.machine.lock().await; }
             if m.start_code != 204 { return StatusCode::from_u16(m.start_code).unwrap().into_response(); }
             m.state = if m.hold_start { "PAUSED" } else { "PRINTING" }.into(); m.id += 1;
-            if let Some(partial) = m.stall_start { return stalled_reply::response(partial); }
+            if let Some(partial) = m.stall_start { return stalled_reply::response_signaled(partial, Some(shared.entered.clone())); }
 if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwrap(); }
             if m.hold_reply {
                 m.hold_reply = false;
@@ -299,7 +300,7 @@ impl Fake {
                 version: json!({"firmware":"test-1"}),
                 storage: json!({"storage_list":[{"path":"/test-disk","available":true,"read_only":false,"free_space":1000000}]}),
             }),
-            entered: Notify::new(),
+            entered: Arc::new(Notify::new()),
             release: Notify::new(),
             polled: Notify::new(),
         });
@@ -1181,6 +1182,7 @@ async fn clearance_expires_and_failed_late_or_changed_reads_withdraw_it() {
 }
 #[tokio::test]
 async fn monitor_sees_activity_between_client_reads_and_stops_without_clearance() {
+    let _clock = frozen_time::FrozenTime::new();
     let fake = Fake::new().await;
     let b = Arc::new(
         Safety::new(Arc::new(Printers::new(fake.config()).unwrap())).timing(
@@ -1192,11 +1194,21 @@ async fn monitor_sees_activity_between_client_reads_and_stops_without_clearance(
     b.monitor();
     b.clear("test").await.unwrap();
     fake.shared.machine.lock().await.state = "BUSY".into();
-    tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
+    // Let the monitor register its timer before advancing the full cadence.
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    fake.shared.polled.notified().await;
+    // The monitor holds a strong reference until fresh() has observed BUSY.
+    let began = std::time::Instant::now();
+    while Arc::strong_count(&b) != 1 {
+        assert!(began.elapsed() < std::time::Duration::from_secs(30));
+        tokio::task::yield_now().await;
+    }
     fake.shared.machine.lock().await.state = "IDLE".into();
     assert_eq!(b.printers().await.unwrap()[0].needs_clearing, Some(true));
     let reads = fake.shared.machine.lock().await.records.len();
-    tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+    tokio::time::advance(std::time::Duration::from_millis(2200)).await;
+    tokio::task::yield_now().await;
     assert_eq!(fake.shared.machine.lock().await.records.len(), reads);
 }
 #[tokio::test]
@@ -2180,21 +2192,33 @@ async fn simultaneous_queue_dispatch_sends_exactly_one_command() {
 
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    // Each case owns its loopback server and state; overlap the real deadlines.
-    let case = |partial| async move {
+    let _clock = frozen_time::FrozenTime::new();
+    for partial in [false, true] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = f.backend(dir.path()).await;
         b.clear("test").await.unwrap();
         f.shared.machine.lock().await.stall_start = Some(partial);
-        let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
-            .await
-            .unwrap();
+        let request = b.start("one");
+        tokio::pin!(request);
+        tokio::select! {
+            _ = f.shared.entered.notified() => {}
+            _ = &mut request => panic!("Start completed before the peer stalled"),
+        }
+        // The server accepted Start; expire its unchanged reply budget.
+        let result = tokio::select! {
+            result = &mut request => result,
+            _ = async {
+                loop {
+                    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+                    tokio::task::yield_now().await;
+                }
+            } => panic!("Clock driver unexpectedly completed"),
+        };
         assert_eq!(result.unwrap_err().to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.count(Method::POST).await, 1);
-    };
-    tokio::join!(case(false), case(true));
+    }
 }
 
 /// The printer's status once it reports a live job; the first reads may predate the command.
@@ -2209,7 +2233,7 @@ async fn live_job(safety: &Safety, printer: &str) -> dutchman_print::backend::Pr
             began.elapsed() < std::time::Duration::from_secs(30),
             "No live job: {live:?}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::task::yield_now().await;
     }
 }
 
