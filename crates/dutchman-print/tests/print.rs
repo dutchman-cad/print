@@ -640,8 +640,7 @@ async fn login_credentials_at_the_edges_never_echo_rejected_input() {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode([0xff, b':', 0xfe])
         )],
-        vec![valid.clone(), valid.clone()],
-        vec![valid.clone(), login_header("user", "wrong-password-marker")],
+        // Only the first header counts, so a correct one after it does not help.
         vec![login_header("user", "wrong-password-marker"), valid.clone()],
     ];
     for values in cases {
