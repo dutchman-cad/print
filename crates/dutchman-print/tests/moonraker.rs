@@ -3061,3 +3061,259 @@ async fn stalled_disk_stop_cancel_and_start_boundaries() {
         }
     }
 }
+
+// Both owners of the shared state are real executables, rather than an in-process router.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart() {
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    async fn raw_request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+        token: Option<&str>,
+        content_type: &str,
+    ) -> (u16, Value) {
+        tokio::time::timeout(Duration::from_secs(40), async {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+
+            let confirmation = token.map(|s| format!("Plugin-Confirmation: {s}\r\n")).unwrap_or_default();
+            stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: {content_type}\r\n{confirmation}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.take(1 << 20).read_to_end(&mut bytes).await.unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            let (head, body) = text.split_once("\r\n\r\n").unwrap();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            (status, if body.is_empty() { Value::Null } else { serde_json::from_str(body).unwrap() })
+        }).await.unwrap()
+    }
+
+    async fn request(
+        address: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        raw_request(
+            address,
+            method,
+            path,
+            body.to_string().into_bytes(),
+            // Each confirmed action needs a token of its own.
+            Some(&dutchman_print::new_job_id().unwrap().repeat(2)),
+            "application/json",
+        )
+        .await
+    }
+    async fn action(address: std::net::SocketAddr, action: &str, job: &str) -> (u16, Value) {
+        let intent = if action == "start" {
+            json!({"action":action,"printer":"test","job":job})
+        } else {
+            json!({"action":action,"printer":"test"})
+        };
+        let (code, challenge) = request(address, "POST", "/api/v1/confirmations", intent).await;
+        assert_eq!(code, 201, "{challenge}");
+        let path = if action == "start" {
+            format!("/api/v1/jobs/{job}/start")
+        } else {
+            format!("/api/v1/printers/test/{action}")
+        };
+        request(
+            address,
+            "POST",
+            &path,
+            json!({"confirmation":challenge["id"]}),
+        )
+        .await
+    }
+    async fn launch(config: &Path, data: &Path) -> (Child, std::net::SocketAddr) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let mut child = Child(
+            std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+                .arg("--config")
+                .arg(config)
+                .arg("--data-dir")
+                .arg(data)
+                .args(["serve", "--listen", &address.to_string()])
+                .env_remove("DUTCHMAN_PRINT_PASSWORD")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let began = Instant::now();
+        loop {
+            if tokio::net::TcpStream::connect(address).await.is_ok() {
+                break;
+            }
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "serve exited during startup"
+            );
+            assert!(
+                began.elapsed() < Duration::from_secs(40),
+                "serve did not listen"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        (child, address)
+    }
+    for phase in ["prepare", "start", "poll"] {
+        const JOB: &str = "0123456789abcdef0123456789abcdef";
+        let f = Fake::new().await;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        dutchman_serve::prepare_data_dir(&data).unwrap();
+        let model = input(root.path());
+        let raw = Printers::new(f.config()).unwrap();
+        raw.prepare(JOB, &model, "test", Options::default())
+            .await
+            .unwrap();
+        raw.save(&data.join("jobs.json")).await.unwrap();
+        drop(raw);
+        let config = root.path().join("config.toml");
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", f.url)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (child, address) = launch(&config, &data).await;
+        assert_eq!(action(address, "clear", JOB).await.0, 204);
+        if phase != "start" {
+            assert_eq!(action(address, "start", JOB).await.0, 200);
+        }
+        {
+            let mut m = f.shared.machine.lock().await;
+            if phase == "start" || phase == "prepare" {
+                m.hold_reply = Some(
+                    if phase == "start" {
+                        "/printer/print/start"
+                    } else {
+                        "/server/info"
+                    }
+                    .into(),
+                );
+            } else {
+                m.block = Some("/server/history/list".into());
+            }
+        }
+        let bytes = std::fs::read(&model).unwrap();
+        let held = tokio::spawn(async move {
+            match phase {
+                "start" => action(address, "start", JOB).await,
+                "prepare" => {
+                    raw_request(
+                        address,
+                        "POST",
+                        "/api/v1/jobs?printer=test",
+                        bytes,
+                        None,
+                        "model/3mf",
+                    )
+                    .await
+                }
+                _ => request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await,
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(40), f.shared.entered.notified())
+            .await
+            .unwrap();
+        let out = tokio::time::timeout(
+            Duration::from_secs(40),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+                .arg("--config")
+                .arg(&config)
+                .arg("--data-dir")
+                .arg(&data)
+                .args(["stop", "test", "--yes"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            out.status.success(),
+            "{phase}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!held.is_finished(), "Stop must finish before {phase}");
+        f.shared.release.notify_one();
+        // The held request may succeed or be refused, but it must still be answered.
+        let response = tokio::time::timeout(Duration::from_secs(40), held)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.0 < 500, "{phase}: {response:?}");
+        let began = Instant::now();
+        loop {
+            let (code, job) =
+                request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+            assert_eq!(code, 200, "{phase}: {job}");
+            if job["state"] == "cancelled" {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(40), "{phase}: {job}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let began = Instant::now();
+        loop {
+            let rows = dutchman_print::history::query(&data, &Default::default())
+                .await
+                .unwrap();
+            if rows.iter().any(|r| r.outcome == "stopped") {
+                break;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(40),
+                "{phase}: stopped history was not saved"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        drop(child);
+        let (restarted, address) = launch(&config, &data).await;
+        let (code, job) =
+            request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+        assert_eq!(code, 200, "{phase}: {job}");
+        assert_eq!(job["state"], "cancelled", "{phase}: {job}");
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/cancel")
+                .count(),
+            1,
+            "{phase}"
+        );
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/start")
+                .count(),
+            1,
+            "{phase}: Start must never be replayed"
+        );
+        let rows = dutchman_print::history::query(&data, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().filter(|r| r.outcome == "stopped").count(),
+            1,
+            "{phase}"
+        );
+        drop(restarted);
+    }
+}
