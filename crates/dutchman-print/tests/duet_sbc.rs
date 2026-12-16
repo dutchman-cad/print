@@ -955,3 +955,115 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
         controls::unchanged(dir.path(), file);
     }
 }
+
+#[path = "helpers/duet_outcomes.rs"]
+mod duet_outcomes;
+
+#[tokio::test]
+async fn controls_before_first_write_preserve_history_and_bed_clearance() {
+    for action in ["stop", "cancel", "pause", "resume"] {
+        for failure in ["login refused", "deadline"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+            let before = f.commands().await;
+            {
+                let mut m = f.shared.machine.lock().await;
+                if failure == "login refused" {
+                    m.keys.clear();
+                    m.password = Some("refused-password".into());
+                } else {
+                    m.block = Some("/machine/model".into());
+                }
+            }
+            case.dispatch(false).await;
+            if failure == "deadline" {
+                f.shared.release.notify_one();
+            } else {
+                f.shared.machine.lock().await.password = Some("secret".into());
+            }
+            case.unchanged().await;
+            assert_eq!(f.commands().await, before, "{action}: {failure}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn preliminary_pause_then_failed_stop_is_uncertain_and_never_resent() {
+    for action in ["stop", "cancel"] {
+        for failure in ["refused", "timed out", "connection lost"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+            f.shared.machine.lock().await.stop_failure = Some(failure.into());
+            case.dispatch(true).await;
+            assert_eq!(
+                case.safety.printer("test").await.unwrap().needs_clearing,
+                Some(true)
+            );
+            assert_eq!(
+                f.commands().await,
+                vec![start_command(), "M25".into(), "M0".into()],
+                "{action}: {failure}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn already_paused_stop_and_cancel_send_only_m0() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+        case.safety.pause("test").await.unwrap();
+        let before = f.commands().await.len();
+        let live = case.safety.printer("test").await.unwrap();
+        if action == "stop" {
+            case.safety
+                .stop(
+                    "test",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+                .await
+                .unwrap();
+        } else {
+            case.safety.cancel("one").await.unwrap();
+        }
+        assert_eq!(&f.commands().await[before..], &["M0"]);
+    }
+}
+
+#[tokio::test]
+async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        raw.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+        f.shared.machine.lock().await.hold_controls = true;
+        case.dispatch(true).await;
+        assert_eq!(
+            case.safety.printer("test").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
+    }
+}
