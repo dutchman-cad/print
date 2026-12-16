@@ -6,7 +6,7 @@
   happened.
 - Add standalone Duet (RepRapFirmware) and `duet-sbc` (Duet Software Framework) monitoring and
   guarded G-code printing, including pause, resume, Cancel, and Stop. Pause before canceling
-  or stopping, check the configured nozzle size, and remove temporary print files.
+  or stopping and check the configured nozzle size.
 - Add Repetier-Server monitoring and guarded G-code printing by printer slug. Cancel applies
   only to jobs started by this companion; stopping other jobs, pause, and resume are not
   supported yet.

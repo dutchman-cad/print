@@ -6,6 +6,6 @@
 - Filter history in the command line and API, and export it as CSV with `history --csv` or `GET
   /api/v1/history?format=csv`.
 - Add history summaries with outcome counts, success rates, print times, and last finished
-  jobs. Mark outcomes that cannot be established after restart as unresolved.
-- The plain-text history list says "unresolved" for a job whose outcome is unknown, instead of
-  "ended". JSON and CSV keep the `ended` code.
+  jobs. Mark outcomes that cannot be established after restart as unresolved. The plain-text
+  history list also says "unresolved" instead of "ended" for unknown outcomes; JSON and CSV
+  keep the `ended` code.
