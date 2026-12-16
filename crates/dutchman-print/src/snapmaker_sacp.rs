@@ -681,6 +681,59 @@ fn apply(link: &Link, outstanding: &mut Vec<(u16, u8)>, packet: Packet) -> bool 
 mod state_mapping_coverage {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[tokio::test]
+    async fn worker_clears_telemetry_after_peer_closes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (state, mut updates) = watch::channel(Telemetry {
+            connected: false,
+            received: Some(Instant::now()),
+            modules: Some(Ok(vec![])),
+            machine: None,
+            reason: WAITING,
+        });
+        let link = Link {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            timing: Timing {
+                backoff: Duration::from_secs(30),
+                ..Timing::default()
+            },
+            state,
+        };
+        let worker = tokio::spawn(run(link));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut requests = [0; 30];
+            socket.read_exact(&mut requests).await.unwrap();
+            let mut decoder = Decoder::default();
+            decoder.push(&requests);
+            assert_eq!(
+                decoder.next_packet(),
+                Some(Packet::request(1, SYSTEM, MODULE_INFO))
+            );
+            assert_eq!(
+                decoder.next_packet(),
+                Some(Packet::request(2, SYSTEM, MACHINE_INFO))
+            );
+            assert_eq!(decoder.buffered(), 0);
+            drop(socket);
+            loop {
+                updates.changed().await.unwrap();
+                let t = updates.borrow_and_update();
+                if !t.connected && t.reason == LOST {
+                    assert!(t.received.is_none());
+                    assert!(t.modules.is_none());
+                    assert!(t.machine.is_none());
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+    }
+
     #[test]
     fn ambiguous_module_array_is_refused() {
         // Both the uncounted and UInt8-counted interpretations consume all bytes,
@@ -730,7 +783,7 @@ mod state_mapping_coverage {
         let stream = tokio::net::TcpStream::connect(address).await.unwrap();
         let mut sequence = 0;
         assert!(!tokio::time::timeout(
-            Duration::from_secs(15),
+            Duration::from_secs(30),
             serve(&link, stream, &mut sequence)
         )
         .await

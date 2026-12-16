@@ -38,6 +38,7 @@ pub struct Machine {
     pub stall_start: Option<bool>,
     pub block: Option<String>,
     pub hold_controls: bool,
+    pub hold_reply: bool,
     pub expire_on_gcode: bool,
     pub delay_reads: usize,
     pub block_model: bool,
@@ -285,7 +286,14 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 let file = m.file.clone();
                 apply(&mut m, "idle", None, file);
             }
-            return (StatusCode::OK, m.code_reply.clone()).into_response();
+            let reply = m.code_reply.clone();
+            if m.hold_reply {
+                m.hold_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+            }
+            return (StatusCode::OK, reply).into_response();
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -322,6 +330,7 @@ impl Fake {
                 lost: false,
                 block: None,
                 hold_controls: false,
+                hold_reply: false,
                 expire_on_gcode: false,
                 delay_reads: 0,
                 block_model: false,
