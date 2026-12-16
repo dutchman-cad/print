@@ -849,7 +849,7 @@ the same file. Stop waits up to 25 seconds, sends once, and returns 409 when unc
 After a Stop or Cancel of a running job is confirmed it has four seconds to go out, including waiting for another
 command to the same printer and any further identity checks. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
-Cancel uses the same deadline refusal as Stop. This refusal uses up the confirmation but
+Cancel uses the same deadline refusal as Stop (HTTP 409). The backend identifies this refusal by error type, independently of its message. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
 the Stop itself must still start within the four seconds. Once dispatch
