@@ -180,7 +180,8 @@ A successful dispatch removes the entry from the queue and returns the tracked j
 `dutchman-print --config config.toml printers` shows each printer's state. The same
 information is in `GET /api/v1/printers`, and a tracked job is in
 `GET /api/v1/jobs/{id}`; for a queue entry, use its `prepared` job id. The CLI commands
-`status`, `pause`, `resume`, and `cancel` act on jobs started by the CLI, which keeps its
+`status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids; `pause PRINTER_ID` and
+`resume PRINTER_ID` take configured printer ids. They act on jobs started by the CLI, which keeps its
 own state separate from the service. For service jobs use the API or SolidCraft, and for
 pause and resume each action needs a fresh confirmation challenge
 ([Confirmation](print-api.md#confirmation-for-machine-actions)).

@@ -53,13 +53,18 @@ of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapma
 list. Every printer that can start a job also asks for the bed check.
 Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
-nonempty plain text, at most 256 bytes; model descriptions are free text up to 256 bytes.
+nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
+Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
+to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
+`resume_commissioned`, `offline`, and `bed_sensor` default to false;
+`ams_mapping` defaults to an empty map. Named slicers are limited to 64.
 
 Without `--config`, the config path is:
 
 | Platform | Path |
 |---|---|
-| Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml`, or `~/.config/dutchman-print/config.toml` |
+| Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml` when XDG_CONFIG_HOME is absolute, otherwise `~/.config/dutchman-print/config.toml` |
 | macOS | `~/Library/Application Support/dutchman-print/config.toml` |
 | Windows | `%APPDATA%\dutchman-print\config.toml` |
 
@@ -99,7 +104,7 @@ CLI flags, and both API upload forms; refusal says "Profile names can't start wi
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
 Unknown slicer kinds produce an error naming the kind.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
-optional `datadir`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
+optional `datadir`, optional Cura `definition` and `settings`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
 one. Without a name, Dutchman selects the only slicer of the required kind: PrusaLink needs
 `prusaslicer`, Bambu needs `orcaslicer`. Missing or ambiguous choices are refused.
 OctoPrint, Moonraker, Snapmaker U1, Duet, and Repetier-Server accept all three kinds; select a named slicer when more than one is configured.
@@ -273,6 +278,8 @@ Without a terminal it refuses to start unless `--yes` is present. `--json` never
 without `--yes` it prepares only and returns the ready job and estimate; with `--yes` it
 starts and returns the printing job. Estimates go to stderr in plain mode; job JSON goes
 to stdout. `status`, `pause`, `resume`, and confirmed `cancel` return job JSON.
+`status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids.
+`pause PRINTER_ID` and `resume PRINTER_ID` take configured printer ids.
 `cancel`, `pause`, and `resume` ask for confirmation on a terminal unless given `--yes`.
 Scripts must pass `print ... --bed-clear --yes` after checking the bed.
 `clear <printer> [--yes]` only prints what would be acknowledged and explains that clearance
@@ -386,7 +393,7 @@ TOTAL    3     2     1       0          0        0      0           66.7%    0h0
 `ended_at`, `duration_seconds`, `estimate`. Fields containing commas, quotes or line breaks
 are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps are as
 stored, and `estimate` holds its JSON text. `--csv` cannot be combined with `--json` or
-`--summary`. JSON stays the default output.
+`--summary`. Without an output flag, history uses readable text.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
 size in bytes (the input file for simulation), source input label when known, estimates,
@@ -2053,7 +2060,38 @@ The offline `docs_links` integration test checks relative links and heading anch
 README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
 
+The [HTTP API specification](print-api.md#request-rejection-details) lists request schema
+rejections and body limits. Its route tables are checked against the
+server declarations by `tests/api_docs.rs`.
+
 The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+## Exit codes
+
+Every subcommand (including each `queue` operation) follows this table:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success, including `--help` and `--version`. |
+| 1 | Refused: safety checks, unsupported actions, missing jobs or printers, or required confirmation. |
+| 1 | Printer unavailable: a requested operation could not reach or use the printer. |
+| 2 | Usage error: unknown command or option, missing required argument, invalid argument value, or conflicting flags detected by the argument parser. |
+| 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
+| 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
+
+Runtime error classes intentionally share code 1. Read stderr for the reason and
+next step; scripts should not infer a class by matching error text. Validation
+performed after argument parsing also returns 1. Commands that do not load a
+config (`init` and `queue`) cannot fail because the global config file is missing.
+Not every class applies to every command: for example, `init` contacts no printer.
+
+Success means the requested command completed, rather than that a physical print
+finished. Listing can succeed with offline printers in its report. Declining an
+interactive confirmation is a successful no-op; `print --json` without `--yes`
+successfully prepares without starting. A noninteractive action requiring
+confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
+cannot start or stops with an error. These codes describe the CLI, not HTTP status
+codes or job outcomes in the API.
