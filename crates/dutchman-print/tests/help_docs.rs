@@ -78,3 +78,55 @@ fn guide_covers_visible_commands_and_long_flags() {
         missing.into_iter().collect::<Vec<_>>().join("\n")
     );
 }
+
+#[test]
+fn guide_covers_config_keys() {
+    let guide = include_str!("../../../docs/print.md");
+    for source in [
+        include_str!("../src/config.rs")
+            .split("impl Printer")
+            .next()
+            .unwrap(),
+        include_str!("../src/slicer.rs")
+            .split("fn default_timeout")
+            .next()
+            .unwrap(),
+    ] {
+        for line in source.lines() {
+            if let Some(field) = line.trim().strip_prefix("pub ") {
+                if field.starts_with("const ") {
+                    continue;
+                }
+                if let Some((key, _)) = field.split_once(':') {
+                    assert!(
+                        guide.contains(&format!("`{key}`"))
+                            || guide.contains(&format!("[{key}]"))
+                            || guide.contains(&format!("{key} ="))
+                            || guide.contains(&format!(".{key}")),
+                        "Config key {key} is missing from docs/print.md"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn documented_exit_codes() {
+    for (args, code) in [
+        (vec!["--help"], 0),
+        (vec!["--version"], 0),
+        (vec!["--not-a-print-option"], 2),
+        (vec!["serve", "--confirmation-seconds", "0"], 2),
+        (vec!["--config", env!("CARGO_MANIFEST_DIR"), "printers"], 1),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .args(&args)
+            .output()
+            .expect("Run CLI exit-code check");
+        assert_eq!(output.status.code(), Some(code), "Arguments: {args:?}");
+        if code == 1 {
+            assert!(String::from_utf8_lossy(&output.stderr).starts_with("dutchman-print: "));
+        }
+    }
+}

@@ -33,6 +33,7 @@ pub struct Record {
     pub data: Value,
 }
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub key: String,
     pub replies: BTreeMap<String, Value>,
     pub upload_status: Option<axum::http::StatusCode>,
@@ -332,7 +333,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         }
         _ => json!({"error":"Unknown command"}),
     };
-    axum::Json(value).into_response()
+    axum::Json(crate::controls::optional(value, &m.optional)).into_response()
 }
 impl Fake {
     pub async fn new() -> Self {
@@ -358,6 +359,7 @@ impl Fake {
                 models: vec![],
                 jobs: vec![],
                 next_id: 10,
+                optional: None,
                 records: vec![],
                 commands: vec![],
                 no_space: false,

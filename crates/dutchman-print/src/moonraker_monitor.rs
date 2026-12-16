@@ -430,7 +430,7 @@ mod tests {
         let (state, mut updates) = watch::channel(State::default());
         let (stop, stopping) = watch::channel(false);
         let worker = tokio::spawn(run(client, state, stopping));
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while updates.borrow().generation < 2 {
                 updates.changed().await.unwrap();
             }

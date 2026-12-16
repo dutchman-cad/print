@@ -86,6 +86,12 @@ impl Pending {
                 }
                 _ => {
                     eprintln!("{READ_ERROR}");
+                    // The next history write replaces this file, so keep what it held.
+                    // Damaged history must never stop printer actions.
+                    let copy = path.with_extension("damaged.json");
+                    if crate::safety::write_state(&copy, &bytes).await.is_err() {
+                        crate::history::log_error();
+                    }
                     None
                 }
             },
@@ -280,5 +286,63 @@ mod legacy_parser_tests {
             .unwrap()
             .history
             .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod exact_limit_tests {
+    use super::*;
+    #[test]
+    fn pending_and_legacy_count_limit_and_one_past() {
+        let record: Record = serde_json::from_value(serde_json::json!({"printer":"p","printer_kind":"simulated","outcome":"done","ended_at":"2026-10-30T00:01:00Z"})).unwrap();
+        let mut records = Records::new();
+        for i in 0..5000 {
+            records.insert(i.to_string(), record.clone());
+        }
+        assert_eq!(
+            parse_pending(&serde_json::to_vec(&records).unwrap())
+                .unwrap()
+                .len(),
+            5000
+        );
+        assert_eq!(
+            parse_legacy(&serde_json::to_vec(&serde_json::json!({"history":records})).unwrap())
+                .unwrap()
+                .history
+                .len(),
+            5000
+        );
+        records.insert("extra".into(), record);
+        assert_eq!(
+            parse_pending(&serde_json::to_vec(&records).unwrap())
+                .err()
+                .unwrap(),
+            READ_ERROR
+        );
+        assert_eq!(
+            parse_legacy(&serde_json::to_vec(&serde_json::json!({"history":records})).unwrap())
+                .err()
+                .unwrap(),
+            "Cannot read legacy history in safety.json. Check the private data folder."
+        );
+    }
+    #[test]
+    fn pending_byte_limit_and_one_past() {
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(16 << 20, b' ');
+        assert!(parse_pending(&bytes).unwrap().is_empty());
+        bytes.push(b' ');
+        assert_eq!(parse_pending(&bytes).err().unwrap(), READ_ERROR);
+    }
+    #[test]
+    fn legacy_byte_limit_and_one_past() {
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(16 << 20, b' ');
+        assert!(parse_legacy(&bytes).unwrap().history.is_empty());
+        bytes.push(b' ');
+        assert_eq!(
+            parse_legacy(&bytes).err().unwrap(),
+            "Cannot read legacy history in safety.json. Check the private data folder."
+        );
     }
 }

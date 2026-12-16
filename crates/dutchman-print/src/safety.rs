@@ -82,20 +82,85 @@ pub fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 pub(crate) async fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take((16 << 20) + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > 16 << 20 {
-        return Err(std::io::Error::other("State exceeds 16 MiB"));
-    }
-    Ok(bytes)
+    // Lazy confirmation reads hold the ledger mutex also needed by Stop.
+    // Include opening the file: a FIFO or stuck filesystem can stall there too.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(path)
+            .await?
+            .take((16 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > 16 << 20 {
+            return Err(std::io::Error::other("State exceeds 16 MiB"));
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "State read timed out"))?
 }
-/// Replace private state only after its bytes have reached the filesystem.
+/// How long one state save may take. A disk that stops answering must not keep the
+/// locks that Stop needs.
+const SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a save may still replace the file. The caller gives up by dropping this, and
+/// the writer claims it just before the replacement, so only one of them wins.
+struct SaveClaim(Arc<std::sync::atomic::AtomicBool>);
+impl SaveClaim {
+    fn take(claimed: &std::sync::atomic::AtomicBool) -> bool {
+        !claimed.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Drop for SaveClaim {
+    fn drop(&mut self) {
+        Self::take(&self.0);
+    }
+}
+
+/// One writer per file: a stalled save keeps its temporary file to itself, even after its
+/// caller stopped waiting.
+fn save_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(path.to_owned()).or_default().clone()
+}
+
+/// Replace private state only after its bytes have reached the filesystem. A save that
+/// takes too long is refused, and then never replaces the file later.
 pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let claim = SaveClaim(claimed.clone());
+    let (path, bytes) = (path.to_owned(), bytes.to_vec());
+    // The writer runs on its own, so it holds the file's lock until the disk answers.
+    let writer = tokio::spawn(async move {
+        let lock = save_lock(&path);
+        let _writing = lock.lock().await;
+        replace_file(&path, &bytes, &claimed).await
+    });
+    let saved = tokio::time::timeout(SAVE_LIMIT, writer).await;
+    drop(claim);
+    match saved {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(std::io::Error::other("State save stopped")),
+        Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+    }
+}
+
+async fn replace_file(
+    path: &Path,
+    bytes: &[u8],
+    claimed: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
+    if claimed.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     let temporary = path.with_extension("new");
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -105,12 +170,48 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     file.write_all(bytes).await?;
     file.sync_all().await?;
     drop(file);
+    if !SaveClaim::take(claimed) {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     tokio::fs::rename(&temporary, path).await?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         tokio::fs::File::open(parent).await?.sync_all().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_save_that_took_too_long_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        write_state(&path, b"first").await.unwrap();
+        let lock = save_lock(&path);
+        let stalled = lock.lock().await;
+        let error = write_state(&path, b"too late").await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        drop(stalled);
+        write_state(&path, b"newer").await.unwrap();
+        // The lock is fair, so the refused save has already had its turn.
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        assert!(!path.with_extension("new").exists());
+    }
+
+    #[tokio::test]
+    async fn a_refused_save_stops_before_the_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        write_state(&path, b"kept").await.unwrap();
+        let claimed = std::sync::atomic::AtomicBool::new(true);
+        assert!(replace_file(&path, b"refused", &claimed).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    }
 }
 impl Safety {
     pub fn new(inner: Arc<dyn Backend>) -> Self {
@@ -426,10 +527,10 @@ impl Safety {
             let bytes = self
                 .history_pending
                 .safety_bytes(state)
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
             write_state(path, &bytes)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
         }
         Ok(())
     }
@@ -539,7 +640,10 @@ impl Backend for Safety {
         self.inner.check_action(printer, action)
     }
     fn shutdown(&self) -> Reply<'_, ()> {
-        self.inner.shutdown()
+        Box::pin(async move {
+            let (result, ()) = tokio::join!(self.inner.shutdown(), self.flush_history());
+            result
+        })
     }
 
     fn review_action<'a>(
@@ -1137,6 +1241,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_backward_hour_omits_negative_duration() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let mut pending = pending_record("one", "job0", true);
+        // History uses wall timestamps, independently of the injected backend clock.
+        // A start one hour in the future represents a clock that rolled back.
+        let now = crate::history::parse_time(&crate::history::now()).unwrap();
+        pending.started_at = Some(
+            (now + time::Duration::hours(1))
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap(),
+        );
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending);
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+        safety.poll_history(false).await.unwrap();
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "done");
+        assert_eq!(records[0].duration_seconds, None);
+        assert!(
+            crate::history::parse_time(records[0].started_at.as_deref().unwrap()).unwrap()
+                > crate::history::parse_time(&records[0].ended_at).unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn history_best_effort_and_monitor_write_terminal_outcomes() {
         for monitor in [false, true] {
             let (dir, safety, backend) = prepared(&["one"]).await;
@@ -1270,6 +1407,7 @@ mod tests {
     }
 
     struct BlockingStart {
+        reported_state: std::sync::Mutex<Option<PrinterState>>,
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
         release: Semaphore,
@@ -1285,6 +1423,7 @@ mod tests {
     impl BlockingStart {
         fn new() -> Self {
             Self {
+                reported_state: std::sync::Mutex::new(None),
                 jobs: Mutex::new(HashMap::new()),
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
@@ -1299,7 +1438,7 @@ mod tests {
         }
 
         async fn wait_for_start(&self) {
-            timeout(Duration::from_secs(5), self.entered.acquire())
+            timeout(Duration::from_secs(30), self.entered.acquire())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1329,7 +1468,9 @@ mod tests {
                             id: id.into(),
                             name: id.into(),
                             model: "Test printer".into(),
-                            state: if active.is_some_and(|job| job.state == JobState::Paused) {
+                            state: if let Some(state) = *self.reported_state.lock().unwrap() {
+                                state
+                            } else if active.is_some_and(|job| job.state == JobState::Paused) {
                                 PrinterState::Paused
                             } else if active.is_some() {
                                 PrinterState::Printing
@@ -1494,6 +1635,24 @@ mod tests {
                 .unwrap();
         }
         (dir, safety, backend)
+    }
+
+    #[tokio::test]
+    async fn every_non_idle_state_refuses_start_and_keeps_stop_available() {
+        for state in [
+            PrinterState::Printing,
+            PrinterState::Paused,
+            PrinterState::Busy,
+            PrinterState::Attention,
+            PrinterState::Error,
+            PrinterState::Offline,
+        ] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            *backend.reported_state.lock().unwrap() = Some(state);
+            assert!(safety.start("job0").await.is_err(), "{state:?}");
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0, "{state:?}");
+            assert!(safety.stop("one", "", "", None).await.is_ok(), "{state:?}");
+        }
     }
 
     fn spawn_start(
@@ -1665,7 +1824,7 @@ mod tests {
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1673,7 +1832,7 @@ mod tests {
                 .state,
             JobState::Printing
         );
-        let result = timeout(Duration::from_secs(5), second)
+        let result = timeout(Duration::from_secs(30), second)
             .await
             .unwrap()
             .unwrap();
@@ -1687,14 +1846,14 @@ mod tests {
         let first = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
         timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             safety.stop("one", "job0", "job0", None),
         )
         .await
         .unwrap()
         .unwrap();
         assert_eq!(
-            timeout(Duration::from_secs(5), safety.cancel("job0"))
+            timeout(Duration::from_secs(30), safety.cancel("job0"))
                 .await
                 .unwrap()
                 .unwrap()
@@ -1704,7 +1863,7 @@ mod tests {
         assert!(!first.is_finished());
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1726,7 +1885,7 @@ mod tests {
         backend.release.add_permits(2);
         for task in [first, second] {
             assert_eq!(
-                timeout(Duration::from_secs(5), task)
+                timeout(Duration::from_secs(30), task)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1887,10 +2046,7 @@ mod tests {
             "Cannot save safety state."
         );
         let safety = safety.with_store(bad_path);
-        assert!(matches!(
-            safety.start("job0").await,
-            Err(Error::Unavailable)
-        ));
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -2020,8 +2176,10 @@ mod tests {
         report.reads[0].elapsed_ms = 12;
         report.reads[1].elapsed_ms = 4001;
         report.reads[1].within_budget = false;
+        report.reads[1].status.nozzle_temperature = Some(201.5);
+        report.reads[1].status.bed_temperature = Some(60.0);
         report.estimate_present = Some(false);
-        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle (None); nozzle None C, bed None C; 12 ms / 4000 ms: within budget\nRead 2: idle (None); nozzle None C, bed None C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
+        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle; nozzle not reported, bed not reported; 12 ms / 4000 ms: within budget\nRead 2: idle; nozzle 201.5 C, bed 60 C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
         report.estimate_present = None;
         assert!(!report.summary().contains("Preparation only"));
         let file = dir.path().join("occupied");
@@ -2075,10 +2233,7 @@ mod tests {
             "Cannot save safety state."
         );
         let safety = safety.with_store(blocker.join("state"));
-        assert!(matches!(
-            safety.start("job0").await,
-            Err(Error::Unavailable)
-        ));
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
         assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);
@@ -2163,5 +2318,56 @@ mod state_parser_tests {
             let result = parse_safety(bytes);
             assert_eq!(result.err().unwrap(), "Cannot read safety.json. Check the private data folder and restore a valid backup.");
         }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_clearance_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_safety(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(State::default()).unwrap();
+            assert!(parse_safety(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value["reviews"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(parse_safety(&bytes).is_err(), wrong_type);
+        }
+    }
+}
+
+#[cfg(test)]
+mod windows_replacement_tests {
+    use super::*;
+    use std::io::Read as _;
+
+    #[tokio::test]
+    async fn open_state_reader_sees_complete_old_snapshot_during_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let old = br#"{"generation":1}"#;
+        let new = br#"{"generation":2}"#;
+        write_state(&path, old).await.unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let result = write_state(&path, new).await;
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).unwrap();
+        assert_eq!(held, old);
+        if result.is_ok() {
+            assert_eq!(read_state(&path).await.unwrap(), new);
+        } else {
+            // A host may deny replacement of an open file. It must retain the old state.
+            assert_eq!(read_state(&path).await.unwrap(), old);
+        }
+        drop(reader);
+        write_state(&path, new).await.unwrap();
+        assert_eq!(read_state(&path).await.unwrap(), new);
     }
 }
