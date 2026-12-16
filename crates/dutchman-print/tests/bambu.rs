@@ -1679,3 +1679,127 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
         }
     }
 }
+
+async fn control_json(
+    app: &axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, serde_json::Value) {
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        app.clone().oneshot(request),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_not_sent_controls_preserve_history_and_bed_check() {
+    for fault in ["connection", "login", "deadline"] {
+        for action in ["stop", "pause", "resume"] {
+            let c = Control::new().await;
+            c.clear_start().await;
+            if action == "resume" {
+                c.action("pause").await.unwrap();
+            }
+            let (status, challenge) = control_json(
+                &c.app,
+                Request::post("/api/v1/confirmations")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"action":action,"printer":"bambu"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            let before = c.status().await.needs_clearing;
+            let (_, history) = control_json(
+                &c.app,
+                Request::get("/api/v1/history").body(Body::empty()).unwrap(),
+            )
+            .await;
+            let count = c.fake.commands.lock().await.len();
+            match fault {
+                "connection" => c
+                    .fake
+                    .refuse_connections
+                    .store(usize::MAX, Ordering::SeqCst),
+                "login" => c.fake.reject_login.store(true, Ordering::SeqCst),
+                _ => c.fake.hold_login.store(true, Ordering::SeqCst),
+            }
+            c.fake.reports.send(serde_json::Value::Null).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while c.status().await.state != PrinterState::Offline {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let (status, reply) = control_json(
+                &c.app,
+                Request::post(format!("/api/v1/printers/bambu/{action}"))
+                    .header("Content-Type", "application/json")
+                    .header("Plugin-Confirmation", "e".repeat(64))
+                    .body(Body::from(
+                        json!({"confirmation":challenge["id"]}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{fault}/{action}: {reply}");
+            assert_eq!(reply["sent"], false, "{fault}/{action}: {reply}");
+            let (_, after) = control_json(
+                &c.app,
+                Request::get("/api/v1/history").body(Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(after, history, "{fault}/{action}");
+            assert_eq!(c.status().await.needs_clearing, before, "{fault}/{action}");
+            assert_eq!(
+                c.fake.commands.lock().await.len(),
+                count,
+                "{fault}/{action}"
+            );
+            c.backend.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
+    for action in ["stop", "pause", "resume"] {
+        let c = Control::new().await;
+        c.clear_start().await;
+        if action == "resume" {
+            c.action("pause").await.unwrap();
+        }
+        let count = c.fake.commands.lock().await.len();
+        // Neither a PUBACK nor an application acknowledgement or state transition follows.
+        c.fake.withhold_control_reply.store(true, Ordering::SeqCst);
+        let reply = c.machine(action, None).await.unwrap_err();
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert!(reply.get("sent").is_none(), "{action}: {reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains("not confirmed"),
+            "{action}: {reply}"
+        );
+        assert_eq!(c.fake.commands.lock().await.len(), count + 1);
+        c.fake.withhold_control_reply.store(false, Ordering::SeqCst);
+        let connections = c.fake.connections.load(Ordering::SeqCst);
+        let requests = c.fake.requests.load(Ordering::SeqCst);
+        c.fake.reports.send(serde_json::Value::Null).unwrap();
+        Fake::wait(&c.fake.connections, connections + 1).await;
+        Fake::wait(&c.fake.requests, requests + 1).await;
+        // A fresh full report proves that the new connection has drained MQTT traffic.
+        c.report(json!({"print":{"gcode_state":if action == "resume" {"PAUSE"} else {"RUNNING"}}}))
+            .await;
+        assert_eq!(c.fake.commands.lock().await.len(), count + 1, "{action}");
+        c.backend.shutdown().await.unwrap();
+    }
+}
