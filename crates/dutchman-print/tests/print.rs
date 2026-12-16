@@ -5580,3 +5580,62 @@ async fn queue_at_capacity_allows_stop_and_cancel() {
         .unwrap();
     }
 }
+
+#[tokio::test]
+async fn windows_aliasing_metadata_keeps_separate_job_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let names = ["Part", "part", "part.", "part ", "CON.", "NUL "];
+    let mut ids = std::collections::BTreeMap::new();
+    for name in names {
+        let filename = format!("{name}.3mf");
+        let job = accepted(
+            &app,
+            upload(
+                &[(&filename, &model())],
+                &[("printer", "demo"), ("name", name)],
+            ),
+            201,
+        )
+        .await;
+        assert_eq!(job["name"], name);
+        let id = job["id"].as_str().unwrap();
+        assert!(ids.insert(id.to_ascii_lowercase(), name).is_none());
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            model()
+        );
+    }
+    // Check earlier jobs after every upload, so an alias cannot silently replace one.
+    for (id, name) in ids {
+        let job = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        assert_eq!(job["name"], name);
+        assert_eq!(
+            std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+            model()
+        );
+    }
+}
+
+#[tokio::test]
+async fn upload_name_longer_than_native_component_is_only_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let app = router(simulation(clock.clone()), settings(dir.path(), clock));
+    let filename = format!("{}.3mf", "x".repeat(1024));
+    let job = accepted(
+        &app,
+        upload(
+            &[(&filename, &model())],
+            &[("printer", "demo"), ("name", "Synthetic")],
+        ),
+        201,
+    )
+    .await;
+    let id = job["id"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join(id).join("input.3mf")).unwrap(),
+        model()
+    );
+}
