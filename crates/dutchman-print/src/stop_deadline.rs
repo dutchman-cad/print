@@ -13,11 +13,7 @@ pub(crate) struct Budget {
 tokio::task_local! { static CURRENT: Budget; }
 const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
 fn expired() -> Error {
-    Error::Refused(EXPIRED.into())
-}
-/// Only this refusal guarantees that the deadline prevented the send.
-pub(crate) fn not_sent(error: &Error) -> bool {
-    matches!(error, Error::Refused(message) if message == EXPIRED)
+    Error::NotSent(EXPIRED.into())
 }
 pub(crate) fn current() -> Option<Budget> {
     CURRENT.try_with(Clone::clone).ok()
@@ -113,7 +109,7 @@ mod tests {
         })
         .await;
         assert!(
-            matches!(result, Err(Error::Refused(message)) if message == "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.")
+            matches!(result, Err(Error::NotSent(message)) if message == "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.")
         );
         assert!(lock.try_lock().is_err());
         drop(held);
@@ -126,7 +122,7 @@ mod tests {
             Ok(())
         })
         .await;
-        assert!(matches!(result, Err(Error::Refused(_))));
+        assert!(matches!(result, Err(Error::NotSent(_))));
     }
     #[tokio::test(start_paused = true)]
     async fn sent_command_keeps_its_reconciliation() {

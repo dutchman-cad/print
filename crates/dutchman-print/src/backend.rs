@@ -16,6 +16,9 @@ pub enum Error {
     Busy,
     #[error("{0}")]
     Refused(String),
+    /// The action was refused before anything was sent to the printer.
+    #[error("{0}")]
+    NotSent(String),
     #[error("The backend is unavailable or offline. Try again later.")]
     Unavailable,
     /// The action was refused before anything went to the printer.

@@ -1167,7 +1167,7 @@ impl Backend for Safety {
             if result
                 .as_ref()
                 .err()
-                .is_some_and(crate::stop_deadline::not_sent)
+                .is_some_and(|error| matches!(error, Error::NotSent(_)))
             {
                 return result;
             }
@@ -1202,7 +1202,7 @@ impl Backend for Safety {
             if result
                 .as_ref()
                 .err()
-                .is_some_and(crate::stop_deadline::not_sent)
+                .is_some_and(|error| matches!(error, Error::NotSent(_)))
             {
                 return result;
             }
@@ -2020,6 +2020,7 @@ mod tests {
     struct BlockingStart {
         command_lock: Mutex<()>,
         bounded_controls: std::sync::atomic::AtomicBool,
+        reword_unsent: std::sync::atomic::AtomicBool,
         reported_state: std::sync::Mutex<Option<PrinterState>>,
         fleet: Vec<String>,
         controls: Mutex<Vec<(String, String)>>,
@@ -2042,6 +2043,7 @@ mod tests {
             Self {
                 command_lock: Mutex::new(()),
                 bounded_controls: std::sync::atomic::AtomicBool::new(false),
+                reword_unsent: std::sync::atomic::AtomicBool::new(false),
                 reported_state: std::sync::Mutex::new(None),
                 fleet: vec!["one".into(), "two".into()],
                 controls: Mutex::new(Vec::new()),
@@ -2061,6 +2063,11 @@ mod tests {
         }
 
         async fn command_guard(&self) -> Result<(), Error> {
+            if self.reword_unsent.load(Ordering::SeqCst) {
+                return Err(Error::NotSent(
+                    "No command left the backend. Read fresh status and confirm again.".into(),
+                ));
+            }
             if self.bounded_controls.load(Ordering::SeqCst) {
                 crate::stop_deadline::run(async {
                     let _held = self.command_lock.lock().await;
@@ -2551,6 +2558,15 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn unsent_stop_and_cancel_preserve_history_and_bed_check() {
+        check_unsent_bookkeeping(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reworded_unsent_stop_and_cancel_preserve_history_and_bed_check() {
+        check_unsent_bookkeeping(true).await;
+    }
+
+    async fn check_unsent_bookkeeping(reword: bool) {
         for action in ["stop", "cancel"] {
             let (dir, safety, backend) = prepared(&["one"]).await;
             let safety = safety
@@ -2596,6 +2612,7 @@ mod tests {
                 .await
                 .unwrap();
             let before = safety.printer("one").await.unwrap();
+            backend.reword_unsent.store(reword, Ordering::SeqCst);
             backend.bounded_controls.store(true, Ordering::SeqCst);
             let held = backend.command_lock.lock().await;
             let result = if action == "stop" {
@@ -2606,7 +2623,7 @@ mod tests {
             assert!(result
                 .as_ref()
                 .err()
-                .is_some_and(crate::stop_deadline::not_sent));
+                .is_some_and(|error| matches!(error, Error::NotSent(_))));
             assert!(backend.controls.lock().await.is_empty());
             assert_eq!(backend.jobs.lock().await["job0"].state, JobState::Printing);
             let state = safety.state.lock().await;

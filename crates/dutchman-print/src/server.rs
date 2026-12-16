@@ -128,13 +128,26 @@ fn sent_action_save_error(action: &str) -> Problem {
 fn backend_error(error: Error) -> Problem {
     let status = match &error {
         Error::NotFound => StatusCode::NOT_FOUND,
-        Error::Busy | Error::Refused(_) => StatusCode::CONFLICT,
+        Error::Busy | Error::Refused(_) | Error::NotSent(_) => StatusCode::CONFLICT,
         Error::Unavailable | Error::NotSaved | Error::Authentication => {
             StatusCode::SERVICE_UNAVAILABLE
         }
         Error::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, error.to_string())
+}
+
+#[test]
+fn unsent_refusal_keeps_conflict_status_and_message() {
+    for message in [
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+        "No command left the backend. Read fresh status and confirm again.",
+    ] {
+        assert_eq!(
+            backend_error(Error::NotSent(message.into())),
+            backend_error(Error::Refused(message.into()))
+        );
+    }
 }
 
 /// The caller prepares the private data folder before serving.
