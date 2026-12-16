@@ -259,3 +259,40 @@ async fn confirmation_for_another_job_refuses_then_fresh_stop_works() {
     assert_eq!(mock.commands.load(Ordering::SeqCst), 0);
     fresh_stop(&app, &mock, 0).await;
 }
+
+#[tokio::test]
+async fn clock_jumps_never_revive_used_confirmation_and_fresh_stop_works() {
+    let (dir, mock, first) = fixture();
+    mock.clock.0.store(7200, Ordering::SeqCst);
+    let used = challenge(&first).await;
+    assert_eq!(stop(&first, &used, "/api/v1/printers/p/stop").await.0, 200);
+    // Include restart so the persisted ledger must also remember consumption.
+    drop(first);
+    let restarted = app(dir.path(), mock.clone());
+    for (index, now) in [3600, 90000, 0].into_iter().enumerate() {
+        mock.clock.0.store(now, Ordering::SeqCst);
+        assert_eq!(
+            stop(&restarted, &used, "/api/v1/printers/p/stop").await,
+            (409, INVALID.into())
+        );
+        assert_eq!(mock.commands.load(Ordering::SeqCst), index + 1);
+        fresh_stop(&restarted, &mock, index + 1).await;
+    }
+}
+
+#[tokio::test]
+async fn day_forward_expires_confirmation_but_fresh_stop_at_zero_works() {
+    let (_dir, mock, app) = fixture();
+    // A challenge issued at zero is usable immediately.
+    fresh_stop(&app, &mock, 0).await;
+    let expired = challenge(&app).await;
+    mock.clock.0.store(86400, Ordering::SeqCst);
+    assert_eq!(
+        stop(&app, &expired, "/api/v1/printers/p/stop").await,
+        (409, INVALID.into())
+    );
+    assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+    fresh_stop(&app, &mock, 1).await;
+    mock.clock.0.store(0, Ordering::SeqCst);
+    fresh_stop(&app, &mock, 2).await;
+}

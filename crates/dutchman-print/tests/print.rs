@@ -4364,3 +4364,51 @@ async fn stop_and_cancel_go_out_when_confirmations_cannot_be_saved() {
         }
     }
 }
+
+#[tokio::test]
+async fn clock_jumps_retain_active_files_and_allow_fresh_stop() {
+    for (initial, jumped, paused) in [(7200, 3600, false), (7200, 93600, true), (0, 0, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        clock.0.store(initial, Ordering::SeqCst);
+        let mut config = settings(dir.path(), clock.clone());
+        // Exercise expiry even before the simulator's short print completes.
+        config.storage.keep = Duration::ZERO;
+        let app = router(simulation(clock.clone()), config);
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        let start = format!("/api/v1/jobs/{id}/start");
+        accepted(&app, confirmed(&app, &start, &token()).await, 200).await;
+        if paused {
+            accepted(
+                &app,
+                confirmed(&app, "/api/v1/printers/demo/pause", &token()).await,
+                200,
+            )
+            .await;
+        }
+        clock.0.store(jumped, Ordering::SeqCst);
+        let current = accepted(&app, get(&format!("/api/v1/jobs/{id}")), 200).await;
+        assert_eq!(current["state"], if paused { "paused" } else { "printing" });
+        assert!(dir.path().join(id).join("input.3mf").is_file());
+        let stopped = accepted(
+            &app,
+            confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
+            200,
+        )
+        .await;
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(stopped["needs_clearing"], true);
+        let history = accepted(&app, get("/api/v1/history"), 200).await;
+        let record = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["job_id"] == id && r["outcome"] == "stopped")
+            .unwrap();
+        assert!(
+            record["duration_seconds"].is_null() || record["duration_seconds"].as_u64().is_some()
+        );
+    }
+}

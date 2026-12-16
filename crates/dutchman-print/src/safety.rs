@@ -1140,6 +1140,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_backward_hour_omits_negative_duration() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let mut pending = pending_record("one", "job0", true);
+        // History uses wall timestamps, independently of the injected backend clock.
+        // A start one hour in the future represents a clock that rolled back.
+        let now = crate::history::parse_time(&crate::history::now()).unwrap();
+        pending.started_at = Some(
+            (now + time::Duration::hours(1))
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap(),
+        );
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending);
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+        safety.poll_history(false).await.unwrap();
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "done");
+        assert_eq!(records[0].duration_seconds, None);
+        assert!(
+            crate::history::parse_time(records[0].started_at.as_deref().unwrap()).unwrap()
+                > crate::history::parse_time(&records[0].ended_at).unwrap()
+        );
+    }
+
+    #[tokio::test]
     async fn history_best_effort_and_monitor_write_terminal_outcomes() {
         for monitor in [false, true] {
             let (dir, safety, backend) = prepared(&["one"]).await;
