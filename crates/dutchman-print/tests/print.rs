@@ -6573,3 +6573,202 @@ async fn every_documented_delivery_route_preserves_error_and_delivery_marker() {
         }
     }
 }
+
+// Exercise the real client against the same simulated service and typed faults
+// as the API matrix, rather than replaying canned JSON error documents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_queue_controls_match_api_delivery_errors() {
+    for route in ["confirmations", "clear", "queue-confirmations", "dispatch"] {
+        for fault in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let remote = matches!(route, "confirmations" | "clear");
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let telemetry_app = Router::new().route(
+                "/api/v1/status",
+                axum::routing::get(|| async {
+                    axum::Json(
+                        json!({"printer":{"state":"IDLE","temp_nozzle":20.0,"temp_bed":20.0}}),
+                    )
+                }),
+            );
+            let telemetry_server = tokio::spawn(async move {
+                axum::serve(listener, telemetry_app).await.unwrap();
+            });
+            let config: Config = toml::from_str(&format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='prusalink'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nid='demo'\nname='Demo'\nmodel='Synthetic'\nurl='{url}'\napi_key='synthetic-key'\n")).unwrap();
+            let backend = Arc::new(DeliveryMatrixBackend {
+                inner: simulation(clock.clone()),
+                telemetry: if remote {
+                    Some(
+                        Arc::new(dutchman_print::printers::Printers::new(config).unwrap())
+                            as Arc<dyn Backend>,
+                    )
+                } else {
+                    None
+                },
+                fault: AtomicU64::new(0),
+                review: matches!(route, "confirmations" | "queue-confirmations"),
+                hits: AtomicU64::new(0),
+            });
+            let app = router(backend.clone(), settings(dir.path(), clock));
+            let entry = queue_add(&app, "demo").await;
+            let id = entry["id"].as_str().unwrap().to_owned();
+            queue_clear(&app, "demo").await;
+            let path = format!("/api/v1/queue/{id}/confirmations");
+            let request = match route {
+                "confirmations" => queue_json(
+                    "/api/v1/confirmations",
+                    json!({"action":"clear","printer":"demo"}),
+                ),
+                "clear" => {
+                    confirmed(
+                        &app,
+                        "/api/v1/printers/demo/clear",
+                        &dutchman_print::new_job_id().unwrap().repeat(2),
+                    )
+                    .await
+                }
+                "queue-confirmations" => queue_json(&path, json!({"printer":"demo"})),
+                _ => {
+                    let confirmation =
+                        accepted(&app, queue_json(&path, json!({"printer":"demo"})), 201).await;
+                    queue_dispatch(&id, &confirmation)
+                }
+            };
+            backend.fault.store(fault, Ordering::SeqCst);
+            let (status, _, bytes) = send(&app, request).await;
+            assert_eq!(
+                status,
+                if fault == 1 {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                }
+            );
+            let expected: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                expected.get("sent"),
+                if fault == 1 {
+                    Some(&json!(false))
+                } else {
+                    None
+                }
+            );
+            // An uncertain dispatch consumes its attempt. Use a fresh queued
+            // job for the binary so this comparison cannot retry that Start.
+            backend.fault.store(0, Ordering::SeqCst);
+            let cli_entry = queue_add(&app, "demo").await;
+            let id = cli_entry["id"].as_str().unwrap().to_owned();
+            queue_clear(&app, "demo").await;
+            backend.fault.store(fault, Ordering::SeqCst);
+            backend.hits.store(0, Ordering::SeqCst);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let server = format!("http://{}", listener.local_addr().unwrap());
+            let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let config = private_config(dir.path(), CONFIG);
+            let out = tokio::time::timeout(
+                Duration::from_secs(90),
+                tokio::task::spawn_blocking(move || {
+                    let mut args = vec![
+                        "queue",
+                        "--server",
+                        &server,
+                        "dispatch",
+                        &id,
+                        "--printer",
+                        "demo",
+                        "--yes",
+                        "--json",
+                    ];
+                    if remote {
+                        args.push("--bed-clear");
+                    }
+                    cli(&config, &args)
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            serving.abort();
+            telemetry_server.abort();
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{route}/{fault}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(actual, expected, "{route}/{fault}");
+            assert_eq!(
+                backend.hits.load(Ordering::SeqCst),
+                1,
+                "{route}/{fault}: do not retry"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_pause_matches_simulated_api_delivery_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let text = format!("{CONFIG}pause_uncertain = true\n");
+    let backend = Arc::new(Simulated::new(toml::from_str(&text).unwrap(), clock.clone()).unwrap());
+    let app = router(backend, settings(&dir.path().join("api"), clock));
+    let job = ready(&app).await;
+    let start = confirmed(
+        &app,
+        &format!("/api/v1/jobs/{}/start", job["id"].as_str().unwrap()),
+        &dutchman_print::new_job_id().unwrap().repeat(2),
+    )
+    .await;
+    accepted(&app, start, 200).await;
+    let request = confirmed(
+        &app,
+        "/api/v1/printers/demo/pause",
+        &dutchman_print::new_job_id().unwrap().repeat(2),
+    )
+    .await;
+    let (status, _, bytes) = send(&app, request).await;
+    assert!(!status.is_success());
+    let expected: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(expected.get("sent").is_none());
+    let config = private_config(dir.path(), &text);
+    let input = dir.path().join("part.3mf");
+    std::fs::write(&input, model()).unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_secs(90),
+        tokio::task::spawn_blocking(move || {
+            let started = cli(
+                &config,
+                &[
+                    "print",
+                    input.to_str().unwrap(),
+                    "--printer",
+                    "demo",
+                    "--bed-clear",
+                    "--yes",
+                    "--json",
+                ],
+            );
+            assert!(
+                started.status.success(),
+                "{}",
+                String::from_utf8_lossy(&started.stderr)
+            );
+            cli(&config, &["pause", "demo", "--yes", "--json"])
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(actual, expected);
+}
