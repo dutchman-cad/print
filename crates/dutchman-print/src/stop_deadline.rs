@@ -87,7 +87,7 @@ pub(crate) async fn run<T>(
     CURRENT.scope(budget.clone(), async move {
         tokio::pin!(future);
         tokio::select! {
-            result = &mut future => result,
+            biased;
             _ = tokio::time::sleep_until(budget.deadline) => {
                 loop {
                     match budget.state.load(Ordering::SeqCst) {
@@ -101,6 +101,7 @@ pub(crate) async fn run<T>(
                     }
                 }
             }
+            result = &mut future => result,
         }
     }).await
 }
@@ -133,6 +134,20 @@ mod tests {
         .await;
         assert!(matches!(result, Err(Error::Refused(_))));
     }
+    // The inner status timeout and the send budget can become ready together.
+    // A status timeout must not disguise the guaranteed no-send deadline.
+    #[tokio::test(start_paused = true)]
+    async fn identity_timeout_at_send_deadline_reports_no_send() {
+        for _ in 0..32 {
+            let result: Result<(), Error> = run(async {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                Err(Error::Unavailable)
+            })
+            .await;
+            assert!(not_sent(&result.unwrap_err()));
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn sent_command_keeps_its_reconciliation() {
         run(async {

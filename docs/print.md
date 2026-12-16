@@ -36,6 +36,8 @@ acknowledgement. It is available for printing, paused or attention states where 
 printer's `controls` includes `stop`.
 
 Requesting and using the confirmation each allow four seconds to read live identity.
+When an identity-read timeout coincides with the send deadline, the result reports that
+nothing was sent and asks for fresh confirmation.
 After confirmation, Stop has four seconds to begin sending, including command-lock
 waits and further identity checks. It takes priority over pending commands, uploads
 and saves; damaged history or unavailable private storage does not block Stop.

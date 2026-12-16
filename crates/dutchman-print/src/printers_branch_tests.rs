@@ -5019,6 +5019,7 @@ async fn branch_printer_defaults_are_live_and_idle() {
 #[tokio::test(start_paused = true)]
 async fn slow_stop_identity_reads_have_fixed_budgets() {
     use std::time::Duration;
+    let clock = stop_clock_driver();
     for interval in [5, 30] {
         let (backend, mock, server) = stop_octo_mock().await;
         mock.slow.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -5030,10 +5031,31 @@ async fn slow_stop_identity_reads_have_fixed_budgets() {
             Duration::from_secs(900),
         );
         let began = tokio::time::Instant::now();
-        assert!(safety.control_printer("test").await.is_err());
+        let read = tokio::spawn(async move { safety.control_printer("test").await });
+        let boundary_deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < boundary_deadline {
+            if !mock.requests.lock().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(!mock.requests.lock().await.is_empty());
+        tokio::time::advance(Duration::from_secs(4)).await;
+        stop_pump_until(|| read.is_finished()).await;
+        match read.await.unwrap() {
+            Ok(printer) => assert_eq!(printer.state, PrinterState::Offline),
+            Err(error) => assert!(matches!(error, Error::Unavailable)),
+        }
         assert!(began.elapsed() <= Duration::from_secs(4));
+        assert!(mock
+            .requests
+            .lock()
+            .await
+            .iter()
+            .all(|method| *method == Method::GET));
         server.abort();
     }
+    clock.abort();
 }
 
 #[tokio::test]
@@ -5203,7 +5225,8 @@ fn stop_clock_driver() -> tokio::task::JoinHandle<()> {
     })
 }
 async fn stop_pump_until(mut ready: impl FnMut() -> bool) {
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if ready() {
             return;
         }
@@ -5223,7 +5246,8 @@ async fn prusalink_stop_identity_deadline_sends_no_delete() {
     let stop =
         tokio::spawn(async move { backend.stop_live("test", "7", "external.gcode", None).await });
     // A request logged by the peer proves that this is an identity read, not lock waiting.
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if !m.requests.lock().await.is_empty() {
             break;
         }
@@ -5262,7 +5286,8 @@ async fn octoprint_stop_identity_deadline_sends_no_cancel() {
             )
             .await
     });
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if !m.requests.lock().await.is_empty() {
             break;
         }
@@ -5302,7 +5327,8 @@ async fn prusalink_stop_sent_before_deadline_keeps_reply_and_reconciliation() {
     }
     tokio::time::advance(std::time::Duration::from_millis(3999)).await;
     drop(held);
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if m.requests
             .lock()
             .await
@@ -5356,7 +5382,8 @@ async fn duet_pause_reply_is_not_cut_off_by_stop_deadline() {
         ))
         .await
     });
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if m.requests
             .lock()
             .await
@@ -5410,7 +5437,8 @@ async fn duet_stop_identity_deadline_sends_no_gcode() {
             .stop_live("test", "0:/gcodes/external.gcode", "external.gcode", None)
             .await
     });
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if m.requests
             .lock()
             .await
@@ -5605,7 +5633,8 @@ async fn octoprint_stop_sent_before_deadline_reconciles_once() {
     }
     tokio::time::advance(std::time::Duration::from_millis(3999)).await;
     drop(held);
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if m.requests.lock().await.contains(&Method::POST) {
             break;
         }
@@ -5698,7 +5727,8 @@ async fn duet_stop_sent_before_deadline_keeps_reply_and_terminal_identity() {
         tokio::task::yield_now().await;
     }
     tokio::time::advance(std::time::Duration::from_millis(3999)).await;
-    for _ in 0..100_000 {
+    let boundary_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < boundary_deadline {
         if m.requests
             .lock()
             .await
@@ -5816,7 +5846,7 @@ async fn refused_dispatch_finishes_slow_save(stop: bool) {
     let worker_backend = backend.clone();
     let name = m.name.clone();
     let worker_entered = entered.clone();
-    let worker = tokio::spawn(async move {
+    let mut worker = tokio::spawn(async move {
         let backend = worker_backend;
         TEST_PUBLISH_DELAY
             .scope((std::time::Duration::from_secs(8), worker_entered), async {
@@ -5831,10 +5861,15 @@ async fn refused_dispatch_finishes_slow_save(stop: bool) {
             })
             .await
     });
-    entered.notified().await;
-    tokio::time::advance(std::time::Duration::from_secs(8)).await;
-    stop_pump_until(|| worker.is_finished()).await;
-    let result = worker.await.unwrap();
+    // Every checkpoint is delayed, including the second post-cleanup save.
+    let result = loop {
+        tokio::select! {
+            result = &mut worker => break result.unwrap(),
+            _ = entered.notified() => {
+                tokio::time::advance(std::time::Duration::from_secs(8)).await;
+            }
+        }
+    };
     refused(
         result,
         "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
