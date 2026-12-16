@@ -95,6 +95,9 @@ pub struct Printer {
     pub external_job: Option<String>,
     /// Simulated backend only: a started job ends as failed after this many seconds.
     pub fail_after_seconds: Option<u64>,
+    /// Simulated backend only: pause has an uncertain outcome; Stop remains available.
+    #[serde(default)]
+    pub pause_uncertain: bool,
     /// Simulated backend only: a sensor reports a clear bed, so no acknowledgement is needed.
     #[serde(default)]
     pub bed_sensor: bool,
@@ -157,6 +160,7 @@ impl Printer {
             || self.external_job.is_some()
             || self.fail_after_seconds.is_some()
             || self.bed_sensor
+            || self.pause_uncertain
     }
 
     fn validate_scenario(&self) -> Result<(), String> {
