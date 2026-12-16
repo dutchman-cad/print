@@ -2181,3 +2181,7 @@ a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause,
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history is written within the same three seconds, and a history problem never blocks shutdown.
+
+PrusaLink Stop and Cancel use a separate HTTP connection while an upload or status
+reply is pending. Authentication and idle connection caches are locked only while
+updating their in-memory values, so a slow reply does not hold up that connection.

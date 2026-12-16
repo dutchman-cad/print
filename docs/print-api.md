@@ -337,6 +337,8 @@ Stop uses a separate command lock and can overtake its own printer's pending Sta
 pause, or resume reply as well as its outcome wait;
 the earlier request reconciles to the confirmed cancellation without resending a command.
 A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
+PrusaLink authentication and idle connection cache locks do not span network waits;
+a pending upload or status reply leaves another connection available for Stop or Cancel.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
