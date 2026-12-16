@@ -358,7 +358,10 @@ and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every 
 subcommand. Successful responses retain their command-specific fields. Failures return
 `{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
-to the printer. A Cancel that was not sent leaves no cancellation mark of its own;
+to the printer. Repetier-Server, OctoPrint, Moonraker, PrusaLink, and Duet
+report connection establishment failures (including DNS, refused TCP connections,
+and TLS handshakes) as not sent. Failures after HTTP dispatch remain uncertain.
+A Cancel that was not sent leaves no cancellation mark of its own;
 later status reads do not send Cancel because of that refusal, and a fresh confirmed
 Start or Cancel remains available. Concurrent Cancels retain their own marks.
 After a service restart following a not-sent Start, Stop, Cancel, Pause, or Resume,

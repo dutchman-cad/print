@@ -226,13 +226,7 @@ impl Client {
                 let https = self.uri.scheme_str() == Some("https");
                 let socket = crate::proxy::connect(&self.config, &self.uri)
                     .await
-                    .map_err(|error| {
-                        if method != Method::GET {
-                            crate::printers::before_send(error)
-                        } else {
-                            error
-                        }
-                    })?;
+                    .map_err(crate::printers::connection_not_sent)?;
                 let stream: Box<dyn Stream> = if https {
                     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                         .map_err(|_| not_sent("Check the HTTPS hostname."))?;
@@ -246,7 +240,7 @@ impl Client {
                     crate::progress::Stream::new(stream, progress.clone()),
                 ))
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| crate::printers::connection_not_sent(Error::Unavailable))?;
                 let task = tokio::spawn(async move {
                     let _ = connection.await;
                 });
@@ -728,6 +722,70 @@ mod frozen_time;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[tokio::test]
+    async fn connection_failures_are_not_sent_but_lost_replies_are_uncertain() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        // Refused TCP, failed TLS, then a connection lost after the HTTP headers.
+        for mode in 0..3 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut client = Client::new(crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                api_key: Some(format!("synthetic-{}", std::process::id())),
+                ..Default::default()
+            })
+            .unwrap();
+            if mode == 1 {
+                client.uri = format!("https://{address}").parse().unwrap();
+            }
+            let server = if mode == 0 {
+                drop(listener);
+                None
+            } else {
+                Some(tokio::spawn(async move {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    if mode == 1 {
+                        let mut hello = [0; 4096];
+                        assert!(socket.read(&mut hello).await.unwrap() > 0);
+                    } else {
+                        let mut headers = Vec::new();
+                        while !headers.ends_with(b"\r\n\r\n") {
+                            headers.push(socket.read_u8().await.unwrap());
+                            assert!(headers.len() < 8192);
+                        }
+                    }
+                    socket.shutdown().await.unwrap();
+                    let mut rest = Vec::new();
+                    let _ = socket.read_to_end(&mut rest).await;
+                }))
+            };
+            let result = tokio::time::timeout(
+                Duration::from_secs(60),
+                client.raw(
+                    Method::DELETE,
+                    "/api/v1/job/1",
+                    Bytes::new(),
+                    None,
+                    false,
+                    Duration::from_secs(30),
+                ),
+            )
+            .await
+            .unwrap();
+            if mode < 2 {
+                assert!(matches!(result, Err(Error::NotSent(_))), "{result:?}");
+            } else {
+                assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
+            }
+            if let Some(server) = server {
+                tokio::time::timeout(Duration::from_secs(60), server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+    }
+
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 

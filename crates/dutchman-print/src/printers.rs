@@ -82,6 +82,13 @@ pub(crate) fn before_send(error: Error) -> Error {
         other => other,
     }
 }
+// Only for connection establishment, before handing an HTTP request to the sender.
+pub(crate) fn connection_not_sent(error: Error) -> Error {
+    match error {
+        Error::Refused(message) | Error::NotSent(message) => Error::NotSent(message),
+        _ => not_sent("Cannot connect to the printer. Check the connection and read fresh status."),
+    }
+}
 fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
