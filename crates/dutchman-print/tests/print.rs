@@ -3051,11 +3051,12 @@ async fn isolation_case(different: bool) {
         settings(dir.path(), clock),
     );
     let live = ready(&app).await;
-    let token = "a".repeat(64);
+    // Each confirmed action needs a token of its own.
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
     let live_id = live["id"].as_str().unwrap();
     accepted(
         &app,
-        confirmed(&app, &format!("/api/v1/jobs/{live_id}/start"), &token).await,
+        confirmed(&app, &format!("/api/v1/jobs/{live_id}/start"), &token()).await,
         200,
     )
     .await;
@@ -3084,7 +3085,7 @@ async fn isolation_case(different: bool) {
     let stopped = tokio::time::timeout(Duration::from_secs(60), async {
         accepted(
             &app,
-            confirmed(&app, "/api/v1/printers/demo/stop", &token).await,
+            confirmed(&app, "/api/v1/printers/demo/stop", &token()).await,
             200,
         )
         .await
@@ -3122,11 +3123,11 @@ async fn isolation_case(different: bool) {
         );
     }
     let before = accepted(&app, get(&format!("/api/v1/jobs/{b}")), 200).await;
-    let clear = confirmed(&app, "/api/v1/printers/demo/clear", &token).await;
+    let clear = confirmed(&app, "/api/v1/printers/demo/clear", &token()).await;
     assert_eq!(send(&app, clear).await.0, StatusCode::NO_CONTENT);
     let started = accepted(
         &app,
-        confirmed(&app, &format!("/api/v1/jobs/{a}/start"), &token).await,
+        confirmed(&app, &format!("/api/v1/jobs/{a}/start"), &token()).await,
         200,
     )
     .await;
