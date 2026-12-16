@@ -1737,11 +1737,17 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
 
 /// Exercise the same HTTP shutdown boundary used by the executable.
 #[tokio::test]
-async fn service_shutdown_preserves_jobs_without_finishing_pending_actions() {
+async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::time::timeout;
-    for moment in ["idle", "upload", "start_reply", "pause_reply"] {
+    for moment in [
+        "idle",
+        "upload",
+        "start_reply",
+        "pause_reply",
+        "cancel_reply",
+    ] {
         let fake = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("jobs.json");
@@ -1756,13 +1762,13 @@ async fn service_shutdown_preserves_jobs_without_finishing_pending_actions() {
             .await
             .unwrap();
         backend.clear("test").await.unwrap();
-        if moment == "pause_reply" {
+        if matches!(moment, "pause_reply" | "cancel_reply") {
             backend.start("one").await.unwrap();
         }
         {
             let mut machine = fake.shared.machine.lock().await;
             machine.block_upload = moment == "upload";
-            machine.block = matches!(moment, "start_reply" | "pause_reply");
+            machine.block = matches!(moment, "start_reply" | "pause_reply" | "cancel_reply");
         }
         let app = Router::new().route(
             "/action",
@@ -1773,6 +1779,8 @@ async fn service_shutdown_preserves_jobs_without_finishing_pending_actions() {
                     async move {
                         if moment == "pause_reply" {
                             let _ = backend.pause("test").await;
+                        } else if moment == "cancel_reply" {
+                            let _ = backend.cancel("one").await;
                         } else {
                             let _ = backend.start("one").await;
                         }
@@ -1802,11 +1810,25 @@ async fn service_shutdown_preserves_jobs_without_finishing_pending_actions() {
         }
         let before = fake.commands().await;
         stop.send(()).unwrap();
+        if moment == "cancel_reply" {
+            // A Cancel in flight must get its answer while the service stops.
+            fake.shared.machine.lock().await.block = false;
+            fake.shared.release.notify_one();
+        }
         timeout(Duration::from_secs(5), server)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
+        if moment != "cancel_reply" {
+            // Shutdown itself sent nothing to the printer.
+            assert_eq!(fake.commands().await, before, "{moment}");
+            let mut machine = fake.shared.machine.lock().await;
+            machine.block_upload = false;
+            machine.block = false;
+            drop(machine);
+            fake.shared.release.notify_one();
+        }
         if moment != "idle" {
             let mut response = Vec::new();
             timeout(Duration::from_secs(15), socket.read_to_end(&mut response))
@@ -1814,14 +1836,10 @@ async fn service_shutdown_preserves_jobs_without_finishing_pending_actions() {
                 .unwrap()
                 .unwrap();
             assert!(
-                String::from_utf8_lossy(&response).contains("503"),
+                String::from_utf8_lossy(&response).contains("200 OK"),
                 "{moment}"
             );
         }
-        // Release the mock after the handler has been dropped. No continuation may
-        // select a file, send Start again, or manufacture a pause/cancel.
-        fake.shared.release.notify_one();
-        assert_eq!(fake.commands().await, before, "{moment}");
         raw.save(&state).await.unwrap();
         let restored = Printers::new(fake.config()).unwrap();
         restored.restore(&state).await.unwrap();

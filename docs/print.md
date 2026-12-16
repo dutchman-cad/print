@@ -2060,9 +2060,8 @@ refused replies and connection failures.
 
 ## Service shutdown
 
-Stopping the service cancels pending HTTP handlers before disconnecting backends.
-Shutdown sends no pause, cancel, or replacement Start. A Start already sent can still
-have reached the printer; restart reconciliation determines its outcome without
-retrying it. Saved jobs remain available on restart. History writes drain alongside
-backend cleanup within the shared three-second shutdown budget; damaged history
-must not block shutdown or machine Stop.
+Stopping the service accepts no new requests and gives those already being answered, such as
+a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause, cancel or
+Start. A Start already sent can still have reached the printer; the next start of the service
+reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
+history is written within the same three seconds, and a history problem never blocks shutdown.
