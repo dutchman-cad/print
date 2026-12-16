@@ -2561,13 +2561,13 @@ mod bed_rule_tests {
 mod branch_tests;
 
 #[cfg(test)]
-mod tagged_snapshot_tests {
+mod saved_shape_tests {
     use super::Prepared;
 
     #[test]
-    fn tagged_prepared_jobs_keep_identity_and_attempted_state() {
-        // Literal shape from backup/ci-combined-1215. Do not create this with
-        // Prepared's serializer: doing so would hide newly required fields.
+    fn saved_jobs_keep_identity_and_attempted_state() {
+        // Written by hand, not by Prepared's serializer, which would hide a newly
+        // required field. Keep this as it is: people have files in this shape.
         let bytes = br#"{
             "11111111111111111111111111111111": {
                 "job":{"id":"11111111111111111111111111111111","printer":"demo",

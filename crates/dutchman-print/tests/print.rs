@@ -2963,10 +2963,10 @@ async fn unreadable_and_malformed_service_state_fails_closed() {
     }
 }
 
-// Hand-written snapshots, not serialized by today's writer. The newest available
-// tagged source is backup/ci-combined-1215 (not a release tag).
+// Written by hand, not by today's writer, which would hide a newly required field.
+// Keep these as they are: people have files in this shape.
 #[tokio::test]
-async fn tagged_saved_shapes_open_without_dispatch_and_allow_stop() {
+async fn saved_shapes_open_without_dispatch_and_allow_stop() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::default());
     let ids = [
