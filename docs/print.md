@@ -428,7 +428,7 @@ the pending Start from being sent.
 
 | Data-folder file (patterns relative to the data folder) | Write trigger | Steady idle / printing / offline writes |
 | --- | --- | --- |
-| `jobs.json` | Preparation, job actions, forgetting expired jobs | None from the timer without expiry; actions save immediately |
+| `jobs.json` | Preparation, job actions, forgetting expired jobs; see [Save limits](#save-limits) | None from the timer without expiry; actions save immediately |
 | `saved.json` | Saved job metadata and action checkpoints, expiry | None without a checkpoint requiring changes or a failed-save retry |
 | `queue.json` | Queue add, edit, removal, preparation and dispatch results | None without queue operations |
 | `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
@@ -486,16 +486,37 @@ Once the files can be read again, the service loads them by itself.
 Where Print can stop only jobs it started itself, as with Repetier-Server, it offers no
 Stop until the file is repaired: stop the print in Repetier-Server or at the printer.
 
-When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
-reply names the action sent before reporting that the job files could not be kept. Check
-the private data folder and the printer's status. If the action itself failed, its error
-takes precedence over a save failure. Actions that require a successful checkpoint before sending are refused until Print can save again.
+#### Save limits
 
-Each private state read or save has a three-second deadline. On a disk that stops answering, an
-action that needs the save is refused and nothing is sent to the printer. Stop and
-Cancel wait at most a quarter of a second for each confirmation save, and at most three
-seconds for the save after the printer answered. If that save fails or times out, the reply
-says the action was sent and asks you to check storage and the printer's status. A confirmation still works only once.
+Each private state read or save has a three-second limit; a request that saves several
+files can take longer. Stop and Cancel still go out when the disk is full, read-only
+or stops answering, subject to their usual confirmation and live-identity checks.
+Their confirmation saves wait at most a quarter of a second each; saving the result
+after the printer answers waits at most three seconds in total. If that result cannot
+be saved, the service replies "Stop was sent. Cannot keep the job files. Check the
+private data folder and the printer's status." (or "Cancel was sent." for Cancel).
+If the printer action itself fails, that error takes precedence. A confirmation still
+works only once.
+
+Start, including queue dispatch, needs a successful checkpoint before sending.
+A failed safety or confirmation save refuses it with "Print could not save its state,
+so nothing was sent to the printer. Check the private data folder and its free space."
+Bed-clear acknowledgement also requires these saves; a timeout returns an error,
+not a successful acknowledgement. Read fresh status and acknowledge the bed again
+after repairing storage.
+
+Service queue additions, removals and reordering are rolled back if their save fails.
+These failures, queue dispatch checkpoints and the service's job-file checkpoints
+report "Cannot keep the job files. Check the private data folder." If Start already
+went out before a later save failed, the reply instead begins "Start was sent."
+and asks you to check the printer's status as well. Read the tracked job and queue
+to reconcile the outcome; never retry Start automatically.
+
+Check the private data folder's free space, write permissions and disk health or
+mount availability. A stalled write may leave a `.new` scratch file listed in the
+table above; it is not proof that the corresponding state was saved. Preserve the
+state files and restore valid backups if damaged, as described above. Check the
+printer's live status before deciding what to do next.
 
 ### Why a printer is offline
 
