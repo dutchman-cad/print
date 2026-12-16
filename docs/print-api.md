@@ -892,12 +892,14 @@ the outcome uncertain; read fresh status and never repeat the command automatica
 
 The same per-printer command locking and pending-wait preemption apply as for cancel.
 
-After done, cancelled, failed or ended, Dutchman deletes its recorded unique staged file
-once fresh status establishes that the file is no longer live. It also cleans an uploaded
-ready job when cancelled before Start or forgotten. External files are never removed.
-Unavailable status, a live file, or a deletion failure leaves a safe explanation in the
-job's optional `detail`; the terminal job outcome is retained. Later status reads may
-retry cleanup. The stored terminal result remains readable after deletion.
+Status and history reads, including startup reconciliation, retain staged files and
+only update local reports. Explicit Cancel, Stop, or forgetting a job may delete its
+recorded unique staged file once fresh status establishes that it is no longer live.
+External files are never removed. Unavailable status, a live file, or a deletion failure
+leaves a safe explanation in the job's optional `detail`; the terminal outcome is retained.
+Forget a completed job to request cleanup; later status reads do not retry deletion.
+GET and HEAD requests do not run expiry cleanup. The periodic expiry worker and
+mutating requests retain their existing cleanup behavior.
 
 Bambu commands share the monitoring MQTT connection. Replies are matched by `sequence_id`;
 a matching acknowledgement still requires fresh execution telemetry. Reconnect does not

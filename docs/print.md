@@ -2128,8 +2128,11 @@ printers, check on real hardware:
 
 The running service already saves tracked jobs in its private data folder and reloads
 them on restart. It reconciles attempted executions with fresh status before control.
-After a terminal outcome, only the recorded unique file staged by Dutchman is deleted,
-and only after fresh status establishes it is no longer live. Uploaded ready jobs are
+Status and history reads retain staged files, including after a terminal outcome.
+Explicit Cancel, Stop, or forgetting a job may delete only the recorded unique file
+staged by Dutchman, after fresh status establishes it is no longer live.
+Forget a completed job to request cleanup. Service GET and HEAD requests do not run
+expiry cleanup; the periodic worker and mutating requests still expire old jobs. Uploaded ready jobs are
 also cleaned when cancelled before Start or forgotten. A cleanup failure is reported in
 job `detail` while preserving its outcome; inspect printer storage before removing a file.
 
