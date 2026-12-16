@@ -454,13 +454,8 @@ async fn run(args: Args) -> Result<(), String> {
         return result.map_err(|err| err.to_string());
     }
     let state = state_path(&data_dir, &path)?;
-    let lock = state.with_extension("lock");
-    let _lock = Lock::take(lock.clone()).ok_or_else(|| {
-        format!(
-            "Another CLI command is using simulated jobs. If none is running, remove {}.",
-            lock.display()
-        )
-    })?;
+    let _lock = Lock::take(state.with_extension("lock"))
+        .ok_or("Another CLI command is using simulated jobs. Wait for it to finish.")?;
     let backend = Simulated::new(config, Arc::new(WallClock))?;
     backend.restore_for_history(&state)?;
     let backend = Arc::new(backend);
@@ -482,7 +477,9 @@ async fn run(args: Args) -> Result<(), String> {
 }
 fn server_lock(data: &Path) -> Result<Lock, String> {
     let path = data.join("serve.lock");
-    Lock::take(path).ok_or_else(|| "Another server is using this data folder. Stop it first; remove serve.lock only after it has stopped.".into())
+    Lock::take(path).ok_or_else(|| {
+        "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
+    })
 }
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};

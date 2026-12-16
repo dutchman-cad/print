@@ -117,7 +117,7 @@ fn check_reports_status_folder_and_preparation_storage_failures() {
 }
 
 #[test]
-fn a_held_simulation_lock_names_the_folder_to_remove() {
+fn a_held_simulation_lock_asks_to_wait() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), PRINTER);
     assert!(run(root.path(), &cfg, &["history"]).status.success());
@@ -136,10 +136,7 @@ fn a_held_simulation_lock_names_the_folder_to_remove() {
     std::fs::create_dir(&lock).unwrap();
     refused(
         run(root.path(), &cfg, &["history"]),
-        &format!(
-            "Another CLI command is using simulated jobs. If none is running, remove {}.",
-            lock.display()
-        ),
+        "Another CLI command is using simulated jobs. Wait for it to finish.",
     );
     assert!(lock.is_dir());
 }
