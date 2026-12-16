@@ -258,3 +258,86 @@ async fn tls_failures_keep_offline_api_and_cli_results() {
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_failures_keep_offline_api_and_cli_results() {
+    // RFC 2606 reserves .invalid: no printer can exist at this name.
+    for kind in [
+        "prusalink",
+        "octoprint",
+        "moonraker",
+        "duet",
+        "repetier",
+        "bambu",
+        "elegoo-sdcp",
+    ] {
+        exercise(kind, "offline-printer.invalid", 12345, false).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreachable_history_poll_preserves_tracked_jobs_without_an_outcome() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    // PrusaLink reconciliation performs a live read for this tracked job.
+    let kind = "prusalink";
+    let dir = tempfile::tempdir().unwrap();
+    let config: Config = toml::from_str(&configuration(kind, "127.0.0.1", port, false)).unwrap();
+    let backend = Arc::new(Printers::new(config).unwrap());
+    let jobs = json!({"one": {
+        "job": {"id":"one", "printer":"test", "name":"Synthetic",
+            "state":"printing", "estimate":{}, "progress":null, "seconds_left":null},
+        "path":"synthetic.gcode", "digest":"synthetic", "info":null,
+        "remote":"1", "attempted":true, "filename":"synthetic.gcode", "profiles":null
+    }});
+    let jobs_path = dir.path().join("jobs.json");
+    std::fs::write(&jobs_path, serde_json::to_vec(&jobs).unwrap()).unwrap();
+    backend.restore(&jobs_path).await.unwrap();
+    let pending = json!({"one": {
+        "printer":"test", "printer_kind":kind, "job_id":"one",
+        "job_name":"Synthetic", "file_name":"synthetic.gcode", "file_size":42,
+        "source":"synthetic.3mf", "outcome":"", "started_at":"2026-12-01T00:00:00Z",
+        "ended_at":"", "duration_seconds":null, "estimate":null
+    }});
+    let pending_path = dir.path().join("history-pending.json");
+    std::fs::write(&pending_path, serde_json::to_vec(&pending).unwrap()).unwrap();
+    let safety =
+        dutchman_print::safety::Safety::new(backend.clone()).with_history(dir.path().to_path_buf());
+    safety
+        .restore(&dir.path().join("safety.json"))
+        .await
+        .unwrap();
+    // Verify this fixture reaches a failed observation, rather than silently
+    // skipping reconciliation or returning a fabricated terminal state.
+    let error = tokio::time::timeout(Duration::from_secs(90), backend.job("one"))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(error, dutchman_print::backend::Error::Unavailable),
+        "{kind}: {error}"
+    );
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(90), safety.poll_history(false))
+            .await
+            .unwrap()
+            .unwrap();
+        safety.flush_history().await;
+        let rows = dutchman_print::history::query(dir.path(), &Default::default())
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "{kind}: {rows:?}");
+        let after: Value = serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
+        assert_eq!(after, pending, "{kind}");
+        backend.save(&jobs_path).await.unwrap();
+        let after: Value = serde_json::from_slice(&std::fs::read(&jobs_path).unwrap()).unwrap();
+        assert_eq!(after["one"]["job"]["state"], "printing", "{kind}");
+        no_sent(&after);
+        assert!(
+            !after.to_string().to_lowercase().contains("not sent"),
+            "{kind}: {after}"
+        );
+    }
+    backend.shutdown().await.unwrap();
+}
