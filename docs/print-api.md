@@ -725,7 +725,10 @@ retry cleanup. The stored terminal result remains readable after deletion.
 
 Bambu commands share the monitoring MQTT connection. Replies are matched by `sequence_id`;
 a matching acknowledgement still requires fresh execution telemetry. Reconnect does not
-replay commands. Bambu upload refuses an explicit `sdcard: false` report. During PREPARE
+replay sent commands. Stop and Cancel use a separate bounded queue with deadline-limited
+backpressure instead of a full-queue refusal. The worker checks it before events and other
+commands, and it interrupts reconnect backoff. Fresh telemetry and execution identity
+checks still apply, on the same MQTT connection. Bambu upload refuses an explicit `sdcard: false` report. During PREPARE
 and RUNNING, `detail` adds the activity from `stg_cur`, with unknown codes shown numerically.
 If `nozzle_temper` is unavailable, the scalar nozzle temperature uses extruder 0, falling
 back to extruder 1; `detail` lists the available per-extruder temperatures. Packed temperatures

@@ -1044,7 +1044,10 @@ async fn closed_monitor_exits_before_opening_a_socket() {
         c.state.clone(),
         false,
         c.pacing,
-        c.command_rx.lock().await.take().unwrap(),
+        (
+            c.command_rx.lock().await.take().unwrap(),
+            c.stop_rx.lock().await.take().unwrap(),
+        ),
         (c.reports.clone(), c.closed.subscribe()),
     )
     .await;
@@ -1113,4 +1116,162 @@ fn optional_full_report_fields_preserve_running_state() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn stop_reaches_printer_while_start_reply_is_held() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let mut config = config(&fake);
+    config.lan_control = true;
+    let c = Arc::new(Client::new(config, false).unwrap());
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let start = tokio::spawn({
+        let c = c.clone();
+        async move {
+            c.command(
+                json!({"print":{"command":"project_file","subtask_name":"Test cube"}}),
+                "Test cube",
+                "RUNNING",
+                None,
+                &mut None,
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(30), fake.entered.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        c.command(
+            json!({"print":{"command":"stop"}}),
+            "Test cube",
+            "FAILED",
+            None,
+            &mut None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!start.is_finished());
+    let commands = fake.commands.lock().await;
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[1]["print"]["command"], "stop");
+    drop(commands);
+    fake.release.notify_waiters();
+    // The held Start is deliberately uncertain after Stop. It must never be replayed.
+    start.abort();
+    let _ = start.await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_precedes_eight_queued_commands_and_continuous_reports() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let mut cfg = config(&fake);
+    cfg.lan_control = true;
+    let c = Client::new(cfg, false).unwrap();
+    let mut receipts = Vec::new();
+    for _ in 0..8 {
+        let (sent, received) = oneshot::channel();
+        c.commands
+            .try_send(CommandRequest {
+                payload: json!({"print":{"command":"pause"}}),
+                identity: None,
+                name: "Test cube".into(),
+                sent,
+            })
+            .unwrap();
+        receipts.push(received);
+    }
+    let (sent, received) = oneshot::channel();
+    c.stops
+        .send(CommandRequest {
+            payload: json!({"print":{"command":"stop","sequence_id":"priority"}}),
+            identity: None,
+            name: "Test cube".into(),
+            sent,
+        })
+        .await
+        .unwrap();
+    let flood = tokio::spawn({
+        let reports = fake.reports.clone();
+        async move {
+            loop {
+                let _ = reports.send(json!({"print":{"gcode_state":"RUNNING"}}));
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    });
+    c.snapshot().await;
+    tokio::time::timeout(Duration::from_secs(30), received)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if !fake.commands.lock().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fake.commands.lock().await[0]["print"]["command"], "stop");
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+    flood.abort();
+    let _ = flood.await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_interrupts_sixty_second_reconnect_backoff() {
+    let fake = Fake::new().await;
+    let mut cfg = config(&fake);
+    cfg.lan_control = true;
+    let c = Client::new(cfg, false).unwrap();
+    let mut stops = c.stop_rx.lock().await.take().unwrap();
+    let mut closed = c.closed.subscribe();
+    let mut pending = None;
+    let (sent, received) = oneshot::channel();
+    c.stops
+        .send(CommandRequest {
+            payload: json!({"print":{"command":"stop"}}),
+            identity: None,
+            name: "Test cube".into(),
+            sent,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        reconnect_wait(&mut closed, &mut stops, &mut pending, 60),
+    )
+    .await
+    .unwrap();
+    // Put the awakened request back before starting the same monitoring connection.
+    c.stops.send(pending.take().unwrap()).await.unwrap();
+    *c.stop_rx.lock().await = Some(stops);
+    c.snapshot().await;
+    tokio::time::timeout(Duration::from_secs(30), received)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while fake.commands.lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+    c.shutdown().await;
 }
