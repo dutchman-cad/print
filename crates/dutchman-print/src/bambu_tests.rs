@@ -760,13 +760,6 @@ fn partial_tray_and_extruder_deltas_keep_cached_values() {
     assert_eq!(s.fields["external_tray"], "PETG");
 }
 
-fn refused(result: Result<(), Error>) -> String {
-    match result {
-        Err(Error::Refused(message)) => message,
-        other => panic!("Expected a refusal: {other:?}"),
-    }
-}
-
 fn control_client(fake: &Fake) -> Client {
     let mut config = config(fake);
     config.lan_control = true;
