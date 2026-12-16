@@ -66,6 +66,9 @@ wherever Start is. Moonraker and U1 include resume only after `resume_commission
 Every machine action needs a confirmation the server issues for that printer and job, and
 a person who has checked the bed. [docs/print.md](docs/print.md) describes each kind's
 setup and what still needs checking on real hardware.
+When a command fails, Print says whether nothing reached the printer or the outcome is
+uncertain, and never resends it; [Stop: read this first](docs/print.md#stop-read-this-first)
+says what to do in each case.
 
 Print farms can keep a persistent FIFO job queue, review suitable idle printers,
 and dispatch each job with a fresh human confirmation. Queue commands support adding,
