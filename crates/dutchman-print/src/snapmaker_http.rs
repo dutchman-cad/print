@@ -615,6 +615,8 @@ mod state_mapping_coverage {
                 ),
                 (json!({"status":"PRINTING"}), PrinterState::Error),
                 (json!({"status":3}), PrinterState::Error),
+                (json!({"status":"unknown"}), PrinterState::Error),
+                (json!({"status":""}), PrinterState::Error),
                 (json!({"status":" "}), PrinterState::Error),
                 (json!({}), PrinterState::Error),
             ] {

@@ -899,6 +899,18 @@ mod state_mapping_coverage {
             (json!({"online":1,"active":false}), PrinterState::Error),
             (json!({"online":2,"active":true}), PrinterState::Error),
             (json!({}), PrinterState::Error),
+            (
+                json!({"online":1,"active":true,"job":""}),
+                PrinterState::Error,
+            ),
+            (
+                json!({"online":1,"active":true,"job":42}),
+                PrinterState::Error,
+            ),
+            (
+                json!({"online":"unknown","active":true}),
+                PrinterState::Error,
+            ),
         ] {
             assert_eq!(mapped_state(&reply).0, expected, "{reply}");
         }

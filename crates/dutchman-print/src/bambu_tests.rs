@@ -222,6 +222,21 @@ async fn ca_serial_validation_and_one_shot_disconnect() {
 }
 #[test]
 fn bounds_and_contradictory_reports() {
+    for (fields, expected) in [
+        (json!({"gcode_state":""}), PrinterState::Error),
+        (json!({"gcode_state":"unknown"}), PrinterState::Error),
+        (json!({"gcode_state":42}), PrinterState::Offline),
+        (json!({}), PrinterState::Offline),
+    ] {
+        let mut telemetry = Telemetry::default();
+        telemetry.report(&serde_json::to_vec(&json!({"print":fields})).unwrap());
+        assert_eq!(
+            telemetry
+                .printer(&crate::config::Printer::default(), FRESH)
+                .state,
+            expected
+        );
+    }
     let p = crate::config::Printer::default();
     let mut s = Telemetry::default();
     assert!(!s.report(br#"{"print":{"bed_temper":30}}"#));

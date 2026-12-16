@@ -1006,6 +1006,22 @@ mod state_mapping_coverage {
 
     #[test]
     fn synthetic_state_branches() {
+        for value in [
+            json!({}),
+            json!({"state":42}),
+            json!({"state":""}),
+            json!({"state":"unknown"}),
+        ] {
+            assert_eq!(
+                mapped_state(
+                    Some("ready"),
+                    value.get("state").and_then(Value::as_str),
+                    Some(false)
+                ),
+                PrinterState::Error,
+                "{value}"
+            );
+        }
         for (connected, klippy, expected) in [
             (Some(false), Some("startup"), PrinterState::Busy),
             (Some(false), Some("ready"), PrinterState::Offline),
@@ -1025,6 +1041,7 @@ mod state_mapping_coverage {
                 Some("paused"),
                 Some("error"),
                 Some("unknown"),
+                Some(""),
             ] {
                 for active in [None, Some(false), Some(true)] {
                     let expected = match webhook {
