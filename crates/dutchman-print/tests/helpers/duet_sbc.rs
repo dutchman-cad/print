@@ -36,6 +36,8 @@ pub struct Machine {
     pub upload_lost: bool,
     pub bad_size: bool,
     pub lost: bool,
+    /// Fail only M0, after recording its single arrival.
+    pub stop_failure: Option<String>,
     pub stall_start: Option<bool>,
     pub block: Option<String>,
     pub hold_controls: bool,
@@ -256,6 +258,14 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             assert_eq!(parts.headers["content-type"], "text/plain");
             let code = String::from_utf8(body.to_vec()).unwrap();
             m.commands.push(code.clone());
+            if code == "M0" {
+                match m.stop_failure.as_deref() {
+                    Some("refused") => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    Some("timed out") => return stalled_reply::response(false),
+                    Some("connection lost") => return Response::new(Body::new(Broken)),
+                    _ => {}
+                }
+            }
             if let Some(file) = code
                 .strip_prefix("M32 \"")
                 .and_then(|c| c.strip_suffix('"'))
@@ -330,6 +340,7 @@ impl Fake {
                 stall_start: None,
                 bad_size: false,
                 lost: false,
+                stop_failure: None,
                 block: None,
                 hold_controls: false,
                 hold_reply: false,
