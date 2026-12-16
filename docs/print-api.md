@@ -122,10 +122,10 @@ job, including external work; `cancel` acts on a tracked job. `clear` is listed 
 confirmation challenges to determine what is possible now. Unsupported actions return 409
 from both confirmations and action routes, before reading printer status.
 
-`POST /api/v1/printers/{id}/pause` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/printers/{id}/resume` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/printers/{id}/stop` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/printers/{id}/clear` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/pause` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/resume` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/stop` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/printers/{id}/clear` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 
 Simulated, PrusaLink, OctoPrint, and Duet printers list all six. Moonraker and Snapmaker U1
 list all six with `resume_commissioned = true`, otherwise they omit `resume`. Bambu lists all
@@ -600,9 +600,9 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
-`POST /api/v1/confirmations` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/jobs/{id}/start` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/jobs/{id}/cancel` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/confirmations` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/jobs/{id}/start` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/jobs/{id}/cancel` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 
 ### Confirmation challenge fields
 
@@ -770,7 +770,7 @@ status messages share this budget, reserving 64 bytes for formatting; control
 characters become spaces, except newlines in multiline messages.
 
 All unsuccessful responses have a JSON object with a required `error` string and an optional
-`"sent": false` field indicating that no machine command bytes were written; see
+`"sent": false` field, meaning nothing reached the printer; see
 [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 For example:
 
@@ -967,8 +967,8 @@ without an explicit confirmed dispatch.
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
 
-`POST /api/v1/queue/{id}/confirmations` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
-`POST /api/v1/queue/{id}/dispatch` errors may carry `"sent": false`, meaning no machine command bytes were written; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/queue/{id}/confirmations` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/queue/{id}/dispatch` errors may carry `"sent": false`, meaning nothing reached the printer; see [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
 
 ### Queue entry fields
 
