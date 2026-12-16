@@ -22,10 +22,10 @@ class MutationSummaryTests(unittest.TestCase):
             (artifact / "mutants-exit-code.txt").write_text("2\n")
             (artifact / "mutants.out/missed.txt").write_text(f"{prefix} missed\n")
 
-    def summarize(self, result="success", dispatch_count=1):
+    def summarize(self, result="success", dispatch_count=1, groups=None):
         return subprocess.run(
             [sys.executable, str(ROOT / "scripts/summarize-mutants.py"),
-             str(self.artifacts), "mutants=1", f"mutants-dispatch={dispatch_count}"],
+             str(self.artifacts), *(groups or ["mutants=1", f"mutants-dispatch={dispatch_count}"])],
             cwd=self.root,
             env={**os.environ, "MATRIX_RESULT": result,
                  "GITHUB_STEP_SUMMARY": str(self.root / "summary.md")},
@@ -40,6 +40,12 @@ class MutationSummaryTests(unittest.TestCase):
             "mutants missed\nmutants-dispatch missed\n",
         )
         self.assertIn("| Missed | 2 |", (self.root / "summary.md").read_text())
+
+    def test_original_single_matrix_invocation_still_works(self):
+        result = self.summarize(groups=["1"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "mutants.out/missed.txt").read_text(),
+                         "mutants missed\n")
 
     def test_missing_dispatch_shard_fails(self):
         result = self.summarize(dispatch_count=2)

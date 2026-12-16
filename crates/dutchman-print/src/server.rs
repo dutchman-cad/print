@@ -935,7 +935,7 @@ pub fn fuzz_headers(data: &[u8]) {
     let mut headers = HeaderMap::new();
     for line in data.split(|b| *b == b'\n').take(32) {
         if let Ok(value) = axum::http::HeaderValue::from_bytes(line) {
-            headers.append("Plugin-Confirmation", value);
+            headers.append("plugin-confirmation", value);
         }
     }
     let _ = confirmation_header(&headers);
@@ -945,6 +945,13 @@ pub fn fuzz_headers(data: &[u8]) {
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
+
+    #[test]
+    fn header_fuzz_helper_accepts_synthetic_values_without_panicking() {
+        fuzz_headers(b"synthetic\nsecond\ninvalid\x00value");
+        fuzz_headers(&[]);
+    }
+
     pub(super) fn app(dir: &std::path::Path) -> Shared {
         app_with(dir, Arc::new(crate::backend::coverage_tests::Bare))
     }

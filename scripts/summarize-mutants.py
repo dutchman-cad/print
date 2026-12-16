@@ -8,7 +8,9 @@ import sys
 
 def main():
     root = Path(sys.argv[1])
-    groups = [argument.split('=') for argument in sys.argv[2:]]
+    # Keep the original single-matrix invocation working.
+    groups = [argument.split('=', 1) if '=' in argument else ('mutants', argument)
+              for argument in sys.argv[2:]]
     output = Path('mutants.out')
     output.mkdir(exist_ok=True)
     outcomes = {name: [] for name in ('caught', 'missed', 'timeout', 'unviable')}
