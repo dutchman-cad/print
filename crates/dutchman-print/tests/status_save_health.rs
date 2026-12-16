@@ -58,6 +58,18 @@ fn service_save_failure_is_visible_in_text_and_json() {
                 1
             );
             assert!(text.contains("Check the private data folder's free space and write access."));
+            let guide = include_str!("../../../docs/print.md");
+            let example = guide
+                .split_once("```console\n$ dutchman-print status --server http://127.0.0.1:8730\n")
+                .unwrap()
+                .1
+                .split_once("\n```")
+                .unwrap()
+                .0;
+            // The timestamp depends on the runner's local offset; the guidance does not.
+            let (prefix, suffix) = example.split_once("2023-11-14T22:13:20Z").unwrap();
+            let diagnostic = text.lines().find(|line| line.starts_with(prefix)).unwrap();
+            assert!(diagnostic.ends_with(suffix), "{diagnostic}");
         }
     }
 }

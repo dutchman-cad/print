@@ -533,8 +533,9 @@ Stop until the file is repaired: stop the print in Repetier-Server or at the pri
 
 #### Save limits
 
-If the service cannot save its state, `GET /healthz` and each printer's API status show
-`last_save_failed_at`, the time of the failure in Unix seconds. Check the private data folder's
+If a state save fails or times out, `GET /healthz` and each printer's API status show
+`last_save_failed_at`, a nonnegative 64-bit integer giving the most recent failure time
+in Unix seconds. The field is omitted before any save failure. Check the private data folder's
 free space and write access. The field goes away after the next save succeeds or the service
 restarts. It does not change what the printers can do. Run
 `dutchman-print status --server http://127.0.0.1:8730` to read this diagnostic without
@@ -543,6 +544,14 @@ opening printer connections. Text output says "The service could not save its st
 to retain `last_save_failed_at` in Unix seconds. If the local time zone cannot be determined,
 the displayed time uses UTC. `status JOB_ID` keeps its JSON job report and adds the same
 field when a save failed during that command.
+
+For a failure at Unix second 1700000000, text output includes this line when the local
+time zone is UTC (the timestamp uses your local offset otherwise):
+
+```console
+$ dutchman-print status --server http://127.0.0.1:8730
+The service could not save its state at 2023-11-14T22:13:20Z. Check the private data folder's free space and write access.
+```
 
 Each private state read or save has a three-second limit; a request that saves several
 files can take longer. Stop and Cancel still go out when the disk is full, read-only
