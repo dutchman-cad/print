@@ -613,7 +613,7 @@ pub(crate) mod coverage_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    pub(super) fn backend() -> Simulated {
+    pub(crate) fn backend() -> Simulated {
         let config = toml::from_str(
             "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
         )
