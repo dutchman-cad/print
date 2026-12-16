@@ -1153,7 +1153,7 @@ async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() 
         let expected = if changed {
             "Live job changed while Stop was pending. Read fresh status."
         } else {
-            "Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action."
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
         };
         assert!(
             matches!(error, Error::Refused(ref message) if message == expected),
