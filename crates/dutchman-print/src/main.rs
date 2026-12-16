@@ -252,14 +252,22 @@ async fn main() -> ExitCode {
                 let document = err.document();
                 let _ = output(&document);
             }
-            eprintln!("dutchman-print: {}", terminal_text(&err));
-            if err.not_sent {
+            let message = terminal_text(&err);
+            eprintln!("dutchman-print: {message}");
+            if err.not_sent && needs_not_sent_notice(&message) {
                 eprintln!("Nothing was sent to the printer.");
             }
             ExitCode::FAILURE
         }
     }
 }
+fn needs_not_sent_notice(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    !["nothing was sent", "not sent", "was not sent"]
+        .iter()
+        .any(|phrase| message.contains(phrase))
+}
+
 // Recognize the output contract even when clap cannot construct Args. Skip global
 // option values so a config path named like a command cannot select a contract.
 fn json_requested(raw: &[std::ffi::OsString]) -> bool {
