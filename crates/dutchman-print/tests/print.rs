@@ -2307,6 +2307,12 @@ async fn farm_queue_uncertain_dispatch_is_never_retried_even_after_restart() {
     assert_eq!(list[0]["id"], entry["id"]);
     assert_eq!(list[1]["id"], tail["id"]);
     assert_eq!(list[0]["attempted"], true);
+    let proposals = accepted(&app, get("/api/v1/queue/proposals"), 200).await;
+    assert!(proposals
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|proposal| proposal["id"] != entry["id"] || proposal["printer"].is_null()));
     assert!(list[0]["reason"].as_str().unwrap().contains("uncertain"));
     assert_eq!(
         send(&app, queue_dispatch(id, &c)).await.0,
@@ -2323,6 +2329,12 @@ async fn farm_queue_uncertain_dispatch_is_never_retried_even_after_restart() {
     });
     let app = router(restored.clone(), settings(dir.path(), clock));
     assert_eq!(accepted(&app, get("/api/v1/queue"), 200).await, list);
+    let proposals = accepted(&app, get("/api/v1/queue/proposals"), 200).await;
+    assert!(proposals
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|proposal| proposal["id"] != entry["id"] || proposal["printer"].is_null()));
     exact_problem(&app, queue_dispatch(id, &c), 409,
         "Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.").await;
     assert_eq!(restored.starts.load(Ordering::SeqCst), 0);
@@ -3523,14 +3535,19 @@ impl Backend for HeaderBackend {
         &'a self,
         id: &'a str,
     ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
-        if self.failure == Some("not_sent_start") {
+        if self.failure == Some("not_sent_start")
+            || (self.failure == Some("not_sent_first_start")
+                && self.actions.fetch_add(1, Ordering::SeqCst) == 0)
+        {
             return Box::pin(async {
                 Err(dutchman_print::backend::Error::NotSent(
                     "No command left the backend. Read fresh status and confirm again.".into(),
                 ))
             });
         }
-        self.actions.fetch_add(1, Ordering::SeqCst);
+        if self.failure != Some("not_sent_first_start") {
+            self.actions.fetch_add(1, Ordering::SeqCst);
+        }
         self.inner.start(id)
     }
     fn cancel<'a>(
@@ -6197,10 +6214,10 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
         let backend = Arc::new(HeaderBackend {
             inner: simulation(clock.clone()),
             actions: AtomicU64::new(0),
-            failure: Some("not_sent_start"),
+            failure: Some("not_sent_first_start"),
         });
         let (app, safety) =
-            dutchman_print::router_with_shutdown(backend, settings(dir.path(), clock));
+            dutchman_print::router_with_shutdown(backend.clone(), settings(dir.path(), clock));
         let entry = queue_add(&app, target).await;
         let id = entry["id"].as_str().unwrap();
         queue_clear(&app, "demo").await;
@@ -6224,6 +6241,7 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
         assert_eq!(status, StatusCode::CONFLICT);
         let reply: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(reply["sent"], false);
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 1);
         safety.flush_history().await;
         assert_unsent_job(&report, &accepted(&app, get(&job_path), 200).await);
         assert_eq!(
@@ -6246,5 +6264,75 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
             .file_name()
             .to_string_lossy()
             .starts_with("stop-")));
+        assert_eq!(queue[0]["attempted"], false);
+        let proposals = accepted(&app, get("/api/v1/queue/proposals"), 200).await;
+        assert_eq!(proposals[0]["id"], entry["id"]);
+        assert_eq!(proposals[0]["printer"], "demo");
+        // A consumed confirmation cannot silently resend Start.
+        assert_eq!(
+            send(&app, queue_dispatch(id, &confirmation)).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 1);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}/", listener.local_addr().unwrap());
+        let served = app.clone();
+        let serving = tokio::spawn(async move { axum::serve(listener, served).await.unwrap() });
+        let config = private_config(dir.path(), CONFIG);
+        let cli_id = id.to_string();
+        let out = tokio::task::spawn_blocking(move || {
+            cli(
+                &config,
+                &[
+                    "queue",
+                    "--server",
+                    &server,
+                    "dispatch",
+                    &cli_id,
+                    "--printer",
+                    "demo",
+                    "--yes",
+                ],
+            )
+        })
+        .await
+        .unwrap();
+        serving.abort();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(started["state"], "printing");
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 2);
+        assert!(accepted(&app, get("/api/v1/queue"), 200)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            send(&app, queue_dispatch(id, &confirmation)).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 2);
+        // End the synthetic job so the durable history contains its single Start.
+        backend
+            .inner
+            .cancel(started["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        accepted(
+            &app,
+            get(&format!("/api/v1/jobs/{}", started["id"].as_str().unwrap())),
+            200,
+        )
+        .await;
+        safety.flush_history().await;
+        let rows = accepted(&app, get("/api/v1/history"), 200).await;
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(rows[0]["started_at"].is_string());
+        assert_eq!(rows[0]["job_id"], started["id"]);
     }
 }
