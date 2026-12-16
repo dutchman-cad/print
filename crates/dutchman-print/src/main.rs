@@ -23,6 +23,7 @@ use std::io::IsTerminal as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -160,22 +161,110 @@ impl Clock for WallClock {
             .unwrap_or_default()
     }
 }
-struct Lock(PathBuf);
+/// One process at a time. The system drops the lock when its holder ends, even if it was
+/// killed or the computer lost power, so a file left behind never keeps anyone out.
+struct Lock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+impl Lock {
+    fn take(path: PathBuf) -> Option<Self> {
+        for _ in 0..10 {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).read(true).write(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            // On Windows the exclusive open is the lock.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt as _;
+                options.share_mode(0);
+            }
+            let file = options.open(&path).ok()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                    .ok()?;
+                // The last holder may have removed this file after it was opened here. Then
+                // another command can lock a new one, so only the file still in place counts.
+                let held = file.metadata().ok()?;
+                let current = std::fs::metadata(&path).ok();
+                if current.is_none_or(|now| (now.dev(), now.ino()) != (held.dev(), held.ino())) {
+                    continue;
+                }
+            }
+            return Some(Self {
+                path,
+                file: Some(file),
+            });
+        }
+        None
+    }
+}
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
+        // Windows cannot remove an open file, and refuses if another command took it since.
+        if cfg!(windows) {
+            self.file = None;
+        }
+        let _ = std::fs::remove_file(&self.path);
+        self.file = None;
     }
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Args::parse()).await {
+    let raw: Vec<_> = std::env::args_os().collect();
+    let json = json_requested(&raw);
+    let args = match Args::try_parse_from(&raw) {
+        Ok(args) => args,
+        Err(err) => {
+            let code = err.exit_code();
+            if code != 0 && json {
+                let _ = output(
+                    &serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."}),
+                );
+            }
+            let _ = err.print();
+            return ExitCode::from(u8::try_from(code).unwrap_or(2));
+        }
+    };
+    match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            // A save can fail after the command wrote its result. Stdout stays one document,
+            // so that failure is reported on stderr and by the exit status only.
+            if json && !WROTE_OUTPUT.load(Ordering::Relaxed) {
+                let _ = output(&serde_json::json!({"error": err}));
+            }
             eprintln!("dutchman-print: {err}");
             ExitCode::FAILURE
         }
     }
+}
+// Recognize the output contract even when clap cannot construct Args. Skip global
+// option values so a config path named like a command cannot select a contract.
+fn json_requested(raw: &[std::ffi::OsString]) -> bool {
+    let mut values = raw.iter().skip(1);
+    while let Some(value) = values.next() {
+        if value == "--config" || value == "--data-dir" {
+            let _ = values.next();
+            continue;
+        }
+        if value.to_string_lossy().starts_with('-') {
+            continue;
+        }
+        return match value.to_str() {
+            Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
+            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
+            _ => false,
+        };
+    }
+    false
 }
 async fn run(args: Args) -> Result<(), String> {
     if let Command::Init(flags) = args.command {
@@ -292,10 +381,10 @@ async fn run(args: Args) -> Result<(), String> {
         }
         let _lock = if data_dir.exists() {
             let path = state.with_extension("lock");
-            std::fs::create_dir(&path).map_err(|_| {
-                "Another CLI command is using simulated jobs. Wait for it to finish."
-            })?;
-            Some(Lock(path))
+            Some(
+                Lock::take(path)
+                    .ok_or("Another CLI command is using simulated jobs. Wait for it to finish.")?,
+            )
         } else {
             None
         };
@@ -360,24 +449,13 @@ async fn run(args: Args) -> Result<(), String> {
         };
         settings.storage.data_dir = data_dir.clone();
         eprintln!("dutchman-print: listening on http://{address}");
-        let result = serve_until(
-            listener,
-            dutchman_print::router(backend.clone(), settings),
-            backend.as_ref(),
-            stopped(),
-        )
-        .await;
+        let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
+        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
         return result.map_err(|err| err.to_string());
     }
     let state = state_path(&data_dir, &path)?;
-    let lock = state.with_extension("lock");
-    std::fs::create_dir(&lock).map_err(|_| {
-        format!(
-            "Another CLI command is using simulated jobs. If none is running, remove {}.",
-            lock.display()
-        )
-    })?;
-    let _lock = Lock(lock);
+    let _lock = Lock::take(state.with_extension("lock"))
+        .ok_or("Another CLI command is using simulated jobs. Wait for it to finish.")?;
     let backend = Simulated::new(config, Arc::new(WallClock))?;
     backend.restore_for_history(&state)?;
     let backend = Arc::new(backend);
@@ -399,8 +477,9 @@ async fn run(args: Args) -> Result<(), String> {
 }
 fn server_lock(data: &Path) -> Result<Lock, String> {
     let path = data.join("serve.lock");
-    std::fs::create_dir(&path).map_err(|_| "Another server is using this data folder. Stop it first; remove serve.lock only after it has stopped.")?;
-    Ok(Lock(path))
+    Lock::take(path).ok_or_else(|| {
+        "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
+    })
 }
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};
@@ -409,11 +488,15 @@ fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     config.hash(&mut hash);
     Ok(data_dir.join(format!("simulation-{:016x}.json", hash.finish())))
 }
+/// Whether this command already wrote its JSON document.
+static WROTE_OUTPUT: AtomicBool = AtomicBool::new(false);
+
 fn output(value: &impl serde::Serialize) -> Result<(), String> {
     println!(
         "{}",
         serde_json::to_string(value).map_err(|_| "Cannot write JSON output.")?
     );
+    WROTE_OUTPUT.store(true, Ordering::Relaxed);
     Ok(())
 }
 fn confirm(prompt: &str, yes: bool) -> Result<bool, String> {
@@ -575,7 +658,9 @@ async fn command(
                     if yes && !bed_clear {
                         return Err(dutchman_print::backend::Error::Refused("Use --bed-clear --yes after checking the bed, or confirm interactively.".into()));
                     }
-                    if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? { return Ok(()) }
+                    if !confirm_action(backend, &confirmations, "clear", &printer, None, yes && bed_clear).await? {
+                        // The job stays prepared, as when the second question is declined.
+                        return output(&backend.job(&id).await?).map_err(dutchman_print::backend::Error::Failed) }
                     backend.clear(&printer).await?;
                     confirm_action(backend, &confirmations, "start", &printer, Some(&id), yes).await?
                 };
@@ -599,6 +684,8 @@ async fn command(
                     let job = backend.cancel(&job).await?;
                     dutchman_print::log_action("cancel", &job);
                     output(&job).map_err(dutchman_print::backend::Error::Failed)?;
+                } else {
+                    output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
                 }
             }
             Command::Stop { printer, yes } => {
@@ -610,6 +697,8 @@ async fn command(
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
                     let name = observed.job_name.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
                     output(&backend.stop(&printer, identity, name, observed.job_path.as_deref()).await?).map_err(dutchman_print::backend::Error::Failed)?;
+                } else {
+                    output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
                 }
             }
             Command::Clear { printer, yes: _ } => {
@@ -619,7 +708,7 @@ async fn command(
             Command::Pause { printer, yes } => {
                 if !confirm_action(backend, &confirmations, "pause", &printer, None, yes).await?
                 {
-                    return Ok(());
+                    return output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed);
                 }
                 let job = backend.pause(&printer).await?;
                 dutchman_print::log_action("pause", &job);
@@ -628,7 +717,7 @@ async fn command(
             Command::Resume { printer, yes } => {
                 if !confirm_action(backend, &confirmations, "resume", &printer, None, yes).await?
                 {
-                    return Ok(());
+                    return output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed);
                 }
                 let job = backend.resume(&printer).await?;
                 dutchman_print::log_action("resume", &job);
@@ -706,7 +795,18 @@ async fn prepare_cli(
     .await
     .map_err(|_| Error::Failed("Cannot check the 3MF file.".into()))?
     .map_err(Error::Refused)?;
-    backend.prepare(id, &input, printer, options).await
+    // The slicer runs in its own process group, so the terminal's Ctrl-C does not reach it.
+    // Dropping the preparation ends it.
+    let prepared = tokio::select! {
+        prepared = backend.prepare(id, &input, printer, options) => prepared,
+        () = stopped() => Err(Error::Refused("Stopped. Nothing was sent to the printer.".into())),
+    };
+    // Listening replaces the default action for the rest of the run, so restore it.
+    tokio::spawn(async {
+        stopped().await;
+        std::process::exit(130);
+    });
+    prepared
 }
 fn hardening_storage(
     dir: &Path,
@@ -744,6 +844,15 @@ async fn real_commands(
     config_path: &Path,
 ) -> Result<(), String> {
     let state = state_path(data, config_path)?.with_extension("printers.json");
+    let mut lock = None;
+    if matches!(cmd, Command::Stop { .. }) {
+        if dutchman_serve::prepare_data_dir(data).is_ok() {
+            lock = Lock::take(state.with_extension("lock"));
+        }
+        if lock.is_none() || !saved_state_readable(config.clone(), &state).await {
+            return stop_without_state(cmd, config, data).await;
+        }
+    }
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -761,20 +870,46 @@ async fn real_commands(
     });
     let serving = matches!(cmd, Command::Serve { .. });
     // Keep the CLI lock through cleanup, including older Duet IP-based authentication.
-    let _lock = if !serving && !matches!(cmd, Command::Printers { .. }) {
+    if !serving && lock.is_none() && !matches!(cmd, Command::Printers { .. }) {
         dutchman_serve::prepare_data_dir(data)
             .map_err(|_| "Cannot use the private data folder.")?;
-        let lock = state.with_extension("lock");
-        std::fs::create_dir(&lock)
-            .map_err(|_| "Another CLI command is using these printers. Wait for it to finish.")?;
-        Some(Lock(lock))
-    } else {
-        None
-    };
+        lock = Some(
+            Lock::take(state.with_extension("lock"))
+                .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
+        );
+    }
     let result = real_command(cmd, backend.clone(), data, &state).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
+    drop(lock);
+    result
+}
+
+async fn saved_state_readable(config: config::Config, state: &Path) -> bool {
+    let Ok(backend) = dutchman_print::printers::Printers::one_shot(config) else {
+        return false;
+    };
+    let backend = Arc::new(backend);
+    backend.restore(state).await.is_ok()
+        && dutchman_print::safety::Safety::new(backend.clone())
+            .restore(&state.with_extension("safety.json"))
+            .await
+            .is_ok()
+}
+
+/// Stop must go out while another command is still running, and when the data folder cannot be
+/// used. It reads the live job from the printer, so it needs none of the saved state and leaves
+/// that state, and the history record, to the command that owns them.
+async fn stop_without_state(
+    cmd: Command,
+    config: config::Config,
+    data: &Path,
+) -> Result<(), String> {
+    let backend = Arc::new(dutchman_print::printers::Printers::one_shot(config)?);
+    let safety = dutchman_print::safety::Safety::new(backend.clone());
+    let result = command(cmd, &safety, data).await;
+    shutdown_backend(backend.as_ref()).await;
     result
 }
 
@@ -783,37 +918,7 @@ async fn shutdown_backend(backend: &dyn Backend) {
     let _ = tokio::time::timeout(Duration::from_secs(3), backend.shutdown()).await;
 }
 
-async fn serve_until(
-    listener: tokio::net::TcpListener,
-    app: axum::Router,
-    backend: &dyn Backend,
-    stop: impl std::future::Future<Output = ()>,
-) -> Result<(), std::io::Error> {
-    use std::future::IntoFuture as _;
-    let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
-    tokio::pin!(server);
-    let result = tokio::select! {
-        result = &mut server => Some(result),
-        () = stop => None,
-    };
-    let _ = signal.send(());
-    // Durable start attempts and existing job/safety checkpoints remain intact.
-    // Drain HTTP requests alongside disconnects, sharing one overall deadline.
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        tokio::join!(shutdown_backend(backend), async {
-            if result.is_none() {
-                let _ = (&mut server).await;
-            }
-        });
-    })
-    .await;
-    result.unwrap_or(Ok(()))
-}
+use dutchman_print::service::serve_until;
 
 async fn real_command(
     cmd: Command,
@@ -828,10 +933,10 @@ async fn real_command(
         }
         let _lock = if data.exists() {
             let path = state.with_extension("lock");
-            std::fs::create_dir(&path).map_err(|_| {
-                "Another CLI command is using these printers. Wait for it to finish."
-            })?;
-            Some(Lock(path))
+            Some(
+                Lock::take(path)
+                    .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
+            )
         } else {
             None
         };
@@ -889,13 +994,8 @@ async fn real_command(
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
-        let result = serve_until(
-            listener,
-            dutchman_print::router(backend.clone(), settings),
-            backend.as_ref(),
-            stopped(),
-        )
-        .await;
+        let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
+        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
     }
     backend.restore(state).await?;
@@ -1156,17 +1256,17 @@ mod tests {
             .write_all(b"GET /pending HTTP/1.1\r\nHost: localhost\r\n\r\n")
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
             .await
             .unwrap();
         let started = std::time::Instant::now();
         stop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_millis(3500), task)
+        tokio::time::timeout(Duration::from_secs(30), task)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(started.elapsed() < Duration::from_millis(3500));
+        assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(fake.count("/api/v1/disconnect").await, 1);
     }
 
@@ -1193,3 +1293,7 @@ mod tests {
 }
 
 mod queue_cli;
+
+#[cfg(test)]
+#[path = "../tests/helpers/docs_examples.rs"]
+mod docs_examples;

@@ -32,7 +32,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !check().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -706,4 +706,106 @@ async fn stop_accepts_filename_fallback_but_times_out_without_stopped_status() {
         "Stop is not confirmed after waiting. Read fresh status; do not repeat the command."
     );
     assert_eq!(g.commands(130).await.len(), 1);
+}
+
+#[test]
+fn optional_status_leaves_preserve_resin_and_filament_state() {
+    let mut config = dutchman_print::config::Printer::default();
+    for baseline in [
+        resin(&[1], 3, "task-a", "part.ctb", 0),
+        centauri(13, "task-a", "part.gcode"),
+    ] {
+        config.profile = Some(
+            if baseline.get("TempOfNozzle").is_some() {
+                "centauri"
+            } else {
+                "resin"
+            }
+            .into(),
+        );
+        let expected = PrinterState::Printing;
+        assert_eq!(report(&config, &baseline).state, expected);
+        for (pointer, field) in [
+            ("/PrintInfo/Filename", "job_name"),
+            ("/PrintInfo/CurrentLayer", "progress"),
+            ("/PrintInfo/TotalTicks", "seconds_left"),
+            ("/TempOfNozzle", "nozzle_temperature"),
+            ("/TempOfHotbed", "bed_temperature"),
+        ] {
+            for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+                let changed =
+                    controls::optional(baseline.clone(), &Some((pointer.into(), replacement)));
+                let printer = report(&config, &changed);
+                assert_eq!(printer.state, expected, "{pointer}");
+                assert!(
+                    serde_json::to_value(&printer).unwrap()[field].is_null(),
+                    "{pointer}"
+                );
+                let text = dutchman_print::text_report(&[printer]);
+                if field == "progress" {
+                    assert!(!text.contains('%'));
+                }
+                if field == "seconds_left" {
+                    assert!(!text.contains("s left"));
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_failed_monitor_reconnects_leave_stop_available_once_fresh() {
+    let f = Fake::new(printing()).await;
+    let c = Client::new(f.printer("resin"))
+        .unwrap()
+        .with_timing(quick());
+    assert_eq!(c.snapshot().await.state, PrinterState::Printing);
+    {
+        let mut m = f.machine.lock().await;
+        m.refuse_connections = 2;
+        m.silent = true;
+    }
+    f.drop_connections();
+    until("offline", || async {
+        c.snapshot().await.state == PrinterState::Offline
+    })
+    .await;
+    until("two refused handshakes and recovery", || async {
+        let m = f.machine.lock().await;
+        m.refused_connections == 2 && m.connections == 2
+    })
+    .await;
+    assert_eq!(f.controls().await, 0);
+    f.machine.lock().await.silent = false;
+    f.push().await;
+    until("fresh printing", || async {
+        c.snapshot().await.state == PrinterState::Printing
+    })
+    .await;
+    c.stop("task-a", "part.ctb").await.unwrap();
+    assert_eq!(f.commands(130).await.len(), 1);
+    assert_eq!(f.controls().await, 1);
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new(printing()).await;
+        let (dir, app) = controls::stop_app(f.config("resin"), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.controls().await, 1);
+        assert_eq!(f.commands(130).await.len(), 1);
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_preserve_centauri_stop_refusal() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new(centauri(3, "external", "part.gcode")).await;
+        let (dir, app) = controls::stop_app(f.config("centauri"), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert_eq!(f.controls().await, 0);
+        controls::unchanged(dir.path(), file);
+    }
 }

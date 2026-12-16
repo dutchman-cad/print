@@ -23,14 +23,21 @@ pub struct Report {
 impl Report {
     pub fn summary(&self) -> String {
         let mut text = format!("Read-only check: {}\n", self.printer);
+        let degrees =
+            |value: Option<f64>| value.map_or("not reported".into(), |value| format!("{value} C"));
         for read in &self.reads {
+            let detail = read
+                .status
+                .detail
+                .as_ref()
+                .map(|detail| format!(" ({detail})"))
+                .unwrap_or_default();
             text.push_str(&format!(
-                "Read {}: {} ({:?}); nozzle {:?} C, bed {:?} C; {} ms / {} ms: {}\n",
+                "Read {}: {}{detail}; nozzle {}, bed {}; {} ms / {} ms: {}\n",
                 read.step,
                 read.status.state,
-                read.status.detail,
-                read.status.nozzle_temperature,
-                read.status.bed_temperature,
+                degrees(read.status.nozzle_temperature),
+                degrees(read.status.bed_temperature),
                 read.elapsed_ms,
                 self.budget_ms,
                 if read.within_budget {
@@ -127,4 +134,49 @@ pub async fn read(
         estimate_present: None,
         estimate: None,
     })
+}
+
+#[cfg(test)]
+mod summary_text_tests {
+    use super::*;
+
+    #[test]
+    fn summary_uses_plain_temperatures_and_optional_detail() {
+        let mut report = Report {
+            printer: "synthetic".into(),
+            budget_ms: 4000,
+            reads: Vec::new(),
+            stable_state: true,
+            estimate_present: None,
+            estimate: None,
+        };
+        for (step, detail, nozzle, bed) in [
+            (1, Some("Ready"), Some(201.5), Some(60.0)),
+            (2, None, None, None),
+        ] {
+            let status: Printer = serde_json::from_value(serde_json::json!({
+                "id": "synthetic", "name": "Synthetic", "model": "Synthetic",
+                "state": "idle", "controls": [], "detail": detail,
+                "nozzle_temperature": nozzle, "bed_temperature": bed
+            }))
+            .unwrap();
+            report.reads.push(Read {
+                step,
+                elapsed_ms: 12,
+                within_budget: true,
+                status,
+            });
+        }
+        assert_eq!(
+            report.summary(),
+            [
+                "Read-only check: synthetic",
+                "Read 1: idle (Ready); nozzle 201.5 C, bed 60 C; 12 ms / 4000 ms: within budget",
+                "Read 2: idle; nozzle not reported, bed not reported; 12 ms / 4000 ms: within budget",
+                "Stable state mapping: true",
+                "",
+            ]
+            .join("\n")
+        );
+    }
 }

@@ -10,6 +10,8 @@ pub const MAINBOARD: &str = "000000000001d354";
 pub const BRAND: &str = "979d4c788a4a78bc777a870f1a02867a";
 
 pub struct Machine {
+    pub refuse_connections: usize,
+    pub refused_connections: usize,
     pub status: Value,
     /// Status requests are acknowledged but no status is reported, and pushes are withheld.
     pub silent: bool,
@@ -90,6 +92,8 @@ impl Fake {
         let machine = Arc::new(Mutex::new(Machine {
             status,
             silent: false,
+            refuse_connections: 0,
+            refused_connections: 0,
             ack: 0,
             swallow: false,
             stall_reply: None,
@@ -106,6 +110,15 @@ impl Fake {
             let events = events.clone();
             async move {
                 while let Ok((stream, _)) = listener.accept().await {
+                    {
+                        let mut m = machine.lock().await;
+                        if m.refuse_connections > 0 {
+                            m.refuse_connections -= 1;
+                            m.refused_connections += 1;
+                            drop(stream);
+                            continue;
+                        }
+                    }
                     let machine = machine.clone();
                     let events = events.clone();
                     tokio::spawn(async move {
