@@ -27,6 +27,17 @@ HTTP backends report an unavailable read (shown as `offline` by the printer list
 monitoring backends return `offline` with a detail when no fresh telemetry arrives.
 Background reconnects do not extend the status read deadline.
 
+## Words used here
+
+- **Not sent** means the service knows no byte of this action's command reached the printer, even if login or status requests did.
+- **Nothing was sent** means the same as not sent, including no preliminary Duet pause for Stop, and does not mean the printer is idle or stopped.
+- **Uncertain** means a command may have reached the printer but its outcome is not established, so read fresh status and never retry Start automatically.
+- **Unresolved** means the available status or history cannot yet establish the execution's outcome, including after restart.
+- **Refused** means a request was rejected; only an explicit not-sent result establishes that no command was sent.
+- **Confirmed** means the person approved a reviewed request when describing confirmation, or the printer reported the matching result when describing an outcome such as confirmed Stop.
+- **Attempted** means an action reached the point recorded before sending, not proof of delivery or success; an explicit not-sent result can clear a queue attempt mark.
+- **Reconcile** means compare the tracked job with fresh printer status and available history to establish what happened, without resending the command.
+
 ## Stop: read this first
 
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
@@ -2280,8 +2291,9 @@ busy, offline, uncleared, incompatible, and monitoring-only printers, and propos
 printer only once. An unmatched entry does not block later entries with other targets.
 Proposals themselves reserve nothing and never start anything. An attempted dispatch
 reserves its bound printer while the entry remains queued, even before telemetry reports
-printing and after an uncertain refusal. A failed or uncertain entry keeps that printer
-reserved until you remove it from the queue, so the printer gets no proposals until then:
+printing and after an uncertain failure. Unless Start explicitly reports nothing was sent,
+a failed or uncertain entry keeps that printer reserved until you remove it from the queue,
+so the printer gets no proposals until then:
 read the tracked job, check the printer, and then run `queue remove`. Matching fails closed if an attempted entry's bound printer cannot be resolved.
 Positions for `move` are zero-based.
 `remove` removes queue membership, retaining prepared and tracked job records.
