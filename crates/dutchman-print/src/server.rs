@@ -344,20 +344,21 @@ async fn prepare_for_stop(app: &Shared) -> Result<(), Problem> {
                 .to_owned(),
         ))
     };
-    if app.initialized.try_lock().is_err() {
+    let loaded = app.initialized.try_lock().ok().map(|loaded| *loaded);
+    match loaded {
+        // Removing old jobs is left to other requests and the timer.
+        Some(true) => return Ok(()),
+        Some(false) => {}
         // Another request is loading them.
-        return tokio::time::timeout(WAIT, initialize(app))
-            .await
-            .unwrap_or_else(|_| late());
+        None => {
+            return tokio::time::timeout(WAIT, initialize(app))
+                .await
+                .unwrap_or_else(|_| late())
+        }
     }
     // This runs on after the wait ends, so a disk that is only slow still loads.
     let shared = app.clone();
-    let loading = tokio::spawn(async move {
-        initialize(&shared).await?;
-        // Removing old jobs can wait for a later request if it fails.
-        let _ = expire(&shared).await;
-        Ok(())
-    });
+    let loading = tokio::spawn(async move { initialize(&shared).await });
     if let Ok(Ok(loaded)) = tokio::time::timeout(WAIT, loading).await {
         return loaded;
     }

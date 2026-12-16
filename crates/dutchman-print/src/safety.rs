@@ -152,11 +152,16 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     let claim = SaveClaim(claimed.clone());
     let (path, bytes) = (path.to_owned(), bytes.to_vec());
     // The writer runs on its own, so it holds the file's lock until the disk answers.
-    let writer = tokio::spawn(async move {
-        let lock = file_lock(&path, FileUse::Save);
-        let _writing = lock.lock().await;
-        replace_file(&path, &bytes, &claimed).await
-    });
+    let writer = async move {
+        // Wait before detaching: timed-out callers must not leave queued tasks
+        // and copies of state behind a filesystem operation that never returns.
+        let writing = file_lock(&path, FileUse::Save).lock_owned().await;
+        tokio::spawn(async move {
+            let _writing = writing;
+            replace_file(&path, &bytes, &claimed).await
+        })
+        .await
+    };
     let saved = tokio::time::timeout(SAVE_LIMIT, writer).await;
     drop(claim);
     match saved {

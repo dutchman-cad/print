@@ -415,7 +415,14 @@ impl Printers {
             JobState::Ready | JobState::Printing | JobState::Paused
         ) && target.staged.is_some()
         {
-            let _guard = self.machine(&target.job.printer).await?;
+            // Cleanup is optional. A status read used to confirm Cancel must not
+            // queue behind an upload or an unresolved Start just to remove a file.
+            let Some(machine) = self.machines.get(&target.job.printer) else {
+                return Ok(());
+            };
+            let Ok(_guard) = machine.clone().try_lock_owned() else {
+                return Ok(());
+            };
             *target = self.tracked(&target.job.id).await?;
             self.cleanup_staged(target).await;
             self.publish(target).await?;

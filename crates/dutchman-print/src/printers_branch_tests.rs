@@ -4893,3 +4893,28 @@ async fn prusalink_upload_failures_do_not_retry_start_or_hide_cleanup_uncertaint
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn terminal_status_defers_cleanup_while_start_holds_machine() {
+    let mut backend = empty();
+    let machine = Arc::new(tokio::sync::Mutex::new(()));
+    backend.machines.insert("test".into(), machine.clone());
+    let mut prepared = target();
+    prepared.job.state = JobState::Cancelled;
+    prepared.staged = Some("/synthetic/staged".into());
+    backend.jobs.lock().await.insert("one".into(), prepared);
+    let _start = machine.lock().await;
+    let job = tokio::time::timeout(std::time::Duration::from_secs(30), backend.job("one"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    assert!(backend
+        .jobs
+        .lock()
+        .await
+        .get("one")
+        .unwrap()
+        .staged
+        .is_some());
+}
