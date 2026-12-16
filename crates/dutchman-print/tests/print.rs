@@ -4301,3 +4301,59 @@ async fn readonly_safety_store_refuses_start_but_forwards_cancel_and_stop() {
         safety.save(&store.join("safety.json")).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn stop_and_cancel_go_out_when_confirmations_cannot_be_saved() {
+    for act in ["stop", "cancel"] {
+        for everything_blocked in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let clock = Arc::new(TestClock::default());
+            let inner = simulation(clock.clone());
+            let app = router(inner.clone(), settings(dir.path(), clock));
+            let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+            let job = ready(&app).await;
+            let id = job["id"].as_str().unwrap();
+            accepted(
+                &app,
+                confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                200,
+            )
+            .await;
+            // A directory in the way of each temporary file makes every save fail.
+            let blocked: &[&str] = if everything_blocked {
+                &["confirmations.new", "safety.new", "saved.new"]
+            } else {
+                &["confirmations.new"]
+            };
+            for name in blocked {
+                std::fs::create_dir(dir.path().join(name)).unwrap();
+            }
+            // Other controls still need a saved confirmation.
+            let pause = Request::post("/api/v1/confirmations")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"action":"pause","printer":"demo"}).to_string(),
+                ))
+                .unwrap();
+            assert!(send(&app, pause).await.0.is_server_error());
+            assert_eq!(inner.job(id).await.unwrap().state, JobState::Printing);
+
+            let path = if act == "stop" {
+                "/api/v1/printers/demo/stop".to_owned()
+            } else {
+                format!("/api/v1/jobs/{id}/cancel")
+            };
+            let c = challenge(&app, act, (act == "cancel").then_some(id)).await;
+            let path = format!("{path}?confirmation={}", c["id"].as_str().unwrap());
+            let (status, _, _) = send(&app, action(&path, Some(&token()))).await;
+            // The reply may report that the job files were not kept, but the job has stopped.
+            assert_eq!(status.as_u16(), if everything_blocked { 500 } else { 200 });
+            assert_eq!(inner.job(id).await.unwrap().state, JobState::Cancelled);
+            // Still single-use, although the use could not be saved.
+            let (status, _, body) = send(&app, action(&path, Some(&token()))).await;
+            assert!(status.is_client_error());
+            assert!(String::from_utf8_lossy(&body)
+                .contains("Confirmation is invalid, used, or expired. Confirm again."));
+        }
+    }
+}

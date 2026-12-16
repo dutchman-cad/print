@@ -87,6 +87,12 @@ fn storage_error() -> Error {
 fn refused() -> Error {
     Error::Refused("Confirmation is invalid, used, or expired. Confirm again.".into())
 }
+/// Stop and cancel must go out even when the data folder is full or read-only. Their
+/// confirmations then stay single-use in memory. If the service restarts before one expires,
+/// the worst case is that the same job is asked to stop again.
+fn works_without_saving(action: &str) -> bool {
+    matches!(action, "stop" | "cancel")
+}
 impl Confirmations {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
@@ -276,7 +282,10 @@ impl Confirmations {
                 job_state: job.as_ref().map(|j| j.state),
             },
         );
-        self.save(ledger).await?;
+        let saved = self.save(ledger).await;
+        if !works_without_saving(&challenge.intent.action) {
+            saved?;
+        }
         Ok(challenge)
     }
     pub async fn consume(
@@ -359,7 +368,10 @@ impl Confirmations {
                 .headers
                 .insert(hash, now.as_secs().saturating_add(600).max(expiry));
         }
-        self.save(ledger).await?;
+        let saved = self.save(ledger).await;
+        if !works_without_saving(&intent.action) {
+            saved?;
+        }
         Ok(observed)
     }
 }

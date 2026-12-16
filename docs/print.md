@@ -2122,6 +2122,10 @@ or `confirmations.json` is refused with the file's name and left unchanged. Rest
 backup of that file instead of deleting it, so used confirmations stay used. Fields written
 by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
 
+When the data folder is full or read-only, Stop and Cancel still go out to the printer. The
+reply can then say that the job files could not be kept, so check the printer's status. Other
+confirmed actions are refused until Print can save again.
+
 Config mistakes are refused before printer connections are created. Diagnostics name
 the printer ID (or its numbered entry when the ID is absent or malformed), the field,
 and a correction. Fix the first reported mistake and run the command again to find the
