@@ -2281,7 +2281,11 @@ available in FIFO order. Old reasons never prevent matching. A confirmed dispatc
 also clears the old reason before attempting Start; a new refusal replaces it.
 An explicit backend refusal before sending reports
 `sent: false` in API and queue CLI JSON errors and clears the attempt marker,
-releasing the printer reservation. Read fresh status and request a new confirmation
+releasing the printer reservation. The CLI also prints `Nothing was sent to the printer.`
+on stderr for typed not-sent failures of Start, Stop, Cancel, Pause, Resume and queue
+dispatch, including without `--json`. Other failures omit that line; absence does not
+establish delivery. Both kinds of failure exit unsuccessfully.
+Read fresh status and request a new confirmation
 before dispatching again. If the cleared marker cannot be saved, restart retains the
 reservation. Restart never dispatches that reserved entry automatically; a saved
 not-sent refusal still requires fresh confirmation and a new bed check.

@@ -60,7 +60,18 @@ fn refused(out: Output, message: &str) {
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(value["error"], message);
     }
-    assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
+    let not_sent = serde_json::from_slice::<Value>(&out.stdout)
+        .ok()
+        .is_some_and(|value| value["sent"] == false);
+    let suffix = if not_sent {
+        "\nNothing was sent to the printer."
+    } else {
+        ""
+    };
+    assert_eq!(
+        stderr(&out).trim(),
+        format!("dutchman-print: {message}{suffix}")
+    );
 }
 fn json(out: Output) -> Value {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -1326,10 +1337,15 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
         assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(value["error"], message);
+        let suffix = if value["sent"] == false {
+            "\nNothing was sent to the printer."
+        } else {
+            ""
+        };
         assert!(
             stderr(&out)
                 .trim_end()
-                .ends_with(&format!("dutchman-print: {message}")),
+                .ends_with(&format!("dutchman-print: {message}{suffix}")),
             "{}",
             stderr(&out)
         );
@@ -1431,7 +1447,10 @@ fn json_not_sent_is_typed_and_keeps_message_and_exit_code() {
             serde_json::from_slice::<Value>(&out.stdout).unwrap(),
             serde_json::json!({"error": message, "sent": false}),
         );
-        assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
+        assert_eq!(
+            stderr(&out).trim(),
+            format!("dutchman-print: {message}\nNothing was sent to the printer.")
+        );
     }
 }
 
@@ -1526,4 +1545,54 @@ async fn terminal_service_errors_and_summaries_are_bounded() {
     assert!(expected.len() > 60_000);
     assert!(expected.chars().all(|ch| !ch.is_control() || ch == '\n'));
     server.abort();
+}
+
+#[test]
+fn simulated_plain_control_refusals_identify_not_sent() {
+    for action in ["pause", "resume"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), PRINTER);
+        let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out)
+            .lines()
+            .any(|line| line == "Nothing was sent to the printer."));
+        let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
+        let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!stderr(&out).contains("Nothing was sent to the printer."));
+    }
+}
+
+#[test]
+fn plain_cancel_distinguishes_ended_job_from_unavailable_backend() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let id = start(root.path(), &cfg);
+    assert!(run(root.path(), &cfg, &["cancel", &id, "--yes"])
+        .status
+        .success());
+    let out = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("Nothing was sent to the printer."));
+    let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
+    let out = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stderr(&out).contains("Nothing was sent to the printer."));
+}
+
+#[test]
+fn plain_start_refusal_does_not_claim_known_delivery() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}fault = 'error'\n"));
+    let part = root.path().join("part.3mf");
+    model(&part);
+    let out = cli(root.path(), &cfg)
+        .arg("print")
+        .arg(&part)
+        .args(["--printer", "demo", "--bed-clear", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!stderr(&out).contains("Nothing was sent to the printer."));
 }
