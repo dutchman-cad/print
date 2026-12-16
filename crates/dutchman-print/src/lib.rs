@@ -84,10 +84,38 @@ pub fn job_dir(data_dir: &std::path::Path, id: &str) -> Result<std::path::PathBu
     Ok(data_dir.join(id))
 }
 
+/// One line of text for a terminal. Names and messages can come from files and printers, so
+/// control characters, which could move the cursor or fake a line, become spaces.
+pub fn terminal_line(value: &str) -> String {
+    value.replace(char::is_control, " ")
+}
+
+/// Like [`terminal_line`], but keeps line breaks.
+pub fn terminal_text(value: &str) -> String {
+    value.replace(|c: char| c.is_control() && c != '\n', " ")
+}
+
+/// Compact JSON keeps DEL and the C1 controls as they are; escape those too.
+pub fn terminal_json(json: &str) -> String {
+    let mut text = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_control() {
+            text.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
 pub fn text_report(reports: &[Printer]) -> String {
     let mut text = String::new();
     for report in reports {
-        text.push_str(&format!("{}: {}", report.name, report.state));
+        text.push_str(&format!(
+            "{}: {}",
+            terminal_line(&report.name),
+            report.state
+        ));
         if let Some(progress) = report.progress {
             text.push_str(&format!(", {:.1}%", progress * 100.0));
         }
@@ -160,6 +188,26 @@ pub fn fuzz_queue(bytes: &[u8]) {
 #[doc(hidden)]
 pub fn fuzz_pending(bytes: &[u8]) {
     history_pending::fuzz_pending(bytes);
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn printed_text_cannot_control_the_terminal() {
+        let hostile = "Part\u{1b}[31m\r\nforged\t\u{7f}\u{9b}2J";
+        assert_eq!(terminal_line(hostile), "Part [31m  forged   2J");
+        assert_eq!(terminal_text(hostile), "Part [31m \nforged   2J");
+        let json = terminal_json(&serde_json::to_string(hostile).unwrap());
+        assert!(!json.contains(char::is_control), "{json:?}");
+        assert_eq!(serde_json::from_str::<String>(&json).unwrap(), hostile);
+        let printer: Printer = serde_json::from_value(serde_json::json!({
+            "id": "demo", "name": hostile, "model": "Synthetic", "state": "idle", "controls": []
+        }))
+        .unwrap();
+        assert_eq!(text_report(&[printer]), "Part [31m  forged   2J: idle\n");
+    }
 }
 
 #[cfg(test)]

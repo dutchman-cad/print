@@ -1030,3 +1030,123 @@ fn estimate_text_matches_json_for_prepare_print_and_status() {
         assert_eq!(status["estimate"], expected, "{case}");
     }
 }
+
+#[test]
+fn terminal_history_labels_are_escaped_without_changing_json() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let hostile = "job\u{1b}]0;title\u{7}\r\nforged\t\u{85}";
+    let record = serde_json::json!({
+        "printer":"demo", "printer_kind":"simulated", "job_name":hostile,
+        "file_name":hostile, "outcome":"done", "ended_at":"2026-01-01T00:00:00Z"
+    });
+    std::fs::write(data.join("history.jsonl"), format!("{record}\n")).unwrap();
+    let out = run(root.path(), &cfg, &["history"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.chars().all(|c| !c.is_control() || c == '\n'));
+    let out = run(root.path(), &cfg, &["history", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value[0]["job_name"], hostile);
+    assert_eq!(value[0]["file_name"], hostile);
+}
+
+#[test]
+fn terminal_slicer_diagnostics_keep_only_line_breaks() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), &format!(
+        "[backend]\nkind = \"simulated\"\nslice = true\n[slicer]\nkind = \"prusaslicer\"\npath = '{}'\n{PRINTER}",
+        env!("CARGO_BIN_EXE_dutchman-fake-slicer").replace('\\', "/")
+    ));
+    let part = root.path().join("part.3mf");
+    model(&part);
+    let out = cli(root.path(), &cfg)
+        .args(["check", "demo", "--prepare"])
+        .arg(&part)
+        .env(
+            "DUTCHMAN_FAKE_TERMINAL_DIAGNOSTIC",
+            "slicer\u{1b}[31m\nforged\tline\r\u{85}",
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.contains("slicer"), "{text:?}");
+    assert!(
+        text.contains("forged"),
+        "Slicer must actually run: {text:?}"
+    );
+    assert!(text.chars().all(|c| !c.is_control() || c == '\n'));
+}
+
+// Windows forbids control characters in filenames; exercise those on Unix only.
+#[cfg(unix)]
+#[test]
+fn terminal_status_of_synthetic_3mf_job_keeps_json_valid() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let part = root.path().join("part\u{1b}[31m\nforged\t.3mf");
+    model(&part);
+    let out = cli(root.path(), &cfg)
+        .arg("print")
+        .arg(&part)
+        .args(["--printer", "demo", "--bed-clear", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = job["id"].as_str().unwrap();
+    let status = run(root.path(), &cfg, &["status", id]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let value: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(value["id"], id);
+    for bytes in [&out.stdout, &out.stderr, &status.stdout, &status.stderr] {
+        let text = String::from_utf8_lossy(bytes);
+        assert!(
+            text.chars().all(|c| !c.is_control() || c == '\n'),
+            "{text:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_check_handles_hostile_synthetic_printer_detail() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let hostile = "fault\u{1b}[2J\r\nforged\t\u{85}";
+    let app = axum::Router::new().fallback(move || async move {
+        axum::Json(serde_json::json!({"result": {
+            "klippy_connected": false, "klippy_state": hostile,
+            "state_message": hostile
+        }}))
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), &format!(
+        "[backend]\nkind = \"printers\"\n[[printers]]\nid = \"demo\"\nname = \"Synthetic\"\nmodel = \"Synthetic\"\nkind = \"moonraker\"\nurl = \"http://{address}\"\n"
+    ));
+    for json in [false, true] {
+        let mut command = cli(root.path(), &cfg);
+        command.args(["check", "demo"]);
+        if json {
+            command.arg("--json");
+        }
+        let out = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        if json {
+            let _: Value = serde_json::from_slice(&out.stdout).unwrap();
+        }
+        for bytes in [&out.stdout, &out.stderr] {
+            assert!(String::from_utf8_lossy(bytes)
+                .chars()
+                .all(|c| !c.is_control() || c == '\n'));
+        }
+    }
+    server.abort();
+}

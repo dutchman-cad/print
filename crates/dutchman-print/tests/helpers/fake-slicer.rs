@@ -3,6 +3,10 @@ use std::io::Write as _;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(text) = std::env::var("DUTCHMAN_FAKE_TERMINAL_DIAGNOSTIC") {
+        eprintln!("{text}");
+        std::process::exit(7);
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
     let expected: Vec<String> = serde_json::from_slice(&std::fs::read("expected.json")?)?;
     if args != expected {

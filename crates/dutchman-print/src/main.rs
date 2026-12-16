@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime};
 use clap::{Parser, Subcommand};
 use dutchman_print::backend::{Backend, Options};
 use dutchman_print::simulated::{Clock, Simulated};
-use dutchman_print::{config, ServerConfig};
+use dutchman_print::{config, terminal_json, terminal_line, terminal_text, ServerConfig};
 
 #[derive(Parser)]
 #[command(
@@ -241,7 +241,7 @@ async fn main() -> ExitCode {
             if json && !WROTE_OUTPUT.load(Ordering::Relaxed) {
                 let _ = output(&serde_json::json!({"error": err}));
             }
-            eprintln!("dutchman-print: {err}");
+            eprintln!("dutchman-print: {}", terminal_text(&err));
             ExitCode::FAILURE
         }
     }
@@ -494,7 +494,7 @@ static WROTE_OUTPUT: AtomicBool = AtomicBool::new(false);
 fn output(value: &impl serde::Serialize) -> Result<(), String> {
     println!(
         "{}",
-        serde_json::to_string(value).map_err(|_| "Cannot write JSON output.")?
+        terminal_json(&serde_json::to_string(value).map_err(|_| "Cannot write JSON output.")?)
     );
     WROTE_OUTPUT.store(true, Ordering::Relaxed);
     Ok(())
@@ -517,7 +517,8 @@ fn ask(
     output: &mut impl std::io::Write,
     prompt: &str,
 ) -> Result<bool, String> {
-    write!(output, "{prompt} [y/N] ").map_err(|_| "Cannot show the confirmation prompt.")?;
+    write!(output, "{} [y/N] ", terminal_text(prompt))
+        .map_err(|_| "Cannot show the confirmation prompt.")?;
     output
         .flush()
         .map_err(|_| "Cannot show the confirmation prompt.")?;
@@ -553,7 +554,7 @@ async fn confirm_action(
         )
         .await?;
     if yes {
-        eprintln!("{}", challenge.summary);
+        eprintln!("{}", terminal_text(&challenge.summary));
     }
     if !confirm(&challenge.summary, yes).map_err(dutchman_print::backend::Error::Refused)? {
         return Ok(false);
@@ -584,15 +585,15 @@ async fn command(
                     }
                     let filter = dutchman_print::history::SummaryFilter { printer: filter.printer, since: filter.since };
                     let summary = dutchman_print::history::summary(data, &filter).await?;
-                    if json { output(&summary).map_err(dutchman_print::backend::Error::Failed)?; } else { println!("{}", summary.table()); }
+                    if json { output(&summary).map_err(dutchman_print::backend::Error::Failed)?; } else { println!("{}", terminal_text(&summary.table())); }
                 } else {
                 let records = dutchman_print::history::query(data, &filter).await?;
                 if csv {
                     print!("{}", dutchman_print::history::csv(&records));
                 } else if json { output(&records).map_err(dutchman_print::backend::Error::Failed)?; } else {
                     for record in records {
-                        println!("{} {} {} {}", record.ended_at, record.printer, record.outcome,
-                            record.job_name.as_deref().unwrap_or("Bed clear"));
+                        println!("{}", terminal_line(&format!("{} {} {} {}", record.ended_at, record.printer, record.outcome,
+                            record.job_name.as_deref().unwrap_or("Bed clear"))));
                     }
                 }
                 }
@@ -691,7 +692,7 @@ async fn command(
             Command::Stop { printer, yes } => {
                 let intent = dutchman_print::confirmation::Intent { action: "stop".into(), printer: printer.clone(), job: None };
                 let challenge = confirmations.issue(backend, intent.clone(), WallClock.now(), Duration::from_secs(60)).await?;
-                if yes { eprintln!("{}", challenge.summary); }
+                if yes { eprintln!("{}", terminal_text(&challenge.summary)); }
                 if confirm(&challenge.summary, yes).map_err(dutchman_print::backend::Error::Refused)? {
                     let observed = confirmations.consume(backend, &challenge.id, &intent, None, WallClock.now()).await?;
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
@@ -703,7 +704,7 @@ async fn command(
             }
             Command::Clear { printer, yes: _ } => {
                 let challenge = confirmations.issue(backend, dutchman_print::confirmation::Intent { action: "clear".into(), printer, job: None }, WallClock.now(), Duration::from_secs(60)).await?;
-                println!("{}\nClearance is only kept by a running server. Use print with --bed-clear --yes or confirm both questions interactively.", challenge.summary);
+                println!("{}\nClearance is only kept by a running server. Use print with --bed-clear --yes or confirm both questions interactively.", terminal_text(&challenge.summary));
             }
             Command::Pause { printer, yes } => {
                 if !confirm_action(backend, &confirmations, "pause", &printer, None, yes).await?

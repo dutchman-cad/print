@@ -30,7 +30,7 @@ impl Report {
                 .status
                 .detail
                 .as_ref()
-                .map(|detail| format!(" ({detail})"))
+                .map(|detail| format!(" ({})", crate::terminal_line(detail)))
                 .unwrap_or_default();
             text.push_str(&format!(
                 "Read {}: {}{detail}; nozzle {}, bed {}; {} ms / {} ms: {}\n",

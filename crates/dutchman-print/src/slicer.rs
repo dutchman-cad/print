@@ -507,10 +507,6 @@ fn data_folder(app: &str) -> Option<PathBuf> {
     base.map(|p| p.join(app))
 }
 
-/// Profile names can come from downloaded files, so control characters are blanked.
-fn printable(name: &str) -> String {
-    name.replace(char::is_control, " ")
-}
 fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
     let roots = [root.join("user"), root.join("system")];
     let searched = format!(
@@ -576,7 +572,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
     }
     let missing = |name: &str| {
         format!(
-            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder.", printable(name)
+            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder.", crate::terminal_line(name)
         )
     };
     let choose = |name: &str, vendor: Option<&Path>| -> Result<usize, String> {
@@ -596,7 +592,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         };
         if indices.len() > 1 {
             return Err(format!(
-                "Orca profile \"{}\" is ambiguous. Searched {searched}. Choose a unique preset name.", printable(name)
+                "Orca profile \"{}\" is ambiguous. Searched {searched}. Choose a unique preset name.", crate::terminal_line(name)
             ));
         }
         indices.first().copied().ok_or_else(|| missing(name))
@@ -606,7 +602,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
     loop {
         if chain.len() >= 32 || chain.contains(&index) {
             return Err(format!(
-                "Orca profile \"{}\" has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings.", printable(name)
+                "Orca profile \"{}\" has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings.", crate::terminal_line(name)
             ));
         }
         chain.push(index);
