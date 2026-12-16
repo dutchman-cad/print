@@ -14,6 +14,7 @@
 - Send a waiting Elegoo Stop once after reconnecting at once if the same print is still
   running.
 - Finish answering Stop and Cancel before disconnecting printers during service shutdown.
-- Stop and Cancel confirmations no longer wait for a Start that is saving.
+- Stop and Cancel confirmations no longer wait for a Start that is saving, and read the
+  printer for at most four seconds instead of up to a minute.
 - Add confirmed Stop, including for jobs started elsewhere where supported, and remove staged
   files when jobs end.

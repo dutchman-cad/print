@@ -707,7 +707,7 @@ impl Safety {
     }
     /// Stop confirmations need live identity, without waiting for readiness storage.
     pub(crate) async fn control_printer(&self, id: &str) -> Result<Printer, Error> {
-        tokio::time::timeout(self.interval * 2, self.inner.printer(id))
+        tokio::time::timeout(std::time::Duration::from_secs(4), self.inner.printer(id))
             .await
             .map_err(|_| Error::Unavailable)?
     }

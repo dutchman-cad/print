@@ -949,6 +949,9 @@ preparation and review.
 
 A remote bed-clear acknowledgement exists only in the running process. While it is held,
 the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).
+Stop and Cancel confirmations read the printer for at most four seconds each, whatever this
+interval; see the Stop section of the [API](print-api.md).
+
 It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start

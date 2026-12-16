@@ -330,6 +330,12 @@ nonzero result, or one that cannot be read, is `error`. Both kinds are `offline`
 reply in the last 30 seconds. See
 [Snapmaker 2.0 and J1/Artisan](print.md#snapmaker-20-and-j1artisan).
 
+Asking for and using a Stop or Cancel confirmation each read the printer's identity live,
+for at most four seconds, whatever the poll interval. A printer that does not answer in time
+gets no Stop: identity checks are never skipped. Waiting for a command already being sent
+to the same printer can add to this. A timed-out Stop may still have been sent; read fresh
+status before another action and never repeat it automatically.
+
 Stop, and Cancel of a job that started, invalidate bed clearance for the whole printer,
 including sensor-ready beds. Pending operations block proposals, Start and Clear; after completion or failure,
 read fresh status and acknowledge the bed again. Restored prepared jobs require a
