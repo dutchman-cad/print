@@ -369,7 +369,7 @@ Stop, and Cancel of a job that started, invalidate bed clearance for the whole p
 including sensor-ready beds. Pending operations block proposals, Start and Clear. After completion or failure,
 read fresh status and acknowledge the bed again, unless the action explicitly reports
 that nothing was sent. Restored prepared jobs require a
-new acknowledgement. Start checks the Stop generation again after checkpointing.
+new acknowledgement. After saving its safety state, Start checks again whether Stop has intervened.
 Stop and Cancel dispatch before waiting for a pending Start safety checkpoint;
 pending history saves do not delay dispatch. If either control arrives during
 the checkpoint, that Start is refused before reaching the backend.
@@ -512,8 +512,8 @@ aggregated:
 ```
 
 `jobs` counts finished jobs of any outcome; bed-clear acknowledgements are counted only
-in `bed_clears`. `ran` counts jobs with a recorded Start attempt, not proof of delivery or success, and `success_rate` is `done / ran`
-(null when `ran` is 0). `total_seconds` sums `duration_seconds` over the `timed_jobs`
+in `bed_clears`. `ran` counts jobs with a recorded Start attempt; it is not proof of delivery or success.
+`success_rate` is `done / ran` (null when `ran` is 0). `total_seconds` sums `duration_seconds` over the `timed_jobs`
 that have one, and `average_seconds` is their mean (null when none). `last_finished_at`
 is the latest `ended_at` among jobs (null when none). Printers are sorted by id.
 The CLI plain-text summary labels `ended` as “unresolved” and
@@ -594,7 +594,10 @@ For example, plain-text `history` output for two unresolved records is:
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
-`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the service checkpoints; history uses it only for a matching cancelled file execution started before the receipt. Missing or damaged receipts do not block actions. `ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
+`cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
+service checkpoints. History uses it only for a matching cancelled file execution
+started before the receipt. Missing or damaged receipts do not block actions.
+`ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
 `unresolved_after_restart` means an attempted job could not be reconciled during a bounded
 startup read (including a missing expired snapshot), except that a tracked job already
 marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
@@ -842,7 +845,8 @@ writing begins. Bambu MQTT and Elegoo SDCP control connection failures (includin
 connection refusal and TLS handshake failures) report nothing sent while the command is
 still queued. Status connection failures remain offline. Once writing starts, a
 failure is [uncertain](print.md#words-used-here), including a lost reply, and the reply has no `sent` field. On Duet,
-the pause sent before Stop counts as writing, even if Stop itself never went out.
+a preliminary pause that may have been written prevents `sent: false`, even if Stop
+itself never went out or its deadline expires.
 For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.
 An unsupported Stop also returns HTTP 409 before dispatch:
 
@@ -852,11 +856,10 @@ An unsupported Stop also returns HTTP 409 before dispatch:
 
 The field is omitted for all other errors, including other refusals and uncertain
 outcomes. A failed PrusaLink status connection after dispatch cannot establish
-`sent: false`. A Duet preliminary pause that may have been written also prevents
-`sent: false` on subsequent deadline expiry. Absence does not establish that a
+`sent: false`. Absence does not establish that a
 command was sent or completed.
 The command line also prints `Nothing was sent to the printer.` on stderr for
-these typed refusals, including without `--json`. The extra line is omitted when the message already
+refusals known to have sent nothing, including without `--json`. The extra line is omitted when the message already
 contains “nothing was sent”, “[not sent](print.md#words-used-here)” or “was not sent” (case-insensitive). Other failures omit this line;
 its absence does not establish delivery. Both kinds of failure exit unsuccessfully.
 Clients may use `sent: false` to recognize that nothing was sent without parsing
@@ -975,7 +978,11 @@ unsupported controls remain unavailable. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
 Expiry returns HTTP 409 with [`"sent": false`](#how-the-service-knows-nothing-was-sent) and
 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
-Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409). The backend identifies refusals before dispatch by error type, independently of their messages. Unsupported controls, missing tracked jobs, and identity or readiness changes detected before dispatch are also [not sent](print.md#words-used-here), including in the simulated backend. Pause and Resume use the same distinction. A printer that refuses the connection, the login or a status check before the command is written also gets [`"sent": false`](#how-the-service-knows-nothing-was-sent); a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
+Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409).
+The service classifies refusals before sending independently of their message wording.
+Unsupported controls, missing tracked jobs, and identity or readiness changes detected
+before sending are also [not sent](print.md#words-used-here), including for Pause and Resume
+and in the simulated backend. A printer that refuses the connection, the login or a status check before the command is written also gets [`"sent": false`](#how-the-service-knows-nothing-was-sent); a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
 does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
 bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
 the Stop itself must still start within the original budget. Its outcome reconciliation
@@ -1095,9 +1102,9 @@ for that printer and the bound job. Show its summary verbatim and obtain approva
 Clearance requires its own ordinary printer Clear challenge and action first.
 
 Send the challenge once to dispatch, with the ordinary unique 64-character lowercase
-hexadecimal `Plugin-Confirmation` header. Dispatch rechecks the proposal, invokes the
-existing confirmation consumer, checks controls and bed readiness, and calls the same
-Start implementation. Direct job Start refuses queued source or bound jobs; use queue
+hexadecimal `Plugin-Confirmation` header. Dispatch rechecks the proposal and consumes
+the confirmation under the ordinary single-use rules. It checks controls and bed
+readiness, then starts the job under the same rules as direct Start. Direct job Start refuses queued source or bound jobs; use queue
 dispatch. Invalid/missing confirmations, changed observations, missing clearance, and
 backend refusals retain the entry and record a safe `reason`. Dispatch uses the normal
 403/409 errors, or backend/storage error codes. Success removes membership and returns
