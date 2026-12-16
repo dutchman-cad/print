@@ -10,6 +10,16 @@ impl Printers {
         name: &str,
         job_path: Option<&str>,
     ) -> Result<Printer, Error> {
+        crate::stop_deadline::run(self.stop_live_bounded(printer, identity, name, job_path)).await
+    }
+
+    async fn stop_live_bounded(
+        &self,
+        printer: &str,
+        identity: &str,
+        name: &str,
+        job_path: Option<&str>,
+    ) -> Result<Printer, Error> {
         self.check_action(printer, "stop")?;
         let mut guard = self.stop_machine(printer).await?;
         let live = self.printer(printer).await?;

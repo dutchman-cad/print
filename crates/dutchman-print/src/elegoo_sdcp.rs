@@ -371,6 +371,7 @@ enum Inbound {
     Disconnected(u64),
 }
 struct Outgoing {
+    budget: Option<crate::stop_deadline::Budget>,
     text: String,
     generation: u64,
     stop_identity: Option<Value>,
@@ -683,6 +684,7 @@ impl Client {
         let (sent, done) = oneshot::channel();
         self.commands
             .try_send(Outgoing {
+                budget: crate::stop_deadline::current(),
                 text,
                 generation: t.generation,
                 stop_identity: (cmd == STOP).then(|| execution(t)),
@@ -901,6 +903,12 @@ async fn serve_pending(
                         "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.",
                     )));
                     continue;
+                }
+                if let Some(budget) = &command.budget {
+                    if let Err(error) = budget.sending() {
+                        let _ = command.sent.send(Err(error));
+                        continue;
+                    }
                 }
                 if send(&mut socket, Message::text(command.text)).await.is_err() {
                     let _ = command.sent.send(Err(refuse(
@@ -1260,6 +1268,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                budget: crate::stop_deadline::current(),
                 text: "must not be sent".into(),
                 generation: 0,
                 stop_identity: None,
@@ -1662,6 +1671,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                budget: crate::stop_deadline::current(),
                 text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
                 generation: t.generation,
                 stop_identity: Some(execution(&t)),
@@ -1762,6 +1772,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                budget: crate::stop_deadline::current(),
                 text: "must not be sent".into(),
                 generation: u64::MAX,
                 stop_identity: None,
@@ -1775,6 +1786,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                budget: crate::stop_deadline::current(),
                 text: "also must not be sent".into(),
                 generation: u64::MAX,
                 stop_identity: None,

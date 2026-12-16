@@ -5158,3 +5158,33 @@ async fn snapmaker_monitoring_stop_refuses_before_shared_locks_or_network() {
         );
     }
 }
+
+// Stop's lock budget is shared by every supported backend, before backend I/O.
+#[tokio::test(start_paused = true)]
+async fn stop_lock_deadline_for_each_backend() {
+    for kind in [
+        "prusalink",
+        "octoprint",
+        "moonraker",
+        "duet",
+        "bambu",
+        "elegoo-sdcp",
+    ] {
+        let mut backend = empty();
+        backend.configs.push(crate::config::Printer {
+            id: "test".into(),
+            kind: Some(kind.into()),
+            ..Default::default()
+        });
+        let lock = Arc::new(Mutex::new(()));
+        backend.stop_commands.insert("test".into(), lock.clone());
+        let held = lock.lock().await;
+        let result = crate::stop_deadline::run(async { backend.stop_machine("test").await }).await;
+        refused(
+            result,
+            "Stop was not sent before its deadline. Read fresh status and confirm Stop again.",
+        );
+        assert!(lock.try_lock().is_err(), "{kind}");
+        drop(held);
+    }
+}
