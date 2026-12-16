@@ -158,7 +158,7 @@ pub(crate) struct WriteHook {
 }
 #[cfg(test)]
 impl WriteHook {
-    async fn before_write(&self) {
+    pub(crate) async fn before_write(&self) {
         if self.block.swap(false, Ordering::AcqRel) {
             self.waiting.store(true, Ordering::Release);
             self.entered.notify_one();

@@ -335,6 +335,9 @@ Stop, and Cancel of a job that started, invalidate bed clearance for the whole p
 including sensor-ready beds. Pending operations block proposals, Start and Clear; after completion or failure,
 read fresh status and acknowledge the bed again. Restored prepared jobs require a
 new acknowledgement. Start checks the Stop generation again after checkpointing.
+Stop and Cancel dispatch before waiting for a pending Start safety checkpoint;
+pending history saves do not delay dispatch. If either control arrives during
+the checkpoint, that Start is refused before reaching the backend.
 
 Direct Start and queue dispatch share one Start lock per printer, held through outcome
 reconciliation; waiting starts repeat readiness, review, and bed-clear checks against fresh
