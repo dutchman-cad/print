@@ -1056,4 +1056,6 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 ## Service shutdown
 
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
-pending requests, history writes, and reconciliation after restart.
+pending requests, history writes, and reconciliation after restart. Pending Stop, Cancel,
+Pause and Resume commands that have not begun sending return an error with `"sent": false`
+when shutdown begins. Commands already being written retain their replies during the drain.

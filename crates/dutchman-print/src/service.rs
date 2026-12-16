@@ -10,6 +10,17 @@ pub async fn serve_until(
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<(), std::io::Error> {
     use std::future::IntoFuture as _;
+    let (shutdown, receiver) = tokio::sync::watch::channel(false);
+    let app = app.layer(axum::middleware::from_fn(
+        move |request, next: axum::middleware::Next| {
+            let receiver = receiver.clone();
+            async move {
+                crate::stop_deadline::SHUTDOWN
+                    .scope(receiver, next.run(request))
+                    .await
+            }
+        },
+    ));
     let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {
@@ -21,6 +32,7 @@ pub async fn serve_until(
         result = &mut server => Some(result),
         () = stop => None,
     };
+    let _ = shutdown.send(true);
     let _ = signal.send(());
     // Disconnecting a transport while its command is in flight can lose the
     // reply or force a reconnect. Drain first, then release printer resources.

@@ -14,9 +14,27 @@ use tokio::time::{Duration, Instant};
 pub(crate) struct Budget {
     deadline: Instant,
     final_control: bool,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
     state: Arc<AtomicU8>,
 }
 tokio::task_local! { static CURRENT: Budget; }
+tokio::task_local! { pub(crate) static SHUTDOWN: tokio::sync::watch::Receiver<bool>; }
+const STOPPING: &str = "Nothing was sent because the service is stopping. Restart the service, read fresh status and confirm again.";
+impl Budget {
+    fn stopping(&self) -> bool {
+        self.shutdown
+            .as_ref()
+            .is_some_and(|signal| *signal.borrow())
+    }
+    fn refusal(&self) -> Error {
+        if self.stopping() {
+            Error::NotSent(STOPPING.into())
+        } else {
+            expired()
+        }
+    }
+}
+
 const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
 fn expired() -> Error {
     Error::NotSent(EXPIRED.into())
@@ -26,7 +44,7 @@ pub(crate) fn current() -> Option<Budget> {
 }
 impl Budget {
     pub(crate) fn sending(&self) -> Result<(), Error> {
-        if Instant::now() >= self.deadline {
+        if self.stopping() || Instant::now() >= self.deadline {
             let _ = self
                 .state
                 .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst);
@@ -38,7 +56,7 @@ impl Budget {
             // 4: the dispatch already returned, so a command still waiting in a
             // queue must never go out after the person was told the result.
             Ok(_) | Err(1) => Ok(()),
-            _ => Err(expired()),
+            _ => Err(self.refusal()),
         }
     }
 }
@@ -62,8 +80,8 @@ impl Drop for InFlight {
 pub(crate) fn intermediate() -> Result<InFlight, Error> {
     let budget = current();
     if let Some(b) = &budget {
-        if Instant::now() >= b.deadline {
-            return Err(expired());
+        if b.stopping() || Instant::now() >= b.deadline {
+            return Err(b.refusal());
         }
         b.state
             .compare_exchange(0, 3, Ordering::SeqCst, Ordering::SeqCst)
@@ -98,6 +116,7 @@ async fn run_with<T>(
 ) -> Result<T, Error> {
     let budget = Budget {
         final_control,
+        shutdown: SHUTDOWN.try_with(Clone::clone).ok(),
         deadline: Instant::now() + Duration::from_secs(4),
         state: Arc::new(AtomicU8::new(0)),
     };
@@ -105,11 +124,22 @@ async fn run_with<T>(
         tokio::pin!(future);
         tokio::select! {
             biased;
-            _ = tokio::time::sleep_until(budget.deadline) => {
+            _ = async {
+                if let Some(mut signal) = budget.shutdown.clone() {
+                    if !*signal.borrow() {
+                        tokio::select! {
+                            _ = signal.changed() => {},
+                            _ = tokio::time::sleep_until(budget.deadline) => {},
+                        }
+                    }
+                } else {
+                    tokio::time::sleep_until(budget.deadline).await;
+                }
+            } => {
                 loop {
                     match budget.state.load(Ordering::SeqCst) {
-                        0 => { if budget.state.compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() { break Err(expired()); } }
-                        2 => break Err(expired()),
+                        0 => { if budget.state.compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst).is_ok() { break Err(budget.refusal()); } }
+                        2 => break Err(budget.refusal()),
                         1 | 4 => break future.await,
                         _ => tokio::select! {
                             result = &mut future => break result,
@@ -126,6 +156,102 @@ async fn run_with<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_refuses_waiting_commands_and_queued_workers() {
+        for control in [false, true] {
+            for held_lock in [false, true] {
+                let (shutdown, receiver) = tokio::sync::watch::channel(false);
+                let lock = tokio::sync::Mutex::new(());
+                let held = if held_lock {
+                    Some(lock.lock().await)
+                } else {
+                    None
+                };
+                let worker = std::sync::Mutex::new(None);
+                let entered = tokio::sync::Notify::new();
+                let command = SHUTDOWN.scope(
+                    receiver,
+                    run_with(
+                        async {
+                            *worker.lock().unwrap() = current();
+                            entered.notify_one();
+                            if held_lock {
+                                let _guard = lock.lock().await;
+                                sending()?;
+                            } else {
+                                std::future::pending::<()>().await;
+                            }
+                            Ok(())
+                        },
+                        control,
+                    ),
+                );
+                let (result, ()) = tokio::join!(command, async {
+                    entered.notified().await;
+                    shutdown.send(true).unwrap();
+                });
+                assert!(matches!(result, Err(Error::NotSent(message)) if message == STOPPING));
+                drop(held);
+                assert!(matches!(
+                    worker.lock().unwrap().as_ref().unwrap().sending(),
+                    Err(Error::NotSent(_))
+                ));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_preserves_written_replies_and_post_dispatch_saves() {
+        for control in [false, true] {
+            for saving in [false, true] {
+                let (shutdown, receiver) = tokio::sync::watch::channel(false);
+                let began = Instant::now();
+                SHUTDOWN
+                    .scope(
+                        receiver,
+                        run_with(
+                            async {
+                                sending()?;
+                                if saving {
+                                    dispatched();
+                                }
+                                shutdown.send(true).unwrap();
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                // The reply and save finish even though shutdown is active.
+                                Ok(())
+                            },
+                            control,
+                        ),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(began.elapsed(), Duration::from_secs(1));
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_drains_intermediate_reply_without_sending_final_command() {
+        let (shutdown, receiver) = tokio::sync::watch::channel(false);
+        let answered = std::sync::atomic::AtomicBool::new(false);
+        let result = SHUTDOWN
+            .scope(
+                receiver,
+                run(async {
+                    let intermediate = intermediate()?;
+                    shutdown.send(true).unwrap();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    answered.store(true, Ordering::SeqCst);
+                    drop(intermediate);
+                    sending()?;
+                    Ok(())
+                }),
+            )
+            .await;
+        assert!(answered.load(Ordering::SeqCst));
+        assert!(matches!(result, Err(Error::NotSent(message)) if message == STOPPING));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn held_lock_expires_without_taking_the_lock() {
         let lock = tokio::sync::Mutex::new(());
@@ -214,6 +340,7 @@ mod tests {
                     for second in events {
                         let budget = Budget {
                             final_control: false,
+                            shutdown: None,
                             deadline: Instant::now() + Duration::from_secs(4),
                             state: Arc::new(AtomicU8::new(initial)),
                         };

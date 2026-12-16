@@ -802,7 +802,9 @@ replace a newer cancellation or restore a forgotten job.
 
 Stopping the service accepts no new requests and gives those already being answered, such as
 a Stop or Cancel, up to two seconds to finish before it disconnects from the printers, all
-within three seconds. Shutdown itself sends no pause, cancel or
+within three seconds. Stop, Cancel, Pause and Resume still waiting to send are answered
+as not sent; commands already being written retain their replies during the drain.
+Shutdown itself sends no pause, cancel or
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history writes have only the time remaining within those three seconds; a history
