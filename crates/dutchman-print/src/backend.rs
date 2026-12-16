@@ -184,7 +184,7 @@ pub trait Backend: Send + Sync {
         if self.controls(printer).contains(&action) {
             Ok(())
         } else {
-            Err(Error::Refused(format!(
+            Err(Error::NotSent(format!(
                 "This printer does not support {action}. Choose a supported control."
             )))
         }
@@ -256,7 +256,7 @@ pub trait Backend: Send + Sync {
         _path: Option<&'a str>,
     ) -> Reply<'a, Printer> {
         Box::pin(async {
-            Err(Error::Refused(
+            Err(Error::NotSent(
                 "Printer Stop is unavailable for this backend.".into(),
             ))
         })

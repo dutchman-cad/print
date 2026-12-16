@@ -31,8 +31,8 @@ impl Printers {
                 PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
             )
         {
-            return Err(refuse(
-                "The live job changed. Read fresh status and confirm Stop again.",
+            return Err(Error::NotSent(
+                "The live job changed. Read fresh status and confirm Stop again.".into(),
             ));
         }
         let target = self
@@ -103,11 +103,11 @@ impl Printers {
         let mut file_path = None;
         if let Some(client) = self.octoprint.get(printer) {
             // Encode each component: an external file may have folders or punctuation.
-            let (origin, _) = identity
-                .split_once('/')
-                .ok_or_else(|| refuse("Live file identity is missing. Read fresh status."))?;
+            let (origin, _) = identity.split_once('/').ok_or_else(|| {
+                Error::NotSent("Live file identity is missing. Read fresh status.".into())
+            })?;
             let path = job_path.ok_or_else(|| {
-                refuse("Live file path is missing. Read fresh status before Stop.")
+                Error::NotSent("Live file path is missing. Read fresh status before Stop.".into())
             })?;
             let encode = |part: &str| -> String {
                 part.bytes()
@@ -136,7 +136,9 @@ impl Printers {
                     PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
                 )
             {
-                return Err(refuse("The live job changed. Confirm Stop again."));
+                return Err(Error::NotSent(
+                    "The live job changed. Confirm Stop again.".into(),
+                ));
             }
             client
                 .command("/api/job", serde_json::json!({"command":"cancel"}))
@@ -147,13 +149,17 @@ impl Printers {
                 || fresh.printer.job_name.as_deref() != Some(name)
                 || fresh.history.get("status").and_then(Value::as_str) != Some("in_progress")
             {
-                return Err(refuse("The live job changed. Confirm Stop again."));
+                return Err(Error::NotSent(
+                    "The live job changed. Confirm Stop again.".into(),
+                ));
             }
             client.command("/printer/print/cancel").await?;
         } else {
             // PrusaLink addresses the execution itself; a replacement cannot be cancelled by this URL.
             if !identity.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(refuse("Live job identity is invalid. Read fresh status."));
+                return Err(Error::NotSent(
+                    "Live job identity is invalid. Read fresh status.".into(),
+                ));
             }
             let (code, _) = self
                 .client(printer)?

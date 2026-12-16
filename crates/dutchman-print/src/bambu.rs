@@ -1146,7 +1146,7 @@ async fn monitor(
                                 && start.is_some_and(|start| start > 0 && format!("{}:{start}", command.name) == identity)
                                 && !matches!(current.fields.get("gcode_state").and_then(Value::as_str), Some("IDLE" | "FINISH" | "FAILED"))
                         });
-                    if !valid { let _ = command.sent.send(Err(Error::Refused("Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again.".into()))); continue; }
+                    if !valid { let _ = command.sent.send(Err(Error::NotSent("Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again.".into()))); continue; }
                 if let Some(budget) = &command.budget {
                     if let Err(error) = budget.sending() {
                         let _ = command.sent.send(Err(error));

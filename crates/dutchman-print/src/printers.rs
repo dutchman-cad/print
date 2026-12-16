@@ -365,8 +365,8 @@ impl Printers {
                 || current.remote != target.remote
                 || current.cancelling != target.cancelling))
         {
-            return Err(refuse(
-                "The tracked job changed. Read fresh status before another action.",
+            return Err(Error::NotSent(
+                "The tracked job changed. Read fresh status before another action.".into(),
             ));
         }
         Ok(())
@@ -742,8 +742,8 @@ impl Printers {
                 .and_then(Value::as_str)
                 != Some(target.filename.as_str())
         {
-            return Err(refuse(
-                "The live job differs from the reviewed job. No command was sent.",
+            return Err(Error::NotSent(
+                "The live job differs from the reviewed job. No command was sent.".into(),
             ));
         }
         let expected = match action {
@@ -1619,6 +1619,9 @@ impl Backend for Printers {
             .unwrap_or_default()
     }
     fn check_action(&self, printer: &str, action: &str) -> Result<(), Error> {
+        fn not_sent(message: &str) -> Error {
+            Error::NotSent(message.into())
+        }
         if !self.configs.iter().any(|p| p.id == printer) {
             return Err(Error::NotFound);
         }
@@ -1635,17 +1638,17 @@ impl Backend for Printers {
             return Err(client.refusal());
         }
         if self.moonraker.contains_key(printer) && action == "resume" {
-            return Err(refuse(crate::moonraker::RESUME));
+            return Err(not_sent(crate::moonraker::RESUME));
         }
         if self.repetier.contains_key(printer) {
-            return Err(refuse(match action {
+            return Err(not_sent(match action {
                 "pause" => crate::repetier::PAUSE,
                 "resume" => crate::repetier::RESUME,
                 "stop" => crate::repetier::STOP,
                 _ => "This printer does not support this action. Choose a supported control.",
             }));
         }
-        Err(refuse(
+        Err(not_sent(
             "This printer does not support this action. Choose a supported control.",
         ))
     }
@@ -1743,8 +1746,8 @@ impl Backend for Printers {
                 } else if target.attempted
                     && (target.remote.is_none() || target.remote != live.job_id)
                 {
-                    return Err(refuse(
-                        "The live job differs from the reviewed job. No command was sent.",
+                    return Err(Error::NotSent(
+                        "The live job differs from the reviewed job. No command was sent.".into(),
                     ));
                 }
                 return Ok(());
@@ -1942,8 +1945,8 @@ impl Backend for Printers {
                     || target.remote != snapshot.printer.job_id
                     || filename != Some(target.filename.as_str())
                 {
-                    return Err(refuse(
-                        "The live job differs from the reviewed job. No command was sent.",
+                    return Err(Error::NotSent(
+                        "The live job differs from the reviewed job. No command was sent.".into(),
                     ));
                 }
             }

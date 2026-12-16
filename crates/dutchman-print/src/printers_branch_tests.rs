@@ -29,6 +29,13 @@ fn empty() -> Printers {
     })
     .unwrap()
 }
+fn not_sent<T>(result: Result<T, Error>, message: &str) {
+    match result {
+        Err(Error::NotSent(actual)) => assert_eq!(actual, message),
+        Err(other) => panic!("Expected not sent: {message}; got {other:?}"),
+        Ok(_) => panic!("Expected not sent: {message}; got success"),
+    }
+}
 fn refused<T>(result: Result<T, Error>, message: &str) {
     match result {
         Err(Error::Refused(actual)) => assert_eq!(actual, message),
@@ -489,7 +496,7 @@ async fn tracked_control_rejects_replaced_and_terminal_records_bounded() {
     let mut newer = p.clone();
     newer.job.state = JobState::Cancelled;
     backend.publish(&mut newer).await.unwrap();
-    refused(
+    not_sent(
         backend.validate_control(&p).await,
         "The tracked job changed. Read fresh status before another action.",
     );
@@ -755,7 +762,7 @@ async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_co
     backend.review_action("cancel", "test", None).await.unwrap();
     p.remote = Some("8".into());
     backend.jobs.lock().await.insert("one".into(), p.clone());
-    refused(
+    not_sent(
         backend.review_action("cancel", "test", Some("one")).await,
         "The live job differs from the reviewed job. No command was sent.",
     );
@@ -792,7 +799,7 @@ async fn external_stop_checks_identity_and_refusal_then_confirms_stopped_bounded
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
-    refused(
+    not_sent(
         backend.stop_live("test", "8", &m.name, None).await,
         "The live job changed. Read fresh status and confirm Stop again.",
     );
@@ -842,7 +849,7 @@ async fn readiness_transfer_and_unsupported_actions_have_specific_refusals_bound
     }
     snapshot.status["transfer"] = Value::Null;
     ready(&snapshot).unwrap();
-    refused(
+    not_sent(
         backend.check_action("test", "unsupported"),
         "This printer does not support this action. Choose a supported control.",
     );
@@ -1767,7 +1774,7 @@ async fn duet_dispatch_review_pause_resume_and_replaced_stop_bounded() {
         .filter(|(_, p)| p == "/machine/code")
         .count();
     assert_eq!(commands, 2);
-    refused(
+    not_sent(
         backend
             .stop_duet(
                 backend.duet.get("test").unwrap(),
@@ -1826,7 +1833,7 @@ async fn dispatch_checks_default_control_and_missing_status_tasks() {
 }
 async fn dispatch_checks_default_control_and_missing_status_tasks_bounded() {
     let (backend, m, task) = mock().await;
-    refused(
+    not_sent(
         backend.check_action("test", "unknown"),
         "This printer does not support this action. Choose a supported control.",
     );
@@ -1933,7 +1940,7 @@ async fn monitoring_dispatch_preserves_each_backends_specific_refusal_bounded() 
         };
         let message = if kind == "elegoo-sdcp" {
             let client = Arc::new(crate::elegoo_sdcp::Client::new(config.clone()).unwrap());
-            let Error::Refused(message) = client.refusal("pause") else {
+            let Error::NotSent(message) = client.refusal("pause") else {
                 panic!("Expected monitoring refusal")
             };
             backend.sdcp.insert("test".into(), client);
@@ -1957,14 +1964,14 @@ async fn monitoring_dispatch_preserves_each_backends_specific_refusal_bounded() 
             .insert("one".into(), tracked.clone());
         backend.reconcile_job(&mut tracked).await.unwrap();
         assert_eq!(tracked.job.state, JobState::Ready);
-        refused(
+        not_sent(
             backend
                 .dispatch_control(&mut target(), "pause", &mut None)
                 .await,
             &message,
         );
-        refused(backend.check_control("test"), &message);
-        refused(
+        not_sent(backend.check_control("test"), &message);
+        not_sent(
             backend
                 .prepare("one", Path::new("missing.3mf"), "test", Options::default())
                 .await,
@@ -2386,7 +2393,7 @@ async fn stop_rejects_each_stale_component_without_sending_bounded() {
         *m.detail.lock().await = "PRINTING".into();
         *m.identity.lock().await = Some(7);
         let name = if name.is_empty() { &m.name } else { name };
-        refused(
+        not_sent(
             backend.stop_live("test", identity, name, path).await,
             "The live job changed. Read fresh status and confirm Stop again.",
         );
@@ -2460,7 +2467,7 @@ async fn octoprint_stop_rechecks_each_component_before_cancel_bounded() {
             },
         );
         *m.jobs.lock().await = [initial, changed].into();
-        refused(
+        not_sent(
             backend
                 .stop_live(
                     "test",
@@ -2650,7 +2657,7 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
         .await
         .unwrap();
         if matches!(scenario, "identity" | "name" | "fresh_history") {
-            refused(result, "The live job changed. Confirm Stop again.");
+            not_sent(result, "The live job changed. Confirm Stop again.");
             assert_eq!(*m.commands.lock().await, 0);
         } else if scenario == "confirmed" {
             assert_eq!(result.unwrap().state, PrinterState::Idle);
@@ -2749,7 +2756,7 @@ async fn recovered_model_stop_binds_trimmed_name_and_preserves_live_state_on_ref
         p.attempted = true;
         p.filename = format!("{}.gcode.3mf", m.name);
         backend.jobs.lock().await.insert("one".into(), p);
-        refused(
+        not_sent(
             backend.stop_live("test", "7", &m.name, None).await,
             "The live job differs from the reviewed job. No command was sent.",
         );
@@ -3007,7 +3014,7 @@ async fn duet_stop_refuses_each_independent_live_identity_mismatch() {
     ] {
         m.model.lock().await["state"]["status"] = json!(status);
         m.model.lock().await["job"] = json!({"file":{"fileName":file}});
-        refused(
+        not_sent(
             backend
                 .stop_duet(backend.duet.get("test").unwrap(), identity, name)
                 .await,
@@ -3214,7 +3221,7 @@ async fn validate_control_refuses_each_stale_component_and_same_revision_termina
             }
         }
         backend.jobs.lock().await.insert("one".into(), current);
-        refused(
+        not_sent(
             backend.validate_control(&p).await,
             "The tracked job changed. Read fresh status before another action.",
         );
@@ -3519,7 +3526,7 @@ async fn prusalink_resume_requires_paused_and_filename_must_match() {
     );
     p.filename = "different.gcode".into();
     backend.jobs.lock().await.insert("one".into(), p.clone());
-    refused(
+    not_sent(
         backend.dispatch_control(&mut p, "pause", &mut None).await,
         "The live job differs from the reviewed job. No command was sent.",
     );
@@ -3594,11 +3601,11 @@ async fn printer_kind_selects_requested_configuration_and_defaults() {
 #[tokio::test]
 async fn unsupported_actions_keep_backend_specific_messages() {
     let (mut backend, _, task) = mock().await;
-    refused(
+    not_sent(
         backend.check_action("test", "resume"),
         crate::repetier::RESUME,
     );
-    refused(
+    not_sent(
         backend.check_action("test", "unknown"),
         "This printer does not support this action. Choose a supported control.",
     );
@@ -3611,11 +3618,11 @@ async fn unsupported_actions_keep_backend_specific_messages() {
         Arc::new(crate::moonraker::Client::new(p.clone()).unwrap()),
     );
     backend.configs[0] = p;
-    refused(
+    not_sent(
         backend.check_action("test", "resume"),
         crate::moonraker::RESUME,
     );
-    refused(
+    not_sent(
         backend.check_action("test", "unknown"),
         "This printer does not support this action. Choose a supported control.",
     );
@@ -4830,7 +4837,7 @@ async fn octoprint_stop_requires_full_live_path_without_sending_cancel() {
     let (backend, m, task) = octo_mock().await;
     *m.state.lock().await = "Printing".into();
     *m.file.lock().await = Some(json!({"origin":"local","name":"external.gcode"}));
-    refused(
+    not_sent(
         backend
             .stop_live("test", "local/external.gcode", "external.gcode", None)
             .await,
@@ -5127,7 +5134,7 @@ async fn snapmaker_u1_stop_bypasses_pending_machine_command() {
         .await
         .unwrap();
         if matches!(scenario, "identity" | "name" | "fresh_history") {
-            refused(result, "The live job changed. Confirm Stop again.");
+            not_sent(result, "The live job changed. Confirm Stop again.");
             assert_eq!(*m.commands.lock().await, 0);
         } else if scenario == "confirmed" {
             assert_eq!(result.unwrap().state, PrinterState::Idle);
@@ -5169,7 +5176,7 @@ async fn snapmaker_monitoring_stop_refuses_before_shared_locks_or_network() {
         let _machine = machine.lock().await;
         let _stop = stop.lock().await;
         let _jobs = backend.jobs.lock().await;
-        refused(
+        not_sent(
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 backend.stop_live("test", "A", "external.gcode", None),
@@ -5207,7 +5214,7 @@ async fn stop_lock_deadline_for_each_backend() {
         backend.stop_commands.insert("test".into(), lock.clone());
         let held = lock.lock().await;
         let result = crate::stop_deadline::run(async { backend.stop_machine("test").await }).await;
-        refused(
+        not_sent(
             result,
             "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
         );
@@ -5256,7 +5263,7 @@ async fn prusalink_stop_identity_deadline_sends_no_delete() {
     assert!(!m.requests.lock().await.is_empty());
     tokio::time::advance(std::time::Duration::from_secs(4)).await;
     stop_pump_until(|| stop.is_finished()).await;
-    refused(
+    not_sent(
         stop.await.unwrap(),
         "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
@@ -5296,7 +5303,7 @@ async fn octoprint_stop_identity_deadline_sends_no_cancel() {
     assert!(!m.requests.lock().await.is_empty());
     tokio::time::advance(std::time::Duration::from_secs(4)).await;
     stop_pump_until(|| stop.is_finished()).await;
-    refused(
+    not_sent(
         stop.await.unwrap(),
         "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
@@ -5410,7 +5417,7 @@ async fn duet_pause_reply_is_not_cut_off_by_stop_deadline() {
     );
     drop(held);
     stop_pump_until(|| stop.is_finished()).await;
-    refused(
+    not_sent(
         stop.await.unwrap(),
         "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
@@ -5457,7 +5464,7 @@ async fn duet_stop_identity_deadline_sends_no_gcode() {
         .any(|(_, path)| path == "/machine/model"));
     tokio::time::advance(std::time::Duration::from_secs(4)).await;
     stop_pump_until(|| stop.is_finished()).await;
-    refused(
+    not_sent(
         stop.await.unwrap(),
         "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
     );
@@ -5494,7 +5501,7 @@ async fn http_stop_command_locks_expire_without_network_requests() {
         }
         tokio::time::advance(std::time::Duration::from_secs(4)).await;
         stop_pump_until(|| stop.is_finished()).await;
-        refused(
+        not_sent(
             stop.await.unwrap(),
             "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
         );
@@ -5596,7 +5603,7 @@ async fn moonraker_stop_deadline_at_identity_lock_and_send_boundaries() {
             assert_eq!(*m.commands.lock().await, 1);
         } else {
             stop_pump_until(|| stop.is_finished()).await;
-            refused(
+            not_sent(
                 stop.await.unwrap(),
                 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
             );
@@ -5684,7 +5691,7 @@ async fn confirmed_stop_lock_deadline_precedes_io_for_every_printer_kind() {
         let lock = Arc::new(Mutex::new(()));
         backend.stop_commands.insert("test".into(), lock.clone());
         let held = lock.lock().await;
-        refused(
+        not_sent(
             backend
                 .stop_live("test", "task", "external.gcode", None)
                 .await,
@@ -5796,7 +5803,7 @@ async fn confirmed_cancel_lock_deadline_precedes_io_for_each_cancel_backend() {
             backend.jobs.lock().await.insert("one".into(), job);
             let held = lock.lock().await;
             let began = tokio::time::Instant::now();
-            refused(
+            not_sent(
                 backend.cancel("one").await,
                 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
             );
@@ -5870,7 +5877,7 @@ async fn refused_dispatch_finishes_slow_save(stop: bool) {
             }
         }
     };
-    refused(
+    not_sent(
         result,
         "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
     );

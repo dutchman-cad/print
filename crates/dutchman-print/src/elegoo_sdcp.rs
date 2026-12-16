@@ -411,6 +411,9 @@ fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+fn not_sent(message: &str) -> Error {
+    Error::NotSent(message.into())
+}
 fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
 }
@@ -593,15 +596,15 @@ impl Client {
         if controls(&self.config).contains(&"stop") {
             Ok(())
         } else {
-            Err(refuse(MONITORING))
+            Err(not_sent(MONITORING))
         }
     }
     /// Why preparation, Start, pause, resume, and cancel are unavailable.
     pub fn refusal(&self, action: &str) -> Error {
         match (self.profile, action) {
-            (Profile::Centauri, _) => refuse(MONITORING),
-            (Profile::Resin, "pause" | "resume") => refuse(RESIN_PAUSE),
-            (Profile::Resin, _) => refuse(RESIN_FILES),
+            (Profile::Centauri, _) => not_sent(MONITORING),
+            (Profile::Resin, "pause" | "resume") => not_sent(RESIN_PAUSE),
+            (Profile::Resin, _) => not_sent(RESIN_FILES),
         }
     }
 
@@ -619,12 +622,13 @@ impl Client {
                 PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
             )
         {
-            return Err(refuse("The live job changed. Confirm Stop again."));
+            return Err(Error::NotSent(
+                "The live job changed. Confirm Stop again.".into(),
+            ));
         }
-        let mainboard = t
-            .mainboard
-            .clone()
-            .ok_or_else(|| refuse("Printer identity is unknown. Read fresh status before Stop."))?;
+        let mainboard = t.mainboard.clone().ok_or_else(|| {
+            Error::NotSent("Printer identity is unknown. Read fresh status before Stop.".into())
+        })?;
         let mut rx = self.state.subscribe();
         self.command(STOP, "Stop", &mainboard, &t).await?;
         eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
@@ -899,9 +903,7 @@ async fn serve_pending(
                         && t.received.is_some_and(|r| r.elapsed() < link.timing.fresh)
                 };
                 if !current {
-                    let _ = command.sent.send(Err(refuse(
-                        "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.",
-                    )));
+                    let _ = command.sent.send(Err(Error::NotSent("The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.".into())));
                     continue;
                 }
                 if let Some(budget) = &command.budget {
@@ -1680,7 +1682,7 @@ mod command_delivery_tests {
                 std::future::pending().await
             })
             .await;
-            assert!(matches!(result, Err(Error::Refused(_))));
+            assert!(matches!(result, Err(Error::NotSent(_))));
         }
         let result: Result<(), Error> = crate::stop_deadline::run(async {
             if !expired {

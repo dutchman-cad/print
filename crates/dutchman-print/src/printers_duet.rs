@@ -283,7 +283,9 @@ impl Printers {
                 Some("processing" | "paused" | "pausing")
             )
         {
-            return Err(refuse("The live job changed. Confirm Stop again."));
+            return Err(Error::NotSent(
+                "The live job changed. Confirm Stop again.".into(),
+            ));
         }
         if fresh.status.as_deref() != Some("paused") {
             if fresh.status.as_deref() == Some("processing") {
