@@ -832,4 +832,55 @@ mod listed_controls {
             "Cannot read simulated jobs."
         );
     }
+    #[tokio::test]
+    async fn restart_saved_simulation_live_state_matrix() {
+        // Simulation has no upload, attempt, remote Start or cancelling checkpoint:
+        // those transitions are synchronous. Its persisted boundaries are Ready and Printing.
+        for active in [false, true] {
+            for live in ["ours", "other", "idle", "offline"] {
+                let first = backend();
+                let mut record = running("demo", Duration::ZERO);
+                if active {
+                    record.job.state = JobState::Printing;
+                    record.since = Some(Duration::ZERO);
+                }
+                first.jobs.lock().unwrap().insert("job".into(), record);
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("jobs.json");
+                first.save(&path).unwrap();
+                let mut restored = backend();
+                if live == "other" {
+                    restored.printers.first_mut().unwrap().external_job = Some("External".into());
+                } else if live == "offline" {
+                    restored.printers.first_mut().unwrap().offline = true;
+                }
+                restored.restore_jobs(&path).await.unwrap();
+                assert_eq!(
+                    restored.job("job").await.unwrap().state,
+                    if active {
+                        JobState::Printing
+                    } else {
+                        JobState::Ready
+                    }
+                );
+                let printer = restored.printer("demo").await.unwrap();
+                if live == "offline" {
+                    assert!(restored.cancel("job").await.is_err());
+                } else if live == "other" || active {
+                    let identity = printer.job_id.as_deref().unwrap();
+                    if live == "other" {
+                        assert_eq!(identity, "external");
+                    }
+                    restored
+                        .stop("demo", identity, printer.job_name.as_deref().unwrap(), None)
+                        .await
+                        .unwrap();
+                    assert_ne!(
+                        restored.printer("demo").await.unwrap().job_id.as_deref(),
+                        Some("external")
+                    );
+                }
+            }
+        }
+    }
 }
