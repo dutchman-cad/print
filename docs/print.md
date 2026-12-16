@@ -184,7 +184,10 @@ in g, and layer count when present. Unavailable values remain absent in JSON and
 as `unavailable` on the command line. A plate PNG or G-code PNG thumbnail is kept for the
 preview route. Only the first and last 256 KiB of G-code are inspected for comments and
 thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
-5,000 entries. Large thumbnails outside those comment regions are omitted.
+5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
+corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
+plate preview path is inspected; malformed G-code thumbnails do not hide later valid
+thumbnails. PNG recognition checks the signature without decoding pixels.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure

@@ -930,6 +930,63 @@ async fn in_flight_limit_and_optional_preview() {
 }
 
 #[tokio::test]
+async fn optional_preview_refusals_keep_api_jobs_ready() {
+    for case in [
+        "missing",
+        "small",
+        "larger",
+        "truncated",
+        "wrong_type",
+        "oversized",
+        "odd_path",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let preview = dir.path().join("odd thumbnail name.png");
+        let mut expected = b"\x89PNG\r\n\x1a\n".to_vec();
+        match case {
+            "missing" => (),
+            "truncated" => std::fs::write(&preview, b"\x89PNG").unwrap(),
+            "wrong_type" => std::fs::write(&preview, b"GIF89a").unwrap(),
+            "oversized" => {
+                std::fs::File::create(&preview)
+                    .unwrap()
+                    .set_len((16 << 20) + 1)
+                    .unwrap();
+            }
+            _ => {
+                if case == "larger" {
+                    expected.resize(64 << 10, 0);
+                }
+                std::fs::write(&preview, &expected).unwrap();
+            }
+        }
+        let clock = Arc::new(TestClock::default());
+        let app = router(
+            Arc::new(FixtureBackend {
+                inner: simulation(clock.clone()),
+                gate: Arc::new(tokio::sync::Semaphore::new(1)),
+                entered: Arc::new(tokio::sync::Notify::new()),
+                preview,
+            }),
+            settings(dir.path(), clock),
+        );
+        let job = ready(&app).await;
+        assert_eq!(job["state"], "ready", "{case}");
+        let id = job["id"].as_str().unwrap();
+        let (status, headers, bytes) =
+            send(&app, get(&format!("/api/v1/jobs/{id}/preview.png"))).await;
+        if matches!(case, "small" | "larger" | "odd_path") {
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+            assert_eq!(bytes, expected);
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND, "{case}");
+            assert_eq!(bytes, b"This job has no preview.");
+        }
+    }
+}
+
+#[tokio::test]
 async fn confirmation_is_atomic_and_duplicate_headers_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::default());

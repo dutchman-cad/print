@@ -637,20 +637,28 @@ async fn create_in(
     }
     let preview = if let Some(source) = estimate.preview {
         use tokio::io::AsyncReadExt as _;
-        let mut bytes = Vec::new();
-        tokio::fs::File::open(source)
-            .await
-            .map_err(internal)?
-            .take((16 << 20) + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(internal)?;
-        if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(internal("preview must be a bounded PNG"));
-        }
+        // A backend preview must never invalidate an already prepared job.
         let target = dir.join("preview.png");
-        tokio::fs::write(&target, bytes).await.map_err(internal)?;
-        Some(target)
+        let copied = async {
+            let file = tokio::fs::File::open(source).await.ok()?;
+            if file.metadata().await.ok()?.len() > 16 << 20 {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take((16 << 20) + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .ok()?;
+            if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return None;
+            }
+            tokio::fs::write(&target, bytes).await.ok()?;
+            Some(target)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), copied)
+            .await
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -688,7 +696,18 @@ async fn preview(State(app): State<Shared>, Path(id): Path<String>) -> Result<Re
     if metadata.len() > 16 << 20 {
         return Err(internal("preview too big"));
     }
-    let bytes = tokio::fs::read(&path).await.map_err(internal)?;
+    use tokio::io::AsyncReadExt as _;
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(&path)
+        .await
+        .map_err(internal)?
+        .take((16 << 20) + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(internal)?;
+    if bytes.len() > 16 << 20 {
+        return Err(internal("preview too big"));
+    }
     Ok(([(header::CONTENT_TYPE, "image/png")], bytes).into_response())
 }
 
