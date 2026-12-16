@@ -108,7 +108,21 @@ impl Confirmations {
         if ledger.is_none() {
             *ledger = Some(if let Some(path) = &self.path {
                 match crate::safety::read_state(path).await {
-                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| storage_error())?,
+                    Ok(bytes) => {
+                        let mut loaded: Ledger =
+                            serde_json::from_slice(&bytes).map_err(|_| storage_error())?;
+                        // Deadlines belong to the issuing process's monotonic timeline.
+                        // A restart requires fresh review; old challenges never revive.
+                        for entry in loaded.challenges.values_mut() {
+                            entry.used = true;
+                        }
+                        let now =
+                            crate::simulated::Clock::confirmation_now(&crate::simulated::WallClock);
+                        for expiry in loaded.headers.values_mut() {
+                            *expiry = (*expiry).min(now.as_secs().saturating_add(600));
+                        }
+                        loaded
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
                     Err(_) => return Err(storage_error()),
                 }
@@ -172,6 +186,20 @@ impl Confirmations {
                 .map_err(|_| Error::NotSaved)?;
         }
         Ok(())
+    }
+    pub async fn issue_with_clock(
+        &self,
+        safety: &Safety,
+        intent: Intent,
+        clock: &dyn crate::simulated::Clock,
+        ttl: Duration,
+    ) -> Result<Challenge, Error> {
+        let mut challenge = self
+            .issue(safety, intent, clock.confirmation_now(), ttl)
+            .await?;
+        // Unix time is for display only, never a lifetime or replay decision.
+        challenge.expires_at = clock.now().saturating_add(ttl).as_secs();
+        Ok(challenge)
     }
     pub async fn issue(
         &self,

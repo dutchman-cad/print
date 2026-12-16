@@ -15,9 +15,16 @@ use tower::ServiceExt as _;
 const INVALID: &str = "Confirmation is invalid, used, or expired. Confirm again.";
 const CHANGED: &str = "The printer changed since you confirmed; confirm again.";
 #[derive(Default)]
-struct Time(AtomicU64);
+struct Time(AtomicU64, AtomicU64);
 impl Clock for Time {
     fn now(&self) -> Duration {
+        Duration::from_secs(
+            self.1
+                .load(Ordering::SeqCst)
+                .saturating_add(self.0.load(Ordering::SeqCst)),
+        )
+    }
+    fn confirmation_now(&self) -> Duration {
         Duration::from_secs(self.0.load(Ordering::SeqCst))
     }
 }
@@ -396,5 +403,95 @@ async fn memory_stop_and_cancel_races_send_one_command() {
         assert_eq!(success.0, 200, "{}", success.1);
         assert_eq!(refusal, (409, INVALID.into()));
         assert_eq!(mock.commands.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn wall_jumps_preserve_lifetime_replay_and_fresh_stop() {
+    for memory in [false, true] {
+        for wall in [0, 86400, 172800] {
+            let (_dir, mock, app) = if memory { memory_fixture() } else { fixture() };
+            mock.clock.1.store(86400, Ordering::SeqCst);
+            let used = challenge(&app).await;
+            let expires = challenge(&app).await;
+            mock.clock.1.store(wall, Ordering::SeqCst);
+            assert_eq!(stop(&app, &used, "/api/v1/printers/p/stop").await.0, 200);
+            mock.clock.0.store(60, Ordering::SeqCst);
+            assert_eq!(
+                stop(&app, &expires, "/api/v1/printers/p/stop").await,
+                (409, INVALID.into())
+            );
+            mock.clock.1.store(86400, Ordering::SeqCst);
+            for id in [&used, &expires] {
+                assert_eq!(
+                    stop(&app, id, "/api/v1/printers/p/stop").await,
+                    (409, INVALID.into())
+                );
+            }
+            fresh_stop(&app, &mock, 1).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn restart_requires_fresh_review_after_wall_jump() {
+    for wall in [0, 86400, 172800] {
+        let (dir, mock, first) = fixture();
+        mock.clock.1.store(86400, Ordering::SeqCst);
+        let id = challenge(&first).await;
+        drop(first);
+        mock.clock.1.store(wall, Ordering::SeqCst);
+        let restarted = app(dir.path(), mock.clone());
+        assert_eq!(
+            stop(&restarted, &id, "/api/v1/printers/p/stop").await,
+            (409, INVALID.into())
+        );
+        fresh_stop(&restarted, &mock, 0).await;
+    }
+}
+
+#[tokio::test]
+async fn wall_jumps_do_not_extend_header_replay_limit() {
+    for wall in [0, 86400, 172800] {
+        let (_dir, mock, app) = fixture();
+        mock.clock.1.store(86400, Ordering::SeqCst);
+        let first = challenge(&app).await;
+        let token = "synthetic-confirmation-header-value-1234567890";
+        assert_eq!(
+            send(
+                &app,
+                "/api/v1/printers/p/stop",
+                json!({"confirmation":first}),
+                Some(token)
+            )
+            .await
+            .0,
+            200
+        );
+        mock.clock.1.store(wall, Ordering::SeqCst);
+        mock.clock.0.store(599, Ordering::SeqCst);
+        let next = challenge(&app).await;
+        assert_eq!(
+            send(
+                &app,
+                "/api/v1/printers/p/stop",
+                json!({"confirmation":next}),
+                Some(token)
+            )
+            .await,
+            (409, INVALID.into())
+        );
+        mock.clock.0.store(600, Ordering::SeqCst);
+        assert_eq!(
+            send(
+                &app,
+                "/api/v1/printers/p/stop",
+                json!({"confirmation":next}),
+                Some(token)
+            )
+            .await
+            .0,
+            200
+        );
     }
 }

@@ -11,6 +11,10 @@ use crate::backend::{
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
+    /// Time for confirmation lifetimes and replay retention. Test clocks may advance it.
+    fn confirmation_now(&self) -> Duration {
+        self.now()
+    }
 }
 
 pub struct WallClock;
@@ -19,6 +23,11 @@ impl Clock for WallClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
+    }
+    fn confirmation_now(&self) -> Duration {
+        static ORIGIN: std::sync::OnceLock<(Duration, Instant)> = std::sync::OnceLock::new();
+        let (epoch, started) = ORIGIN.get_or_init(|| (self.now(), Instant::now()));
+        epoch.saturating_add(started.elapsed())
     }
 }
 

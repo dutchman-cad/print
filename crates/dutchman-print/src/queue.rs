@@ -388,14 +388,14 @@ pub(super) async fn challenge(
     save(&app, &entries).await?;
     let challenge = app
         .confirmations
-        .issue(
+        .issue_with_clock(
             &app.backend,
             Intent {
                 action: "start".into(),
                 printer: input.printer,
                 job: Some(bound),
             },
-            app.config.clock.now(),
+            app.config.clock.as_ref(),
             app.config.confirmation_ttl,
         )
         .await
