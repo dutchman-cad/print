@@ -6715,167 +6715,208 @@ mod tracked_moon;
 #[tokio::test(start_paused = true)]
 async fn moonraker_tracked_controls_obey_send_deadline() {
     use std::time::Duration;
-    for action in ["stop", "cancel", "pause", "resume"] {
-        for boundary in ["lock", "history", "sent"] {
-            let clock = stop_clock_driver();
-            let fake = tracked_moon::Fake::new().await;
-            let backend = Arc::new(Printers::new(fake.config()).unwrap());
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("synthetic.gcode");
-            let bytes = b"; nozzle_diameter = 0.4\n; synthetic deadline fixture\nG28\nG1 X1 Y1\n";
-            std::fs::write(&path, bytes).unwrap();
-            let mut prepared = target();
-            prepared.path = path;
-            prepared.digest = hash(bytes);
-            prepared.profiles = backend.profiles("test").unwrap();
-            let client = backend.moonraker["test"].clone();
-            prepared.info = client
-                .review(&client.snapshot().await.unwrap())
-                .await
-                .unwrap();
-            backend.jobs.lock().await.insert("one".into(), prepared);
-            backend.clear("test").await.unwrap();
-            assert_eq!(
-                backend.start("one").await.unwrap().state,
-                JobState::Printing
-            );
-            if action == "resume" {
-                assert_eq!(backend.pause("test").await.unwrap().state, JobState::Paused);
-            }
-            let live = backend.printer("test").await.unwrap();
-            // A fresh acknowledgement makes an accidental bed invalidation observable.
-            backend.clear("test").await.unwrap();
-            let before = backend.tracked("one").await.unwrap();
-            let commands_before = fake.commands().await;
-            let lock = if matches!(action, "stop" | "cancel") {
-                backend.stop_commands["test"].clone()
-            } else {
-                backend.machines["test"].clone()
-            };
-            let held = lock.lock().await;
-            let command = format!(
-                "/printer/print/{}",
-                if action == "stop" { "cancel" } else { action }
-            );
-            {
-                let mut machine = fake.shared.machine.lock().await;
-                machine.records.clear();
-                if boundary == "history" {
-                    machine.block = Some("/server/history/job".into());
+    for kind in ["moonraker", "snapmaker-u1"] {
+        for action in ["stop", "cancel", "pause", "resume"] {
+            for boundary in ["lock", "history", "refused", "sent", "lost", "stalled"] {
+                let clock = stop_clock_driver();
+                let fake = tracked_moon::Fake::new().await;
+                let mut config = fake.config();
+                config.printers[0].kind = Some(kind.into());
+                let backend = Arc::new(Printers::new(config).unwrap());
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("synthetic.gcode");
+                let bytes =
+                    b"; nozzle_diameter = 0.4\n; synthetic deadline fixture\nG28\nG1 X1 Y1\n";
+                std::fs::write(&path, bytes).unwrap();
+                let mut prepared = target();
+                prepared.path = path;
+                prepared.digest = hash(bytes);
+                prepared.profiles = backend.profiles("test").unwrap();
+                let client = backend.moonraker["test"].clone();
+                prepared.info = client
+                    .review(&client.snapshot().await.unwrap())
+                    .await
+                    .unwrap();
+                backend.jobs.lock().await.insert("one".into(), prepared);
+                backend.clear("test").await.unwrap();
+                assert_eq!(
+                    backend.start("one").await.unwrap().state,
+                    JobState::Printing
+                );
+                if action == "resume" {
+                    assert_eq!(backend.pause("test").await.unwrap().state, JobState::Paused);
+                }
+                let live = backend.printer("test").await.unwrap();
+                // A fresh acknowledgement makes an accidental bed invalidation observable.
+                backend.clear("test").await.unwrap();
+                let before = backend.tracked("one").await.unwrap();
+                let commands_before = fake.commands().await;
+                let lock = if matches!(action, "stop" | "cancel") {
+                    backend.stop_commands["test"].clone()
+                } else {
+                    backend.machines["test"].clone()
+                };
+                let held = lock.lock().await;
+                let command = format!(
+                    "/printer/print/{}",
+                    if action == "stop" { "cancel" } else { action }
+                );
+                {
+                    let mut machine = fake.shared.machine.lock().await;
+                    machine.records.clear();
+                    if boundary == "history" {
+                        machine.block = Some("/server/history/job".into());
+                    } else if matches!(boundary, "sent" | "lost" | "stalled") {
+                        machine.hold_reply = Some(command.clone());
+                        if boundary == "lost" {
+                            machine.lose_control_reply = true;
+                        }
+                    } else if boundary == "refused" {
+                        machine.name = "replacement.gcode".into();
+                    }
+                }
+                let operation = tokio::spawn({
+                    let backend = backend.clone();
+                    async move {
+                        match action {
+                            "stop" => backend
+                                .stop_live(
+                                    "test",
+                                    live.job_id.as_deref().unwrap(),
+                                    live.job_name.as_deref().unwrap(),
+                                    live.job_path.as_deref(),
+                                )
+                                .await
+                                .map(|p| p.state),
+                            "cancel" => backend.cancel("one").await.map(|j| {
+                                if j.state == JobState::Cancelled {
+                                    PrinterState::Idle
+                                } else {
+                                    PrinterState::Error
+                                }
+                            }),
+                            "pause" => backend.pause("test").await.map(|j| {
+                                if j.state == JobState::Paused {
+                                    PrinterState::Paused
+                                } else {
+                                    PrinterState::Error
+                                }
+                            }),
+                            _ => backend.resume("test").await.map(|j| {
+                                if j.state == JobState::Printing {
+                                    PrinterState::Printing
+                                } else {
+                                    PrinterState::Error
+                                }
+                            }),
+                        }
+                    }
+                });
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+                if boundary == "sent" {
+                    tokio::time::advance(Duration::from_millis(3999)).await;
+                }
+                if boundary == "lock" {
+                    tokio::time::advance(Duration::from_secs(4)).await;
+                    stop_pump_until(|| operation.is_finished()).await;
+                    assert!(
+                        fake.shared.machine.lock().await.records.is_empty(),
+                        "{action}"
+                    );
+                    drop(held);
+                } else if boundary == "refused" {
+                    drop(held);
+                } else {
+                    drop(held);
+                    fake.shared.entered.notified().await;
+                    tokio::time::advance(Duration::from_secs(4)).await;
+                }
+                if matches!(boundary, "lost" | "stalled") {
+                    if boundary == "lost" {
+                        fake.shared.release.notify_one();
+                    } else {
+                        // The complete request has reached the peer; expire only its reply.
+                        tokio::time::advance(Duration::from_secs(60)).await;
+                    }
+                    stop_pump_until(|| operation.is_finished()).await;
+                    let error = operation.await.unwrap().unwrap_err();
+                    assert!(
+                        !matches!(error, Error::NotSent(_)),
+                        "{kind} {action}: {error}"
+                    );
+                    fake.shared.release.notify_one();
+                    // Reconcile twice: observing a later status must never replay a command.
+                    backend.printer("test").await.unwrap();
+                    backend.printer("test").await.unwrap();
+                    assert_eq!(
+                        fake.commands().await,
+                        vec![command],
+                        "{kind} {action} {boundary}"
+                    );
                 } else if boundary == "sent" {
-                    machine.hold_reply = Some(command.clone());
+                    assert!(!operation.is_finished(), "{action}");
+                    fake.shared.release.notify_one();
+                    stop_pump_until(|| operation.is_finished()).await;
+                    assert_eq!(
+                        operation.await.unwrap().unwrap(),
+                        match action {
+                            "pause" => PrinterState::Paused,
+                            "resume" => PrinterState::Printing,
+                            _ => PrinterState::Idle,
+                        }
+                    );
+                    assert_eq!(fake.commands().await, vec![command]);
+                    assert_eq!(
+                        backend.tracked("one").await.unwrap().job.state,
+                        match action {
+                            "pause" => JobState::Paused,
+                            "resume" => JobState::Printing,
+                            _ => JobState::Cancelled,
+                        }
+                    );
+                } else {
+                    stop_pump_until(|| operation.is_finished()).await;
+                    let result = operation.await.unwrap();
+                    if boundary == "refused" {
+                        assert!(
+                            matches!(result, Err(Error::NotSent(_))),
+                            "{kind} {action}: {result:?}"
+                        );
+                    } else {
+                        not_sent(result, "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                    }
+                    fake.shared.release.notify_one();
+                    let after = backend.tracked("one").await.unwrap();
+                    assert_eq!(after.job.state, before.job.state, "{action} {boundary}");
+                    assert_eq!(after.history, before.history, "{action} {boundary}");
+                    assert_eq!(after.remote, before.remote);
+                    assert_eq!(after.attempted, before.attempted);
+                    // Observe the bed again after releasing the history request.
+                    assert_eq!(
+                        client.snapshot().await.unwrap().printer.needs_clearing,
+                        Some(false)
+                    );
+                    assert!(fake.commands().await.is_empty(), "{action} {boundary}");
                 }
-            }
-            let operation = tokio::spawn({
-                let backend = backend.clone();
-                async move {
-                    match action {
-                        "stop" => backend
-                            .stop_live(
-                                "test",
-                                live.job_id.as_deref().unwrap(),
-                                live.job_name.as_deref().unwrap(),
-                                live.job_path.as_deref(),
-                            )
-                            .await
-                            .map(|p| p.state),
-                        "cancel" => backend.cancel("one").await.map(|j| {
-                            if j.state == JobState::Cancelled {
-                                PrinterState::Idle
-                            } else {
-                                PrinterState::Error
-                            }
-                        }),
-                        "pause" => backend.pause("test").await.map(|j| {
-                            if j.state == JobState::Paused {
-                                PrinterState::Paused
-                            } else {
-                                PrinterState::Error
-                            }
-                        }),
-                        _ => backend.resume("test").await.map(|j| {
-                            if j.state == JobState::Printing {
-                                PrinterState::Printing
-                            } else {
-                                PrinterState::Error
-                            }
-                        }),
-                    }
-                }
-            });
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-            }
-            if boundary == "sent" {
-                tokio::time::advance(Duration::from_millis(3999)).await;
-            }
-            if boundary == "lock" {
-                tokio::time::advance(Duration::from_secs(4)).await;
-                stop_pump_until(|| operation.is_finished()).await;
-                assert!(
-                    fake.shared.machine.lock().await.records.is_empty(),
-                    "{action}"
-                );
-                drop(held);
-            } else {
-                drop(held);
-                fake.shared.entered.notified().await;
-                tokio::time::advance(Duration::from_secs(4)).await;
-            }
-            if boundary == "sent" {
-                assert!(!operation.is_finished(), "{action}");
-                fake.shared.release.notify_one();
-                stop_pump_until(|| operation.is_finished()).await;
                 assert_eq!(
-                    operation.await.unwrap().unwrap(),
-                    match action {
-                        "pause" => PrinterState::Paused,
-                        "resume" => PrinterState::Printing,
-                        _ => PrinterState::Idle,
-                    }
+                    commands_before
+                        .iter()
+                        .filter(|p| p.as_str() == "/printer/print/start")
+                        .count(),
+                    1
                 );
-                assert_eq!(fake.commands().await, vec![command]);
-                assert_eq!(
-                    backend.tracked("one").await.unwrap().job.state,
-                    match action {
-                        "pause" => JobState::Paused,
-                        "resume" => JobState::Printing,
-                        _ => JobState::Cancelled,
-                    }
-                );
-            } else {
-                stop_pump_until(|| operation.is_finished()).await;
-                not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
-                fake.shared.release.notify_one();
-                let after = backend.tracked("one").await.unwrap();
-                assert_eq!(after.job.state, before.job.state, "{action} {boundary}");
-                assert_eq!(after.history, before.history, "{action} {boundary}");
-                assert_eq!(after.remote, before.remote);
-                assert_eq!(after.attempted, before.attempted);
-                // Observe the bed again after releasing the history request.
-                assert_eq!(
-                    client.snapshot().await.unwrap().printer.needs_clearing,
-                    Some(false)
-                );
-                assert!(fake.commands().await.is_empty(), "{action} {boundary}");
-            }
-            assert_eq!(
-                commands_before
+                assert!(!fake
+                    .commands()
+                    .await
                     .iter()
-                    .filter(|p| p.as_str() == "/printer/print/start")
-                    .count(),
-                1
-            );
-            assert!(!fake
-                .commands()
-                .await
-                .iter()
-                .any(|p| p == "/printer/print/start"));
-            clock.abort();
+                    .any(|p| p == "/printer/print/start"));
+                clock.abort();
+            }
         }
     }
 }
-
 #[tokio::test(start_paused = true)]
 async fn repetier_cancel_slow_status_preserves_history_and_bed_check() {
     let clock = stop_clock_driver();
