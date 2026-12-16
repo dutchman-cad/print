@@ -633,7 +633,7 @@ async fn command(
                     print!("{}", dutchman_print::history::csv(&records));
                 } else if json { output(&records).map_err(dutchman_print::backend::Error::Failed)?; } else {
                     for record in records {
-                        println!("{}", terminal_line(&format!("{} {} {} {}", record.ended_at, record.printer, record.outcome,
+                        println!("{}", terminal_line(&format!("{} {} {} {}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
                             record.job_name.as_deref().unwrap_or("Bed clear"))));
                     }
                 }

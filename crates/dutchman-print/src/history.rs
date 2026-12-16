@@ -328,8 +328,8 @@ impl Summary {
             "FAILED",
             "CANCELLED",
             "STOPPED",
-            "ENDED",
             "UNRESOLVED",
+            "UNRESOLVED AFTER RESTART",
             "SUCCESS",
             "TOTAL TIME",
             "AVG TIME",
@@ -381,6 +381,15 @@ impl Summary {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+}
+
+/// Human-readable outcome; persisted and exported outcome codes stay stable.
+pub fn outcome_label(outcome: &str) -> &str {
+    match outcome {
+        "ended" => "unresolved",
+        "unresolved_after_restart" => "unresolved after restart",
+        other => other,
     }
 }
 
@@ -607,6 +616,35 @@ url = "http://127.0.0.1/?token=private-token"
             estimate: None,
         }
     }
+    #[test]
+    fn unresolved_labels_preserve_json_and_csv_codes() {
+        for (code, label) in [
+            ("ended", "unresolved"),
+            ("unresolved_after_restart", "unresolved after restart"),
+            ("stopped", "stopped"),
+            ("done", "done"),
+            ("cancelled", "cancelled"),
+            ("failed", "failed"),
+            ("bed_clear", "bed_clear"),
+        ] {
+            assert_eq!(outcome_label(code), label);
+            let mut r = record(0);
+            r.outcome = code.into();
+            assert_eq!(serde_json::to_value(&r).unwrap()["outcome"], code);
+            let export = csv(&[r]);
+            assert_eq!(export.lines().next().unwrap(), CSV_HEADER);
+            assert_eq!(export.lines().nth(1).unwrap().split(',').nth(7), Some(code));
+        }
+        // Job reports use this same serialized state in both API and CLI output.
+        assert_eq!(
+            serde_json::to_value(crate::backend::JobState::Ended).unwrap(),
+            "ended"
+        );
+        let table = Summary::default().table();
+        assert!(table.contains("UNRESOLVED AFTER RESTART"));
+        assert!(!table.split_whitespace().any(|word| word == "ENDED"));
+    }
+
     #[tokio::test]
     async fn history_failure_never_changes_clear_stop_cancel_or_status() {
         use axum::{

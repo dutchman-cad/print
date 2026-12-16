@@ -641,10 +641,11 @@ dutchman-print --data-dir private-jobs history --printer workbench --outcome don
 ```
 
 `history` lists newest records first, with a default limit of 100 (1–10,000 allowed).
-Omit `--json` for one readable line per record. `--printer`, `--outcome`, and `--since`
+Omit `--json` for one readable line per record. Text labels `ended` as “unresolved”
+and `unresolved_after_restart` as “unresolved after restart”. `--printer`, `--outcome`, and `--since`
 combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC offset.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
-`ended` (the printer could not establish how it ended), `unresolved_after_restart`, and
+`ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
 `bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 
@@ -661,13 +662,13 @@ outcome (`done`, `failed`, `cancelled`, `stopped`, `ended`, `unresolved_after_re
 the success rate, total and average print time, and the time of the last finished job.
 It covers every retained record that matches `--printer` and `--since`; `--outcome` and
 `--limit` are refused. Success rate is `done` divided by jobs that ran (jobs with a
-start time; a job cancelled before Start never ran), and is `-` when nothing ran.
+Start-attempt time; an attempt does not prove delivery or success), and is `-` when nothing ran.
 Print time sums `duration_seconds` over the jobs that have one; the average divides by
 that same count. Bed-clear acknowledgements are counted in their own `bed_clears` column
 and are not jobs. The default output is a table, `--json` prints the same figures as JSON:
 
 ```text
-PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  ENDED  UNRESOLVED  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
+PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
 bench    3     2     1       0          0        0      0           66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
 TOTAL    3     2     1       0          0        0      0           66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
 ```
@@ -677,7 +678,8 @@ TOTAL    3     2     1       0          0        0      0           66.7%    0h0
 `job_id`, `job_name`, `file_name`, `file_size`, `source`, `outcome`, `started_at`,
 `ended_at`, `duration_seconds`, `estimate`. Fields containing commas, quotes or line breaks
 are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps are as
-stored, and `estimate` holds its JSON text. `--csv` cannot be combined with `--json` or
+stored, and `estimate` holds its JSON text. CSV and JSON retain the outcome codes:
+`ended` means unresolved and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
 `--summary`. Without an output flag, history uses readable text.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
