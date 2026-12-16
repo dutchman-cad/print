@@ -218,11 +218,7 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
         .status()
         .unwrap()
         .success());
-<<<<<<< ours
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-=======
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
->>>>>>> theirs
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
