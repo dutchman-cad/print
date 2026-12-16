@@ -10,6 +10,7 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 const DEADLINE: Duration = Duration::from_secs(4);
+const SEND: Duration = Duration::from_secs(2);
 const ACK: Duration = Duration::from_secs(10);
 const OUTCOME: Duration = Duration::from_secs(25);
 const MAX_MESSAGE: usize = 1 << 20;
@@ -682,7 +683,10 @@ impl Client {
                 sent,
             })
             .map_err(|_| Error::Unavailable)?;
-        done.await.map_err(|_| Error::Unavailable)??;
+        tokio::time::timeout(SEND, done)
+            .await
+            .map_err(|_| refuse("The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status."))?
+            .map_err(|_| Error::Unavailable)??;
         let lost = || {
             Error::Refused(format!(
                 "{label} reply was lost. It was sent once and will not be resent; read fresh status before another action."
@@ -763,6 +767,15 @@ async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+// A stalled poll or keepalive must not monopolize the one allowed connection.
+// On timeout the caller drops the socket; partially written frames are never retried.
+async fn send(socket: &mut Socket, message: Message) -> Result<(), Error> {
+    tokio::time::timeout(SEND, socket.send(message))
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)
+}
+
 /// Returns whether the connection delivered a status report.
 async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Outgoing>) -> bool {
     let mut generation = 0;
@@ -793,6 +806,10 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                 Some(Ok(_)) => heard = Instant::now(),
             },
             Some(command) = commands.recv() => {
+                // A caller that timed out must not leave a command for a later connection.
+                if command.sent.is_closed() {
+                    continue;
+                }
                 let current = {
                     let t = link.state.borrow();
                     t.connected
@@ -806,7 +823,7 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                     )));
                     continue;
                 }
-                if socket.send(Message::text(command.text)).await.is_err() {
+                if send(&mut socket, Message::text(command.text)).await.is_err() {
                     let _ = command.sent.send(Err(refuse(
                         "The connection failed while sending the command. It may have reached the printer and will not be resent; read fresh status.",
                     )));
@@ -821,12 +838,12 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                 };
                 let request = crate::new_job_id().unwrap_or_default();
                 let message = envelope(link.profile, STATUS, &request, &mainboard, &brand);
-                if socket.send(Message::text(message.to_string())).await.is_err() {
+                if send(&mut socket, Message::text(message.to_string())).await.is_err() {
                     return reported;
                 }
             }
             _ = keepalive.tick() => {
-                if socket.send(Message::text("ping")).await.is_err() {
+                if send(&mut socket, Message::text("ping")).await.is_err() {
                     return reported;
                 }
             }
@@ -1260,6 +1277,130 @@ mod command_delivery_tests {
                 assert_eq!(result.unwrap_err().to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn stop_reaches_socket_while_another_ack_is_pending() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (first_tx, first_rx) = oneshot::channel();
+            let (stop_tx, stop_rx) = oneshot::channel();
+            let (release, held) = oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let mut first_tx = Some(first_tx);
+                while let Some(Ok(message)) = ws.next().await {
+                    if let Message::Text(text) = message {
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        match value.pointer("/Data/Cmd").and_then(Value::as_u64) {
+                            Some(131) => {
+                                first_tx.take().unwrap().send(()).unwrap();
+                            }
+                            Some(STOP) => {
+                                stop_tx.send(()).unwrap();
+                                let _ = held.await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+            let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            let c = std::sync::Arc::new(client());
+            let link = Link {
+                url: String::new(),
+                profile: Profile::Resin,
+                expected: None,
+                timing: Timing::default(),
+                state: c.state.clone(),
+                replies: c.replies.clone(),
+            };
+            let mut rx = c.command_rx.lock().await.take().unwrap();
+            let mut updates = c.state.subscribe();
+            let serving = tokio::spawn(async move { serve(&link, socket, &mut rx).await });
+            while !updates.borrow_and_update().connected {
+                updates.changed().await.unwrap();
+            }
+            c.state.send_modify(|t| t.received = Some(Instant::now()));
+            let telemetry = c.state.borrow().clone();
+            let pending = tokio::spawn({
+                let c = c.clone();
+                let t = telemetry.clone();
+                async move { c.command(131, "Synthetic", "board", &t).await }
+            });
+            first_rx.await.unwrap();
+            let stop = tokio::spawn({
+                let c = c.clone();
+                async move { c.command(STOP, "Stop", "board", &telemetry).await }
+            });
+            stop_rx.await.unwrap();
+            assert!(
+                !pending.is_finished(),
+                "Stop must not wait for another acknowledgement"
+            );
+            pending.abort();
+            stop.abort();
+            serving.abort();
+            let _ = pending.await;
+            let _ = stop.await;
+            let _ = serving.await;
+            release.send(()).unwrap();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_websocket_write_has_a_deadline() {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                // Hold the peer without reading frames until the writer closes.
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                let mut bytes = Vec::new();
+                ws.get_mut().read_to_end(&mut bytes).await.unwrap();
+            });
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            // Larger than loopback socket buffers, so the peer's held read blocks flush.
+            assert!(send(&mut socket, Message::Binary(vec![0; 32 << 20].into()))
+                .await
+                .is_err());
+            drop(socket);
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_command_expires_without_a_send_receipt() {
+        let c = client();
+        let mut rx = c.command_rx.lock().await.take().unwrap();
+        let telemetry = c.state.borrow().clone();
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            c.command(STOP, "Stop", "synthetic-board", &telemetry),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        let outgoing = rx.recv().await.unwrap();
+        assert!(
+            outgoing.sent.is_closed(),
+            "Expired commands must not be sent later"
+        );
     }
 
     #[tokio::test]

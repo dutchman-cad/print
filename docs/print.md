@@ -1676,7 +1676,11 @@ traffic. A status report is fresh for 30 seconds. A connection that delivers not
 seconds is closed and reopened; reconnects back off from 1 second, doubling up to 30 seconds.
 After any reconnect the printer reads offline, and refuses every action, until a new status
 report arrives on the new connection; the reconnect also withdraws bed clearance. Messages
-are limited to 1 MiB.
+are limited to 1 MiB. Socket writes and command send receipts have a two-second
+deadline, so a stalled status poll or keepalive cannot hold Stop indefinitely. A stalled
+write closes the existing connection; Print never opens a second concurrent connection or
+resends a command. A full command queue fails immediately. After an uncertain send, read
+fresh status before another action.
 
 Requests use the specification's envelope (`Id`, `Data` with `Cmd`, `Data`, `RequestID`,
 `MainboardID`, `TimeStamp`, and `From`). Resin requests add `Topic: sdcp/request/<MainboardID>`
