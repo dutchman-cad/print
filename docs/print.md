@@ -683,19 +683,20 @@ dutchman-print --data-dir private-jobs history --csv --since 2026-10-01T00:00:00
 ```
 
 `history --summary` reports, per printer and in total, the number of finished jobs by
-outcome (`done`, `failed`, `cancelled`, `stopped`, `ended`, `unresolved_after_restart`),
+outcome (`done`, `failed`, `cancelled`, `stopped`, `unresolved`, `unresolved after restart`),
 the success rate, total and average print time, and the time of the last finished job.
 It covers every retained record that matches `--printer` and `--since`; `--outcome` and
 `--limit` are refused. Success rate is `done` divided by jobs that ran (jobs with a
 Start-attempt time; an attempt does not prove delivery or success), and is `-` when nothing ran.
 Print time sums `duration_seconds` over the jobs that have one; the average divides by
 that same count. Bed-clear acknowledgements are counted in their own `bed_clears` column
-and are not jobs. The default output is a table, `--json` prints the same figures as JSON:
+and are not jobs. The default output is a table; `--json` prints the same figures with
+the unchanged keys `ended` and `unresolved_after_restart`:
 
 ```text
 PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
-bench    3     2     1       0          0        0      0           66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
-TOTAL    3     2     1       0          0        0      0           66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
 ```
 
 `history --csv` writes the records matching the usual filters (`--limit` still defaults to

@@ -339,15 +339,15 @@ impl Summary {
             "FAILED",
             "CANCELLED",
             "STOPPED",
-            "UNRESOLVED",
-            "UNRESOLVED AFTER RESTART",
+            "ended",
+            "unresolved_after_restart",
             "SUCCESS",
             "TOTAL TIME",
             "AVG TIME",
             "LAST FINISHED",
             "BED CLEARS",
         ]
-        .map(String::from)];
+        .map(|label| outcome_label(label).to_uppercase())];
         let row = |name: &str, t: &Totals| {
             [
                 name.to_string(),

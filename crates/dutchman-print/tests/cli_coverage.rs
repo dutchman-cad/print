@@ -520,6 +520,35 @@ async fn history_display_outcomes_filter_cli_and_api_without_changing_codes() {
         ));
     }
     std::fs::write(data.join("history.jsonl"), journal).unwrap();
+    let table = success(
+        cli(root.path(), &cfg)
+            .args(["history", "--summary"])
+            .output()
+            .unwrap(),
+    );
+    let mut lines = table.lines();
+    let header = lines.next().unwrap();
+    assert!(header.contains("UNRESOLVED  UNRESOLVED AFTER RESTART"));
+    assert!(!header.split_whitespace().any(|word| word == "ENDED"));
+    for printer in ["one", "TOTAL"] {
+        let row = lines.next().unwrap();
+        let counts: Vec<_> = row.split_whitespace().take(8).collect();
+        assert_eq!(counts, [printer, "3", "1", "0", "0", "0", "1", "1"]);
+    }
+    assert!(lines.next().is_none());
+    let summary: Value = serde_json::from_str(&success(
+        cli(root.path(), &cfg)
+            .args(["history", "--summary", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    for totals in [&summary["total"], &summary["printers"][0]] {
+        assert_eq!(totals["ended"], 1);
+        assert_eq!(totals["unresolved_after_restart"], 1);
+        assert!(totals.get("unresolved").is_none());
+        assert!(totals.get("unresolved after restart").is_none());
+    }
     let backend = dutchman_print::simulated::Simulated::new(
         toml::from_str("[backend]\nkind = \"simulated\"\n").unwrap(),
         std::sync::Arc::new(dutchman_print::simulated::SystemClock::default()),
@@ -528,6 +557,21 @@ async fn history_display_outcomes_filter_cli_and_api_without_changing_codes() {
     let mut server = dutchman_print::ServerConfig::default();
     server.storage.data_dir = data;
     let app = dutchman_print::router(std::sync::Arc::new(backend), server);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/history/summary")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(summary, serde_json::from_slice::<Value>(&body).unwrap());
     for (filter, encoded, code) in [
         ("unresolved", "unresolved", "ended"),
         ("ended", "ended", "ended"),

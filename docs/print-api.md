@@ -516,6 +516,8 @@ in `bed_clears`. `ran` counts jobs with a recorded Start attempt, not proof of d
 (null when `ran` is 0). `total_seconds` sums `duration_seconds` over the `timed_jobs`
 that have one, and `average_seconds` is their mean (null when none). `last_finished_at`
 is the latest `ended_at` among jobs (null when none). Printers are sorted by id.
+The CLI plain-text summary labels `ended` as “unresolved” and
+`unresolved_after_restart` as “unresolved after restart”; JSON keys stay unchanged.
 Authentication and no-store policy match the history route.
 
 ### History summary fields
