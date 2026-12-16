@@ -3,6 +3,8 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import re
+import tomllib
 
 SPEC = importlib.util.spec_from_file_location(
     "check_fuzz_matrix", Path(__file__).resolve().parents[1] / "check-fuzz-matrix.py"
@@ -32,3 +34,13 @@ class FuzzMatrixTests(unittest.TestCase):
     def test_duplicate_target(self):
         with self.assertRaises(ValueError):
             self.check_targets(["alpha", "beta", "beta"])
+
+    def test_local_runner_covers_manifest(self):
+        root = Path(__file__).resolve().parents[2]
+        manifest = tomllib.loads((root / "fuzz/Cargo.toml").read_text())
+        runner = (root / "scripts/fuzz-run.sh").read_text()
+        match = re.search(r"^targets=\(([^)]*)\)", runner, re.MULTILINE)
+        self.assertIsNotNone(match)
+        targets = match.group(1).split()
+        self.assertEqual(len(targets), len(set(targets)))
+        self.assertEqual(set(targets), {entry["name"] for entry in manifest["bin"]})

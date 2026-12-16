@@ -98,6 +98,28 @@ fn refused() -> Error {
 fn works_without_saving(action: &str) -> bool {
     matches!(action, "stop" | "cancel")
 }
+// Share disk decoding and restart invalidation with the fuzz target.
+fn parse_ledger(bytes: &[u8], now: u64) -> Result<Ledger, Error> {
+    if bytes.len() > 16 << 20 {
+        return Err(storage_error());
+    }
+    let mut loaded: Ledger = serde_json::from_slice(bytes).map_err(|_| storage_error())?;
+    for entry in loaded.challenges.values_mut() {
+        entry.restarted |= !entry.used;
+        entry.used = true;
+    }
+    for expiry in loaded.headers.values_mut() {
+        *expiry = (*expiry).min(now.saturating_add(600));
+    }
+    Ok(loaded)
+}
+
+#[doc(hidden)]
+pub fn fuzz_confirmations(bytes: &[u8]) {
+    let _ = parse_ledger(bytes, 0);
+    let _ = parse_ledger(bytes, u64::MAX);
+}
+
 impl Confirmations {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
@@ -111,20 +133,9 @@ impl Confirmations {
             *ledger = Some(if let Some(path) = &self.path {
                 match crate::safety::read_state(path).await {
                     Ok(bytes) => {
-                        let mut loaded: Ledger =
-                            serde_json::from_slice(&bytes).map_err(|_| storage_error())?;
-                        // Deadlines belong to the issuing process's monotonic timeline.
-                        // A restart requires fresh review; old challenges never revive.
-                        for entry in loaded.challenges.values_mut() {
-                            entry.restarted |= !entry.used;
-                            entry.used = true;
-                        }
                         let now =
                             crate::simulated::Clock::confirmation_now(&crate::simulated::WallClock);
-                        for expiry in loaded.headers.values_mut() {
-                            *expiry = (*expiry).min(now.as_secs().saturating_add(600));
-                        }
-                        loaded
+                        parse_ledger(&bytes, now.as_secs())?
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
                     Err(_) => return Err(storage_error()),
@@ -514,6 +525,38 @@ mod coverage_tests {
             job_state: None,
         }
     }
+    #[test]
+    fn fuzz_ledger_damage_and_restart() {
+        for bytes in [
+            b"".as_slice(),
+            b"{",
+            b"null",
+            b"[]",
+            br#"{"challenges":{},"headers":{"x":-1}}"#,
+        ] {
+            fuzz_confirmations(bytes);
+            assert!(parse_ledger(bytes, 0).is_err());
+        }
+        let mut ledger = Ledger::default();
+        ledger.challenges.insert("fresh".into(), entry());
+        let mut used = entry();
+        used.used = true;
+        ledger.challenges.insert("used".into(), used);
+        ledger.headers.insert("header".into(), u64::MAX);
+        let mut value = serde_json::to_value(ledger).unwrap();
+        value["future"] = serde_json::json!(true);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fuzz_confirmations(&bytes);
+        for now in [0, u64::MAX] {
+            let loaded = parse_ledger(&bytes, now).unwrap();
+            assert!(loaded.challenges.values().all(|e| e.used));
+            assert!(loaded.challenges.get("fresh").unwrap().restarted);
+            assert!(!loaded.challenges.get("used").unwrap().restarted);
+            assert_eq!(loaded.headers.get("header"), Some(&now.saturating_add(600)));
+        }
+        assert!(parse_ledger(&vec![b' '; (16 << 20) + 1], 0).is_err());
+    }
+
     #[test]
     fn observation_floors_progress_to_two_decimals() {
         for (progress, expected) in [(0.12345, 0.12), (0.98765, 0.98), (1.0, 1.0)] {

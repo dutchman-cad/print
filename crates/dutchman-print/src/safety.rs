@@ -453,21 +453,13 @@ impl Safety {
         let Ok(bytes) = read_state(&path).await else {
             return false;
         };
-        let Ok(receipt) = serde_json::from_slice::<StopReceipt>(&bytes) else {
-            return false;
-        };
-        let Some(start) = record
-            .started_at
-            .as_deref()
-            .and_then(|s| crate::history::parse_time(s).ok())
-        else {
-            return false;
-        };
-        let Ok(sent) = crate::history::parse_time(&receipt.sent_at) else {
-            return false;
-        };
-        record.file_name.as_deref() == Some(receipt.name.as_str()) && sent >= start
+        receipt_matches(
+            &bytes,
+            record.file_name.as_deref(),
+            record.started_at.as_deref(),
+        )
     }
+
     async fn record_job(&self, job: &Job, outcome: Option<&str>) -> Result<(), Error> {
         let Some(root) = &self.history_root else {
             return Ok(());
@@ -1352,6 +1344,27 @@ fn ended_job(id: &str, state: JobState) -> Job {
         seconds_left: None,
         detail: None,
     }
+}
+
+fn receipt_matches(bytes: &[u8], name: Option<&str>, started_at: Option<&str>) -> bool {
+    if bytes.len() > 16 << 20 {
+        return false;
+    }
+    let Ok(receipt) = serde_json::from_slice::<StopReceipt>(bytes) else {
+        return false;
+    };
+    let Some(start) = started_at.and_then(|s| crate::history::parse_time(s).ok()) else {
+        return false;
+    };
+    let Ok(sent) = crate::history::parse_time(&receipt.sent_at) else {
+        return false;
+    };
+    name == Some(receipt.name.as_str()) && sent >= start
+}
+
+#[doc(hidden)]
+pub fn fuzz_stop_receipt(bytes: &[u8]) {
+    let _ = receipt_matches(bytes, Some("part.gcode"), Some("2026-12-01T00:00:00Z"));
 }
 
 fn parse_safety(bytes: &[u8]) -> Result<State, String> {
@@ -3452,6 +3465,55 @@ mod tests {
 #[cfg(test)]
 mod state_parser_tests {
     use super::*;
+    #[test]
+    fn fuzz_receipt_damage_and_matching() {
+        let start = Some("2026-12-01T00:00:00Z");
+        for bytes in [
+            b"".as_slice(),
+            b"{",
+            b"null",
+            br#"{"name":"part.gcode","sent_at":"damaged"}"#,
+            br#"{"name":false,"sent_at":"2026-12-01T00:00:00Z"}"#,
+        ] {
+            fuzz_stop_receipt(bytes);
+            assert!(!receipt_matches(bytes, Some("part.gcode"), start));
+        }
+        let bytes = br#"{"name":"part.gcode","sent_at":"2026-12-01T00:00:00Z","future":true}"#;
+        fuzz_stop_receipt(bytes);
+        assert!(receipt_matches(bytes, Some("part.gcode"), start));
+        assert!(!receipt_matches(bytes, Some("other"), start));
+        assert!(!receipt_matches(
+            bytes,
+            Some("part.gcode"),
+            Some("2026-12-02T00:00:00Z")
+        ));
+        assert!(!receipt_matches(bytes, Some("part.gcode"), Some("damaged")));
+        assert!(!receipt_matches(
+            &vec![b' '; (16 << 20) + 1],
+            Some("part.gcode"),
+            start
+        ));
+    }
+
+    #[test]
+    fn fuzz_stop_required_damage_and_compatibility() {
+        for bytes in [
+            br#"{"reviews":{},"stop_required":false}"#.as_slice(),
+            br#"{"reviews":{},"stop_required":[null]}"#,
+            br#"{"reviews":{},"stop_required":["one""#,
+        ] {
+            fuzz_safety(bytes);
+            assert!(parse_safety(bytes).is_err());
+        }
+        for bytes in [
+            br#"{"reviews":{}}"#.as_slice(),
+            br#"{"reviews":{},"stop_required":["one"],"future":true}"#,
+        ] {
+            fuzz_safety(bytes);
+            assert!(parse_safety(bytes).is_ok());
+        }
+    }
+
     #[test]
     fn malformed_state_messages() {
         for bytes in [

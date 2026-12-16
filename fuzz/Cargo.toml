@@ -146,3 +146,17 @@ path = "fuzz_targets/history.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "stop_receipt"
+path = "fuzz_targets/stop_receipt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "confirmations"
+path = "fuzz_targets/confirmations.rs"
+test = false
+doc = false
+bench = false
