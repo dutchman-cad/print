@@ -10,3 +10,5 @@
 - Refuse profile names starting with a hyphen.
 - Require simulated failure delays to be between 1 and 31,536,000 seconds.
 - Show setting and Orca profile names without doubled backslashes.
+- `status --server URL` says when the service last failed to save its state; `--json` keeps
+  `last_save_failed_at`.
