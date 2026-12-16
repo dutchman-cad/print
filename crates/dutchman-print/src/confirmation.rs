@@ -218,7 +218,11 @@ impl Confirmations {
             return Err(refused());
         }
         safety.check_action(&intent.printer, &intent.action)?;
-        let printer = safety.printer(&intent.printer).await?;
+        let printer = if works_without_saving(&intent.action) {
+            safety.control_printer(&intent.printer).await?
+        } else {
+            safety.printer(&intent.printer).await?
+        };
         let job = if let Some(id) = &intent.job {
             let job = safety.job(id).await?;
             if job.printer != intent.printer {
@@ -418,7 +422,12 @@ impl Confirmations {
         } else {
             None
         };
-        let observed: Observation = safety.printer(&intent.printer).await?.into();
+        let observed: Observation = if works_without_saving(&intent.action) {
+            safety.control_printer(&intent.printer).await?
+        } else {
+            safety.printer(&intent.printer).await?
+        }
+        .into();
         let digest = safety.review_digest(intent.job.as_deref()).await?;
         if !observed.matches(&entry.challenge.observed, &intent.action)
             || digest != entry.digest

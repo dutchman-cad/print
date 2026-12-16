@@ -51,6 +51,7 @@ pub struct Safety {
     inner: Arc<dyn Backend>,
     state: Arc<Mutex<State>>,
     stops: Arc<Mutex<HashMap<String, bool>>>,
+    checkpoint_reviews: Arc<std::sync::Mutex<Option<HashMap<String, Review>>>>,
     barriers: Arc<std::sync::Mutex<HashMap<String, (u64, u64)>>>,
     // Only Start takes these locks. Stop, cancel, pause, resume, clear, status,
     // and history must never wait on a pending Start.
@@ -289,6 +290,7 @@ impl Safety {
             inner,
             state: Arc::new(Mutex::new(State::default())),
             stops: Arc::new(Mutex::new(HashMap::new())),
+            checkpoint_reviews: Arc::default(),
             barriers: Arc::default(),
             starts: Arc::new(Mutex::new(HashMap::new())),
             history_pending: Arc::new(crate::history_pending::Pending::default()),
@@ -636,12 +638,25 @@ impl Safety {
         }
     }
     pub async fn review_digest(&self, id: Option<&str>) -> Result<Option<String>, Error> {
-        let state = self.state.lock().await;
         let Some(id) = id else { return Ok(None) };
-        let Some(review) = state.reviews.get(id).cloned() else {
+        let review = match self.state.try_lock() {
+            Ok(state) => state.reviews.get(id).cloned(),
+            Err(_) => {
+                let snapshot = self
+                    .checkpoint_reviews
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|reviews| reviews.get(id).cloned());
+                match snapshot {
+                    Some(review) => review,
+                    None => self.state.lock().await.reviews.get(id).cloned(),
+                }
+            }
+        };
+        let Some(review) = review else {
             return Ok(None);
         };
-        drop(state);
         let digest = hash(&file_bytes(&review.path).await?);
         if digest != review.hash {
             return Err(Error::Refused(
@@ -654,8 +669,27 @@ impl Safety {
         self.store = Some(path);
         self
     }
+    /// Stop confirmations need live identity, without waiting for readiness storage.
+    pub(crate) async fn control_printer(&self, id: &str) -> Result<Printer, Error> {
+        tokio::time::timeout(self.interval * 2, self.inner.printer(id))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
     async fn checkpoint(&self, state: &State) -> Result<(), Error> {
         if let Some(path) = &self.store {
+            // The caller holds state unchanged through this save. Publish only its
+            // reviews so a fresh Stop/Cancel confirmation can still validate input.
+            struct Snapshot<'a>(&'a std::sync::Mutex<Option<HashMap<String, Review>>>);
+            impl Drop for Snapshot<'_> {
+                fn drop(&mut self) {
+                    *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+            *self
+                .checkpoint_reviews
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(state.reviews.clone());
+            let _snapshot = Snapshot(&self.checkpoint_reviews);
             let bytes = self
                 .history_pending
                 .safety_bytes(state)
@@ -1859,6 +1893,8 @@ mod tests {
 
     struct BlockingStart {
         reported_state: std::sync::Mutex<Option<PrinterState>>,
+        fleet: Vec<String>,
+        controls: Mutex<Vec<(String, String)>>,
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
         release: Semaphore,
@@ -1877,6 +1913,8 @@ mod tests {
         fn new() -> Self {
             Self {
                 reported_state: std::sync::Mutex::new(None),
+                fleet: vec!["one".into(), "two".into()],
+                controls: Mutex::new(Vec::new()),
                 jobs: Mutex::new(HashMap::new()),
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
@@ -1912,8 +1950,10 @@ mod tests {
                     return Err(Error::Unavailable);
                 }
                 let jobs = self.jobs.lock().await;
-                Ok(["one", "two"]
-                    .into_iter()
+                Ok(self
+                    .fleet
+                    .iter()
+                    .map(String::as_str)
                     .map(|id| {
                         let active = jobs.values().find(|job| {
                             job.printer == id
@@ -2012,6 +2052,10 @@ mod tests {
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 job.state = JobState::Cancelled;
+                self.controls
+                    .lock()
+                    .await
+                    .push(("cancel".into(), job.printer.clone()));
                 self.controls_sent.add_permits(1);
                 Ok(job.clone())
             })
@@ -2026,6 +2070,10 @@ mod tests {
         ) -> Reply<'a, Printer> {
             // No live execution yet: still return promptly while Start is blocked.
             Box::pin(async move {
+                self.controls
+                    .lock()
+                    .await
+                    .push(("stop".into(), printer.into()));
                 self.controls_sent.add_permits(1);
                 let result = self.printer(printer).await;
                 if self.stop_loses_status.load(Ordering::SeqCst) {
@@ -2904,6 +2952,315 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    // The real router must get past confirmation validation before either
+    // backend control can overtake a Start checkpoint.
+    #[tokio::test]
+    async fn stop_and_cancel_dispatch_with_fleet_uploads_and_stalled_history() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        async fn send(
+            addr: std::net::SocketAddr,
+            mut request: Request<Body>,
+        ) -> Result<axum::response::Response, std::convert::Infallible> {
+            request
+                .headers_mut()
+                .insert("host", "127.0.0.1".parse().unwrap());
+            let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let reply = sender.send_request(request).await.unwrap();
+            let (parts, body) = reply.into_parts();
+            let bytes = axum::body::to_bytes(Body::new(body), 1 << 20)
+                .await
+                .unwrap();
+            Ok(axum::response::Response::from_parts(
+                parts,
+                Body::from(bytes),
+            ))
+        }
+
+        async fn challenge(
+            app: &std::net::SocketAddr,
+            action: &str,
+            printer: &str,
+            job: Option<&str>,
+        ) -> String {
+            let reply = send(
+                *app,
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/confirmations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"action":action,"printer":printer,"job":job})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply.status(), StatusCode::CREATED);
+            let bytes = axum::body::to_bytes(reply.into_body(), 65536)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .into()
+        }
+        fn request(path: &str, confirmation: &str, token: char) -> Request<Body> {
+            Request::builder()
+                .method("POST")
+                .uri(format!("{path}?confirmation={confirmation}"))
+                .header("Plugin-Confirmation", token.to_string().repeat(64))
+                .body(Body::empty())
+                .unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = BlockingStart::new();
+        raw.fleet.extend((2..20).map(|n| format!("printer{n}")));
+        let raw = Arc::new(raw);
+        let (app, safety) = crate::server::router_with_shutdown(
+            raw.clone(),
+            crate::server::ServerConfig {
+                storage: crate::server::StorageConfig {
+                    data_dir: dir.path().into(),
+                    min_free: 0,
+                    uploads: 2,
+                    ..Default::default()
+                },
+                clock: Arc::new(FixedClock(Duration::ZERO)),
+                ..Default::default()
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = app.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, service).await.unwrap();
+        });
+        let app = addr;
+        // Initialize the service before creating its reviewed jobs.
+        let reply = send(
+            app,
+            Request::builder()
+                .uri("/api/v1/printers")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let input = dir.path().join("reviewed.3mf");
+        tokio::fs::write(&input, b"synthetic reviewed bytes")
+            .await
+            .unwrap();
+        for (id, printer) in [("job0", "one"), ("job1", "two")] {
+            safety
+                .prepare(id, &input, printer, Options::default())
+                .await
+                .unwrap();
+        }
+        let start_confirmation = challenge(&app, "start", "one", Some("job0")).await;
+        let cancel_confirmation = challenge(&app, "cancel", "two", Some("job1")).await;
+        let mut active = raw.job("job0").await.unwrap();
+        active.id = "active".into();
+        active.state = JobState::Printing;
+        raw.jobs
+            .lock()
+            .await
+            .insert("active".into(), active.clone());
+        let stop_confirmation = challenge(&app, "stop", "one", None).await;
+        raw.jobs.lock().await.remove("active");
+
+        let mut uploads = Vec::new();
+        let entered = Arc::new(Semaphore::new(0));
+        for _ in 0..2 {
+            let entered = entered.clone();
+            let body = Body::from_stream(futures_util::stream::unfold(false, move |sent| {
+                let entered = entered.clone();
+                async move {
+                    if sent {
+                        entered.add_permits(1);
+                        std::future::pending::<()>().await;
+                    }
+                    Some((
+                        Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                            b"unfinished synthetic upload",
+                        )),
+                        true,
+                    ))
+                }
+            }));
+            uploads.push(tokio::spawn(send(
+                app,
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs?printer=one")
+                    .header("content-type", "model/3mf")
+                    .body(body)
+                    .unwrap(),
+            )));
+        }
+        timeout(Duration::from_secs(30), entered.acquire_many(2))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+
+        timeout(Duration::from_secs(30), async {
+            loop {
+                let mut entries = tokio::fs::read_dir(dir.path()).await.unwrap();
+                let mut receiving = 0;
+                while let Some(entry) = entries.next_entry().await.unwrap() {
+                    if let Ok(metadata) = tokio::fs::metadata(entry.path().join("input.3mf")).await
+                    {
+                        if metadata.len() > 0 {
+                            receiving += 1;
+                        }
+                    }
+                }
+                if receiving == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let permits = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        let history = safety.history_write_hook();
+        history.block.store(true, Ordering::SeqCst);
+        for n in 0..70 {
+            let id = format!("ending{n}");
+            let mut job = active.clone();
+            job.id = id.clone();
+            job.state = JobState::Done;
+            raw.jobs.lock().await.insert(id.clone(), job.clone());
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .insert(id.clone(), pending_record("one", &id, true));
+            safety.record_job_best_effort(&job);
+        }
+        {
+            let records = safety.history_pending.records.lock().await;
+            safety.checkpoint_history(&records);
+        }
+        timeout(Duration::from_secs(30), history.entered.notified())
+            .await
+            .unwrap();
+        let hook = safety.checkpoint_hook.clone();
+        hook.block.store(true, Ordering::SeqCst);
+        let start = tokio::spawn(send(
+            app,
+            request("/api/v1/jobs/job0/start", &start_confirmation, 'a'),
+        ));
+        timeout(Duration::from_secs(30), hook.entered.notified())
+            .await
+            .unwrap();
+        raw.jobs.lock().await.insert("active".into(), active);
+        let mut polls = Vec::new();
+        for _ in 0..20 {
+            polls.push(tokio::spawn(async move {
+                loop {
+                    let reply = send(
+                        app,
+                        Request::builder()
+                            .uri("/api/v1/printers")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(reply.status(), StatusCode::OK);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }));
+        }
+        let began = tokio::time::Instant::now();
+        let stop = tokio::spawn(send(
+            app,
+            request("/api/v1/printers/one/stop", &stop_confirmation, 'b'),
+        ));
+        let cancel = tokio::spawn(send(
+            app,
+            request("/api/v1/jobs/job1/cancel", &cancel_confirmation, 'c'),
+        ));
+        timeout(Duration::from_secs(1), raw.controls_sent.acquire_many(2))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(hook.waiting.load(Ordering::SeqCst));
+        assert!(history.waiting.load(Ordering::SeqCst));
+        assert!(uploads.iter().all(|task| !task.is_finished()));
+        assert_eq!(raw.calls.load(Ordering::SeqCst), 0);
+        hook.release.notify_one();
+        let reply = timeout(Duration::from_secs(30), start)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        for task in [stop, cancel] {
+            assert_eq!(
+                timeout(Duration::from_secs(30), task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        for id in ["job0", "job1"] {
+            assert!(safety.start(id).await.is_err());
+        }
+        let mut controls = raw.controls.lock().await.clone();
+        controls.sort();
+        assert_eq!(
+            controls,
+            vec![
+                ("cancel".into(), "two".into()),
+                ("stop".into(), "one".into())
+            ]
+        );
+        assert_eq!(raw.calls.load(Ordering::SeqCst), 0);
+        for task in polls {
+            task.abort();
+            let _ = task.await;
+        }
+        for task in uploads {
+            task.abort();
+            let _ = task.await;
+        }
+        server.abort();
+        let _ = server.await;
+        history.release.notify_one();
+        drop(permits);
+        timeout(Duration::from_secs(30), safety.flush_history())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

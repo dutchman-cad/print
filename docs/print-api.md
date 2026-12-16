@@ -718,7 +718,9 @@ State saves are limited to three seconds; a save that takes longer is refused an
 replaces the file later. Actions that need the save get the 503 "could not save its
 state" refusal. Stop and Cancel wait at most 250 milliseconds per confirmation save and
 three seconds for the save after the action; a timeout there uses the existing 500 "was
-sent" error. Confirmations stay single use in memory.
+sent" error. Confirmations stay single use in memory. Stop and Cancel confirmation
+checks read live identity independently of a pending Start state save. Input digests
+are checked against that save's unchanged review snapshot while it holds state.
 
 State reads are limited to three seconds too, and the requests Stop and Cancel need wait for initialization at
 most about one second each, however many other requests are waiting. While a saved file cannot be read, requests
