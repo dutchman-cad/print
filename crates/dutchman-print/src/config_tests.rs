@@ -983,14 +983,14 @@ kind="printers"
 id="p"
 name="Printer"
 model="Model"
-"###, "Set each printer kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
+"###, "Printer p: kind is missing or not supported yet. Set kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
         ("printer_kind_unknown", r###"[backend]
 kind="printers"
 [[printers]]
 id="p"
 name="Printer"
 model="Model"
-kind="other""###, "Set each printer kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
+kind="other""###, "Printer p: kind is missing or not supported yet. Set kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp."),
         ("printer_storage", r###"[backend]
 kind="printers"
 [[printers]]
@@ -1176,9 +1176,17 @@ timeout_seconds=0"###, "Set slicer.timeout_seconds between 1 and 86400."),
             .err()
             .unwrap_or_else(|| panic!("{name}: accepted"));
         assert_eq!(error, expected, "{name}");
+        let diagnostic = match name {
+            "duplicate_id" => "Printer p: duplicate id. Give each printer a unique id.",
+            "printer_kind_unknown" => "Printer p: kind is missing or not supported yet. Set kind to one of: prusalink, octoprint, moonraker, snapmaker-u1, snapmaker-2, snapmaker-j1, duet, duet-sbc, repetier, bambu, elegoo-sdcp.",
+            "snapmaker-2_port" | "elegoo-sdcp_port" | "bambu_port" => "Printer p: invalid port. Use an integer between 1 and 65535.",
+            "bambu_ftps" => "Printer p: invalid ftps_port. Use an integer between 1 and 65535.",
+            "snapmaker-2_host" | "elegoo-sdcp_host" | "bambu_host" | "bambu_host_port" => "Printer p: invalid host. Set a hostname or IP address without a scheme, path, or port.",
+            _ => expected,
+        };
         assert_eq!(
             Config::from_text(text, None).err().as_deref(),
-            Some(expected),
+            Some(diagnostic),
             "{name}: public parser"
         );
         assert!(error.ends_with('.'), "{name}: sentence punctuation");
