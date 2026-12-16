@@ -59,6 +59,8 @@ pub struct Safety {
     history_poll: Arc<Mutex<()>>,
     history_tasks: Arc<tokio::sync::Semaphore>,
     history_retry: Arc<std::sync::Mutex<std::collections::VecDeque<HistoryTask>>>,
+    #[cfg(test)]
+    checkpoint_hook: Arc<crate::history_pending::WriteHook>,
     store: Option<std::path::PathBuf>,
     history_root: Option<std::path::PathBuf>,
     clock: Arc<dyn crate::simulated::Clock>,
@@ -293,6 +295,8 @@ impl Safety {
             history_poll: Arc::new(Mutex::new(())),
             history_tasks: Arc::new(tokio::sync::Semaphore::new(64)),
             history_retry: Arc::default(),
+            #[cfg(test)]
+            checkpoint_hook: Arc::default(),
             store: None,
             history_root: None,
             clock: Arc::new(crate::simulated::SystemClock::default()),
@@ -656,6 +660,8 @@ impl Safety {
                 .history_pending
                 .safety_bytes(state)
                 .map_err(|_| Error::NotSaved)?;
+            #[cfg(test)]
+            self.checkpoint_hook.before_write().await;
             write_state(path, &bytes)
                 .await
                 .map_err(|_| Error::NotSaved)?;
@@ -1089,6 +1095,8 @@ impl Backend for Safety {
                 self.record_job_best_effort(&before);
                 return Ok(before);
             }
+            // Sent before any state lock, which a Start can hold while saving.
+            let result = self.inner.cancel(id).await;
             // A job that never left Ready did not touch the bed, so its
             // Cancel keeps the bed check for the printer's other jobs.
             if before.state != JobState::Ready {
@@ -1100,7 +1108,6 @@ impl Backend for Safety {
                 );
                 state.cleared.insert(before.printer, false);
             }
-            let result = self.inner.cancel(id).await;
             {
                 let state = self.state.lock().await;
                 let _ = self.checkpoint(&state).await;
@@ -1858,6 +1865,7 @@ mod tests {
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
         release: Semaphore,
+        controls_sent: Semaphore,
         calls: AtomicUsize,
         actions: AtomicUsize,
         fail_status: std::sync::atomic::AtomicBool,
@@ -1875,6 +1883,7 @@ mod tests {
                 jobs: Mutex::new(HashMap::new()),
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
+                controls_sent: Semaphore::new(0),
                 calls: AtomicUsize::new(0),
                 actions: AtomicUsize::new(0),
                 fail_status: std::sync::atomic::AtomicBool::new(false),
@@ -2006,6 +2015,7 @@ mod tests {
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 job.state = JobState::Cancelled;
+                self.controls_sent.add_permits(1);
                 Ok(job.clone())
             })
         }
@@ -2019,6 +2029,7 @@ mod tests {
         ) -> Reply<'a, Printer> {
             // No live execution yet: still return promptly while Start is blocked.
             Box::pin(async move {
+                self.controls_sent.add_permits(1);
                 let result = self.printer(printer).await;
                 if self.stop_loses_status.load(Ordering::SeqCst) {
                     self.fail_status.store(true, Ordering::SeqCst);
@@ -2807,6 +2818,95 @@ mod tests {
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
         drop(safety);
+    }
+
+    // Hold the actual safety storage path before its write, with Start owning
+    // the state mutex. A backend notification proves dispatch before release;
+    // waiting only for the wrapper's reply would miss this ordering guarantee.
+    #[tokio::test]
+    async fn stop_and_cancel_overtake_start_checkpoint_and_history_save() {
+        for action in ["stop", "cancel_ready", "cancel_active"] {
+            for hold_history in [false, true] {
+                let (dir, safety, backend) = prepared(&["one"]).await;
+                let safety = Arc::new(
+                    safety
+                        .with_store(dir.path().join("safety.json"))
+                        .with_history(dir.path().join("history")),
+                );
+                let history = safety.history_write_hook();
+                if hold_history {
+                    history.block.store(true, Ordering::SeqCst);
+                    let mut records = safety.history_pending.records.lock().await;
+                    records.insert("job0".into(), pending_record("one", "job0", false));
+                    safety.checkpoint_history(&records);
+                    drop(records);
+                    timeout(Duration::from_secs(30), history.entered.notified())
+                        .await
+                        .unwrap();
+                }
+                let hook = safety.checkpoint_hook.clone();
+                hook.block.store(true, Ordering::SeqCst);
+                let start = tokio::spawn({
+                    let safety = safety.clone();
+                    async move { safety.start("job0").await }
+                });
+                timeout(Duration::from_secs(30), hook.entered.notified())
+                    .await
+                    .unwrap();
+                if action == "cancel_active" {
+                    let mut jobs = backend.jobs.lock().await;
+                    let mut active = jobs["job0"].clone();
+                    active.id = "active".into();
+                    active.state = JobState::Printing;
+                    jobs.insert("active".into(), active);
+                }
+                let control = tokio::spawn({
+                    let safety = safety.clone();
+                    async move {
+                        if action == "stop" {
+                            safety.stop("one", "", "", None).await.map(|_| ())
+                        } else {
+                            safety
+                                .cancel(if action == "cancel_active" {
+                                    "active"
+                                } else {
+                                    "job0"
+                                })
+                                .await
+                                .map(|_| ())
+                        }
+                    }
+                });
+                timeout(Duration::from_secs(30), backend.controls_sent.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+                assert!(hook.waiting.load(Ordering::SeqCst));
+                hook.release.notify_one();
+                assert!(matches!(
+                    timeout(Duration::from_secs(30), start)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Err(Error::Refused(message)) if message == "Stop requires a fresh bed check. Read status and acknowledge the bed."
+                ));
+                timeout(Duration::from_secs(30), control)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+                if hold_history {
+                    assert!(history.waiting.load(Ordering::SeqCst));
+                    history.release.notify_one();
+                }
+                timeout(Duration::from_secs(30), safety.flush_history())
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     #[tokio::test]

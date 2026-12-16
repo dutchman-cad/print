@@ -374,7 +374,10 @@ History failures are handled separately as described in [Print history](#print-h
 The five-minute expiry timer saves job state only after expiry changes it or after an
 earlier save failed or ran out of time, and then retries on each tick until one succeeds. Printer polling alone does not checkpoint
 `jobs.json`, `saved.json` or `safety.json`. Machine actions retain their immediate
-checkpoints; Stop and Cancel still reach the printer before their bounded save.
+checkpoints; Stop and Cancel still reach the printer before their bounded save,
+even while Start holds a safety checkpoint open. Pending history writes do not
+delay sending Stop or Cancel. A Stop or Cancel during that checkpoint prevents
+the pending Start from being sent.
 
 | Service file | Write trigger | Steady idle / printing / offline writes |
 | --- | --- | --- |
