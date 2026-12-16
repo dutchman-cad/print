@@ -256,6 +256,12 @@ impl Simulated {
         if running.job.state != expected {
             return Err(Error::NotSent("The job is already in that state.".into()));
         }
+        if pause && self.config(printer).is_some_and(|p| p.pause_uncertain) {
+            return Err(Error::Failed(
+                "The simulated pause outcome is uncertain. Read fresh status before another action."
+                    .into(),
+            ));
+        }
         if pause {
             if let Some(since) = running.since.take() {
                 running.elapsed = running

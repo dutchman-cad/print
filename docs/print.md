@@ -440,12 +440,20 @@ fail_after_seconds = 30
 | `fault = "error"` or `"attention"` | Status reports that state with a detail. Start is refused, as real printers in those states refuse it. |
 | `external_job = "name"` | Status reports `printing` a job Print did not start, under that name. Start is refused as busy and a queue skips the printer. Stop works after its normal confirmation and leaves the printer idle; pause and resume are refused. |
 | `fail_after_seconds = N` | A job Print started ends as `failed` after N seconds of simulated printing (1 to 31536000) instead of `done`, and history records the outcome `failed`. A value at or above the job's estimate has no effect. |
+| `pause_uncertain = true` | Pause of a job Print started fails with an uncertain outcome (no `sent: false`). Fresh status still reports printing. Stop and Cancel remain available with their normal confirmation. |
 | `bed_sensor = true` | The printer reports a clear bed whenever it is idle and healthy, so `needs_clearing` is false and no bed acknowledgement is needed, like a printer with a bed sensor. |
 
 Use at most one of `offline`, `fault`, and `external_job` per printer. Unknown values are
 refused when the config loads, and these keys are refused with any other backend. Scenarios
 change only what the printer reports: confirmations, controls, the bed check, and the rule
 that an uncertain start is never retried apply as usual.
+
+To try the three control outcomes, use `external_job = "Part"` and request pause:
+Print refuses it with “Nothing was sent to the printer.” On that same printer, confirm
+Stop to see a successful stop and idle status. For uncertainty, set
+`pause_uncertain = true` on a healthy simulated printer, start a job normally, then
+request pause. Read fresh status after the error; do not infer that nothing was sent.
+You can still confirm Stop. These scenarios never contact hardware.
 
 CLI simulation state is saved in the private data folder, separately for each config path,
 so later commands can read and control it. Jobs older than one hour are removed on the

@@ -1688,3 +1688,55 @@ fn documented_argument_error_matches_binary() {
         expected
     );
 }
+
+#[test]
+fn simulated_external_control_scenario_reports_nothing_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n"));
+    for action in ["pause", "resume"] {
+        let out = run(root.path(), &cfg, &[action, "demo", "--yes", "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("Nothing was sent to the printer."));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["sent"], false);
+    }
+}
+
+#[test]
+fn simulated_external_stop_scenario_requires_confirmation_and_reports_idle() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n"));
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes", "--json"]);
+    assert!(stderr(&out).contains("Stop printing 'Part' on Demo"));
+    assert_eq!(json(out)["state"], "idle");
+}
+
+#[test]
+fn simulated_uncertain_pause_scenario_keeps_stop_and_cancel_available() {
+    for action in ["stop", "cancel"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), &format!("{PRINTER}pause_uncertain = true\n"));
+        let id = start(root.path(), &cfg);
+        let out = run(root.path(), &cfg, &["pause", "demo", "--yes", "--json"]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(!stderr(&out).contains("Nothing was sent to the printer."));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            value["error"],
+            "The simulated pause outcome is uncertain. Read fresh status before another action."
+        );
+        assert!(value.get("sent").is_none());
+        assert_eq!(state(root.path(), &cfg, &id), "printing");
+        let target = if action == "stop" { "demo" } else { &id };
+        let outcome = json(run(root.path(), &cfg, &[action, target, "--yes", "--json"]));
+        assert_eq!(
+            outcome["state"],
+            if action == "stop" {
+                "idle"
+            } else {
+                "cancelled"
+            }
+        );
+        assert_eq!(state(root.path(), &cfg, &id), "cancelled");
+    }
+}
