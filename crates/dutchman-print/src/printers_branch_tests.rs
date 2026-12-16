@@ -4388,8 +4388,6 @@ async fn prusalink_status_propagates_persistence_errors() {
     }
 }
 
-use crate::bambu::tests::fake as dispatch_bambu_fake;
-
 #[tokio::test]
 async fn bambu_review_refuses_each_consumed_or_changed_preparation() {
     use std::sync::atomic::Ordering;
