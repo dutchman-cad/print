@@ -801,7 +801,9 @@ An error reply includes `"sent": false` only when the service knows that no byte
 command reached the printer. The status code and `error` message are the same as without it.
 That covers a refusal or failed check before the command is written, such as a rejected
 login, a failed connection for the command itself, and the four seconds running out before
-writing begins. Once writing starts, a
+writing begins. Bambu MQTT and Elegoo SDCP control connection failures (including DNS,
+connection refusal and TLS handshake failures) report nothing sent while the command is
+still queued. Status connection failures remain offline. Once writing starts, a
 failure is uncertain, including a lost reply, and the reply has no `sent` field. On Duet,
 the pause sent before Stop counts as writing, even if Stop itself never went out.
 For example: `{"error":"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.","sent":false}`.

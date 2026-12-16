@@ -661,6 +661,7 @@ impl Telemetry {
 }
 
 struct CommandRequest {
+    writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     budget: Option<crate::stop_deadline::Budget>,
     payload: Value,
     identity: Option<String>,
@@ -816,7 +817,9 @@ impl Client {
             telemetry.job_received = None;
         }
         let (sent, received) = oneshot::channel();
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let request = CommandRequest {
+            writing: writing.clone(),
             budget: crate::stop_deadline::current(),
             payload,
             identity: identity.map(str::to_owned),
@@ -900,7 +903,15 @@ impl Client {
             } else {
                 10
             });
-        tokio::time::timeout(deadline, operation).await.map_err(|_| Error::Refused("Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.".into()))?
+        tokio::time::timeout(deadline, operation).await.map_err(|_| {
+            if matches!(command.as_str(), "stop" | "pause" | "resume")
+                && !writing.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                Error::NotSent("Bambu connection unavailable before the command was sent. Read fresh status and confirm again.".into())
+            } else {
+                Error::Refused("Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.".into())
+            }
+        })?
     }
 
     pub fn new(config: crate::config::Printer, oneshot: bool) -> Result<Self, String> {
@@ -1153,8 +1164,10 @@ async fn monitor(
                         continue;
                     }
                 }
+                    // Claim the write against a caller timing out on another runtime thread.
+                    if command.writing.swap(true, std::sync::atomic::Ordering::SeqCst) { continue; }
                     if client.publish(&request, QoS::AtLeastOnce, false, command.payload.to_string()).await.is_err() {
-                        let _ = command.sent.send(Err(Error::Unavailable)); break;
+                        let _ = command.sent.send(Err(Error::NotSent("Bambu connection unavailable before the command was sent. Read fresh status and confirm again.".into()))); break;
                     }
                     transmitting = Some(command.sent);
                     continue;
@@ -1245,7 +1258,7 @@ async fn monitor(
         }
         let _ = reports.send(Value::Null);
         while let Ok(command) = commands.try_recv() {
-            let _ = command.sent.send(Err(Error::Unavailable));
+            let _ = command.sent.send(Err(Error::NotSent("Bambu connection unavailable before the command was sent. Read fresh status and confirm again.".into())));
         }
         // A reconnect must revoke bed clearance even if it happens between safety polls.
         tx.send_modify(|s| {

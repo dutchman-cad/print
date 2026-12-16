@@ -15,7 +15,8 @@
   sent before the deadline, read fresh status and confirm again. After reconnecting, a waiting
   Elegoo Stop is sent once if the same print is still running and the deadline has not passed.
 - Connection or login failures before sending Start, Stop, Cancel, Pause, or Resume report that
-  nothing was sent; offline status reads are unchanged. A Duet Stop after its preliminary pause
+  nothing was sent, including Bambu MQTT and Elegoo SDCP DNS, connection refusal and TLS
+  failures before control writes; offline status reads are unchanged. A Duet Stop after its preliminary pause
   was sent, or a PrusaLink command followed by a failed status read, no longer incorrectly
   reports that nothing was sent.
 - If Stop was not sent because time ran out or the running job changed, do not mark the job

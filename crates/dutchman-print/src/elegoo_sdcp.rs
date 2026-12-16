@@ -371,6 +371,7 @@ enum Inbound {
     Disconnected(u64),
 }
 struct Outgoing {
+    writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     budget: Option<crate::stop_deadline::Budget>,
     text: String,
     generation: u64,
@@ -686,8 +687,10 @@ impl Client {
         let text = envelope(self.profile, cmd, &request, mainboard, &t.brand).to_string();
         let mut replies = self.replies.subscribe();
         let (sent, done) = oneshot::channel();
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.commands
             .try_send(Outgoing {
+                writing: writing.clone(),
                 budget: crate::stop_deadline::current(),
                 text,
                 generation: t.generation,
@@ -697,7 +700,13 @@ impl Client {
             .map_err(|_| Error::Unavailable)?;
         tokio::time::timeout(RECEIPT, done)
             .await
-            .map_err(|_| refuse("The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status."))?
+            .map_err(|_| {
+                if writing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    refuse("The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status.")
+                } else {
+                    not_sent("Elegoo connection unavailable before the command was sent. Read fresh status and confirm again.")
+                }
+            })?
             .map_err(|_| Error::Unavailable)??;
         let lost = || {
             Error::Refused(format!(
@@ -912,6 +921,8 @@ async fn serve_pending(
                         continue;
                     }
                 }
+                // Claim the write against a caller timing out on another runtime thread.
+                    if command.writing.swap(true, std::sync::atomic::Ordering::SeqCst) { continue; }
                 if send(&mut socket, Message::text(command.text)).await.is_err() {
                     let _ = command.sent.send(Err(refuse(
                         "The connection failed while sending the command. It may have reached the printer and will not be resent; read fresh status.",
@@ -1270,6 +1281,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                writing: Default::default(),
                 budget: crate::stop_deadline::current(),
                 text: "must not be sent".into(),
                 generation: 0,
@@ -1290,6 +1302,54 @@ mod command_delivery_tests {
         worker.abort();
         let _ = worker.await;
         rejecting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_connection_failures_are_not_sent_and_status_stays_offline() {
+        for failure in ["refused", "dns", "tls"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let url = match failure {
+                "dns" => "ws://[invalid]:1".to_owned(),
+                "tls" => format!("wss://{address}"),
+                _ => format!("ws://{address}"),
+            };
+            let rejecting = if failure == "tls" {
+                Some(tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    let (mut tcp, _) = listener.accept().await.unwrap();
+                    let mut bytes = [0; 4096];
+                    let _ = tcp.read(&mut bytes).await;
+                }))
+            } else {
+                drop(listener);
+                None
+            };
+            let c = client();
+            let rx = c.command_rx.lock().await.take().unwrap();
+            let link = Link {
+                url,
+                profile: Profile::Resin,
+                expected: None,
+                timing: Timing::default(),
+                state: c.state.clone(),
+                replies: c.replies.clone(),
+            };
+            let worker = tokio::spawn(run(link, rx));
+            let t = c.state.borrow().clone();
+            let result = c.command(STOP, "Stop", "board", &t).await;
+            assert!(
+                matches!(result, Err(Error::NotSent(_))),
+                "{failure}: {result:?}"
+            );
+            assert!(!c.state.borrow().connected);
+            worker.abort();
+            let _ = worker.await;
+            if let Some(task) = rejecting {
+                task.abort();
+                let _ = task.await;
+            }
+        }
     }
 
     #[tokio::test]
@@ -1692,6 +1752,7 @@ mod command_delivery_tests {
             }
             c.commands
                 .send(Outgoing {
+                    writing: Default::default(),
                     budget,
                     text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
                     generation: t.generation,
@@ -1940,6 +2001,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                writing: Default::default(),
                 budget: crate::stop_deadline::current(),
                 text: "must not be sent".into(),
                 generation: u64::MAX,
@@ -1954,6 +2016,7 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                writing: Default::default(),
                 budget: crate::stop_deadline::current(),
                 text: "also must not be sent".into(),
                 generation: u64::MAX,
