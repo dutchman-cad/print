@@ -233,6 +233,29 @@ do next; another attempt needs a new confirmation.
 | Resume | The printer has not resumed from this request. Bed clearance, history and queue membership are unchanged by the refusal. If still paused and ready, review a new Resume confirmation. |
 | Queue dispatch | The entry stays queued with the refusal as its reason. Its attempt mark is cleared and its printer reservation released; a still-fresh bed acknowledgement is kept and no history start time is added. Fix the cause, read proposals, then confirm dispatch again. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
 
+For a script, Stop's JSON flag goes after the command. This POSIX shell example
+needs `jq`. Use `--yes` only after a person has reviewed the printer and approved
+this Stop; it skips the interactive question. It sends Stop once and never sends Start:
+
+```sh
+code=0
+reply=$(dutchman-print --config config.toml stop mini --yes --json) || code=$?
+if [ "$code" -eq 0 ]; then
+    printf '%s\n' 'Stop completed. Inspect the bed before acknowledging clearance.'
+elif [ "$code" -eq 1 ] && printf '%s\n' "$reply" | jq -e 'type == "object" and .sent == false' >/dev/null 2>&1; then
+    printf '%s\n' 'Nothing was sent. Read fresh status, fix the cause, and confirm Stop again if needed.'
+elif [ "$code" -eq 2 ]; then
+    printf '%s\n' 'Invalid command arguments. Read stderr and correct the command.'
+else
+    printf '%s\n' 'Outcome uncertain. Inspect the printer and read fresh status before another action.'
+fi
+```
+
+Errors use `error` for the message and include `sent` only when nothing was sent.
+A missing `sent` does not prove delivery: the last branch conservatively handles
+uncertain outcomes, other errors, and unreadable output. Exit code 1 alone cannot
+distinguish them. No branch retries an action. Never resend Start automatically.
+
 Existing bed checks still apply; a concurrent Stop or Cancel can require a new one, and
 acknowledgements can expire. A missing `sent` field leaves sending unknown: reconcile
 with the printer and tracked job, and never repeat an uncertain Start. See

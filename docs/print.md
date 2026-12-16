@@ -2202,6 +2202,8 @@ Live-identity reads use the same limit regardless of the bed-clearance polling i
 A Stop refused before sending is not recorded as stopped and adds no bed check.
 This includes an expired deadline, changed live identity, or unsupported control.
 On the command line it exits with status 1, like other refusals.
+For a shell example distinguishing `sent: false` from an uncertain outcome, see
+[When nothing was sent in the farm guide](farm.md#when-nothing-was-sent).
 A deadline refusal gives the deadline message on standard error and in the JSON `error` field.
 A Start explicitly refused before sending preserves a still-fresh bed acknowledgement and adds no history start time.
 A concurrent Stop still requires a new bed check.

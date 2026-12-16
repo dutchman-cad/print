@@ -1769,3 +1769,60 @@ fn snapmaker_plain_controls_report_not_sent_without_connecting() {
         }
     }
 }
+
+#[test]
+fn farm_stop_script_command_and_json_match_binary() {
+    let guide = include_str!("../../../docs/farm.md");
+    let command = guide
+        .split("reply=$(dutchman-print ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    assert!(guide.contains("[ \"$code\" -eq 1 ]"));
+    assert!(guide.contains("[ \"$code\" -eq 2 ]"));
+    assert!(guide.contains("type == \"object\" and .sent == false"));
+    assert!(guide.contains("Errors use `error`"));
+    let args: Vec<_> = command.split_whitespace().collect();
+    assert_eq!(
+        args,
+        ["--config", "config.toml", "stop", "mini", "--yes", "--json"]
+    );
+    for scenario in ["not_sent", "unknown", "success"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = match scenario {
+            "not_sent" => config(
+                root.path(),
+                "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\nkind='snapmaker-j1'\nhost='127.0.0.1'\n",
+            ),
+            "unknown" => simulated(root.path(), &format!("{PRINTER}offline = true\n")),
+            _ => simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n")),
+        };
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .args(args.iter().map(|arg| match *arg {
+                "config.toml" => cfg.as_os_str(),
+                "mini" => std::ffi::OsStr::new("demo"),
+                other => std::ffi::OsStr::new(other),
+            }))
+            .arg("--data-dir")
+            .arg(root.path().join("data"))
+            .env_remove("DUTCHMAN_PRINT_PASSWORD")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if scenario == "success" {
+            assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+            assert_eq!(value["state"], "idle");
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+            assert!(value["error"].is_string());
+            if scenario == "not_sent" {
+                assert_eq!(value["sent"], false);
+            } else {
+                assert!(value.get("sent").is_none());
+            }
+        }
+    }
+}
