@@ -485,6 +485,9 @@ Filters combine: `printer` matches the printer id, `outcome` matches a value bel
 required), and `limit` defaults to 100, with a range of 1–10,000. Invalid filters return
 400. Encode `+` in timestamps as `%2B`. Authentication and no-store policy match other
 read routes. An empty result is `[]`.
+The `outcome` filter also accepts `unresolved` for `ended` and
+`unresolved%20after%20restart` for `unresolved_after_restart`. Existing codes remain
+accepted, and JSON and CSV records retain their stored outcome codes.
 
 `format=csv` returns the same filtered records as `text/csv; charset=utf-8`: a header row
 of the record field names below in order, then one CRLF-terminated row per record, with

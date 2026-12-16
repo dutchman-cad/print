@@ -644,6 +644,8 @@ dutchman-print --data-dir private-jobs history --printer workbench --outcome don
 Omit `--json` for one readable line per record. Text labels `ended` as “unresolved”
 and `unresolved_after_restart` as “unresolved after restart”. `--printer`, `--outcome`, and `--since`
 combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC offset.
+`--outcome unresolved` matches `ended`; `--outcome "unresolved after restart"`
+matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
 `bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.

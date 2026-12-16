@@ -455,3 +455,86 @@ async fn terminal_outcome_exports_match_cli_and_api() {
         assert_eq!(totals["average_seconds"], 60.0);
     }
 }
+
+#[tokio::test]
+async fn history_display_outcomes_filter_cli_and_api_without_changing_codes() {
+    use axum::{body::Body, http::Request};
+    use serde_json::{json, Value};
+    use tower::ServiceExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), "simulated");
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let mut journal = String::new();
+    for outcome in ["ended", "unresolved_after_restart", "done"] {
+        journal.push_str(&format!(
+            "{}\n",
+            json!({
+                "printer":"one", "printer_kind":"simulated", "job_id":outcome,
+                "job_name":"part", "file_name":"part.3mf", "file_size":1,
+                "source":null, "outcome":outcome, "started_at":null,
+                "ended_at":"2026-10-01T00:01:00Z", "duration_seconds":null,
+                "estimate":null
+            })
+        ));
+    }
+    std::fs::write(data.join("history.jsonl"), journal).unwrap();
+    let backend = dutchman_print::simulated::Simulated::new(
+        toml::from_str("[backend]\nkind = \"simulated\"\n").unwrap(),
+        std::sync::Arc::new(dutchman_print::simulated::SystemClock::default()),
+    )
+    .unwrap();
+    let mut server = dutchman_print::ServerConfig::default();
+    server.storage.data_dir = data;
+    let app = dutchman_print::router(std::sync::Arc::new(backend), server);
+    for (filter, encoded, code) in [
+        ("unresolved", "unresolved", "ended"),
+        ("ended", "ended", "ended"),
+        (
+            "unresolved after restart",
+            "unresolved%20after%20restart",
+            "unresolved_after_restart",
+        ),
+        (
+            "unresolved_after_restart",
+            "unresolved_after_restart",
+            "unresolved_after_restart",
+        ),
+        ("done", "done", "done"),
+    ] {
+        for csv in [false, true] {
+            let format = if csv { "--csv" } else { "--json" };
+            let output = success(
+                cli(root.path(), &cfg)
+                    .args(["history", "--outcome", filter, format])
+                    .output()
+                    .unwrap(),
+            );
+            let uri = format!(
+                "/api/v1/history?outcome={encoded}&format={}",
+                if csv { "csv" } else { "json" }
+            );
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            if csv {
+                assert_eq!(output.as_bytes(), body.as_ref());
+                assert_eq!(output.lines().count(), 2);
+                assert_eq!(output.lines().nth(1).unwrap().split(',').nth(7), Some(code));
+            } else {
+                let rows: Value = serde_json::from_str(&output).unwrap();
+                assert_eq!(rows, serde_json::from_slice::<Value>(&body).unwrap());
+                assert_eq!(rows.as_array().unwrap().len(), 1);
+                assert_eq!(rows[0]["outcome"], code);
+                assert_eq!(rows[0]["job_id"], code);
+            }
+        }
+    }
+}

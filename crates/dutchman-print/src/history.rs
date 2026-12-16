@@ -37,6 +37,14 @@ pub struct Filter {
     #[arg(long)]
     pub limit: Option<usize>,
 }
+fn outcome_code(outcome: &str) -> &str {
+    match outcome {
+        "unresolved" => "ended",
+        "unresolved after restart" => "unresolved_after_restart",
+        code => code,
+    }
+}
+
 impl Filter {
     pub fn validate(&self) -> Result<(), String> {
         if self.limit.is_some_and(|n| n == 0 || n > KEEP) {
@@ -44,7 +52,7 @@ impl Filter {
         }
         if self.outcome.as_deref().is_some_and(|o| {
             !matches!(
-                o,
+                outcome_code(o),
                 "done"
                     | "cancelled"
                     | "failed"
@@ -54,7 +62,7 @@ impl Filter {
                     | "bed_clear"
             )
         }) {
-            return Err("Choose a history outcome: done, cancelled, failed, stopped, ended, unresolved_after_restart, or bed_clear.".into());
+            return Err("Choose a history outcome: done, cancelled, failed, stopped, ended (unresolved), unresolved_after_restart (unresolved after restart), or bed_clear.".into());
         }
         if let Some(since) = &self.since {
             parse_time(since)?;
@@ -190,7 +198,10 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
         .rev()
         .filter(|r| {
             filter.printer.as_ref().is_none_or(|p| p == &r.printer)
-                && filter.outcome.as_ref().is_none_or(|o| o == &r.outcome)
+                && filter
+                    .outcome
+                    .as_deref()
+                    .is_none_or(|o| outcome_code(o) == r.outcome)
                 && since.is_none_or(|s| parse_time(&r.ended_at).is_ok_and(|t| t >= s))
         })
         .take(filter.limit.unwrap_or(100))
