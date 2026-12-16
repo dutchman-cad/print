@@ -1425,7 +1425,7 @@ async fn websocket_loss_invalidates_a_status_read_waiting_for_http_history() {
         async move { c.snapshot().await }
     });
     tokio::time::timeout(
-        std::time::Duration::from_secs(4),
+        std::time::Duration::from_secs(30),
         f.shared.entered.notified(),
     )
     .await

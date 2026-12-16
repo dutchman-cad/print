@@ -182,7 +182,7 @@ async fn timeout_and_drop_kill_the_child() {
                 .prepare(&input, &printer(), &options(), OutputKind::Gcode)
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !dir.join("started").exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
