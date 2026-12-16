@@ -1,8 +1,9 @@
 ### Command line and install
 
-- Add a saved farm queue with FIFO ordering, reordering, and printer proposals.
-- Reserve printers during confirmed queue dispatch, apply Start checks, and never retry an
-  attempted dispatch automatically.
+- Add a saved farm queue with jobs taken in the order they were added, manual reordering,
+  and suggested printers.
+- Reserve printers during confirmed queue dispatch and apply Start checks.
+- Never automatically retry a queue dispatch after attempting to start the job.
 - Block queued starts while Stop is going out.
-- Require a new bed check after Stop, cancellation of a started job, or service restart, and
-  explain why, including in queue proposals.
+- Require a new bed check after Stop, cancellation of a started job, or service restart.
+- Explain why a new bed check is needed, including when suggesting printers for queued jobs.
