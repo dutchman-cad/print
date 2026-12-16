@@ -1609,6 +1609,10 @@ mod command_delivery_tests {
     // Keep the paused runtime runnable while loopback I/O completes, advancing only
     // explicitly so OS scheduling cannot consume the command's virtual deadline.
     async fn retained_stop_deadline(drops: usize, expired: bool) {
+        retained_stop_after_reply(drops, expired, None).await;
+    }
+
+    async fn retained_stop_after_reply(drops: usize, expired: bool, returned: Option<bool>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let peer = tokio::spawn(async move {
@@ -1646,7 +1650,7 @@ mod command_delivery_tests {
                     }
                 }
             }
-            assert_eq!(stops, usize::from(!expired));
+            assert_eq!(stops, usize::from(!expired && returned.is_none()));
         });
         let c = client();
         let link = Link {
@@ -1678,16 +1682,37 @@ mod command_delivery_tests {
             .await;
             assert!(matches!(result, Err(Error::Refused(_))));
         }
-        c.commands
-            .send(Outgoing {
-                budget,
-                text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
-                generation: t.generation,
-                stop_identity: Some(execution(&t)),
-                sent,
-            })
-            .await
-            .unwrap();
+        let result: Result<(), Error> = crate::stop_deadline::run(async {
+            if !expired {
+                budget = crate::stop_deadline::current();
+            }
+            c.commands
+                .send(Outgoing {
+                    budget,
+                    text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
+                    generation: t.generation,
+                    stop_identity: Some(execution(&t)),
+                    sent,
+                })
+                .await
+                .unwrap();
+            if let Some(timed_out) = returned {
+                let error = if timed_out {
+                    tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+                        .await
+                        .unwrap_err();
+                    Error::Unavailable
+                } else {
+                    Error::Refused("Synthetic dispatch refusal.".into())
+                };
+                crate::stop_deadline::dispatched();
+                Err(error)
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        assert_eq!(result.is_err(), returned.is_some());
         let started = Instant::now();
         let receipt =
             tokio::spawn(async move { tokio::time::timeout_at(started + RECEIPT, done).await });
@@ -1710,7 +1735,7 @@ mod command_delivery_tests {
             "Stop must fit inside its original receipt"
         );
         let result = receipt.await.unwrap().unwrap().unwrap();
-        if expired {
+        if expired || returned.is_some() {
             assert_eq!(
                 result.unwrap_err().to_string(),
                 "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
@@ -1725,6 +1750,16 @@ mod command_delivery_tests {
         worker.abort();
         let _ = worker.await;
         peer.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_after_refused_dispatch_never_sends() {
+        retained_stop_after_reply(1, false, Some(false)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_after_timed_out_dispatch_never_sends() {
+        retained_stop_after_reply(1, false, Some(true)).await;
     }
 
     #[tokio::test(start_paused = true)]
