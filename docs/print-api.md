@@ -466,8 +466,10 @@ Authentication and no-store policy match the history route.
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. `ended` means the printer could not establish the outcome.
 `unresolved_after_restart` means an attempted job could not be reconciled during a bounded
-startup read (including a missing expired snapshot). It does not assert success, alter
-machine state, or permit retries. Each execution, keyed by printer id, job id, and start time, contributes at most one history record;
+startup read (including a missing expired snapshot), except that a tracked job already
+marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
+The restart uncertainty does not assert success, alter machine state, or permit retries.
+A refused Stop does not mark a job `stopped`. Each execution, keyed by printer id, job id, and start time, contributes at most one history record;
 repeated reads and restarts do not duplicate it. History begins with jobs prepared after
 this feature is installed; older tracked jobs without history metadata are not backfilled.
 

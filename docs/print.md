@@ -398,8 +398,8 @@ takes precedence over a save failure. Actions that require a successful checkpoi
 Each private state read or save has a three-second deadline. On a disk that stops answering, an
 action that needs the save is refused and nothing is sent to the printer. Stop and
 Cancel wait at most a quarter of a second for each confirmation save, and at most three
-seconds after the printer answered; then the reply says the action was sent and asks you
-to check storage and the printer's status. A confirmation still works only once.
+seconds for the save after the printer answered. If that save fails or times out, the reply
+says the action was sent and asks you to check storage and the printer's status. A confirmation still works only once.
 
 ### Why a printer is offline
 
@@ -554,7 +554,8 @@ nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused
 while preserving the `.3mf` ending; the stored input uses a companion-built path.
 An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
-The simulator supplies previews only when slicing produces one.
+An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
+failure returns HTTP 500. The simulator supplies previews only when slicing produces one.
 
 Printer objects have `id`, `name`, `model`, required `controls`, and `state`: `idle`, `printing`, `paused`,
 `attention`, `busy`, `error`, or `offline`. While printing or paused they may include `job_id`, `job_name`, `progress`
@@ -2021,6 +2022,8 @@ reserved until you remove it from the queue, so the printer gets no proposals un
 read the tracked job, check the printer, and then run `queue remove`. Matching fails closed if an attempted entry's bound printer cannot be resolved.
 Positions for `move` are zero-based.
 `remove` removes queue membership, retaining prepared and tracked job records.
+`list` and `proposals` send GET requests; `remove` sends DELETE. These CLI requests
+send no body.
 
 Dispatch requests a fresh server-issued Start challenge. The person must still check
 the bed; `--bed-clear` requests its own separate Clear challenge and approval first.

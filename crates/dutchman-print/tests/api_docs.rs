@@ -63,3 +63,38 @@ fn scanner_includes_chained_methods_and_detects_removed_routes() {
         BTreeSet::from(["GET /a".into(), "POST /a".into(), "DELETE /b".into()])
     );
 }
+
+// Keep the guide's operational advice aligned with the more detailed API contract.
+#[test]
+fn guide_distinguishes_broken_uploads_from_storage_failures() {
+    let guide = include_str!("../../../docs/print.md");
+    let api = include_str!("../../../docs/print-api.md");
+    assert!(guide.contains("unreadable multipart body returns HTTP 400"));
+    assert!(guide.contains("failure returns HTTP 500"));
+    assert!(api.contains("interrupted upload or unreadable multipart body"));
+    assert!(api.contains("Local file-open, check-folder creation, and staging-copy failures"));
+}
+
+#[test]
+fn guide_makes_post_stop_save_error_conditional() {
+    let guide = include_str!("../../../docs/print.md");
+    assert!(guide.contains("seconds for the save after the printer answered"));
+    assert!(guide.contains("If that save fails or times out, the reply"));
+    assert!(!guide.contains("then the reply says the action was sent"));
+}
+
+#[test]
+fn history_documents_stopped_expiry_exception_and_refusal() {
+    let api = include_str!("../../../docs/print-api.md");
+    assert!(api.contains("marked `stopped` keeps that outcome"));
+    assert!(api.contains("even if its snapshot expired"));
+    assert!(api.contains("A refused Stop does not mark a job `stopped`"));
+    assert!(!api.contains("startup read (including a missing expired snapshot)."));
+}
+
+#[test]
+fn guide_documents_bodyless_queue_cli_requests() {
+    let guide = include_str!("../../../docs/print.md");
+    assert!(guide.contains("`list` and `proposals` send GET requests; `remove` sends DELETE"));
+    assert!(guide.contains("These CLI requests\nsend no body."));
+}
