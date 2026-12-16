@@ -62,6 +62,39 @@ impl Case {
             body: serde_json::json!({"confirmation":value["id"]}).to_string(),
         }
     }
+    /// Confirm again after Pause has reached the real server and holds the command lock.
+    #[allow(dead_code)] // Used by the PrusaLink and Moonraker real-boundary cases.
+    pub async fn confirm_stop(&mut self, printer: &str) {
+        let response = self
+            .app
+            .clone()
+            .oneshot(
+                axum::http::Request::post("/api/v1/confirmations")
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::json!({"action":"stop","printer":printer}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        self.body = serde_json::json!({"confirmation":value["id"]}).to_string();
+    }
+
+    #[allow(dead_code)] // Other protocols retain their existing boundary matrix.
+    pub async fn drain_live_status(
+        mut self,
+        entered: &tokio::sync::Notify,
+        release: &tokio::sync::Notify,
+    ) {
+        self.before_send = true;
+        self.drain(entered, release, "test", "stop").await;
+    }
     pub async fn drain(
         self,
         entered: &tokio::sync::Notify,
@@ -110,11 +143,14 @@ impl Case {
         .unwrap()
         .unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        tokio::time::timeout(Duration::from_secs(30), server)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout_at(
+            tokio::time::Instant::from_std(began) + Duration::from_secs(6),
+            server,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
         assert!(began.elapsed() < Duration::from_secs(6));
         self.safety.flush_history().await;
         let rows = dutchman_print::history::query(&self.root, &Default::default())
