@@ -970,3 +970,63 @@ fn clear_healthy_simulated_printer_exits_zero() {
     assert!(String::from_utf8_lossy(&out.stdout)
         .contains("Clearance is only kept by a running server."));
 }
+
+/// Exercise the real CLI and slicer boundary, rather than the estimate formatter alone.
+#[cfg(unix)]
+#[test]
+fn estimate_text_matches_json_for_prepare_print_and_status() {
+    for (case, comments, expected, line) in [
+        (
+            "missing",
+            "; no estimates",
+            serde_json::json!({}),
+            "Estimate: unavailable seconds, unavailable mm filament, unavailable g, unavailable layers.",
+        ),
+        (
+            "zero",
+            "; TIME:0\n; filament used [mm] = 0\n; filament used [g] = 0\n; total layers count = 0",
+            serde_json::json!({"seconds": 0, "filament_mm": 0.0, "filament_g": 0.0, "layers": 0}),
+            "Estimate: 0 seconds, 0 mm filament, 0 g, 0 layers.",
+        ),
+        (
+            "large",
+            "; TIME:18446744073709551615\n; filament used [mm] = 1000000000000\n; filament used [g] = 1000000000\n; total layers count = 4294967295",
+            serde_json::json!({"seconds": u64::MAX, "filament_mm": 1e12, "filament_g": 1e9, "layers": u32::MAX}),
+            "Estimate: 18446744073709551615 seconds, 1000000000000 mm filament, 1000000000 g, 4294967295 layers.",
+        ),
+        (
+            "normal fractional",
+            "; estimated printing time (normal mode) = 1h 2m 3s\n; filament used [mm] = 1234.567\n; filament used [g] = 4.125\n; total layers count = 42",
+            serde_json::json!({"seconds": 3723, "filament_mm": 1234.567, "filament_g": 4.125, "layers": 42}),
+            "Estimate: 3723 seconds, 1234.567 mm filament, 4.125 g, 42 layers.",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = sliced(root.path(), comments);
+        let part = root.path().join("part.3mf");
+        model(&part);
+        let file = part.to_str().unwrap();
+        let preparation = json(run(root.path(), &cfg, &["check", "demo", "--prepare", file, "--json"]));
+        assert_eq!(preparation["estimate"], expected, "{case}");
+        let out = run(root.path(), &cfg, &["check", "demo", "--prepare", file]);
+        assert!(out.status.success(), "{case}: {}", stderr(&out));
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains(&format!("Preparation only; estimate present: {}. Nothing uploaded or started.", case != "missing")), "{case}: {text}");
+        for bad in ["null", "NaN"] {
+            assert!(!text.contains(bad), "{case}: {text}");
+        }
+        let machine = json(run(root.path(), &cfg, &["print", file, "--printer", "demo", "--json"]));
+        assert_eq!(machine["estimate"], expected, "{case}");
+        assert_eq!(machine["state"], "ready", "{case}");
+        let status = json(run(root.path(), &cfg, &["status", machine["id"].as_str().unwrap()]));
+        assert_eq!(status["estimate"], expected, "{case}");
+        assert_eq!(status["state"], "ready", "{case}");
+        // Explicit acknowledgements start only the synthetic printer.
+        let out = run(root.path(), &cfg, &["print", file, "--printer", "demo", "--bed-clear", "--yes"]);
+        assert_eq!(stderr(&out).lines().filter(|s| s.starts_with("Estimate:")).collect::<Vec<_>>(), [line], "{case}");
+        let started = json(out);
+        assert_eq!(started["estimate"], expected, "{case}");
+        let status = json(run(root.path(), &cfg, &["status", started["id"].as_str().unwrap()]));
+        assert_eq!(status["estimate"], expected, "{case}");
+    }
+}
