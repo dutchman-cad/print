@@ -383,6 +383,11 @@ describe an unreachable printer return 200 with `state` `offline`.
 Estimate fields are optional and omitted when unavailable: `seconds` (nonnegative integer),
 `filament_mm` (nonnegative number), `filament_g` (nonnegative number), and `layers`
 (nonnegative integer). Preview paths are never included in JSON; use the preview route.
+Optional preview failures do not fail job preparation. Missing, unreadable, oversized,
+or non-PNG backend previews are omitted; the route returns 404 with exactly
+`This job has no preview.` when omitted. Backend preview reads are capped at 16 MiB
+and preparation allows at most two seconds for copying them. PNG recognition checks
+the signature only; pixel decoding is left to the viewer.
 
 A prepared job is `ready`; start moves it to `printing`. Pause moves a printing job to
 `paused`, and resume moves it back to `printing`. Completion yields `done`. Cancel accepts
