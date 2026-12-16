@@ -750,7 +750,9 @@ data folder and the printer's status." This confirms sending, not completion. If
 backend action fails too, its error and status take precedence over the checkpoint error.
 
 Error JSON documents are capped at 64 KiB, including escaping. Oversized messages
-retain a UTF-8 prefix; the delivery marker is preserved.
+retain a UTF-8 prefix; the delivery marker is preserved. CLI plain-text errors and
+status messages share this budget, reserving 64 bytes for formatting; control
+characters become spaces, except newlines in multiline messages.
 
 All unsuccessful responses have a JSON object with a required `error` string, for example:
 

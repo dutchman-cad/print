@@ -90,12 +90,30 @@ pub fn job_dir(data_dir: &std::path::Path, id: &str) -> Result<std::path::PathBu
 /// One line of text for a terminal. Names and messages can come from files and printers, so
 /// control characters, which could move the cursor or fake a line, become spaces.
 pub fn terminal_line(value: &str) -> String {
-    value.replace(char::is_control, " ")
+    bounded_terminal(value, false)
 }
 
 /// Like [`terminal_line`], but keeps line breaks.
 pub fn terminal_text(value: &str) -> String {
-    value.replace(|c: char| c.is_control() && c != '\n', " ")
+    bounded_terminal(value, true)
+}
+
+// Reserve room for command prefixes and the final newline, as JSON errors reserve
+// room for their envelope. Never split a UTF-8 character.
+fn bounded_terminal(value: &str, multiline: bool) -> String {
+    let mut text = String::new();
+    for ch in value.chars() {
+        let ch = if ch.is_control() && !(multiline && ch == '\n') {
+            ' '
+        } else {
+            ch
+        };
+        if text.len() + ch.len_utf8() > error_reply::MAX_BYTES - 64 {
+            break;
+        }
+        text.push(ch);
+    }
+    text
 }
 
 /// Compact JSON keeps DEL and the C1 controls as they are; escape those too.
@@ -205,6 +223,18 @@ pub fn fuzz_pending(bytes: &[u8]) {
 #[cfg(test)]
 mod terminal_tests {
     use super::*;
+
+    #[test]
+    fn long_terminal_status_fields_keep_a_utf8_prefix() {
+        let hostile = format!("state\u{1b}\r\né{}", "é".repeat(40_000));
+        let line = terminal_line(&hostile);
+        assert!(line.len() <= crate::error_reply::MAX_BYTES - 64);
+        assert!(line.len() > 60_000);
+        assert!(line.chars().all(|ch| !ch.is_control()));
+        assert!(line.starts_with("state   é"));
+        assert_eq!(terminal_line("Ready"), "Ready");
+        assert_eq!(terminal_text("Ready\nNext step"), "Ready\nNext step");
+    }
 
     #[test]
     fn printed_text_cannot_control_the_terminal() {
