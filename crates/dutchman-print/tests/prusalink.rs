@@ -1,6 +1,9 @@
 //! Handwritten protocol fixtures served only on a test-owned loopback socket.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/frozen_time.rs"]
+mod frozen_time;
+
 #[path = "helpers/concurrent.rs"]
 mod concurrent;
 #[path = "helpers/controls.rs"]
@@ -2518,6 +2521,8 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
         ));
         config.printers.push(proxied);
         let backend = Arc::new(Printers::new(config).unwrap());
+        // Socket events, rather than runner speed, establish the overlap.
+        let clock = frozen_time::FrozenTime::new();
         let poll = tokio::spawn({
             let backend = backend.clone();
             async move { backend.printer("proxied").await.unwrap() }
@@ -2552,6 +2557,7 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
         assert_eq!(stops, 1);
         assert!(!poll.is_finished());
         release.send(()).unwrap();
+        drop(clock);
         let offline = timeout(Duration::from_secs(30), poll)
             .await
             .unwrap()

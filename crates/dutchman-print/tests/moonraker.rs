@@ -1,5 +1,8 @@
 //! Moonraker control policy exercised only against test-owned loopback servers.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unreachable)]
+#[path = "helpers/frozen_time.rs"]
+mod frozen_time;
+
 #[path = "helpers/concurrent.rs"]
 mod concurrent;
 #[path = "helpers/controls.rs"]
@@ -2260,6 +2263,7 @@ async fn eight_mixed_printers_isolate_status_controls_stop_and_history() {
         fake.shared.machine.lock().await.block = Some("/server/info".into());
     }
     slow.shared.machine.lock().await.block = Some("/rr_model".into());
+    let clock = frozen_time::FrozenTime::new();
     let began = Instant::now();
     let listing = tokio::spawn({
         let backend = backend.clone();
@@ -2277,6 +2281,7 @@ async fn eight_mixed_printers_isolate_status_controls_stop_and_history() {
 
     // This printer answers late but within its status deadline.
     slow.shared.release.notify_one();
+    drop(clock);
     let listed = timeout(Duration::from_secs(15), listing)
         .await
         .unwrap()
@@ -2299,6 +2304,8 @@ async fn eight_mixed_printers_isolate_status_controls_stop_and_history() {
         assert_eq!(printer.state, expected, "{expected_id}");
     }
 
+    // Freeze deadlines while real socket events prove control isolation.
+    let clock = frozen_time::FrozenTime::new();
     // Repeat the read with two silent peers while controls and Stop run.
     for fake in &moons[4..] {
         fake.shared.machine.lock().await.block = Some("/server/info".into());
@@ -2359,6 +2366,7 @@ async fn eight_mixed_printers_isolate_status_controls_stop_and_history() {
         );
     }
     assert!(duet.commands().await.iter().any(|command| command == "M0"));
+    drop(clock);
     timeout(Duration::from_secs(15), listing)
         .await
         .unwrap()
