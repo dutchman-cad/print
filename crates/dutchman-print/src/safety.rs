@@ -441,9 +441,17 @@ impl Safety {
                         self.record_job(&job, None).await?;
                     }
                 }
+                Ok(Err(Error::NotFound)) if record.outcome == "stopped" => {
+                    self.record_job(&ended_job(id, JobState::Cancelled), None)
+                        .await?;
+                }
                 Ok(Err(Error::NotFound)) if record.started_at.is_none() => {
                     let mut records = self.history_pending.records.lock().await;
-                    if records.remove(id).is_some() {
+                    if records
+                        .get(id)
+                        .is_some_and(|current| current.started_at.is_none())
+                    {
+                        records.remove(id);
                         self.checkpoint_history(&records);
                     }
                 }
@@ -963,8 +971,10 @@ impl Backend for Safety {
                     .values_mut()
                     .filter(|record| record.printer == printer && record.started_at.is_some())
                 {
-                    record.outcome = "stopped".into();
-                    changed = true;
+                    if result.is_ok() {
+                        record.outcome = "stopped".into();
+                        changed = true;
+                    }
                     if let Some(id) = &record.job_id {
                         ids.push(id.clone());
                     }
@@ -1477,6 +1487,69 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].outcome, "done");
         safety.flush_history().await;
+    }
+
+    #[tokio::test]
+    async fn refused_stop_does_not_mark_history_stopped() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("selected".into(), pending_record("one", "selected", true));
+        backend.fail_status.store(true, Ordering::SeqCst);
+        assert!(safety.stop("one", "", "", None).await.is_err());
+        assert_eq!(
+            safety.history_pending.records.lock().await["selected"].outcome,
+            ""
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_snapshot_does_not_remove_a_newly_started_record() {
+        let (dir, safety, _backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let snapshot = pending_record("one", "missing", false);
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), pending_record("one", "missing", true));
+        safety
+            .poll_history_records(false, vec![snapshot])
+            .await
+            .unwrap();
+        assert!(safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .contains_key("missing"));
+        safety.flush_history().await;
+    }
+
+    #[tokio::test]
+    async fn stopped_job_expiring_before_poll_is_archived_once() {
+        let (dir, safety, _backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let mut record = pending_record("one", "missing", true);
+        record.outcome = "stopped".into();
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), record);
+        safety.poll_history(false).await.unwrap();
+        safety.poll_history(true).await.unwrap();
+        safety.flush_history().await;
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "stopped");
     }
 
     #[tokio::test]

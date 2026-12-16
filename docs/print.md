@@ -2185,3 +2185,7 @@ a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause,
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history is written within the same three seconds, and a history problem never blocks shutdown.
+
+History marks a job as stopped only after Stop succeeds. A tracked stopped job
+that expires before the next history poll retains its stopped outcome. History
+write failures remain best effort and do not block Stop.

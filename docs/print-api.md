@@ -845,3 +845,7 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, and reconciliation after restart.
+
+History marks a job as stopped only after Stop succeeds. A tracked stopped job
+that expires before the next history poll retains its stopped outcome. History
+write failures remain best effort and do not block Stop.
