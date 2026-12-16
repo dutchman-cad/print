@@ -532,8 +532,8 @@ backend addresses. Clients branch on status codes rather than matching message t
 | 405 | Method not allowed; `Allow` names permitted methods |
 | 409 | Printer busy, incompatible job state, or backend refusal |
 | 413 | Upload size limit exceeded |
-| 415 | Unsupported upload content type, or a JSON extractor route without `application/json` |
-| 422 | JSON has the wrong field types, missing required fields, or unknown fields on JSON extractor routes |
+| 415 | Unsupported upload content type, or a JSON request without `application/json` (not checked for machine actions) |
+| 422 | JSON has the wrong field types, missing required fields, or unknown fields (machine actions return 400) |
 | 500 | Storage, preparation, or backend failure |
 | 503 | Backend unavailable/offline, insufficient storage, or upload/job/confirmation capacity exhausted |
 
@@ -739,13 +739,13 @@ queue DELETE ignore request bodies; JSON syntax, media type and body size checks
 do not apply to those bodies. Unknown query fields are refused by history routes;
 other bodyless routes ignore query fields.
 
-JSON extractor routes are confirmation creation, queue addition, queue move and
-queue confirmation creation. They return 400 for malformed JSON, 422 for invalid
+Creating a confirmation, adding to the queue, moving a queue entry and creating a
+queue confirmation read JSON bodies. They return 400 for malformed JSON, 422 for invalid
 fields, 415 for a missing or wrong content type, and 413 above 4096 body bytes.
 Machine action routes instead require the confirmation header before parsing the
 body: malformed JSON and unknown fields return 400 with `Use a confirmation id in
 JSON.`; bodies above 4096 bytes return 400 with `Use a small confirmation body.`
-These action bodies are parsed independently of Content-Type. A missing challenge
+Content-Type is not checked for these bodies. A missing challenge
 returns 403 before resolving an unknown target. Queue dispatch first checks queue
 membership, returning 404 for an unknown entry; queue confirmation creation returns
 409 when the entry has no matching current proposal.
