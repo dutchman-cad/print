@@ -18,6 +18,9 @@ pub struct Fake {
     pub port: u16,
     pub server: rustls::ServerConfig,
     pub authorization: Arc<AtomicBool>,
+    pub reject_login: Arc<AtomicBool>,
+    pub hold_login: Arc<AtomicBool>,
+    pub withhold_control_reply: Arc<AtomicBool>,
     pub lose_reply: Arc<AtomicBool>,
     pub hold_reply: Arc<AtomicBool>,
     pub entered: Arc<Notify>,
@@ -79,6 +82,9 @@ impl Fake {
         let disconnects = Arc::new(AtomicUsize::new(0));
         let credentials = Arc::new(AtomicUsize::new(0));
         let authorization = Arc::new(AtomicBool::new(false));
+        let reject_login = Arc::new(AtomicBool::new(false));
+        let hold_login = Arc::new(AtomicBool::new(false));
+        let withhold_control_reply = Arc::new(AtomicBool::new(false));
         let lose_reply = Arc::new(AtomicBool::new(false));
         let stall_reply = Arc::new(Mutex::new(None));
         let no_state = Arc::new(AtomicBool::new(false));
@@ -96,6 +102,9 @@ impl Fake {
         let refuse_connections = Arc::new(AtomicUsize::new(0));
         let refused_connections = Arc::new(AtomicUsize::new(0));
         let task = {
+            let reject_login = reject_login.clone();
+            let hold_login = hold_login.clone();
+            let withhold_control_reply = withhold_control_reply.clone();
             let hold_reply = hold_reply.clone();
             let entered = entered.clone();
             let release = release.clone();
@@ -152,6 +161,9 @@ impl Fake {
                     );
                     let wrong_sequence = wrong_sequence.clone();
                     let repeat_report = repeat_report.clone();
+                    let reject_login = reject_login.clone();
+                    let hold_login = hold_login.clone();
+                    let withhold_control_reply = withhold_control_reply.clone();
                     let hold_reply = hold_reply.clone();
                     let entered = entered.clone();
                     let release = release.clone();
@@ -190,7 +202,12 @@ impl Fake {
                                     let reply = match packet {
                                         Packet::Connect(c) => {
                                             credentials.fetch_add(1, Ordering::SeqCst);
-                                            let ok = c.login.is_some_and(|l| l.username == "bblp" && l.password == "test-access");
+                                            if hold_login.load(Ordering::SeqCst) {
+                                                // Drain until the timed-out client closes; never acknowledge CONNECT.
+                                                let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+                                                return;
+                                            }
+                                            let ok = !reject_login.load(Ordering::SeqCst) && c.login.is_some_and(|l| l.username == "bblp" && l.password == "test-access");
                                             Packet::ConnAck(ConnAck::new(if ok { ConnectReturnCode::Success } else { ConnectReturnCode::BadUserNamePassword }, false))
                                         }
                                         Packet::Subscribe(s) => {
@@ -210,6 +227,7 @@ impl Fake {
                                                 Packet::Publish(Publish::new("device/TESTSERIAL/report", QoS::AtMostOnce, state.to_string()))
                                             } else {
                                                 commands.lock().await.push(value.clone());
+                                                if withhold_control_reply.load(Ordering::SeqCst) { continue; }
                                                 if let Some(partial) = *stall_reply.lock().await {
                                                     if partial {
                                                         socket.write_all(&[0x30, 100, 0]).await.unwrap();
@@ -271,6 +289,9 @@ impl Fake {
             refused_connections,
             server,
             authorization,
+            reject_login,
+            hold_login,
+            withhold_control_reply,
             lose_reply,
             hold_reply,
             entered,

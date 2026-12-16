@@ -1635,3 +1635,55 @@ async fn resume_sent_just_before_bambu_deadline_keeps_held_reply() {
     c.shutdown().await;
     clock.abort();
 }
+
+/// Exercise the real MQTT worker, rather than substituting a backend error.
+#[tokio::test]
+async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
+    for fault in ["connection", "login", "deadline"] {
+        for action in ["stop", "pause", "resume"] {
+            let fake = Fake::new().await;
+            match fault {
+                "connection" => fake.refuse_connections.store(usize::MAX, Ordering::SeqCst),
+                "login" => fake.reject_login.store(true, Ordering::SeqCst),
+                _ => fake.hold_login.store(true, Ordering::SeqCst),
+            }
+            let c = control_client(&fake);
+            let operation = async {
+                let live = c.snapshot().await;
+                c.command(
+                    json!({"print":{"command":action}}),
+                    "Test cube",
+                    if action == "stop" {
+                        "FAILED"
+                    } else if action == "pause" {
+                        "PAUSE"
+                    } else {
+                        "RUNNING"
+                    },
+                    live.job_id.as_deref(),
+                    &mut None,
+                )
+                .await
+            };
+            let result = tokio::time::timeout(Duration::from_secs(30), async {
+                if action == "stop" {
+                    crate::stop_deadline::run(operation).await
+                } else {
+                    crate::stop_deadline::control(operation).await
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                matches!(result, Err(Error::NotSent(_))),
+                "{fault}/{action}: {result:?}"
+            );
+            if fault == "deadline" {
+                assert_eq!(result.unwrap_err().to_string(),
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+            }
+            assert!(fake.commands.lock().await.is_empty(), "{fault}/{action}");
+            c.shutdown().await;
+        }
+    }
+}
