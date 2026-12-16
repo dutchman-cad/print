@@ -242,7 +242,15 @@ impl Http {
         let operation = async {
             let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
-            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+            let socket = crate::proxy::connect(&self.config, &self.uri)
+                .await
+                .map_err(|error| {
+                    if target.starts_with("/rr_gcode?") || target.starts_with("/machine/code?") {
+                        crate::printers::before_send(error)
+                    } else {
+                        error
+                    }
+                })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;
@@ -424,7 +432,13 @@ impl Client {
         resend: bool,
     ) -> Result<Bytes, Error> {
         for attempt in 0..2 {
-            let (key, generation) = self.login().await?;
+            let (key, generation) = self.login().await.map_err(|error| {
+                if target.starts_with("/rr_gcode?") || target.starts_with("/machine/code?") {
+                    crate::printers::before_send(error)
+                } else {
+                    error
+                }
+            })?;
             let (code, bytes) = self
                 .http
                 .raw(method.clone(), target, body.clone(), key.as_deref(), upload)

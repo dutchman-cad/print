@@ -779,10 +779,15 @@ async fn unbuildable_and_closed_commands_send_nothing() {
     let c = control_client(&fake);
     for payload in [json!({}), json!({"print":1})] {
         assert_eq!(
-            refused(c.command(payload, "job", "PAUSE", None, &mut None).await),
+            match c.command(payload, "job", "PAUSE", None, &mut None).await {
+                Err(Error::NotSent(message)) => message,
+                other => panic!("Expected not sent, got {other:?}"),
+            },
             "Cannot build the Bambu command. Review the start profile."
         );
     }
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
     c.snapshot().await;
     c.shutdown().await;
     assert!(matches!(
@@ -1464,4 +1469,24 @@ async fn stop_sent_just_before_bambu_deadline_keeps_held_reply() {
     assert_eq!(fake.commands.lock().await.len(), 1);
     c.shutdown().await;
     clock.abort();
+}
+
+#[tokio::test]
+async fn disabled_controls_send_no_request() {
+    let fake = Fake::new().await;
+    let c = client(&fake, false);
+    for action in ["stop", "pause", "resume"] {
+        let result = c
+            .command(
+                json!({"print":{"command":action}}),
+                "job",
+                "",
+                None,
+                &mut None,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::NotSent(_))));
+    }
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
 }

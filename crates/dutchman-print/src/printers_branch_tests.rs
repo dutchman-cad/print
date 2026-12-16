@@ -6024,5 +6024,167 @@ async fn unsupported_pause_resume_do_not_wait_for_command_locks() {
         );
         assert_eq!(began.elapsed(), std::time::Duration::ZERO, "{kind}");
         drop(held);
+
+// A shared response refusal is local only at the read-only preflight boundary.
+// The same response after dispatch must retain its uncertain-delivery type.
+#[tokio::test]
+async fn repetier_read_refusal_is_not_sent_but_command_reply_stays_refused() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().fallback(any({
+        let requests = requests.clone();
+        move |request: axum::extract::Request| {
+            let requests = requests.clone();
+            async move {
+                requests.lock().await.push(request.method().clone());
+                let _ = axum::body::to_bytes(request.into_body(), 4096)
+                    .await
+                    .unwrap();
+                Json(json!({"error":"Synthetic refusal"}))
+            }
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut backend, _, old_server) = mock().await;
+    old_server.abort();
+    let mut config = backend.configs.first().unwrap().clone();
+    config.url = Some(format!("http://{address}"));
+    backend.repetier.insert(
+        "test".into(),
+        Arc::new(crate::repetier::Client::new(config).unwrap()),
+    );
+    let mut p = target();
+    not_sent(
+        backend.repetier_control(&mut p, "cancel").await,
+        "Repetier-Server refused the request. Read fresh status before another action.",
+    );
+    assert!(!requests.lock().await.is_empty());
+    assert!(requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    refused(
+        backend.repetier["test"]
+            .command("stopJob", json!({}), true)
+            .await,
+        "Repetier-Server refused the request. Read fresh status before another action.",
+    );
+    assert_eq!(requests.lock().await.last(), Some(&Method::POST));
+    server.abort();
+}
+
+#[tokio::test]
+async fn proxy_refusals_send_no_control_request_for_each_http_backend() {
+    for kind in ["prusalink", "octoprint", "moonraker", "duet", "repetier"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::config::Printer {
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("synthetic-key".into()),
+            slug: Some("bench".into()),
+            proxy: Some(crate::proxy::test_proxy::spawn(None, 403, false).await),
+            ..Default::default()
+        };
+        let result = match kind {
+            "prusalink" => crate::prusalink::Client::new(config)
+                .unwrap()
+                .request(Method::DELETE, "/api/v1/job/1", Bytes::new(), false)
+                .await
+                .map(|_| ()),
+            "octoprint" => {
+                crate::octoprint::Client::new(config)
+                    .unwrap()
+                    .command("/api/job", json!({"command":"cancel"}))
+                    .await
+            }
+            "moonraker" => {
+                crate::moonraker::Client::new(config)
+                    .unwrap()
+                    .command("/printer/print/cancel")
+                    .await
+            }
+            "duet" => {
+                let mut config = config;
+                config.api_key = None;
+                crate::duet::Client::new(config).unwrap().gcode("M0").await
+            }
+            _ => crate::repetier::Client::new(config)
+                .unwrap()
+                .command("stopJob", json!({}), true)
+                .await
+                .map(|_| ()),
+        };
+        assert!(
+            matches!(result, Err(Error::NotSent(_))),
+            "{kind}: {result:?}"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                .await
+                .is_err(),
+            "{kind} connected to the synthetic printer"
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_only_control_preflight_refusals_never_reach_the_printer() {
+    for kind in ["prusalink", "octoprint", "moonraker", "duet", "repetier"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = crate::config::Printer {
+            id: "test".into(),
+            kind: Some(kind.into()),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("synthetic-key".into()),
+            slug: Some("bench".into()),
+            proxy: Some(crate::proxy::test_proxy::spawn(None, 403, false).await),
+            ..Default::default()
+        };
+        let mut backend = empty();
+        match kind {
+            "prusalink" => {
+                backend.clients.push(Some(Arc::new(
+                    crate::prusalink::Client::new(config.clone()).unwrap(),
+                )));
+            }
+            "octoprint" => {
+                backend.octoprint.insert(
+                    "test".into(),
+                    Arc::new(crate::octoprint::Client::new(config.clone()).unwrap()),
+                );
+            }
+            "moonraker" => {
+                backend.moonraker.insert(
+                    "test".into(),
+                    Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
+                );
+            }
+            "duet" => {
+                config.api_key = None;
+                backend.duet.insert(
+                    "test".into(),
+                    Arc::new(crate::duet::Client::new(config.clone()).unwrap()),
+                );
+            }
+            _ => {
+                backend.repetier.insert(
+                    "test".into(),
+                    Arc::new(crate::repetier::Client::new(config.clone()).unwrap()),
+                );
+            }
+        }
+        backend.configs.push(config);
+        let mut p = target();
+        let result = backend.dispatch_control(&mut p, "cancel", &mut None).await;
+        assert!(
+            matches!(result, Err(Error::NotSent(_))),
+            "{kind}: {result:?}"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 }

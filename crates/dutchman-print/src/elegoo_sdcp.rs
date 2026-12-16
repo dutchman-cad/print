@@ -805,7 +805,7 @@ fn retain_unsent_stops(
             pending.push_back(command);
             continue;
         }
-        let _ = command.sent.send(Err(refuse(
+        let _ = command.sent.send(Err(not_sent(
         "The printer connection was lost before the command was sent. It was not sent; read fresh status.",
         )));
     }
@@ -1283,7 +1283,9 @@ mod command_delivery_tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(result.unwrap_err().to_string(), "The printer connection was lost before the command was sent. It was not sent; read fresh status.");
+        assert!(
+            matches!(result, Err(Error::NotSent(message)) if message == "The printer connection was lost before the command was sent. It was not sent; read fresh status.")
+        );
         assert!(!c.state.borrow().connected);
         worker.abort();
         let _ = worker.await;

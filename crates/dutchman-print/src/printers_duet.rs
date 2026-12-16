@@ -83,7 +83,7 @@ impl Printers {
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?
             .clone();
-        let live = self.reconcile_duet(target).await?;
+        let live = self.reconcile_duet(target).await.map_err(before_send)?;
         let ours = staged_path(&target.filename);
         if !target.attempted
             || !matches!(target.job.state, JobState::Printing | JobState::Paused)
@@ -275,7 +275,7 @@ impl Printers {
     ) -> Result<(), Error> {
         use std::time::Duration;
         use tokio::time::{sleep, timeout_at, Instant};
-        let fresh = client.snapshot().await?;
+        let fresh = client.snapshot().await.map_err(before_send)?;
         if fresh.file.as_deref() != Some(identity)
             || fresh.printer.job_name.as_deref() != Some(name)
             || !matches!(
@@ -314,7 +314,16 @@ impl Printers {
                 .await;
             }
         }
-        client.gcode("M0").await?;
+        client.gcode("M0").await.map_err(|error| {
+            if fresh.status.as_deref() != Some("paused") {
+                match error {
+                    Error::NotSent(message) => Error::Refused(message),
+                    other => other,
+                }
+            } else {
+                error
+            }
+        })?;
         eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
         let deadline = Instant::now() + Duration::from_secs(25);
         loop {
