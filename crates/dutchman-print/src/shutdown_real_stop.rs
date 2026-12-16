@@ -9,6 +9,7 @@ use tower::ServiceExt as _;
 
 struct HeldPrinter {
     entered: Notify,
+    before_send: Option<Arc<Notify>>,
     release: Notify,
     events: Mutex<Vec<&'static str>>,
 }
@@ -65,6 +66,10 @@ impl Backend for HeldPrinter {
                 (printer, identity, name),
                 ("test", "external-job", "Synthetic job")
             );
+            if let Some(release) = &self.before_send {
+                self.entered.notify_one();
+                release.notified().await;
+            }
             self.events.lock().await.push("stop");
             self.entered.notify_one();
             self.release.notified().await;
@@ -81,7 +86,13 @@ impl Backend for HeldPrinter {
 }
 
 async fn check(release_reply: bool) {
+    check_at_boundary(release_reply, None).await;
+}
+
+async fn check_at_boundary(release_reply: bool, boundary: Option<&str>) {
+    let before_send = boundary.map(|_| Arc::new(Notify::new()));
     let printer = Arc::new(HeldPrinter {
+        before_send: before_send.clone(),
         entered: Notify::new(),
         release: Notify::new(),
         events: Mutex::new(Vec::new()),
@@ -129,6 +140,17 @@ async fn check(release_reply: bool) {
     let began = std::time::Instant::now();
     signal.send(()).unwrap();
     received.await.unwrap();
+    if let Some(release) = before_send {
+        // Keep the confirmed request before the send boundary beyond the old
+        // two-second drain, but comfortably inside its four-second budget.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(
+            !printer.events.lock().await.contains(&"disconnect"),
+            "{boundary:?}: printer disconnected while confirmed Stop could still be sent"
+        );
+        release.notify_one();
+        printer.entered.notified().await;
+    }
     assert_eq!(*printer.events.lock().await, vec!["stop"]);
     if release_reply {
         printer.release.notify_one();
@@ -148,7 +170,7 @@ async fn check(release_reply: bool) {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(began.elapsed() < Duration::from_secs(3));
+    assert!(began.elapsed() < Duration::from_secs(if boundary.is_some() { 5 } else { 3 }));
     assert_eq!(
         *printer.events.lock().await,
         if release_reply {
@@ -176,4 +198,10 @@ async fn real_stop_reply_drains_before_printer_disconnect() {
 #[tokio::test]
 async fn unanswered_real_stop_cannot_extend_shutdown_past_three_seconds() {
     check(false).await;
+}
+
+// Protocol fixtures must separately establish where each real backend waits.
+#[tokio::test]
+async fn confirmed_stop_before_send_retains_transport_for_its_budget() {
+    check_at_boundary(true, Some("before send")).await;
 }
