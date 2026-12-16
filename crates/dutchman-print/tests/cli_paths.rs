@@ -1174,11 +1174,9 @@ fn printer_text_explains_bed_check_after_restart() {
 }
 
 #[cfg(unix)]
-#[allow(dead_code)]
 #[path = "helpers/controls.rs"]
 mod controls;
 #[cfg(unix)]
-#[allow(dead_code)]
 #[path = "helpers/ipv6.rs"]
 mod ipv6;
 #[cfg(unix)]
