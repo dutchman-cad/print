@@ -420,7 +420,8 @@ even when a history write is stalled. A failed Stop still withdraws bed clearanc
 Startup reloads the pending file and migrates a legacy `history` map from older safety
 state. The legacy payload remains recoverable until the new file is synced, then the next
 safety checkpoint omits it. An existing pending file is authoritative, including an empty
-one, so old safety snapshots cannot resurrect finished jobs.
+map, so old safety snapshots cannot resurrect finished jobs. Invalid pending files stop
+startup with recovery guidance; they never trigger legacy migration.
 
 The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
@@ -2057,3 +2058,14 @@ The synthetic secret-redaction regression matrix checks status and refused pause
 commands through the backend, HTTP API and command line. It also inspects history
 when a record is written. Printer credentials must stay private on malformed or
 refused replies and connection failures.
+
+### Damaged private state
+
+Existing jobs, queue entries, safety reviews, confirmation ledgers and history records
+reject unknown fields and wrong JSON types. Empty JSON snapshot files and truncated JSON
+are errors; restore a valid backup in the private data folder rather than deleting safety
+or confirmation state. Rejected input is left unchanged. Directories in place of files
+and inaccessible folders also fail; check folder permissions before retrying.
+History retains its documented torn-final-line recovery and permits an empty journal.
+Bed clearance must be acknowledged again after restart; used confirmations are never
+made reusable by ignoring a damaged ledger.

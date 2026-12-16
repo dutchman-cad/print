@@ -73,6 +73,7 @@ impl Default for ServerConfig {
     }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Saved {
     #[serde(default)]
     options: Options,
@@ -96,6 +97,12 @@ type Shared = Arc<App>;
 type Problem = (StatusCode, String);
 fn bad(message: impl Into<String>) -> Problem {
     (StatusCode::BAD_REQUEST, message.into())
+}
+fn saved_state_error() -> Problem {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Cannot read saved.json. Check the private data folder and restore a valid backup.".into(),
+    )
 }
 fn internal(_: impl std::fmt::Display) -> Problem {
     (
@@ -284,14 +291,14 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         match crate::safety::read_state(&app.config.storage.data_dir.join("saved.json")).await {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
-                    serde_json::from_slice(&bytes).map_err(internal)?;
+                    serde_json::from_slice(&bytes).map_err(|_| saved_state_error())?;
                 for id in saved.keys() {
                     crate::validate_job_id(id).map_err(internal)?;
                 }
                 *app.saved.lock().await = saved;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(internal(e)),
+            Err(_) => return Err(saved_state_error()),
         }
         *app.queue.lock().await = queue::load(app).await?;
         app.backend.poll_history_best_effort(true).await;
@@ -1141,6 +1148,135 @@ mod coverage_tests {
                 bad(message)
             );
             assert!(app.saved.lock().await.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_saved_tests {
+    use super::*;
+    #[test]
+    fn damaged_saved_options_fail_closed() {
+        for bytes in [b"".as_slice(), b"{", b"{\"one\":false}"] {
+            assert!(serde_json::from_slice::<HashMap<String, Saved>>(bytes).is_err());
+        }
+        let valid = serde_json::json!({"one":{"created":{"secs":0,"nanos":0}}});
+        assert!(serde_json::from_value::<HashMap<String, Saved>>(valid.clone()).is_ok());
+        for wrong_type in [false, true] {
+            let mut value = valid.clone();
+            if wrong_type {
+                value["one"]["created"] = serde_json::json!(false);
+            } else {
+                value["one"]["future"] = serde_json::json!(true);
+            }
+            assert!(serde_json::from_value::<HashMap<String, Saved>>(value).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_service_state_tests {
+    use super::*;
+    use tower::ServiceExt as _;
+
+    fn service(root: &std::path::Path) -> Router {
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+        )
+        .unwrap();
+        let backend = crate::simulated::Simulated::new(
+            config,
+            Arc::new(crate::simulated::SystemClock::default()),
+        )
+        .unwrap();
+        router(
+            Arc::new(backend),
+            ServerConfig {
+                storage: StorageConfig {
+                    data_dir: root.to_owned(),
+                    min_free: 0,
+                    ..StorageConfig::default()
+                },
+                ..ServerConfig::default()
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn damaged_service_snapshots_fail_closed_without_replacing_files() {
+        for (name, newer) in [
+            (
+                "jobs.json",
+                serde_json::json!({"one":{"job":{"id":"one","printer":"demo","name":"job","state":"ready","estimate":{}},"created":{"secs":0,"nanos":0},"elapsed":{"secs":0,"nanos":0},"since":null,"future":true}}),
+            ),
+            (
+                "saved.json",
+                serde_json::json!({"one":{"created":{"secs":0,"nanos":0},"future":true}}),
+            ),
+            (
+                "queue.json",
+                serde_json::json!([{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","job":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","target":"any","attempted":false,"future":true}]),
+            ),
+            (
+                "safety.json",
+                serde_json::json!({"reviews":{},"future":true}),
+            ),
+            (
+                "history-pending.json",
+                serde_json::json!({"one":{"printer":"demo","printer_kind":"simulated","outcome":"done","ended_at":"now","future":true}}),
+            ),
+        ] {
+            for bytes in [
+                Vec::new(),
+                b"{".to_vec(),
+                b"false".to_vec(),
+                serde_json::to_vec(&newer).unwrap(),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(name);
+                std::fs::write(&path, &bytes).unwrap();
+                let response = service(dir.path())
+                    .oneshot(
+                        Request::builder()
+                            .uri("/api/v1/printers")
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{name}"
+                );
+                let body = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let message = std::str::from_utf8(&body).unwrap();
+                assert!(
+                    message.contains("Check") || message.contains("Remove"),
+                    "{name}: {message}"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            let response = service(dir.path())
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/printers")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{name}"
+            );
+            assert!(path.is_dir());
         }
     }
 }

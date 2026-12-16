@@ -12,7 +12,11 @@ use tokio::io::AsyncReadExt as _;
 use tokio::sync::Mutex;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct State {
+    // Read legacy audit metadata until Pending has durably migrated it.
+    #[serde(default, rename = "history", skip_serializing)]
+    _legacy_history: HashMap<String, crate::history::Record>,
     #[serde(skip)]
     cleared: HashMap<String, bool>,
     #[serde(skip)]
@@ -26,6 +30,7 @@ struct State {
     observed: HashMap<String, (Option<String>, Option<String>)>,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Review {
     printer: String,
     path: std::path::PathBuf,
@@ -437,15 +442,15 @@ impl Safety {
         match read_state(path).await {
             Ok(bytes) if bytes.len() <= 16 << 20 => {
                 let state = parse_safety(&bytes)?;
-                *self.state.lock().await = state;
                 if let Some(pending) = self.history_pending_path() {
-                    self.history_pending.restore(&pending, Some(&bytes)).await;
+                    self.history_pending.restore(&pending, Some(&bytes)).await?;
                 }
+                *self.state.lock().await = state;
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(pending) = self.history_pending_path() {
-                    self.history_pending.restore(&pending, None).await;
+                    self.history_pending.restore(&pending, None).await?;
                 }
                 Ok(())
             }
@@ -2162,6 +2167,29 @@ mod state_parser_tests {
         ] {
             let result = parse_safety(bytes);
             assert_eq!(result.err().unwrap(), "Cannot read safety.json. Check the private data folder and restore a valid backup.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_clearance_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_safety(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(State::default()).unwrap();
+            assert!(parse_safety(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value["reviews"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+
+            assert!(parse_safety(&bytes).is_err());
         }
     }
 }

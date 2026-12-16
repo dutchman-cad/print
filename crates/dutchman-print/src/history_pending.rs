@@ -77,23 +77,21 @@ impl Pending {
             }
         }
     }
-    pub async fn restore(&self, path: &Path, safety_bytes: Option<&[u8]>) {
+    pub async fn restore(
+        &self,
+        path: &Path,
+        safety_bytes: Option<&[u8]>,
+    ) -> Result<(), &'static str> {
         let records = match crate::safety::read_state(path).await {
             Ok(bytes) => match parse_pending(&bytes) {
                 Ok(records) if records.len() <= 5000 => {
                     self.migrated.store(true, Ordering::Release);
                     Some(records)
                 }
-                _ => {
-                    eprintln!("{READ_ERROR}");
-                    None
-                }
+                _ => return Err(READ_ERROR),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => {
-                eprintln!("{READ_ERROR}");
-                None
-            }
+            Err(_) => return Err(READ_ERROR),
         };
         // Once a pending file exists it is authoritative, including an empty map.
         // Old safety snapshots must not resurrect already archived executions.
@@ -109,10 +107,11 @@ impl Pending {
                         self.changed(path, &records);
                     }
                 }
-                Err(message) => eprintln!("{message}"),
-                Ok(_) => eprintln!("{READ_ERROR}"),
+                Err(message) => return Err(message),
+                Ok(_) => return Err(READ_ERROR),
             }
         }
+        Ok(())
     }
     pub fn safety_bytes(&self, state: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
         // Until the migration snapshot is durable, retain the immutable legacy
@@ -181,12 +180,15 @@ mod tests {
         let path = dir.path().join("pending");
         let pending = Pending::default();
         std::fs::write(&path, b"invalid json").unwrap();
-        pending.restore(&path, Some(b"invalid legacy")).await;
+        pending
+            .restore(&path, Some(b"invalid legacy"))
+            .await
+            .unwrap();
         assert!(pending.records.lock().await.is_empty());
         assert!(!pending.migrated.load(Ordering::Acquire));
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        pending.restore(&path, None).await;
+        pending.restore(&path, None).await.unwrap();
         assert!(pending.records.lock().await.is_empty());
         assert!(!pending.migrated.load(Ordering::Acquire));
         pending.changed(&path.join("missing").join("state"), &Records::new());
@@ -280,5 +282,53 @@ mod legacy_parser_tests {
             .unwrap()
             .history
             .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod damaged_pending_tests {
+    use super::*;
+    #[test]
+    fn damaged_pending_records_fail_closed() {
+        for bytes in [b"".as_slice(), b"{", b"{\"one\":false}"] {
+            assert_eq!(parse_pending(bytes).unwrap_err(), READ_ERROR);
+        }
+        let valid = serde_json::json!({"one":{"printer":"one","printer_kind":"simulated","outcome":"done","ended_at":"now"}});
+        assert!(parse_pending(&serde_json::to_vec(&valid).unwrap()).is_ok());
+        for wrong_type in [false, true] {
+            let mut value = valid.clone();
+            if wrong_type {
+                value["one"]["printer"] = serde_json::json!(false);
+            } else {
+                value["one"]["future"] = serde_json::json!(true);
+            }
+            assert_eq!(
+                parse_pending(&serde_json::to_vec(&value).unwrap()).unwrap_err(),
+                READ_ERROR
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_pending_disk_tests {
+    use super::*;
+    #[tokio::test]
+    async fn damaged_pending_never_falls_back_to_legacy_or_overwrites_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history-pending.json");
+        let legacy = br#"{"history":{"one":{"printer":"one","printer_kind":"simulated","outcome":"done","ended_at":"now"}}}"#;
+        for bytes in [b"".as_slice(), b"{", b"{\"one\":false}"] {
+            std::fs::write(&path, bytes).unwrap();
+            let pending = Pending::default();
+            assert_eq!(
+                pending.restore(&path, Some(legacy)).await.unwrap_err(),
+                READ_ERROR
+            );
+            pending.flush().await;
+            assert!(pending.records.lock().await.is_empty());
+            assert!(pending.legacy.get().is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 }
