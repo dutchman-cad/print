@@ -242,7 +242,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         drop(listener);
         let config = Printer {
-            proxy: Some(format!("http://{address}")),
+            proxy: Some(format!("http://proxy-user:proxy-password@{address}")),
             ..Default::default()
         };
         let error = connect(&config, &"https://localhost:443".parse().unwrap())
@@ -255,6 +255,8 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains(&address.to_string()));
+        assert!(!error.contains("proxy-user"));
+        assert!(!error.contains("proxy-password"));
     }
 
     #[tokio::test]
@@ -410,10 +412,26 @@ mod tests {
     #[tokio::test]
     async fn refusal_and_timeout_redact_credentials() {
         for (status, stall, expected) in [
-            (407, false, "authentication"),
-            (403, false, "refused"),
-            (502, false, "cannot reach"),
-            (200, true, "timed out"),
+            (
+                407,
+                false,
+                "Proxy requires authentication. Check proxy credentials.",
+            ),
+            (
+                403,
+                false,
+                "Proxy refused the tunnel. Check proxy access rules.",
+            ),
+            (
+                502,
+                false,
+                "Proxy cannot reach the printer. Check printer availability.",
+            ),
+            (
+                200,
+                true,
+                "Proxy connection timed out. Check proxy availability.",
+            ),
         ] {
             let config = Printer {
                 proxy: Some(super::test_proxy::spawn(None, status, stall).await),

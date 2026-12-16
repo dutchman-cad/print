@@ -2382,3 +2382,140 @@ async fn lost_start_preserves_exact_message() {
         .rev()
         .any(|r| r.path == "/api/v1/status"));
 }
+
+// Use a child test process so environment changes cannot race other tests.
+#[tokio::test]
+async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::time::timeout;
+    const CHILD: &str = "PRINT_PROXY_EDGES_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "proxy_failures_ignore_no_proxy_and_leave_direct_stop_available",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(
+                "NO_PROXY",
+                " localhost, example.invalid:443, 127.0.0.1 , 127.0.0.1:80 ",
+            )
+            .env(
+                "no_proxy",
+                " localhost, example.invalid:443, 127.0.0.1 , 127.0.0.1:80 ",
+            )
+            .kill_on_drop(true);
+        let output = timeout(Duration::from_secs(90), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            for secret in [
+                "edge-proxy-user",
+                "edge-proxy-password",
+                "ZWRnZS1wcm94eS11c2Vy",
+            ] {
+                assert!(
+                    !text.contains(secret),
+                    "Child output disclosed proxy credentials"
+                );
+            }
+        }
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    for reply in [
+        None,
+        Some(b"HTTP/1.1 200".as_slice()),
+        Some(b"<html>login</html>\r\n\r\n".as_slice()),
+        Some(b"HTTP/1.1 407 Login\r\n\r\n".as_slice()),
+        Some(b"HTTP/1.1 403 Forbidden\r\n\r\n".as_slice()),
+    ] {
+        let direct = Fake::new().await;
+        {
+            let mut machine = direct.shared.machine.lock().await;
+            machine.state = "PRINTING".into();
+            machine.id = 41;
+            machine.name = "External cube.gcode".into();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (entered, accepted) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                header.push(socket.read_u8().await.unwrap());
+                assert!(header.len() < 8192);
+            }
+            entered.send(()).unwrap();
+            // Keep the proxy pending until the direct Stop has completed.
+            released.await.unwrap();
+            if let Some(reply) = reply {
+                socket.write_all(reply).await.unwrap();
+                socket.shutdown().await.unwrap();
+                let mut drain = Vec::new();
+                let _ = timeout(Duration::from_secs(10), socket.read_to_end(&mut drain)).await;
+            } else {
+                let mut byte = [0];
+                let _ = timeout(Duration::from_secs(10), socket.read(&mut byte)).await;
+            }
+        });
+        let mut config = direct.config();
+        let mut proxied = direct.config().printers.remove(0);
+        proxied.id = "proxied".into();
+        proxied.proxy = Some(format!(
+            "http://edge-proxy-user:edge-proxy-password@{address}"
+        ));
+        config.printers.push(proxied);
+        let backend = Arc::new(Printers::new(config).unwrap());
+        let poll = tokio::spawn({
+            let backend = backend.clone();
+            async move { backend.printer("proxied").await.unwrap() }
+        });
+        timeout(Duration::from_secs(30), accepted)
+            .await
+            .unwrap()
+            .unwrap();
+        let live = backend.printer("test").await.unwrap();
+        let stopped = timeout(
+            Duration::from_secs(30),
+            backend.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stopped.state, PrinterState::Idle);
+        assert_eq!(direct.count(Method::DELETE).await, 1);
+        assert!(!poll.is_finished());
+        release.send(()).unwrap();
+        let offline = timeout(Duration::from_secs(30), poll)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(offline.state, PrinterState::Offline);
+        assert_eq!(
+            offline.detail.as_deref(),
+            Some("Telemetry could not be reconciled. Read fresh status.")
+        );
+        let output = serde_json::to_string(&offline).unwrap();
+        assert!(!output.contains("edge-proxy-user"));
+        assert!(!output.contains("edge-proxy-password"));
+        server.await.unwrap();
+    }
+}
