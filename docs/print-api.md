@@ -353,7 +353,7 @@ a pending upload or status reply leaves another connection available for Stop or
 Elegoo uses one WebSocket; writes are bounded to two seconds and command send receipts to five.
 A stalled write closes that connection. An unsent queued Stop can use the replacement
 connection within its original receipt deadline after fresh status confirms the same
-mainboard, task and filename. Expired queued commands are discarded.
+mainboard, task and filename. While an unsent Stop is waiting, reconnects wait only 0.1 seconds instead of the usual backoff and request status at once; slow connection or status replies can still exhaust the original deadline. Expired queued commands are discarded.
 An uncertain send is never retried; read fresh status before another action.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.

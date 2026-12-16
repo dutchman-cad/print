@@ -11,7 +11,8 @@
   saves.
 - Bambu, Duet, Elegoo, and PrusaLink Stop and Cancel bypass busy queues, slow requests, and
   stalled connections.
-- Send a waiting Elegoo Stop once after reconnecting if the same print is still running.
+- Send a waiting Elegoo Stop once after reconnecting at once if the same print is still
+  running.
 - Finish answering Stop and Cancel before disconnecting printers during service shutdown.
 - Add confirmed Stop, including for jobs started elsewhere where supported, and remove staged
   files when jobs end.

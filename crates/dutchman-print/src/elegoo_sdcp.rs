@@ -776,7 +776,16 @@ async fn run_pending(
             });
         }
         retain_unsent_stops(&mut commands, &mut pending);
-        tokio::time::sleep(backoff).await;
+        // The original five-second receipt includes the failed connection's write.
+        // Retained Stops need the remaining time for connecting and fresh status,
+        // not exponential backoff. The previous socket has already been dropped.
+        // A short floor still keeps a refusing printer from being flooded.
+        tokio::time::sleep(if pending.is_empty() {
+            backoff
+        } else {
+            Duration::from_millis(100)
+        })
+        .await;
         backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
     }
 }
@@ -1584,6 +1593,119 @@ mod command_delivery_tests {
     #[tokio::test]
     async fn retained_stop_refuses_a_changed_execution() {
         stop_behind_keepalive(false, true).await;
+    }
+
+    // Keep the paused runtime runnable while loopback I/O completes, advancing only
+    // explicitly so OS scheduling cannot consume the command's virtual deadline.
+    async fn retained_stop_deadline(drops: usize) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            for _ in 0..drops {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                drop(ws);
+            }
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let mut reported = false;
+            let mut stops = 0;
+            while let Some(Ok(message)) = ws.next().await {
+                if let Message::Text(text) = message {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    match value.pointer("/Data/Cmd").and_then(Value::as_u64) {
+                        Some(STATUS) => {
+                            ws.send(Message::text(
+                                json!({"MainboardID":"board","Status":{
+                                    "CurrentStatus":[1],"PrintInfo":{
+                                        "TaskId":"task","Filename":"job.ctb","Status":3
+                                    }
+                                }})
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                            reported = true;
+                        }
+                        Some(STOP) => {
+                            assert!(reported, "Stop requires a new status reply");
+                            stops += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(stops, 1);
+        });
+        let c = client();
+        let link = Link {
+            url: format!("ws://{address}"),
+            profile: Profile::Resin,
+            expected: None,
+            timing: Timing::default(),
+            state: c.state.clone(),
+            replies: c.replies.clone(),
+        };
+        assert!(receive(
+            &link,
+            &json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{
+                    "TaskId":"task","Filename":"job.ctb","Status":3
+                }
+            }})
+            .to_string()
+        ));
+        let t = c.state.borrow().clone();
+        let mut rx = c.command_rx.lock().await.take().unwrap();
+        let (sent, done) = oneshot::channel();
+        c.commands
+            .send(Outgoing {
+                text: envelope(Profile::Resin, STOP, "synthetic", "board", "").to_string(),
+                generation: t.generation,
+                stop_identity: Some(execution(&t)),
+                sent,
+            })
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let receipt =
+            tokio::spawn(async move { tokio::time::timeout_at(started + RECEIPT, done).await });
+        // Model the time already spent behind a stalled write before socket loss.
+        tokio::time::advance(SEND).await;
+        let mut pending = std::collections::VecDeque::new();
+        retain_unsent_stops(&mut rx, &mut pending);
+        let worker = tokio::spawn(run_pending(link, rx, pending));
+        for _ in 0..250 {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            if receipt.is_finished() {
+                break;
+            }
+            tokio::time::advance(Duration::from_millis(10)).await;
+        }
+        assert!(
+            receipt.is_finished(),
+            "Stop must fit inside its original receipt"
+        );
+        receipt.await.unwrap().unwrap().unwrap().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "Backoff must not delay Stop"
+        );
+        worker.abort();
+        let _ = worker.await;
+        peer.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_skips_first_reconnect_backoff() {
+        retained_stop_deadline(1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_skips_third_reconnect_backoff() {
+        retained_stop_deadline(3).await;
     }
 
     #[tokio::test]

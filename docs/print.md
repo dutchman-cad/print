@@ -1750,7 +1750,7 @@ receipts a five-second one, so a stalled status poll or keepalive cannot hold St
 write closes the existing connection; Print never opens a second concurrent connection or
 resends a command. An unsent Stop queued behind that write can use the replacement
 connection within its original receipt deadline, after fresh status confirms the same
-mainboard, task and filename. A Stop whose caller has given up is discarded.
+mainboard, task and filename. While an unsent Stop is waiting, reconnects wait only 0.1 seconds instead of the usual backoff and request status at once; slow connection or status replies can still exhaust the original deadline. A Stop whose caller has given up is discarded.
 A full command queue fails immediately. After an uncertain send, read
 fresh status before another action.
 
