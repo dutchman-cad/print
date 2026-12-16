@@ -449,7 +449,7 @@ Jobs may expire; subsequent reads return 404. Dutchman Print retains finished jo
 persists service jobs in its private data folder. Startup reloads tracked jobs and reconciles
 attempted jobs with live status before control; unavailable printers stay tracked and controls
 require live reconciliation. Clients must still handle expired jobs disappearing.
-When the service stops, it releases printer connections within three seconds without sending
+When the service stops, it releases printer connections within six seconds without sending
 machine actions; durable job and safety checkpoints are retained.
 
 ## Print history

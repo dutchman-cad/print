@@ -803,11 +803,11 @@ replace a newer cancellation or restore a forgotten job.
 ## Service shutdown
 
 Stopping the service accepts no new requests and gives those already being answered, such as
-a Stop or Cancel, up to two seconds to finish before it disconnects from the printers, all
-within three seconds. Shutdown itself sends no pause, cancel or
+a Stop or Cancel, up to five seconds to finish before it disconnects from the printers, all
+within six seconds. A Stop confirmed just before shutdown still has its full four seconds. Shutdown itself sends no pause, cancel or
 Start. A Start already sent can still have reached the printer; the next start of the service
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
-history writes have only the time remaining within those three seconds; a history
+history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
 
 ## Server settings and hardening

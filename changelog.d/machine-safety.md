@@ -32,3 +32,5 @@
   read cannot cancel it without a confirmation.
 - A Start refused before anything was sent keeps a recent bed check and adds no start time to
   history.
+- During service shutdown, a confirmed Stop or Cancel keeps its full four seconds to go out;
+  shutdown now takes up to six seconds.
