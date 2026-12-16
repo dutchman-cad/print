@@ -357,6 +357,7 @@ impl Backend for Simulated {
                         controls: self.controls(&p.id).into_iter().map(String::from).collect(),
                         detail: None,
                         needs_clearing: None,
+                        needs_clearing_reason: None,
                         id: p.id.clone(),
                         name: p.name.clone(),
                         model: p.model.clone(),

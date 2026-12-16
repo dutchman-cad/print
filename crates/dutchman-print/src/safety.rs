@@ -20,6 +20,8 @@ struct State {
     reviews: HashMap<String, Review>,
     #[serde(default)]
     stop_required: std::collections::HashSet<String>,
+    #[serde(skip)]
+    bed_reasons: HashMap<String, String>,
     #[serde(default)]
     job_names: HashMap<String, Option<String>>,
     #[serde(default)]
@@ -667,6 +669,8 @@ impl Safety {
                 // A process may have died while Stop was in flight, before its
                 // checkpoint. Restored jobs always require a new bed check.
                 state.stop_required.extend(state.reviews.values().map(|r| r.printer.clone()));
+                state.bed_reasons = state.stop_required.iter().map(|id| (id.clone(),
+                    "The service restarted. Check the bed, then confirm it is clear.".into())).collect();
                 *self.state.lock().await = state;
                 if let Some(pending) = self.history_pending_path() {
                     self.history_pending.restore(&pending, Some(&bytes)).await;
@@ -735,6 +739,7 @@ impl Safety {
                     *last = now;
                 }
             }
+            printer.needs_clearing_reason = state.bed_reasons.get(&printer.id).cloned();
             printer.needs_clearing = Some(
                 self.barrier(&printer.id).1 != 0
                     || state.stop_required.contains(&printer.id)
@@ -842,6 +847,7 @@ impl Backend for Safety {
                 barriers.entry(id.into()).or_default().1 = 0;
             }
             state.stop_required.remove(id);
+            state.bed_reasons.remove(id);
             state.cleared.insert(id.into(), true);
             state
                 .clearance
@@ -992,7 +998,14 @@ impl Backend for Safety {
                 || state.stop_required.contains(&job.printer)
             {
                 return Err(Error::Refused(
-                    "Stop requires a fresh bed check. Read status and acknowledge the bed.".into(),
+                    state
+                        .bed_reasons
+                        .get(&job.printer)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            "Stop requires a fresh bed check. Read status and acknowledge the bed."
+                                .into()
+                        }),
                 ));
             }
             if !state.cleared.get(&job.printer).copied().unwrap_or(false)
@@ -1081,6 +1094,10 @@ impl Backend for Safety {
             if before.state != JobState::Ready {
                 let mut state = self.state.lock().await;
                 state.stop_required.insert(before.printer.clone());
+                state.bed_reasons.insert(
+                    before.printer.clone(),
+                    "A started job was cancelled. Check the bed, then confirm it is clear.".into(),
+                );
                 state.cleared.insert(before.printer, false);
             }
             let result = self.inner.cancel(id).await;
@@ -1108,6 +1125,10 @@ impl Backend for Safety {
             {
                 let mut state = self.state.lock().await;
                 state.stop_required.insert(printer.into());
+                state.bed_reasons.insert(
+                    printer.into(),
+                    "Stop was sent. Check the bed, then confirm it is clear.".into(),
+                );
                 state.cleared.insert(printer.into(), false);
             }
             drop(pending);
@@ -1151,6 +1172,8 @@ impl Backend for Safety {
                 Ok(read) => Ok(read),
                 Err(_) => {
                     sent.needs_clearing = Some(true);
+                    sent.needs_clearing_reason =
+                        Some("Stop was sent. Check the bed, then confirm it is clear.".into());
                     Ok(sent)
                 }
             }
@@ -1392,9 +1415,12 @@ mod tests {
 
     async fn assert_bed_check_refusal(safety: &Safety, backend: &BlockingStart, id: &str) {
         let calls = backend.calls.load(Ordering::SeqCst);
+        let expected = match safety.printer("one").await.unwrap().needs_clearing_reason {
+            Some(reason) => reason,
+            None => "Check that one has a clear bed, then acknowledge it in this run or through the server for one.".into(),
+        };
         assert!(
-            matches!(safety.start(id).await, Err(Error::Refused(message))
-            if message == "Check that one has a clear bed, then acknowledge it in this run or through the server for one.")
+            matches!(safety.start(id).await, Err(Error::Refused(message)) if message == expected)
         );
         assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
         assert_eq!(backend.job(id).await.unwrap().state, JobState::Ready);
@@ -1496,6 +1522,58 @@ mod tests {
                 safety.start("job1").await.unwrap().state,
                 JobState::Printing
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn bed_check_reasons_survive_sensors_and_clear_after_acknowledgement() {
+        for (event, expected) in [
+            (
+                "stop",
+                "Stop was sent. Check the bed, then confirm it is clear.",
+            ),
+            (
+                "cancel",
+                "A started job was cancelled. Check the bed, then confirm it is clear.",
+            ),
+            (
+                "restart",
+                "The service restarted. Check the bed, then confirm it is clear.",
+            ),
+        ] {
+            let (dir, mut safety, backend) = prepared(&["one", "one"]).await;
+            assert!(backend.bed_ready("one", None));
+            safety.clear("one").await.unwrap();
+            match event {
+                "stop" => {
+                    safety.stop("one", "", "", None).await.unwrap();
+                }
+                "cancel" => {
+                    backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+                    safety.cancel("job0").await.unwrap();
+                }
+                _ => {
+                    let path = dir.path().join("safety.json");
+                    safety.save(&path).await.unwrap();
+                    safety = Safety::new(backend.clone());
+                    safety.restore(&path).await.unwrap();
+                }
+            }
+            let printer = safety.printer("one").await.unwrap();
+            assert_eq!(printer.needs_clearing, Some(true), "{event}");
+            let json = serde_json::to_value(&printer).unwrap();
+            assert_eq!(json["needs_clearing_reason"], expected, "{event}");
+            assert!(
+                matches!(safety.start("job1").await, Err(Error::Refused(message)) if message == expected)
+            );
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+            safety.clear("one").await.unwrap();
+            let printer = safety.printer("one").await.unwrap();
+            assert_eq!(printer.needs_clearing, Some(false));
+            assert!(serde_json::to_value(printer)
+                .unwrap()
+                .get("needs_clearing_reason")
+                .is_none());
         }
     }
 
@@ -1857,6 +1935,7 @@ mod tests {
                             job_path: None,
                             detail: None,
                             needs_clearing: Some(false),
+                            needs_clearing_reason: None,
                             progress: None,
                             seconds_left: None,
                             nozzle_temperature: None,

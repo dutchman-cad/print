@@ -605,6 +605,7 @@ impl Telemetry {
             state,
             detail: Some(detail),
             needs_clearing: Some(self.terminal),
+            needs_clearing_reason: None,
             job_path: None,
             job_id: if live {
                 let name = self

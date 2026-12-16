@@ -266,6 +266,9 @@ impl Confirmations {
         };
         if !possible {
             if intent.action == "start" {
+                if let Some(reason) = &printer.needs_clearing_reason {
+                    return Err(Error::Refused(reason.clone()));
+                }
                 if let Some(detail) = printer.detail.as_deref().filter(|d| d.contains("HMS")) {
                     return Err(Error::Refused(format!(
                         "Resolve Bambu alerts before starting: {detail}."

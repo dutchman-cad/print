@@ -490,6 +490,7 @@ impl Client {
             state,
             detail: Some(detail.into()),
             needs_clearing: matches!(detail, "FINISHED" | "STOPPED" | "ERROR").then_some(true),
+            needs_clearing_reason: None,
             job_path: None,
             job_id: job
                 .as_ref()
@@ -564,6 +565,7 @@ impl Client {
                 .into(),
             ),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,

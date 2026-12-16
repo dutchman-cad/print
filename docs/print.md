@@ -911,7 +911,10 @@ dutchman-print print part.3mf --printer mini --bed-clear --yes
 Without `--yes`, terminal use asks separately about bed clearance and Start, showing the
 current state each time. `clear mini` is an informational status command. Pause and resume
 also show a fresh challenge summary before confirmation or accept `--yes`.
-Printer JSON includes optional `needs_clearing` and `detail`; see [the API](print-api.md).
+Printer JSON includes optional `needs_clearing`, `needs_clearing_reason`, and `detail`.
+After Stop, Cancel of a started job, or a service restart, the reason explains why
+a fresh bed check is required, even with a bed sensor. Check the bed, then confirm
+it is clear; the reason is then cleared. Start refusals include the same explanation; see [the API](print-api.md).
 
 A remote bed-clear acknowledgement exists only in the running process. While it is held,
 the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).

@@ -78,6 +78,8 @@ pub struct Printer {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_clearing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_clearing_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -392,6 +394,7 @@ pub(crate) mod coverage_tests {
             controls: vec!["start".into(), "clear".into()],
             detail: None,
             needs_clearing: Some(false),
+            needs_clearing_reason: None,
             job_id: None,
             job_name: None,
             job_path: None,
