@@ -3505,3 +3505,243 @@ async fn queue_source_changes_and_deletion_preserve_uploaded_snapshot_on_restart
         assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
     }
 }
+
+// Exercise both public readers of the same saved journal. No printer is contacted.
+#[tokio::test]
+async fn history_cli_api_totals_across_clock_changes_and_removed_printers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = private_config(dir.path(), CONFIG);
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let records = [
+        // Midnight: 23:50 -> 00:10 is 20 minutes.
+        json!({"printer":"demo","printer_kind":"simulated","job_id":"midnight",
+            "outcome":"done","started_at":"2026-10-31T23:50:00Z",
+            "ended_at":"2026-11-01T00:10:00Z","duration_seconds":1200}),
+        // Cancelled before Start: no optional fields, and no running time.
+        json!({"printer":"demo","printer_kind":"simulated","outcome":"cancelled",
+            "ended_at":"2026-11-01T00:20:00Z"}),
+        // US fall-back: 01:50 EDT -> 01:10 EST is 20 minutes, not -40.
+        // This printer has since been removed from the active configuration.
+        json!({"printer":"retired","printer_kind":"simulated","job_id":"dst",
+            "outcome":"failed","started_at":"2026-11-01T01:50:00-04:00",
+            "ended_at":"2026-11-01T01:10:00-05:00","duration_seconds":1200}),
+        json!({"printer":"retired","printer_kind":"simulated","job_id":"uncertain",
+            "outcome":"unresolved_after_restart","started_at":"2026-11-01T06:20:00Z",
+            "ended_at":"2026-11-01T06:30:00Z"}),
+        // Wall clock went backwards. Use the recorded duration, not subtraction;
+        // the last appended record is also not the latest finish timestamp.
+        json!({"printer":"demo","printer_kind":"simulated","job_id":"backwards",
+            "outcome":"done","started_at":"2026-11-01T06:40:00Z",
+            "ended_at":"2026-11-01T00:05:00Z","duration_seconds":60}),
+    ];
+    let totals = |jobs, done, failed, cancelled, unresolved, ran, timed, seconds, average, last| {
+        json!({"jobs":jobs,"done":done,"failed":failed,"cancelled":cancelled,
+            "stopped":0,"ended":0,"unresolved_after_restart":unresolved,"ran":ran,
+            "success_rate": if ran == 0 { None } else { Some(done as f64 / ran as f64) },
+            "timed_jobs":timed,"total_seconds":seconds,"average_seconds":average,
+            "last_finished_at":last,"bed_clears":0})
+    };
+    let empty = totals(0, 0, 0, 0, 0, 0, 0, 0, None, None);
+    let one = totals(
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1200,
+        Some(1200.0),
+        Some("2026-11-01T00:10:00Z"),
+    );
+    // 1200 + 1200 + 60 = 2460 seconds over three timed jobs; mean 820.
+    // Four ran (the cancellation did not); two succeeded: 2/4 = 0.5.
+    let all = totals(
+        5,
+        2,
+        1,
+        1,
+        1,
+        4,
+        3,
+        2460,
+        Some(820.0),
+        Some("2026-11-01T06:30:00Z"),
+    );
+    let demo = totals(
+        3,
+        2,
+        0,
+        1,
+        0,
+        2,
+        2,
+        1260,
+        Some(630.0),
+        Some("2026-11-01T00:20:00Z"),
+    );
+    let retired = totals(
+        2,
+        0,
+        1,
+        0,
+        1,
+        2,
+        1,
+        1200,
+        Some(1200.0),
+        Some("2026-11-01T06:30:00Z"),
+    );
+    let failed = totals(
+        1,
+        0,
+        1,
+        0,
+        0,
+        1,
+        1,
+        1200,
+        Some(1200.0),
+        Some("2026-11-01T01:10:00-05:00"),
+    );
+    for (count, filter, expected_total, expected_printers, indices) in [
+        (0, vec![], empty, vec![], vec![]),
+        (1, vec![], one.clone(), vec![("demo", one)], vec![0]),
+        (
+            5,
+            vec![],
+            all,
+            vec![("demo", demo), ("retired", retired.clone())],
+            vec![4, 3, 2, 1, 0],
+        ),
+        (
+            5,
+            vec![("printer", "retired")],
+            retired,
+            vec![(
+                "retired",
+                totals(
+                    2,
+                    0,
+                    1,
+                    0,
+                    1,
+                    2,
+                    1,
+                    1200,
+                    Some(1200.0),
+                    Some("2026-11-01T06:30:00Z"),
+                ),
+            )],
+            vec![3, 2],
+        ),
+        // Compare instants across offsets, including the inclusive boundary.
+        (
+            5,
+            vec![("since", "2026-11-01T06:10:00Z"), ("printer", "retired")],
+            totals(
+                2,
+                0,
+                1,
+                0,
+                1,
+                2,
+                1,
+                1200,
+                Some(1200.0),
+                Some("2026-11-01T06:30:00Z"),
+            ),
+            vec![(
+                "retired",
+                totals(
+                    2,
+                    0,
+                    1,
+                    0,
+                    1,
+                    2,
+                    1,
+                    1200,
+                    Some(1200.0),
+                    Some("2026-11-01T06:30:00Z"),
+                ),
+            )],
+            vec![3, 2],
+        ),
+        (
+            3,
+            vec![("since", "2026-11-01T06:10:00Z")],
+            failed.clone(),
+            vec![("retired", failed)],
+            vec![2],
+        ),
+    ] {
+        let journal = records
+            .iter()
+            .take(count)
+            .map(|r| format!("{r}\n"))
+            .collect::<String>();
+        std::fs::write(data.join("history.jsonl"), journal).unwrap();
+        let clock = Arc::new(TestClock::default());
+        let app = router(simulation(clock.clone()), settings(&data, clock));
+        for summary in [false, true] {
+            let mut args = vec!["history", "--json"];
+            if summary {
+                args.push("--summary");
+            }
+            for (key, value) in &filter {
+                args.push(match *key {
+                    "printer" => "--printer",
+                    _ => "--since",
+                });
+                args.push(value);
+            }
+            let output = cli(&path, &args);
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let cli_value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let query = filter
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("&");
+            let route = if summary {
+                "/api/v1/history/summary"
+            } else {
+                "/api/v1/history"
+            };
+            let api_value = accepted(&app, get(&format!("{route}?{query}")), 200).await;
+            assert_eq!(
+                cli_value, api_value,
+                "count={count}, query={query}, summary={summary}"
+            );
+            if summary {
+                assert_eq!(api_value["total"], expected_total);
+                let printers: Vec<Value> = expected_printers
+                    .iter()
+                    .map(|(id, t)| {
+                        let mut row = t.clone();
+                        row["printer"] = json!(id);
+                        row
+                    })
+                    .collect();
+                assert_eq!(api_value["printers"], json!(printers));
+            } else {
+                // Saved optional fields may be absent; both readers emit nulls.
+                let expected: Vec<Value> = indices
+                    .iter()
+                    .map(|i| {
+                        let record: dutchman_print::history::Record =
+                            serde_json::from_value(records[*i].clone()).unwrap();
+                        serde_json::to_value(record).unwrap()
+                    })
+                    .collect();
+                assert_eq!(api_value, json!(expected));
+            }
+        }
+    }
+}
