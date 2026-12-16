@@ -532,7 +532,8 @@ backend addresses. Clients branch on status codes rather than matching message t
 | 405 | Method not allowed; `Allow` names permitted methods |
 | 409 | Printer busy, incompatible job state, or backend refusal |
 | 413 | Upload size limit exceeded |
-| 415 | Unsupported upload content type |
+| 415 | Unsupported upload content type, or a JSON extractor route without `application/json` |
+| 422 | JSON has the wrong field types, missing required fields, or unknown fields on JSON extractor routes |
 | 500 | Storage, preparation, or backend failure |
 | 503 | Backend unavailable/offline, insufficient storage, or upload/job/confirmation capacity exhausted |
 
@@ -728,3 +729,30 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
+
+### Request refusal details
+
+Dutchman Print checks login before route dispatch (except `GET /healthz`), so a
+missing or wrong login returns 401, including for an otherwise wrong method.
+Authenticated wrong methods return 405 and an `Allow` header. GET routes and
+queue DELETE ignore request bodies; JSON syntax, media type and body size checks
+do not apply to those bodies. Unknown query fields are refused by history routes;
+other bodyless routes ignore query fields.
+
+JSON extractor routes are confirmation creation, queue addition, queue move and
+queue confirmation creation. They return 400 for malformed JSON, 422 for invalid
+fields, 415 for a missing or wrong content type, and 413 above 4096 body bytes.
+Machine action routes instead require the confirmation header before parsing the
+body: malformed JSON and unknown fields return 400 with `Use a confirmation id in
+JSON.`; bodies above 4096 bytes return 400 with `Use a small confirmation body.`
+These action bodies are parsed independently of Content-Type. A missing challenge
+returns 403 before resolving an unknown target. Queue dispatch first checks queue
+membership, returning 404 for an unknown entry; queue confirmation creation returns
+409 when the entry has no matching current proposal.
+
+Upload bodies are 3MF or multipart, not JSON. Unknown raw-upload query fields return
+400 with `Use each documented job field once.`; uploaded file bytes above the
+configured limit return 413. JSON syntax checks do not apply to uploads.
+Unknown job/printer ids return 404 on read routes; a missing preview returns 404
+with `This job has no preview.` Encoded traversal ids cannot select private files;
+they follow the same lookup or confirmation refusals as unknown ids.
