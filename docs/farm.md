@@ -250,14 +250,9 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   dutchman-print --config config.toml stop mini
   ```
 
-  Print shows the live job's name, identity, state, and progress and asks you to confirm.
-  `--yes` skips the prompt. Stop needs no bed acknowledgement and withdraws the bed
-  clearance. It sends one command and waits up to 25 seconds; it never resends. If the
-  result is unconfirmed, read the printer's status, and check and acknowledge the bed again
-  afterwards.
-- **External jobs.** Jobs not started by Print are not tracked, appear in no history, and
-  can only be ended with printer Stop. Not every kind supports Stop; the `controls` list in
-  `GET /api/v1/printers` says what each printer accepts. Details: [Stop a printer](print.md#stop-a-printer-and-clean-staged-files).
+  See [Stop: read this first](print.md#stop-read-this-first) for confirmation,
+  timing, supported printers and the bed check afterwards. The `controls` list in
+  `GET /api/v1/printers` says what each printer accepts.
 
 ## History
 

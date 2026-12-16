@@ -27,6 +27,43 @@ HTTP backends report an unavailable read (shown as `offline` by the printer list
 monitoring backends return `offline` with a detail when no fresh telemetry arrives.
 Background reconnects do not extend the status read deadline.
 
+## Stop: read this first
+
+Run `dutchman-print --config config.toml stop <printer>` to review and confirm
+stopping the live job, including work started at the printer or by another program.
+`--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
+acknowledgement. It is available for printing, paused or attention states where the
+printer's `controls` includes `stop`.
+
+Requesting and using the confirmation each allow four seconds to read live identity.
+After confirmation, Stop has four seconds to begin sending, including command-lock
+waits and further identity checks. It takes priority over pending commands, uploads
+and saves; damaged history or unavailable private storage does not block Stop.
+This is a deadline, not a promise of delivery. Unsupported control, missing
+or changed live identity, unavailable status or an expired deadline can prevent sending.
+A send already underway is not cut off. Stop never automatically resends, including
+after reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped.
+See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup).
+
+| Printer kind | What Stop does; detailed checks |
+|---|---|
+| [PrusaLink](#prusalink) | Cancels the live job ID. |
+| [OctoPrint](#octoprint) | Cancels the matching origin/file path; another execution of the same file cannot be distinguished. |
+| [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Cancels the matching history execution and filename. |
+| [Bambu](#bambu-lab-lan-control-experimental) | Stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
+| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first, confirms the pause, then sends `M0` for the matching file. |
+| [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. A Stop not yet sent when the connection drops goes out after the reconnect only within its four seconds. |
+| [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuse printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
+| [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
+
+Read fresh status after a refusal or uncertain outcome; never assume the printer stopped
+or repeat an uncertain command automatically. While Stop is pending, that printer cannot
+Start or accept a bed acknowledgement. Afterwards, even if Stop failed, inspect the bed
+and freshly acknowledge it before starting again. See [queue bed checks](farm.md#stopping)
+and [staged file cleanup](#stop-a-printer-and-clean-staged-files).
+Stopping the service does not stop a print: see [service shutdown](#service-shutdown)
+for its bounded drain of requests already in flight.
+
 ## Config
 
 HTTP printer addresses accept IPv6 literals, for example `url = "http://[fd00::12]:8080"`; Snapmaker HTTP uses an unbracketed `host = "fd00::12"` and a separate `port`.
@@ -1217,6 +1254,21 @@ execution identity blocks control. A later execution of the same file is a diffe
 FINISH and FAILED consume bed clearance even between status polls. Stop requires FAILED
 for the matching job before reporting cancellation; idle alone proves no outcome.
 
+Bambu commands use the existing monitoring MQTT connection and match replies by sequence
+number. Stop and Cancel have a separate bounded queue that waits for space instead of
+refusing a full queue. They take priority over telemetry events and other queued commands,
+and interrupt reconnect backoff while retaining fresh telemetry and execution identity
+checks. They use no additional MQTT connection. Reconnect never replays a sent command. Upload is refused when telemetry reports no SD
+card. Preparation and printing status show the current stage in `detail`; unknown stage
+codes remain visible as numbers. Dual-extruder reports without `nozzle_temper` use extruder
+0 (or 1 when 0 is absent) for the scalar temperature and list both available readings in
+`detail`. Bed leveling stays enabled unless `bed_leveling = false` is explicitly set in
+that printer's `start_profile` table. These details use
+[Bambu's temperature field documentation](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20HTTP%20API%20EN%20v1.0.0.pdf),
+[community MQTT field notes](https://github.com/Doridian/OpenBambuAPI/blob/main/mqtt.md)
+and [community activity code notes](https://github.com/Doridian/OpenBambuAPI/blob/main/gcode.md#m1002).
+
+
 The single start profile is `lan-project-1`, a local plate-1 project profile. It uses
 `Metadata/plate_1.gcode`, local identifiers of zero, automatic bed type, and no timelapse.
 Bed leveling defaults on; the other calibration options default off. It requires `Metadata/project_settings.config` with
@@ -1998,28 +2050,8 @@ printers, check on real hardware:
 
 ## Stop a printer and clean staged files
 
-Run `dutchman-print --config config.toml stop <printer>` to review the current live job's
-name, identity, state and progress, then confirm Stop. `--yes` uses the same fresh challenge
-without an interactive prompt. No bed-clear acknowledgement is needed. Stop is available
-while printing, paused or awaiting attention, including work started outside Dutchman.
-A changed live identity or name requires another confirmation; progress may advance.
-Stop sends one command and waits up to 25 seconds. An unconfirmed result requires a fresh
-status read. It never resends the command automatically. Check and acknowledge the bed
-again afterwards. Printer Stop can overtake that printer's pending command outcome wait;
-other printers' uploads and waits do not block it. Stop and Cancel can
-still check the live job while Print is saving a Start; the prepared input must still
-match its saved review.
-
-After a Stop or Cancel of a running job is confirmed it has four seconds to go out, including waiting for another
-command to the same printer and any further identity checks. If it cannot go out in time,
-nothing is sent, even later after a reconnect; read fresh status and confirm again.
-Cancel uses the same deadline refusal as Stop.
-A command already being sent is never cut off.
-
-Requesting and using a Stop or Cancel confirmation each allow at most four seconds
-to read the live printer identity, regardless of the bed-clearance polling interval.
-If that read times out, no command is sent. After a send begins, a timeout can leave
-the outcome uncertain; read fresh status and never repeat the command automatically.
+See [Stop: read this first](#stop-read-this-first) for operation and
+[the API reference](print-api.md#printer-stop-and-staged-file-cleanup) for timing and execution checks.
 
 The running service already saves tracked jobs in its private data folder and reloads
 them on restart. It reconciles attempted executions with fresh status before control.
@@ -2027,34 +2059,6 @@ After a terminal outcome, only the recorded unique file staged by Dutchman is de
 and only after fresh status establishes it is no longer live. Uploaded ready jobs are
 also cleaned when cancelled before Start or forgotten. A cleanup failure is reported in
 job `detail` while preserving its outcome; inspect printer storage before removing a file.
-
-Elegoo resin Stop addresses the live `TaskId` and `Filename` and sends command 130 once;
-Centauri printers refuse Stop. See [Elegoo (SDCP)](#elegoo-sdcp).
-
-Snapmaker 2.0, J1, and Artisan printers refuse Stop. See
-[Snapmaker 2.0 and J1/Artisan](#snapmaker-20-and-j1artisan).
-
-Duet Stop addresses the live file path: a running job is paused with `M25`, the pause is
-confirmed, and then `M0` is sent. Stop is confirmed when the printer is idle with that file
-reported as the last one processed.
-
-Repetier-Server refuses printer-level Stop because `stopJob` names no job. Use Cancel for
-tracked work and stop external jobs in Repetier-Server. See
-[Repetier-Server](#repetier-server).
-
-Bambu commands use the existing monitoring MQTT connection and match replies by sequence
-number. Stop and Cancel have a separate bounded queue that waits for space instead of
-refusing a full queue. They take priority over telemetry events and other queued commands,
-and interrupt reconnect backoff while retaining fresh telemetry and execution identity
-checks. They use no additional MQTT connection. Reconnect never replays a sent command. Upload is refused when telemetry reports no SD
-card. Preparation and printing status show the current stage in `detail`; unknown stage
-codes remain visible as numbers. Dual-extruder reports without `nozzle_temper` use extruder
-0 (or 1 when 0 is absent) for the scalar temperature and list both available readings in
-`detail`. Bed leveling stays enabled unless `bed_leveling = false` is explicitly set in
-that printer's `start_profile` table. These details use
-[Bambu's temperature field documentation](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20HTTP%20API%20EN%20v1.0.0.pdf),
-[community MQTT field notes](https://github.com/Doridian/OpenBambuAPI/blob/main/mqtt.md)
-and [community activity code notes](https://github.com/Doridian/OpenBambuAPI/blob/main/gcode.md#m1002).
 
 ## Releasing
 
