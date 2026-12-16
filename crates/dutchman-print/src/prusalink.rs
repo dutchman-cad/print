@@ -706,6 +706,10 @@ pub fn fuzz_parse(data: &[u8]) {
 }
 
 #[cfg(test)]
+#[path = "../tests/helpers/frozen_time.rs"]
+mod frozen_time;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -1393,6 +1397,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_progress_outlasts_idle_limit_and_stalled_socket_is_discarded() {
+        let _clock = super::frozen_time::FrozenTime::new();
         for stalled in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1407,7 +1412,11 @@ mod tests {
                     }
                 }
                 if stalled {
-                    std::future::pending::<()>().await;
+                    // Headers have arrived: expire the unchanged upload/reply budgets.
+                    loop {
+                        tokio::time::advance(Duration::from_secs(61)).await;
+                        tokio::task::yield_now().await;
+                    }
                 }
                 let mut left = 16 << 20;
                 let mut bytes = [0; 65536];
@@ -1416,7 +1425,7 @@ mod tests {
                     assert!(n > 0);
                     left -= n;
                     // Simulate a slow link, independent of command/message ordering.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::advance(Duration::from_millis(10)).await;
                 }
                 socket
                     .get_mut()
