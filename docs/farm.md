@@ -333,6 +333,17 @@ The API route is
 and the journal keeps the newest 10,000. See [Print history](print.md#print-history) and
 the [API](print-api.md#print-history).
 
+Plain text labels `ended` as “unresolved” and `unresolved_after_restart` as
+“unresolved after restart”. JSON, CSV, and `--outcome` filters retain the codes
+`ended` and `unresolved_after_restart`.
+
+For example, plain-text `history` output for two unresolved records is:
+
+```text
+2026-10-03T01:00:00Z bench unresolved after restart Bracket
+2026-10-02T01:00:00Z bench unresolved Gear
+```
+
 ## Using it from SolidCraft
 
 SolidCraft's print plugin uses the service's job API, as do the queue commands above.

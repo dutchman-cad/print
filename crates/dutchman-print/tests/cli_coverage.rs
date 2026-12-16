@@ -455,3 +455,43 @@ async fn terminal_outcome_exports_match_cli_and_api() {
         assert_eq!(totals["average_seconds"], 60.0);
     }
 }
+
+#[test]
+fn history_unresolved_text_matches_documented_examples() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), "simulated");
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let mut journal = String::new();
+    for (outcome, name, end) in [
+        ("ended", "Gear", "2026-10-02T01:00:00Z"),
+        (
+            "unresolved_after_restart",
+            "Bracket",
+            "2026-10-03T01:00:00Z",
+        ),
+    ] {
+        let row = serde_json::json!({
+            "printer": "bench", "printer_kind": "simulated",
+            "job_id": name, "job_name": name, "file_name": "part.3mf",
+            "file_size": null, "source": null, "outcome": outcome,
+            "started_at": null, "ended_at": end,
+            "duration_seconds": null, "estimate": null
+        });
+        journal.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(data.join("history.jsonl"), journal).unwrap();
+    let actual = success(cli(root.path(), &cfg).arg("history").output().unwrap());
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for source in ["docs/print.md", "docs/farm.md", "docs/print-api.md"] {
+        let markdown = std::fs::read_to_string(docs.join(source)).unwrap();
+        let example = markdown
+            .split_once("For example, plain-text `history` output for two unresolved records is:\n\n```text\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        assert_eq!(actual.replace("\r\n", "\n"), example, "{source}");
+    }
+}
