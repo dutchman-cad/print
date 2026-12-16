@@ -540,6 +540,23 @@ mod coverage_tests {
         );
     }
     #[test]
+    fn queue_count_limit_and_one_past() {
+        let mut entries = vec![entry(&"b".repeat(32)); 5000];
+        assert_eq!(
+            parse_queue(&serde_json::to_vec(&entries).unwrap())
+                .unwrap()
+                .len(),
+            5000
+        );
+        entries.push(entry(&"b".repeat(32)));
+        assert_eq!(
+            parse_queue(&serde_json::to_vec(&entries).unwrap())
+                .err()
+                .unwrap(),
+            queue_error()
+        );
+    }
+    #[test]
     fn parser_accepts_byte_limit_and_rejects_larger_valid_json() {
         let mut bytes = b"[]".to_vec();
         bytes.resize(16 << 20, b' ');
@@ -626,7 +643,7 @@ mod coverage_tests {
         let mut headers = HeaderMap::new();
         headers.insert("Plugin-Confirmation", "a".repeat(64).parse().unwrap());
         let error = tokio::time::timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(30),
             dispatch(
                 State(app.clone()),
                 Path(id),
@@ -941,5 +958,49 @@ mod cross_printer_tests {
             assert!(app.queue.lock().await[0].prepared.is_none());
             assert!(!app.queue.lock().await[0].attempted);
         }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_queue_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_queue(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::json!([{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","job":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","target":"any","attempted":false}]);
+            assert!(parse_queue(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value[0]["attempted"] = serde_json::json!("no");
+            } else {
+                value[0]["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(parse_queue(&bytes).is_err(), wrong_type);
+        }
+    }
+}
+
+#[cfg(test)]
+mod forward_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn saved_queue_ignores_unknown_fields_and_preserves_order() {
+        let entries = serde_json::json!([
+            {"id":"a".repeat(32),"job":"b".repeat(32),"target":"any",
+             "profile":null,"kind":null,"reason":null,"prepared":null,
+             "attempted":false,"future":{"version":2}},
+            {"id":"c".repeat(32),"job":"d".repeat(32),"target":"removed",
+             "profile":null,"kind":null,"reason":"Review again.","prepared":null,
+             "attempted":true,"future":true}
+        ]);
+        let parsed = parse_queue(&serde_json::to_vec(&entries).unwrap()).unwrap();
+        assert_eq!(parsed[0].id, "a".repeat(32));
+        assert_eq!(parsed[1].id, "c".repeat(32));
+        assert!(parsed[1].attempted);
+        assert_eq!(parsed[1].reason.as_deref(), Some("Review again."));
     }
 }

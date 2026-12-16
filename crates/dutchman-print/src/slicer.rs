@@ -1144,3 +1144,34 @@ mod listed_filesystem_tests {
             .starts_with("Cannot read Orca preset: "));
     }
 }
+
+#[cfg(test)]
+mod exact_limit_tests {
+    use super::*;
+    #[test]
+    fn preset_byte_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preset.json");
+        let mut bytes = b"{}".to_vec();
+        bytes.resize(1 << 20, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(read_preset(&path, &mut 0).is_ok());
+        bytes.push(b' ');
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            read_preset(&path, &mut 0).unwrap_err(),
+            "Orca preset exceeds 1 MiB."
+        );
+    }
+    #[test]
+    fn preset_total_limit_and_one_past() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preset.json");
+        std::fs::write(&path, b"{}").unwrap();
+        assert!(read_preset(&path, &mut ((64 << 20) - 2)).is_ok());
+        assert_eq!(
+            read_preset(&path, &mut ((64 << 20) - 1)).unwrap_err(),
+            "Orca preset data exceeds 64 MiB. Choose a smaller preset data folder."
+        );
+    }
+}

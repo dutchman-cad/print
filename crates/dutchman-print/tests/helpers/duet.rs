@@ -1,7 +1,6 @@
 //! Synthetic RepRapFirmware HTTP responses on a test-owned loopback socket.
 #![allow(dead_code)]
-#[path = "stalled_reply.rs"]
-mod stalled_reply;
+use super::stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -44,6 +43,7 @@ pub struct Machine {
     pub stall_start: Option<bool>,
     pub block: Option<String>,
     pub hold_controls: bool,
+    pub hold_reply: bool,
     /// Every request to this path is refused with 401, even with a fresh session.
     pub unauthorized: Option<String>,
     /// A blocked request is refused with 401 once released.
@@ -333,6 +333,12 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
+    if path == "/rr_gcode" && m.hold_reply {
+        m.hold_reply = false;
+        drop(m);
+        shared.entered.notify_one();
+        shared.release.notified().await;
+    }
     axum::Json(value).into_response()
 }
 impl Fake {
@@ -371,6 +377,7 @@ impl Fake {
                 lost: false,
                 block: None,
                 hold_controls: false,
+                hold_reply: false,
                 unauthorized: None,
                 expire_blocked: false,
                 model_delay: std::time::Duration::ZERO,
