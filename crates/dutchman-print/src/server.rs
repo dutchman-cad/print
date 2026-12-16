@@ -182,20 +182,7 @@ pub fn router_with_shutdown(
         saved: Mutex::new(HashMap::new()),
         queue: Mutex::new(Vec::new()),
     });
-    // Expiry shares queue membership locking, so queued inputs cannot be deleted
-    // by the old folder-age cleanup while waiting for an operator.
-    let weak = Arc::downgrade(&app);
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(300)).await;
-            let Some(app) = weak.upgrade() else { break };
-            let initialized = *app.initialized.lock().await;
-            if initialized {
-                let _ = expire(&app).await;
-                checkpoint_expiry(&app).await;
-            }
-        }
-    });
+    spawn_expiry(&app);
     let router = Router::new()
         .route(
             "/healthz",
@@ -400,6 +387,23 @@ async fn initialize(app: &App) -> Result<(), Problem> {
     }
     Ok(())
 }
+fn spawn_expiry(app: &Shared) {
+    // Expiry shares queue membership locking, so queued inputs cannot be deleted
+    // by the old folder-age cleanup while waiting for an operator.
+    let weak = Arc::downgrade(&app);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            let Some(app) = weak.upgrade() else { break };
+            let initialized = *app.initialized.lock().await;
+            if initialized {
+                let _ = expire(&app).await;
+                checkpoint_expiry(&app).await;
+            }
+        }
+    });
+}
+
 async fn checkpoint_expiry(app: &App) {
     if app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst) {
         let _ = checkpoint(app).await;
@@ -1275,6 +1279,160 @@ mod coverage_tests {
             crate::safety::state_write_count(&root.join("saved.json")),
             before
         );
+    }
+
+    // Exercise the same handlers and timer as the service, without network I/O.
+    async fn action_save_retry(action_name: &str, stall: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        std::fs::create_dir(&root).unwrap();
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\nexternal_job='Synthetic part'\n",
+        ).unwrap();
+        let raw = Arc::new(
+            crate::simulated::Simulated::new(
+                config,
+                Arc::new(crate::simulated::SystemClock::default()),
+            )
+            .unwrap(),
+        );
+        let app = app_with(&root, raw.clone());
+        let id = "a".repeat(32);
+        app.saved.lock().await.insert(
+            id.clone(),
+            Saved {
+                options: Options::default(),
+                created: app.config.clock.now(),
+                preview: None,
+            },
+        );
+        if action_name == "cancel" {
+            let input = dir.path().join("synthetic.3mf");
+            std::fs::write(&input, b"synthetic input").unwrap();
+            raw.prepare(&id, &input, "demo", Options::default())
+                .await
+                .unwrap();
+        }
+        let challenge = app
+            .confirmations
+            .issue_with_clock(
+                &app.backend,
+                Intent {
+                    action: action_name.into(),
+                    printer: "demo".into(),
+                    job: (action_name == "cancel").then(|| id.clone()),
+                },
+                app.config.clock.as_ref(),
+                app.config.confirmation_ttl,
+            )
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("Plugin-Confirmation", "b".repeat(64).parse().unwrap());
+        let request = Request::builder()
+            .uri(format!("/?confirmation={}", challenge.id))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        // A regular file in place of the storage folder fails portably.
+        if !stall {
+            std::fs::rename(&root, dir.path().join("old-state")).unwrap();
+            std::fs::write(&root, b"blocked").unwrap();
+        }
+        let lock = if stall {
+            Some(app.actions.lock().await)
+        } else {
+            None
+        };
+        let before = tokio::time::Instant::now();
+        let reply = tokio::time::timeout(Duration::from_secs(10), async {
+            if action_name == "stop" {
+                stop(State(app.clone()), Path("demo".into()), headers, request)
+                    .await
+                    .map(|_| ())
+            } else {
+                action(&app, &id, headers, request, "cancel")
+                    .await
+                    .map(|_| ())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply.unwrap_err(), sent_action_save_error(action_name));
+        if stall {
+            assert!(before.elapsed() >= Duration::from_secs(3));
+        }
+        assert!(app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst));
+        if action_name == "stop" {
+            assert_eq!(
+                raw.printer("demo").await.unwrap().state,
+                crate::backend::PrinterState::Idle
+            );
+        } else {
+            assert_eq!(
+                raw.job(&id).await.unwrap().state,
+                crate::backend::JobState::Cancelled
+            );
+        }
+        drop(lock);
+        if !stall {
+            std::fs::rename(&root, dir.path().join("blocker")).unwrap();
+            std::fs::create_dir(&root).unwrap();
+        }
+        assert_eq!(
+            crate::safety::state_write_count(&root.join("saved.json")),
+            0
+        );
+        spawn_expiry(&app);
+        tokio::task::yield_now().await;
+        for tick in 1..=3 {
+            tokio::time::advance(Duration::from_secs(300)).await;
+            // Await the timer's filesystem work using an independent runtime
+            // deadline: filesystem worker completion does not follow virtual time.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                tokio::task::yield_now().await;
+                if !app.expiry_dirty.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timer did not save on tick {tick}"
+                );
+            }
+            assert_eq!(
+                crate::safety::state_write_count(&root.join("saved.json")),
+                1
+            );
+        }
+        let saved: HashMap<String, Saved> =
+            serde_json::from_slice(&std::fs::read(root.join("saved.json")).unwrap()).unwrap();
+        assert!(saved.contains_key(&id));
+        if action_name == "cancel" {
+            let restored = crate::simulated::coverage_tests::backend();
+            restored
+                .restore_jobs(&root.join("jobs.json"))
+                .await
+                .unwrap();
+            assert_eq!(
+                restored.job(&id).await.unwrap().state,
+                crate::backend::JobState::Cancelled
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_failed_save_is_retried_once_by_timer() {
+        action_save_retry("stop", false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_timed_out_save_is_retried_once_by_timer() {
+        action_save_retry("stop", true).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_failed_save_is_retried_once_by_timer() {
+        action_save_retry("cancel", false).await;
     }
 
     #[tokio::test(start_paused = true)]
