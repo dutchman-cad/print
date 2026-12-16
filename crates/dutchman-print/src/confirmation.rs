@@ -90,7 +90,7 @@ fn storage_error() -> Error {
     )
 }
 fn refused() -> Error {
-    Error::Refused("This confirmation is no longer available. Ask for a new confirmation.".into())
+    Error::NotSent("This confirmation is no longer available. Ask for a new confirmation.".into())
 }
 /// Stop and cancel must go out even when the data folder is full or read-only. Their
 /// confirmations then stay single-use in memory. If the service restarts before one expires,
@@ -403,7 +403,7 @@ impl Confirmations {
         let ledger = guard.as_ref().ok_or(Error::Unavailable)?;
         let entry = ledger.challenges.get(id).ok_or_else(refused)?.clone();
         if entry.restarted {
-            return Err(Error::Refused(
+            return Err(Error::NotSent(
                 "The service restarted. Ask for a new confirmation.".into(),
             ));
         }
@@ -1196,6 +1196,83 @@ mod coverage_tests {
             "This action is not possible now. Read fresh status and check bed clearance."
         );
         assert!(c.ledger.lock().await.is_none());
+    }
+
+    async fn unavailable_confirmation_is_unsent(action: &str) {
+        for reason in ["expired", "used", "restarted"] {
+            let c = Confirmations::new(None);
+            let mut e = entry();
+            e.challenge.intent.action = action.into();
+            if matches!(action, "start" | "cancel") {
+                e.challenge.intent.job = Some("b".repeat(32));
+            }
+            e.used = reason == "used";
+            e.restarted = reason == "restarted";
+            if reason == "expired" {
+                e.challenge.expires_at = 10;
+            }
+            let intent = e.challenge.intent.clone();
+            seeded(&c, e).await;
+            let before = snapshot(&c).await;
+            let error = c
+                .consume(&safety(), "review", &intent, None, Duration::from_secs(10))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::NotSent(_)),
+                "{action}: {reason}: {error}"
+            );
+            let expected = if reason == "restarted" {
+                "The service restarted. Ask for a new confirmation."
+            } else {
+                "This confirmation is no longer available. Ask for a new confirmation."
+            };
+            assert_eq!(error.to_string(), expected);
+            // Exercise API normalization and both CLI error document builders.
+            for bytes in crate::server::fuzz_error_reply(3, error.to_string())
+                .await
+                .unwrap()
+            {
+                let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    document,
+                    serde_json::json!({"error": expected, "sent": false})
+                );
+            }
+            let cli = crate::error_reply::CliError::from(error);
+            assert_eq!(
+                cli.document(),
+                serde_json::json!({"error": expected, "sent": false})
+            );
+            assert_eq!(snapshot(&c).await, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_used_and_restarted_stop_are_unsent() {
+        unavailable_confirmation_is_unsent("stop").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_cancel_are_unsent() {
+        unavailable_confirmation_is_unsent("cancel").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_pause_are_unsent() {
+        unavailable_confirmation_is_unsent("pause").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_resume_are_unsent() {
+        unavailable_confirmation_is_unsent("resume").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_start_are_unsent() {
+        unavailable_confirmation_is_unsent("start").await;
+    }
+
+    #[tokio::test]
+    async fn expired_used_and_restarted_dispatch_confirmations_are_unsent() {
+        // Dispatch uses a Start intent bound to the prepared job.
+        unavailable_confirmation_is_unsent("start").await;
     }
 
     #[tokio::test]
