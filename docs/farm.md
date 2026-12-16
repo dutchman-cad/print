@@ -181,7 +181,17 @@ dispatching again. Cancelling a started job also blocks other jobs on that print
 a fresh bed acknowledgement, unless Cancel explicitly reports that nothing was sent.
 The queue never starts the next job automatically.
 
-A successful dispatch removes the entry from the queue and returns the tracked job.
+Read the dispatch result before doing anything with the entry:
+
+| Dispatch outcome | Queue entry and printer reservation | What to do next |
+|---|---|---|
+| Explicit “nothing was sent” | The entry stays queued with a reason; its attempt mark is cleared and its queue reservation is released. | Fix the cause, read `queue proposals`, and confirm dispatch afresh. Existing bed checks still apply. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
+| Uncertain outcome or another failure after Start was attempted | The entry stays queued with a reason and `attempted = true`; its printer remains reserved even if status says idle. | Read the `prepared` job and inspect the printer. Reconcile, then remove the entry as described under [When something fails](#5-when-something-fails). Never retry automatically. |
+| Successful dispatch | The entry is removed and its queue reservation ends; the tracked job is returned. The printer's live state and bed checks still determine whether it can take another job. | Monitor the tracked job. The next entry never starts automatically; read proposals and check the bed before confirming another dispatch. |
+
+If Start was sent but saving its result failed, do not treat the error as permission to
+retry. Read the tracked job and queue, inspect the printer, and reconcile any retained
+entry before removing it.
 
 ### 4. Monitor
 
@@ -284,7 +294,21 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   timing, supported printers and the bed check afterwards. The `controls` list in
   `GET /api/v1/printers` says what each printer accepts.
 
-If Stop or Cancel explicitly reports that nothing was sent, follow
+Use the outcomes in [Stop: read this first](print.md#stop-read-this-first) to choose
+the next queue step. Stop never removes queue entries or clears an attempted entry's
+printer reservation, including after a confirmed Stop.
+
+| Stop outcome | Queue entry and printer reservation | What to do next |
+|---|---|---|
+| Explicit “nothing was sent” | Entries and reservations stay as they were; this Stop adds no bed check. | Follow [When nothing was sent](#when-nothing-was-sent). Read fresh status and confirm Stop again if needed; existing bed checks and attempted reservations still apply. |
+| Uncertain outcome | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the printer and read fresh status. Reconcile any attempted entry against its `prepared` job, then remove it to release its reservation. Check and acknowledge the bed before a new dispatch. |
+| Confirmed Stop | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the bed and freshly acknowledge it. If an attempted entry remains, reconcile its tracked job and remove the entry to release its reservation. Read proposals and confirm the next dispatch yourself. |
+
+Unattempted entries remain available for a fresh proposal once the printer is eligible.
+To print an attempted part again after reconciliation and removal, add it to the queue
+again. Bed acknowledgement alone does not release an attempted reservation.
+
+If Cancel explicitly reports that nothing was sent, follow
 [When nothing was sent](#when-nothing-was-sent). Do not assume the printer has stopped.
 
 ## History
