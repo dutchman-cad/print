@@ -6,6 +6,9 @@ mod controls;
 mod fake;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, Options, PrinterState},
@@ -335,7 +338,7 @@ async fn stale_status_and_reconnects_need_a_fresh_report() {
 
     // A printer that cannot be reached is offline with a reason.
     let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = synthetic_server::listen_std();
         listener.local_addr().unwrap().port()
     };
     let mut config = f.printer("resin");
