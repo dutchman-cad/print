@@ -917,7 +917,11 @@ replacement. Entries and their job files survive restart and normal job expiry w
 queued. Remote bed acknowledgements are still withdrawn at restart.
 
 Each proposal has `id`, nullable `printer`, and nullable `reason`. Without a match,
-`reason` is the stored refusal or `No compatible idle printer with a cleared bed is available.` Matching reads fresh
+`reason` is the stored refusal, otherwise the first otherwise eligible, unreserved
+printer's `needs_clearing_reason` when `needs_clearing` is true, or
+`No compatible idle printer with a cleared bed is available.` if no such reason exists.
+This explains bed checks after Stop, cancellation of a started job, or service restart.
+Matching reads fresh
 printer status, requires `idle`, `needs_clearing: false`, and `start` in `controls`,
 and compares backend kind and resolved printer, print, and filament preset names
 against the original preparation. Absent presets must match absent presets. Optional

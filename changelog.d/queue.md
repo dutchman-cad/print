@@ -5,4 +5,4 @@
   attempted dispatch automatically.
 - Block queued starts while Stop is going out.
 - Require a new bed check after Stop, cancellation of a started job, or service restart, and
-  explain why.
+  explain why, including in queue proposals.
