@@ -3492,17 +3492,6 @@ struct HeaderBackend {
     inner: Arc<Simulated>,
     actions: AtomicU64,
 }
-macro_rules! counted_header_job {
-    ($method:ident) => {
-        fn $method<'a>(
-            &'a self,
-            id: &'a str,
-        ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
-            self.actions.fetch_add(1, Ordering::SeqCst);
-            self.inner.$method(id)
-        }
-    };
-}
 impl HeaderBackend {
     fn action_error(&self) -> Option<dutchman_print::backend::Error> {
         use dutchman_print::backend::Error;
@@ -3530,7 +3519,20 @@ impl Backend for HeaderBackend {
     ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Estimate> {
         self.inner.prepare(id, path, printer, options)
     }
-    counted_header_job!(start);
+    fn start<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        if self.failure == Some("not_sent_start") {
+            return Box::pin(async {
+                Err(dutchman_print::backend::Error::NotSent(
+                    "No command left the backend. Read fresh status and confirm again.".into(),
+                ))
+            });
+        }
+        self.actions.fetch_add(1, Ordering::SeqCst);
+        self.inner.start(id)
+    }
     fn cancel<'a>(
         &'a self,
         id: &'a str,
@@ -3541,8 +3543,24 @@ impl Backend for HeaderBackend {
         }
         self.inner.cancel(id)
     }
-    counted_header_job!(pause);
-    counted_header_job!(resume);
+    fn pause<'a>(
+        &'a self,
+        printer: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        if let Some(error) = self.action_error() {
+            return Box::pin(async move { Err(error) });
+        }
+        self.inner.pause(printer)
+    }
+    fn resume<'a>(
+        &'a self,
+        printer: &'a str,
+    ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        if let Some(error) = self.action_error() {
+            return Box::pin(async move { Err(error) });
+        }
+        self.inner.resume(printer)
+    }
     forward_job!(job);
     fn clear<'a>(&'a self, printer: &'a str) -> dutchman_print::backend::Reply<'a, ()> {
         self.actions.fetch_add(1, Ordering::SeqCst);
@@ -6032,5 +6050,121 @@ async fn action_error_replies_identify_only_not_sent() {
             assert_eq!(body, expected, "{act}: {failure}");
             assert_eq!(backend.actions.load(Ordering::SeqCst), before + 1);
         }
+    }
+}
+
+// Keep an unrelated queue proposal present while each control is refused.
+#[tokio::test]
+async fn not_sent_controls_preserve_history_bed_receipts_and_queue() {
+    for action in ["stop", "cancel", "pause", "resume"] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let backend = Arc::new(HeaderBackend {
+            inner: inner.clone(),
+            actions: AtomicU64::new(0),
+            failure: Some("not_sent"),
+        });
+        let (app, safety) =
+            dutchman_print::router_with_shutdown(backend, settings(dir.path(), clock));
+        queue_add(&app, "any").await;
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+        accepted(
+            &app,
+            confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+            200,
+        )
+        .await;
+        if action == "resume" {
+            inner.pause("demo").await.unwrap();
+        }
+        let before = accepted(&app, get("/api/v1/printers"), 200).await;
+        let queue = accepted(&app, get("/api/v1/queue"), 200).await;
+        let history = accepted(&app, get("/api/v1/history"), 200).await;
+        let path = if action == "cancel" {
+            format!("/api/v1/jobs/{id}/cancel")
+        } else {
+            format!("/api/v1/printers/demo/{action}")
+        };
+        let request = confirmed(&app, &path, &token()).await;
+        let (status, _, bytes) = send(&app, request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{action}");
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reply["sent"], false, "{action}: {reply}");
+        safety.flush_history().await;
+        assert_eq!(
+            accepted(&app, get("/api/v1/history"), 200).await,
+            history,
+            "{action}"
+        );
+        assert_eq!(
+            accepted(&app, get("/api/v1/queue"), 200).await,
+            queue,
+            "{action}"
+        );
+        let after = accepted(&app, get("/api/v1/printers"), 200).await;
+        assert_eq!(
+            after[0]["needs_clearing"], before[0]["needs_clearing"],
+            "{action}"
+        );
+        assert!(
+            !std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+                let name = entry.unwrap().file_name();
+                name.to_string_lossy().starts_with("stop-")
+            }),
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn not_sent_queue_dispatch_preserves_entry_and_history() {
+    for target in ["demo", "any"] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let backend = Arc::new(HeaderBackend {
+            inner: simulation(clock.clone()),
+            actions: AtomicU64::new(0),
+            failure: Some("not_sent_start"),
+        });
+        let (app, safety) =
+            dutchman_print::router_with_shutdown(backend, settings(dir.path(), clock));
+        let entry = queue_add(&app, target).await;
+        let id = entry["id"].as_str().unwrap();
+        queue_clear(&app, "demo").await;
+        let confirmation = accepted(
+            &app,
+            queue_json(
+                &format!("/api/v1/queue/{id}/confirmations"),
+                json!({"printer":"demo"}),
+            ),
+            201,
+        )
+        .await;
+        let before = accepted(&app, get("/api/v1/queue"), 200).await;
+        let printers = accepted(&app, get("/api/v1/printers"), 200).await;
+        let history = accepted(&app, get("/api/v1/history"), 200).await;
+        let (status, _, bytes) = send(&app, queue_dispatch(id, &confirmation)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reply["sent"], false);
+        safety.flush_history().await;
+        // The entry stays queued, unreserved, with the refusal as its reason.
+        let mut queue = accepted(&app, get("/api/v1/queue"), 200).await;
+        assert_eq!(queue[0]["reason"], reply["error"], "{target}");
+        queue[0].as_object_mut().unwrap().remove("reason");
+        let mut before = before;
+        before[0].as_object_mut().unwrap().remove("reason");
+        assert_eq!(queue, before, "{target}");
+        assert_eq!(accepted(&app, get("/api/v1/history"), 200).await, history);
+        let after = accepted(&app, get("/api/v1/printers"), 200).await;
+        assert_eq!(after[0]["needs_clearing"], printers[0]["needs_clearing"]);
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("stop-")));
     }
 }

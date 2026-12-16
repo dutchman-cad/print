@@ -1445,3 +1445,28 @@ fn ordinary_backend_refusal_does_not_claim_nothing_was_sent() {
     assert!(value["error"].is_string());
     assert!(value.get("sent").is_none());
 }
+
+#[test]
+fn not_sent_cli_controls_leave_no_history_receipt_or_queue() {
+    for action in ["pause", "resume"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), PRINTER);
+        let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["sent"], false, "{action}: {reply}");
+        let data = root.path().join("data");
+        assert!(!data.join("history.jsonl").exists(), "{action}");
+        assert!(!data.join("queue.json").exists(), "{action}");
+        if data.is_dir() {
+            assert!(
+                !std::fs::read_dir(&data).unwrap().any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("stop-")),
+                "{action}"
+            );
+        }
+    }
+}
