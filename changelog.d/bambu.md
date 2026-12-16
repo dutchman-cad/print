@@ -7,4 +7,5 @@
 - Check Bambu alerts, nozzle size, filament, and SD-card availability before verified FTPS
   uploads with AMS mappings.
 - Enable Bambu bed leveling by default.
-- After reconnecting, Bambu Start waits for a fresh ready status from the printer.
+- After reconnecting, Bambu Start waits for a fresh ready status, and Pause and Resume for
+  the running job to be reported again; Stop works at once.

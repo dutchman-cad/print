@@ -1194,7 +1194,9 @@ Commands wait for matching live state for up to 25 seconds for start/stop and 10
 for pause/resume. Pending is announced on stderr before “not confirmed”; waiting never
 resends a command. Failed or uncertain FTPS uploads delete the staged file before returning
 an error. If cleanup is not confirmed, inspect storage and remove it before preparing again.
-Pause, resume, and job cancel require a matching tracked execution. Printer Stop also
+Pause and resume require the start time reported on the current MQTT
+connection after a reconnect. Cached execution fields remain available for Stop
+while waiting for those reports. Pause, resume, and job cancel require a matching tracked execution. Printer Stop also
 applies to an external live execution after a fresh identity-bound confirmation.
 Matching requires both the unique subtask name and a positive `gcode_start_time`; missing
 execution identity blocks control. A later execution of the same file is a different job.

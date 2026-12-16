@@ -807,6 +807,8 @@ changing afterward is active. Historical job identity can remain in the report.
 Bambu readiness uses a live MQTT connection and any incoming message within 30 seconds.
 Deltas merge with cached fields, including while reconnect full-report requests are
 paced, except readiness: after a reconnect, Start waits for the printer to report it again. Stop requires live telemetry and the matching last-known execution identity.
+Pause and Resume additionally require the start time reported on the current MQTT
+connection; unrelated deltas cannot authorize them after reconnect.
 Before upload, sliced `nozzle_diameter` and any specified `nozzle_type` must match the
 installed nozzle; each `filament_type` must match its mapped AMS `tray_type` or the
 single-filament external `vt_tray.tray_type`. Unknown values and mismatches are refused

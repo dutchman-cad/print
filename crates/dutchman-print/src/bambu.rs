@@ -226,6 +226,7 @@ struct Telemetry {
     received: Option<Instant>,
     state_received: Option<Instant>,
     job_received: Option<Instant>,
+    start_received: Option<Instant>,
     reason: &'static str,
     terminal: bool,
     connected: bool,
@@ -239,6 +240,7 @@ impl Default for Telemetry {
             received: None,
             state_received: None,
             job_received: None,
+            start_received: None,
             reason: "Waiting for fresh Bambu telemetry.",
             terminal: false,
             connected: false,
@@ -455,6 +457,9 @@ impl Telemetry {
                 {
                     if key == "subtask_name" && v.is_string() {
                         self.job_received = Some(Instant::now());
+                    }
+                    if key == "gcode_start_time" {
+                        self.start_received = Some(Instant::now());
                     }
                     if key == "gcode_state" && v.is_string() {
                         self.state_received = Some(Instant::now());
@@ -1072,6 +1077,8 @@ async fn monitor(
             let old = tx.borrow();
             let mut fresh = Telemetry {
                 terminal: old.terminal,
+                // Kept so a Stop's outcome can still be confirmed; Pause and
+                // Resume wait for start_received from this connection instead.
                 state_received: old.state_received,
                 job_received: old.job_received,
                 ..Telemetry::default()
@@ -1124,7 +1131,13 @@ async fn monitor(
                 }, if transmitting.is_none() && (pending_stop.is_none() || (subscribed && state.connected && state.received.is_some_and(|t| t.elapsed() < FRESH))) => {
                     if command.sent.is_closed() { continue; }
                     let current = tx.borrow().clone();
-                    let valid = subscribed && current.connected && current.received.is_some_and(|t| t.elapsed() < FRESH)
+                    let needs_current_execution = command.payload.get("print")
+                        .and_then(|print| print.get("command"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| matches!(command, "pause" | "resume"));
+                    let execution_current = !needs_current_execution
+                        || current.start_received.is_some();
+                    let valid = execution_current && subscribed && current.connected && current.received.is_some_and(|t| t.elapsed() < FRESH)
                         && command.identity.as_deref().is_none_or(|identity| {
                             let start = current.fields.get("gcode_start_time").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
                             current.fields.get("subtask_name").and_then(Value::as_str) == Some(command.name.as_str())

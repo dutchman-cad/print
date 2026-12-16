@@ -899,6 +899,48 @@ async fn stop_after_reconnect_uses_live_delta_and_matching_cached_identity() {
     );
 }
 
+// A temperature/progress delta must not authorize control of a cached execution.
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_and_resume_after_reconnect_require_current_execution() {
+    for action in ["pause", "resume"] {
+        for replacement in [false, true] {
+            let c = Control::new().await;
+            c.clear_start().await;
+            if action == "resume" {
+                c.action("pause").await.unwrap();
+            }
+            let identity = c.fake.commands.lock().await[0]["print"]["subtask_name"].clone();
+            let start = c.fake.commands.lock().await[0]["print"]["sequence_id"].clone();
+            let count = c.fake.connections.load(Ordering::SeqCst);
+            c.fake.reports.send(serde_json::Value::Null).unwrap();
+            Fake::wait(&c.fake.connections, count + 1).await;
+            c.report(json!({"print":{"bed_temper":40}})).await;
+            let commands = c.fake.commands.lock().await.len();
+            assert!(c.action(action).await.is_err());
+            assert_eq!(c.fake.commands.lock().await.len(), commands);
+            // State and name alone cannot reuse the previous start time.
+            c.report(json!({"print":{
+                "gcode_state": if action == "pause" { "RUNNING" } else { "PAUSE" },
+                "subtask_name": identity
+            }}))
+            .await;
+            assert!(c.action(action).await.is_err());
+            assert_eq!(c.fake.commands.lock().await.len(), commands);
+            c.report(
+                json!({"print":{"gcode_start_time": if replacement { json!("5678") } else { start }}}),
+            )
+            .await;
+            if replacement {
+                assert!(c.action(action).await.is_err());
+                assert_eq!(c.fake.commands.lock().await.len(), commands);
+            } else {
+                c.action(action).await.unwrap();
+                assert_eq!(c.fake.commands.lock().await.len(), commands + 1);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nozzle_material_requirement_is_enforced() {
     let c = Control::with_mode(false, false, "hardened").await;
