@@ -37,11 +37,21 @@ pub(crate) fn connection(error: &std::io::Error) {
     }
 }
 
-pub(crate) async fn read(future: impl std::future::Future<Output = Printer>) -> Printer {
+/// Reads one printer's status. The recorded cause only replaces the general "telemetry
+/// unavailable" text: a rejected login or another exact refusal keeps its own words.
+pub(crate) async fn read<S>(
+    snapshot: impl std::future::Future<Output = Result<S, Error>>,
+    online: impl FnOnce(S) -> Printer,
+    offline: impl FnOnce(&Error) -> Printer,
+) -> Printer {
     CAUSE
         .scope(Cell::new(None), async {
-            let mut printer = future.await;
-            if printer.state == PrinterState::Offline {
+            let error = match snapshot.await {
+                Ok(snapshot) => return online(snapshot),
+                Err(error) => error,
+            };
+            let mut printer = offline(&error);
+            if matches!(error, Error::Unavailable) && printer.state == PrinterState::Offline {
                 if let Some(message) = CAUSE.with(Cell::get) {
                     printer.detail = Some(message.into());
                 }
@@ -53,6 +63,8 @@ pub(crate) async fn read(future: impl std::future::Future<Output = Printer>) -> 
 
 pub(crate) fn json(bytes: &[u8]) -> Result<serde_json::Value, Error> {
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid_json())?;
+    // A readable reply ends any earlier problem in this status read.
+    let _ = CAUSE.try_with(|cause| cause.set(None));
     if value.as_object().is_some_and(|object| object.is_empty()) {
         record("Reply is missing required printer telemetry. Check the configured printer kind and API URL.");
     }
@@ -103,10 +115,9 @@ mod tests {
                 macro_rules! check {
                     ($module:ident) => {{
                         let client = crate::$module::Client::new(config).unwrap();
-                        let printer = read(async {
-                            let error = client.snapshot().await.err().unwrap();
+                        let printer = read(client.snapshot(), |s| s.printer, |error| {
                             assert!(matches!(error, Error::Unavailable));
-                            client.offline(&error)
+                            client.offline(error)
                         }).await;
                         assert_eq!(printer.detail.as_deref(), Some(expected), "{kind}");
                     }};
@@ -123,13 +134,43 @@ mod tests {
             }
         }
     }
-}
 
-#[cfg(test)]
-#[tokio::test]
-async fn hostname_failure_is_redacted_and_keeps_unavailable() {
-    CAUSE.scope(Cell::new(None), async {
-        assert!(matches!(host_not_found(), Error::Unavailable));
-        assert_eq!(CAUSE.with(Cell::get), Some("Printer host was not found. Check the configured hostname and name resolution."));
-    }).await;
+    #[tokio::test]
+    async fn hostname_failure_is_redacted_and_keeps_unavailable() {
+        CAUSE.scope(Cell::new(None), async {
+            assert!(matches!(host_not_found(), Error::Unavailable));
+            assert_eq!(CAUSE.with(Cell::get), Some("Printer host was not found. Check the configured hostname and name resolution."));
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn exact_refusals_and_later_good_replies_drop_an_earlier_cause() {
+        let offline = |error: &Error| {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = PrinterState::Offline;
+            printer.detail = Some(error.to_string());
+            printer
+        };
+        let login = read(
+            async {
+                let _ = timed_out();
+                Err::<Printer, _>(Error::Authentication)
+            },
+            |printer| printer,
+            offline,
+        )
+        .await;
+        assert_eq!(login.detail, Some(Error::Authentication.to_string()));
+        let recovered = read(
+            async {
+                let _ = timed_out();
+                json(b"{\"state\":\"idle\"}")?;
+                Err::<Printer, _>(Error::Unavailable)
+            },
+            |printer| printer,
+            offline,
+        )
+        .await;
+        assert_eq!(recovered.detail, Some(Error::Unavailable.to_string()));
+    }
 }

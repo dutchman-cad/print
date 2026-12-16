@@ -248,7 +248,7 @@ async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
     assert_eq!(live["state"], "offline");
     assert_eq!(
         live["detail"],
-        "Fresh Repetier-Server telemetry unavailable."
+        "Printer connection was refused. Check its port and enable the printer API."
     );
     assert!(!live.to_string().contains(KEY));
 }

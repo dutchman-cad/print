@@ -1,4 +1,3 @@
 ### Reports
 
-- Explain offline HTTP printer status with redacted connection, hostname, timeout and reply diagnostics, preserving machine command errors.
-- docs/print.md and docs/print-api.md describe offline detail text.
+- An offline OctoPrint, Moonraker, PrusaLink, Repetier-Server or Duet printer now says why when Print can tell: connection refused, host not found, reply timed out, or a reply that is not from a printer.

@@ -344,7 +344,7 @@ impl Client {
             Ok(snapshot)
         })
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let connection = self.json("/api/connection").await?;
