@@ -143,7 +143,10 @@ impl Client {
                     tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket)
                         .await
-                        .map_err(|_| Error::Unavailable)?,
+                        .map_err(|error| {
+                            crate::status_detail::certificate(&error);
+                            Error::Unavailable
+                        })?,
                 )
             } else {
                 socket
@@ -201,7 +204,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
     pub async fn json(&self, path: &str) -> Result<Value, Error> {
@@ -309,7 +312,7 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let cached = self.monitor.read(self).await?;
@@ -415,7 +418,7 @@ impl Client {
             .get("jobs")
             .and_then(Value::as_array)
             .filter(|j| j.len() <= 1)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let latest = jobs
             .first()
             .map(|job| {
@@ -445,7 +448,7 @@ impl Client {
                 !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric())
             }) {
                 let record = self.json(&format!("/server/history/job?uid={id}")).await?;
-                history = record.get("job").cloned().ok_or(Error::Unavailable)?;
+                history = record.get("job").cloned().ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
                 if history.get("job_id").and_then(Value::as_str) != Some(id)
                     || history.get("filename").and_then(Value::as_str) != Some(name.as_str())
                 {
@@ -467,7 +470,7 @@ impl Client {
         let available = available
             .get("objects")
             .and_then(Value::as_array)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         if available.len() > 1024 {
             return Err(Error::Unavailable);
         }
@@ -751,7 +754,7 @@ pub fn check_tools(bytes: &[u8], tools: &[Value]) -> Result<(), Error> {
     Ok(())
 }
 fn result(bytes: &[u8]) -> Result<Value, Error> {
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)?;
+    let value: Value = crate::status_detail::json(bytes)?;
     value.get("result").cloned().ok_or(Error::Unavailable)
 }
 fn safe_filename(name: &str) -> bool {
@@ -819,6 +822,52 @@ mod state_mapping_coverage {
         printer.api_key = Some(format!("synthetic-{}", std::process::id()));
 
         Client::new(printer).unwrap()
+    }
+
+    #[tokio::test]
+    async fn silent_upload_reply_expires_and_closes_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            client
+                .request(
+                    Method::POST,
+                    "/synthetic-upload",
+                    Bytes::from_static(b"synthetic"),
+                    "application/octet-stream",
+                    true,
+                )
+                .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let mut body = [0; 9];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"synthetic");
+        // Start virtual time only after real socket IO completes.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(matches!(request.await.unwrap(), Err(Error::Unavailable)));
+        tokio::time::resume();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -960,6 +1009,22 @@ mod state_mapping_coverage {
 
     #[test]
     fn synthetic_state_branches() {
+        for value in [
+            json!({}),
+            json!({"state":42}),
+            json!({"state":""}),
+            json!({"state":"unknown"}),
+        ] {
+            assert_eq!(
+                mapped_state(
+                    Some("ready"),
+                    value.get("state").and_then(Value::as_str),
+                    Some(false)
+                ),
+                PrinterState::Error,
+                "{value}"
+            );
+        }
         for (connected, klippy, expected) in [
             (Some(false), Some("startup"), PrinterState::Busy),
             (Some(false), Some("ready"), PrinterState::Offline),
@@ -979,6 +1044,7 @@ mod state_mapping_coverage {
                 Some("paused"),
                 Some("error"),
                 Some("unknown"),
+                Some(""),
             ] {
                 for active in [None, Some(false), Some(true)] {
                     let expected = match webhook {
@@ -1001,5 +1067,15 @@ mod state_mapping_coverage {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod filename_boundary_tests {
+    use super::*;
+    #[test]
+    fn filename_limit_and_one_past() {
+        assert!(safe_filename(&"a".repeat(128)));
+        assert!(!safe_filename(&"a".repeat(128 + 1)));
     }
 }

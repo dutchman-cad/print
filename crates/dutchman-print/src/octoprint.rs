@@ -133,7 +133,10 @@ impl Client {
                     tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket)
                         .await
-                        .map_err(|_| Error::Unavailable)?,
+                        .map_err(|error| {
+                            crate::status_detail::certificate(&error);
+                            Error::Unavailable
+                        })?,
                 )
             } else {
                 socket
@@ -191,7 +194,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
     pub async fn json(&self, path: &str) -> Result<Value, Error> {
@@ -202,7 +205,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?)
+            .private_reply(crate::status_detail::json(&bytes)?)
     }
     pub async fn command(&self, path: &str, value: Value) -> Result<(), Error> {
         let body = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;
@@ -344,19 +347,19 @@ impl Client {
             Ok(snapshot)
         })
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let connection = self.json("/api/connection").await?;
-        let job = self.json("/api/job").await?;
         let connection_state = connection
             .pointer("/current/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
+        let job = self.json("/api/job").await?;
         let job_state = job
             .get("state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let mut printer = self.offline(&Error::Unavailable);
         printer.detail = Some(
             state_text(connection_state)
@@ -717,6 +720,52 @@ mod state_mapping_coverage {
     }
 
     #[tokio::test]
+    async fn silent_upload_reply_expires_and_closes_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            client
+                .request(
+                    Method::POST,
+                    "/synthetic-upload",
+                    Bytes::from_static(b"synthetic"),
+                    "application/octet-stream",
+                    true,
+                )
+                .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let mut body = [0; 9];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"synthetic");
+        // Start virtual time only after real socket IO completes.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(matches!(request.await.unwrap(), Err(Error::Unavailable)));
+        tokio::time::resume();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn malformed_header_sends_no_http_request() {
         use tokio::io::AsyncReadExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -854,6 +903,7 @@ mod state_mapping_coverage {
             ("Transferring file to SD", PrinterState::Busy),
             ("Transferring file to printer", PrinterState::Busy),
             ("unknown", PrinterState::Offline),
+            ("", PrinterState::Offline),
         ] {
             assert_eq!(summary(None, text), expected, "{text}");
         }
@@ -877,6 +927,14 @@ mod state_mapping_coverage {
             let mut reply = base.clone();
             reply.as_object_mut().unwrap().remove(key);
             assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+            for invalid in [json!(""), json!("unknown"), json!(42), json!(null)] {
+                let mut reply = base.clone();
+                reply[key] = invalid;
+                assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+            }
+        }
+        for invalid in [json!({}), json!(42), json!("")] {
+            assert_eq!(summary(Some(&invalid), ""), PrinterState::Error);
         }
     }
 }
