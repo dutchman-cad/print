@@ -1108,3 +1108,7 @@ mod coverage_tests {
         printer
     }
 }
+
+#[cfg(test)]
+#[path = "confirmation_races.rs"]
+mod race_tests;
