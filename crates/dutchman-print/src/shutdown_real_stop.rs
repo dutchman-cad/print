@@ -90,6 +90,7 @@ async fn check(release_reply: bool) {
     let mut settings = dutchman_print::ServerConfig::default();
     settings.storage.data_dir = dir.path().join("api");
     settings.storage.min_free = 0;
+    std::fs::create_dir(&settings.storage.data_dir).unwrap();
     let (app, safety) = dutchman_print::router_with_shutdown(printer.clone(), settings);
     let challenge = app
         .clone()

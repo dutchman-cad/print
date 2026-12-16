@@ -120,7 +120,8 @@ fn check_reports_status_folder_and_preparation_storage_failures() {
 fn a_held_simulation_lock_asks_to_wait() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), PRINTER);
-    assert!(run(root.path(), &cfg, &["history"]).status.success());
+    let initial = run(root.path(), &cfg, &["history"]);
+    assert!(initial.status.success(), "{}", stderr(&initial));
     let state = std::fs::read_dir(root.path().join("data"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -900,7 +901,8 @@ fn interrupting_print_ends_everything_the_slicer_started() {
 fn a_lock_file_left_by_a_killed_process_keeps_nobody_out() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), PRINTER);
-    assert!(run(root.path(), &cfg, &["history"]).status.success());
+    let initial = run(root.path(), &cfg, &["history"]);
+    assert!(initial.status.success(), "{}", stderr(&initial));
     let data = root.path().join("data");
     let state = std::fs::read_dir(&data)
         .unwrap()
@@ -1171,6 +1173,14 @@ fn printer_text_explains_bed_check_after_restart() {
     );
 }
 
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "helpers/controls.rs"]
+mod controls;
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 #[cfg(unix)]
 #[path = "helpers/moonraker.rs"]
 mod stop_printer;
