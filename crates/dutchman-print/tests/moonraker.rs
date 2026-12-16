@@ -3532,4 +3532,103 @@ async fn cli_stop_deadline_preserves_nothing_sent_error_and_refusal_exit() {
         .any(|line| line == format!("dutchman-print: {MESSAGE}")));
     f.shared.release.notify_one();
     assert!(f.commands().await.is_empty());
+    let history = match std::fs::read_to_string(dir.path().join("data/history.jsonl")) {
+        Ok(history) => history,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("Cannot read synthetic history: {error}"),
+    };
+    for line in history.lines() {
+        assert_ne!(
+            serde_json::from_str::<Value>(line).unwrap()["outcome"],
+            "stopped"
+        );
+    }
+}
+
+// Cancel reads status for the job and confirmation before entering its send budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cli_cancel_deadline_preserves_running_job_and_refusal_exit() {
+    use std::time::Duration;
+    const MESSAGE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    use std::hash::{Hash as _, Hasher as _};
+    let data = dir.path().join("data");
+    dutchman_serve::prepare_data_dir(&data).unwrap();
+    let raw = Arc::new(Printers::new(f.config()).unwrap());
+    let safety = Safety::new(raw.clone());
+    let model = input(dir.path());
+    safety
+        .prepare("one", &model, "test", Options::default())
+        .await
+        .unwrap();
+    safety.clear("test").await.unwrap();
+    safety.start("one").await.unwrap();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    std::fs::canonicalize(&config).unwrap().hash(&mut hash);
+    let state = data.join(format!("simulation-{:016x}.printers.json", hash.finish()));
+    raw.save(&state).await.unwrap();
+    safety
+        .save(&state.with_extension("safety.json"))
+        .await
+        .unwrap();
+    drop((safety, raw));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.records.clear();
+        // Job lookup, issue (printer/job/review), consume (job/printer),
+        // Safety's before-state read, then Cancel's bounded live read.
+        m.block_info_read = Some(8);
+    }
+    let out = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .args(["cancel", "one", "--yes"])
+            .env_remove("DUTCHMAN_PRINT_PASSWORD")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"error": MESSAGE})
+    );
+    assert!(String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .any(|line| line == format!("dutchman-print: {MESSAGE}")));
+    f.shared.release.notify_one();
+    assert!(f.commands().await.is_empty());
+    let history = match std::fs::read_to_string(data.join("history.jsonl")) {
+        Ok(history) => history,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => panic!("Cannot read synthetic history: {error}"),
+    };
+    for line in history.lines() {
+        assert_ne!(
+            serde_json::from_str::<Value>(line).unwrap()["outcome"],
+            "stopped"
+        );
+    }
+    let saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert_eq!(saved["one"]["job"]["state"], "printing");
 }

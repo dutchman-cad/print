@@ -5858,3 +5858,54 @@ async fn refused_dispatch_finishes_slow_save(stop: bool) {
     server.abort();
     clock.abort();
 }
+
+#[tokio::test(start_paused = true)]
+async fn moonraker_stop_and_running_cancel_expire_behind_another_command() {
+    const MESSAGE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
+    for action in ["stop", "cancel"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::config::Printer {
+            id: "test".into(),
+            kind: Some("moonraker".into()),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        let mut backend = empty();
+        backend.moonraker.insert(
+            "test".into(),
+            Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
+        );
+        backend.configs.push(config);
+        let lock = Arc::new(Mutex::new(()));
+        backend.stop_commands.insert("test".into(), lock.clone());
+        let mut job = target();
+        job.attempted = true;
+        job.job.state = JobState::Printing;
+        job.remote = Some("A".into());
+        backend.jobs.lock().await.insert("one".into(), job);
+        // A competing command owns the same mutex until after the refusal.
+        let held = lock.lock().await;
+        let began = tokio::time::Instant::now();
+        let result = if action == "stop" {
+            backend
+                .stop_live("test", "A", "external.gcode", None)
+                .await
+                .map(|_| ())
+        } else {
+            backend.cancel("one").await.map(|_| ())
+        };
+        refused(result, MESSAGE);
+        assert!(began.elapsed() >= std::time::Duration::from_secs(4));
+        assert!(lock.try_lock().is_err());
+        assert_eq!(
+            backend.jobs.lock().await["one"].job.state,
+            JobState::Printing
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), listener.accept())
+                .await
+                .is_err()
+        );
+        drop(held);
+    }
+}
