@@ -1910,3 +1910,102 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         assert_eq!(f.commands().await.len(), 1);
     }
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn service_stop_beside_cli_slicing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    dutchman_serve::prepare_data_dir(&data).unwrap();
+    let script = dir.path().join("slice.sh");
+    // The CLI copies its input into its private job directory before invoking us.
+    // Use an explicit test-owned barrier, independent of that working directory.
+    let entered = dir.path().join("entered");
+    let release = dir.path().join("release");
+    let text = format!("#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\nexit 1\n", entered.display(), release.display());
+    // Written by a child, so no other test can hold the script open while it is run.
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\""])
+        .arg(&script)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut writer.stdin.take().unwrap(), text.as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success());
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\ndatadir='{}'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", script.display(), dir.path().display(), f.url)).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let model = input(dir.path());
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("print")
+        .arg(&model)
+        .args(["--printer", "test", "--bed-clear", "--yes"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !entered.exists() {
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let raw = Arc::new(
+        Printers::new(f.config())
+            .unwrap()
+            .with_store(data.join("jobs.json")),
+    );
+    let service = Safety::new(raw.clone()).with_history(data.clone());
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
+        m.id = Some("external".into());
+    }
+    let live = service.printer("test").await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        service.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    std::fs::write(&release, b"release").unwrap();
+    assert!(!tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    service.poll_history_best_effort(false).await;
+    service.flush_history().await;
+    let rows = dutchman_print::history::query(&data, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(rows.iter().filter(|r| r.outcome == "stopped").count(), 1);
+    let commands = f.commands().await;
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|p| p.as_str() == "/printer/print/cancel")
+            .count(),
+        1
+    );
+    assert!(!commands.iter().any(|p| p == "/printer/print/start"));
+    assert_eq!(f.shared.machine.lock().await.state, "cancelled");
+    raw.shutdown().await.unwrap();
+}
