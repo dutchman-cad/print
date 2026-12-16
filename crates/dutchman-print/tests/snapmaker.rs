@@ -1012,3 +1012,113 @@ async fn ipv6_literal_http_status_read() {
     assert!(f.count("/api/v1/status").await > 0);
     c.shutdown().await;
 }
+
+fn no_sacp_measurements(p: &Printer) {
+    assert_eq!(
+        (p.nozzle_temperature, p.bed_temperature, p.progress),
+        (None, None, None),
+        "{p:?}"
+    );
+    assert!(p.job_id.is_none(), "{p:?}");
+}
+
+#[tokio::test]
+async fn j1_and_artisan_module_reports_cut_at_every_length() {
+    for model in [4, 3] {
+        let payload = fake::modules_payload(&[(13, "v1.0.2".into())]);
+        for length in 0..=payload.len() {
+            let f = FakeJ1::new(&[13]).await;
+            {
+                let mut m = f.machine.lock().await;
+                m.model = model;
+                m.module_reply = Some(payload[..length].to_vec());
+            }
+            let c = j1(&f);
+            let p = c.snapshot().await;
+            let expected = if length == payload.len() {
+                PrinterState::Busy
+            } else if length == 1 {
+                // The result byte alone is a valid empty uncounted list.
+                PrinterState::Attention
+            } else {
+                PrinterState::Error
+            };
+            assert_eq!(p.state, expected, "model {model}, length {length}: {p:?}");
+            if expected == PrinterState::Error {
+                assert!(detail(&p).contains("UNREADABLE MODULES"), "{p:?}");
+                assert!(detail(&p).contains("Read fresh status."), "{p:?}");
+            }
+            no_sacp_measurements(&p);
+            only_info_requests(&f).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn j1_and_artisan_machine_reports_cut_at_every_length() {
+    for model in [4, 3] {
+        let payload = fake::machine_payload(model, "V1.2.3");
+        for length in 0..=payload.len() {
+            let f = FakeJ1::new(&[13]).await;
+            f.machine.lock().await.machine_reply = Some(payload[..length].to_vec());
+            let c = j1(&f);
+            until("machine reply processed", || async {
+                let p = c.snapshot().await;
+                if length == payload.len() {
+                    detail(&p).contains(sacp::machine_name(model).unwrap())
+                } else {
+                    // Allow the worker to process a complete polling round.
+                    f.requests().await.len() >= 4
+                }
+            })
+            .await;
+            let p = c.snapshot().await;
+            assert_eq!(p.state, PrinterState::Busy, "length {length}: {p:?}");
+            if length < payload.len() {
+                assert!(sacp::parse_machine(&payload[..length]).is_err());
+                assert!(!detail(&p).contains("V1.2.3"), "{p:?}");
+            }
+            no_sacp_measurements(&p);
+            only_info_requests(&f).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn j1_and_artisan_unknown_modules_and_impossible_temperature_bytes() {
+    // These are arbitrary hostile bytes, not a claimed vendor temperature format.
+    let odd: Vec<u8> = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -9999.0, 99999.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    for model in [4, 3] {
+        for modules in [vec![u16::MAX], vec![13, u16::MAX]] {
+            for length in 0..=odd.len() {
+                let f = FakeJ1::new(&modules).await;
+                {
+                    let mut m = f.machine.lock().await;
+                    m.model = model;
+                    m.odd_report = Some(odd[..length].to_vec());
+                }
+                let c = j1(&f);
+                until("machine report after odd bytes", || async {
+                    detail(&c.snapshot().await).contains(sacp::machine_name(model).unwrap())
+                })
+                .await;
+                let p = c.snapshot().await;
+                assert_eq!(
+                    p.state,
+                    if modules.contains(&13) {
+                        PrinterState::Busy
+                    } else {
+                        PrinterState::Attention
+                    },
+                    "{p:?}"
+                );
+                assert!(detail(&p).contains("unknown module ID 65535"), "{p:?}");
+                no_sacp_measurements(&p);
+                only_info_requests(&f).await;
+            }
+        }
+    }
+}

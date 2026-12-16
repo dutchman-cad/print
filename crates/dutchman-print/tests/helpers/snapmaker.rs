@@ -193,6 +193,10 @@ pub enum Mode {
 }
 
 pub struct MachineJ1 {
+    pub module_reply: Option<Vec<u8>>,
+    pub machine_reply: Option<Vec<u8>>,
+    /// An unsolicited, unknown report; never a documented temperature encoding.
+    pub odd_report: Option<Vec<u8>>,
     pub mode: Mode,
     /// Module ID and firmware version of each installed module.
     pub modules: Vec<(u16, String)>,
@@ -244,6 +248,9 @@ impl FakeJ1 {
         let port = listener.local_addr().unwrap().port();
         let machine = Arc::new(Mutex::new(MachineJ1 {
             mode: Mode::Answer,
+            module_reply: None,
+            machine_reply: None,
+            odd_report: None,
             modules: modules
                 .iter()
                 .map(|id| (*id, "v1.0.2".to_owned()))
@@ -341,15 +348,27 @@ async fn serve(
                 m.requests.push(request.clone());
                 let payload = match (request.id, m.mode) {
                     (sacp::MODULE_INFO, Mode::Result(code)) => vec![code],
-                    (sacp::MODULE_INFO, _) => modules_payload(&m.modules),
-                    (sacp::MACHINE_INFO, _) => machine_payload(m.model, "V1.2.3"),
+                    (sacp::MODULE_INFO, _) => m
+                        .module_reply
+                        .clone()
+                        .unwrap_or_else(|| modules_payload(&m.modules)),
+                    (sacp::MACHINE_INFO, _) => m
+                        .machine_reply
+                        .clone()
+                        .unwrap_or_else(|| machine_payload(m.model, "V1.2.3")),
                     _ => continue,
                 };
                 let sequence = match m.mode {
                     Mode::WrongSequence => request.sequence.wrapping_add(1000),
                     _ => request.sequence,
                 };
-                (m.mode, ack(&request, sequence, payload))
+                let mut reply = ack(&request, sequence, payload);
+                if let Some(payload) = &m.odd_report {
+                    let mut unknown = request.clone();
+                    unknown.id = 0xFE;
+                    reply.extend(ack(&unknown, sequence, payload.clone()));
+                }
+                (m.mode, reply)
             };
             let written = match mode {
                 Mode::Silent => Ok(()),
