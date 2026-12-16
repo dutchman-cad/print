@@ -344,9 +344,8 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode(PNG);
         let valid = format!("; thumbnail begin 32x32 12\n; {encoded}\n; thumbnail end\n");
         let multiple = format!("; thumbnail begin 16x16 1\n; !\n; thumbnail end\n{valid}");
-        let huge = format!(
-            "; thumbnail begin 4294967295x4294967295 18446744073709551615\n; !\n; thumbnail end\n"
-        );
+        let huge =
+            "; thumbnail begin 4294967295x4294967295 18446744073709551615\n; !\n; thumbnail end\n";
         for (name, text, image, expected) in [
             ("none", "", None, false),
             ("small", valid.as_str(), Some(PNG), true),
@@ -363,7 +362,7 @@ mod tests {
                 Some(b"GIF89a".as_slice()),
                 false,
             ),
-            ("huge_declared", huge.as_str(), None, false),
+            ("huge_declared", huge, None, false),
             ("odd_path", "", None, false),
         ] {
             for orca in [false, true] {
