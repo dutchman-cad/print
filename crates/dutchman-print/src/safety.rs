@@ -2170,8 +2170,10 @@ mod tests {
         report.reads[0].elapsed_ms = 12;
         report.reads[1].elapsed_ms = 4001;
         report.reads[1].within_budget = false;
+        report.reads[1].status.nozzle_temperature = Some(201.5);
+        report.reads[1].status.bed_temperature = Some(60.0);
         report.estimate_present = Some(false);
-        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle (None); nozzle None C, bed None C; 12 ms / 4000 ms: within budget\nRead 2: idle (None); nozzle None C, bed None C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
+        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle; nozzle not reported, bed not reported; 12 ms / 4000 ms: within budget\nRead 2: idle; nozzle 201.5 C, bed 60 C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
         report.estimate_present = None;
         assert!(!report.summary().contains("Preparation only"));
         let file = dir.path().join("occupied");
