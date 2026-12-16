@@ -78,7 +78,9 @@ the printer ID (or its numbered entry when the ID is absent or malformed), the f
 and a correction. Fix the first reported mistake and run the command again to find the
 next one. Field type and unknown-setting errors never quote configured values.
 Configured private values of at least six characters reused in diagnostic labels
-are redacted. Short example values do not replace parts of setting names.
+are redacted. Shorter nonempty private values are redacted only as whole tokens;
+letters, digits, and underscores keep adjacent text in the same token, preserving
+setting names and ordinary words.
 For Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers, the connection
 port must be an integer from 1 to 65535; Bambu also checks its FTPS port. HTTP
 printers use the port in `url` and ignore separate `port` and `ftps_port` settings.
