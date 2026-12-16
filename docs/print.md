@@ -2013,7 +2013,10 @@ match its saved review.
 After a Stop or Cancel of a running job is confirmed it has four seconds to go out, including waiting for another
 command to the same printer and any further identity checks. If it cannot go out in time,
 nothing is sent, even later after a reconnect; read fresh status and confirm again.
-Cancel uses the same deadline refusal as Stop.
+Cancel uses the same deadline refusal as Stop. Both commands return exit status 1,
+like other refusals, and report "Nothing was sent because the printer could not take it
+within four seconds. Read fresh status and confirm again." on stderr and in the JSON
+`error` field. Stop and Cancel always write JSON, including without `--json`.
 A command already being sent is never cut off.
 
 Requesting and using a Stop or Cancel confirmation each allow at most four seconds

@@ -46,6 +46,7 @@ pub struct Machine {
     pub mcu_version: String,
     pub identity: String,
     pub block: Option<String>,
+    pub block_info_read: Option<usize>,
     pub concurrent: bool,
     pub hold_reply: Option<String>,
     pub hold_start: bool,
@@ -130,7 +131,15 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     if m.oversized && path == "/server/info" {
         return "x".repeat((1 << 20) + 1).into_response();
     }
-    if m.block.as_deref() == Some(path.as_str()) {
+    let block_info = path == "/server/info"
+        && m.block_info_read
+            == Some(
+                m.records
+                    .iter()
+                    .filter(|(_, path, _)| path == "/server/info")
+                    .count(),
+            );
+    if block_info || m.block.as_deref() == Some(path.as_str()) {
         m.block = None;
         drop(m);
         shared.entered.notify_one();
@@ -449,6 +458,7 @@ impl Fake {
                 mcu_version: "synthetic".into(),
                 identity: "synthetic".into(),
                 block: None,
+                block_info_read: None,
                 concurrent: false,
                 hold_reply: None,
                 hold_start: false,
