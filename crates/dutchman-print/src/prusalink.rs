@@ -1374,6 +1374,7 @@ mod tests {
 #[cfg(test)]
 mod state_mapping_coverage {
     use super::*;
+    use serde_json::json;
     #[test]
     fn synthetic_state_branches() {
         for value in [

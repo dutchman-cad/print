@@ -230,7 +230,7 @@ async fn history_edges_match_cli_http_summary_and_csv() {
             "duration_seconds":null, "estimate":null
         })
     };
-    let rows = vec![
+    let rows = [
         row("before", "2026-10-30T00:00:59Z"),
         row("equal", "2026-10-29T20:01:00-04:00"),
         row("after", "2026-10-30T00:01:01Z"),
