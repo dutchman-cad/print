@@ -1661,6 +1661,7 @@ fn plain_start_refusal_does_not_claim_known_delivery() {
     assert!(!stderr(&out).contains("Nothing was sent to the printer."));
 }
 
+#[test]
 fn documented_argument_error_matches_binary() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), PRINTER);

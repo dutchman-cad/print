@@ -3,13 +3,12 @@
 const GUIDE: &str = include_str!("../../../docs/print.md");
 
 fn shutdown_section() -> &'static str {
+    // An empty section fails every assertion below that looks for guidance.
     GUIDE
         .split("## Service shutdown\n")
         .nth(1)
-        .unwrap()
-        .split("\n## ")
-        .next()
-        .unwrap()
+        .and_then(|rest| rest.split("\n## ").next())
+        .unwrap_or_default()
 }
 
 #[test]

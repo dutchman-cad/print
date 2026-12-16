@@ -374,4 +374,5 @@ pub(super) async fn health(server: &str) -> Result<Value, String> {
     }
     .request(Method::GET, "/healthz", Vec::new(), false, false)
     .await
+    .map_err(|error| error.message)
 }
