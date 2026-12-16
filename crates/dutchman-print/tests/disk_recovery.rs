@@ -1,5 +1,14 @@
 //! Real service recovery using only a simulated printer and loopback HTTP.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[cfg(unix)]
+#[path = "helpers/controls.rs"]
+mod controls;
+#[cfg(unix)]
+#[path = "helpers/moonraker.rs"]
+mod fake;
+#[cfg(unix)]
+#[path = "helpers/ipv6.rs"]
+mod ipv6;
 use axum::body::Bytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper_util::rt::TokioIo;
@@ -19,8 +28,11 @@ impl Drop for Service {
     }
 }
 async fn start(root: &Path) -> (Service, String) {
+    start_config(root, None).await
+}
+async fn start_config(root: &Path, settings: Option<String>) -> (Service, String) {
     let config = root.join("config.toml");
-    std::fs::write(&config, "[backend]\nkind = \"simulated\"\n[[printers]]\nid = \"demo\"\nname = \"Demo\"\nmodel = \"Synthetic\"\nexternal_job = \"Part\"\n").unwrap();
+    std::fs::write(&config, settings.unwrap_or_else(|| "[backend]\nkind = \"simulated\"\n[[printers]]\nid = \"demo\"\nname = \"Demo\"\nmodel = \"Synthetic\"\nexternal_job = \"Part\"\n".to_owned())).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -186,4 +198,137 @@ async fn serve_recovers_after_damaged_jobs_are_repaired() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn serve_recovers_after_jobs_fifo_is_replaced() {
     recover(true).await;
+}
+
+/// Exercise the executable, including authentication, initialization and durable confirmations.
+#[cfg(unix)]
+async fn moonraker_fifo(file: &str, repaired: Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let path = data.join(file);
+    assert!(Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    // Keep the read open but never supply bytes. Closing this after replacement also
+    // releases any already-open reader, without leaving a writer thread behind.
+    let pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let printer = fake::Fake::new().await;
+    {
+        let mut machine = printer.shared.machine.lock().await;
+        machine.state = "printing".into();
+        machine.name = "synthetic.gcode".into();
+    }
+    let settings = format!(
+        "[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n",
+        serde_json::to_string(&printer.url).unwrap()
+    );
+    let (_service, address) = start_config(dir.path(), Some(settings)).await;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(13));
+    let waiting: Vec<_> = (0..12)
+        .map(|_| {
+            let address = address.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                // Unlike Stop, Pause must read durable confirmations. For the other
+                // files this request first waits for normal service initialization.
+                request(
+                    &address,
+                    "POST",
+                    "/api/v1/confirmations",
+                    json!({"action":"pause","printer":"test"}),
+                )
+                .await
+            })
+        })
+        .collect();
+    barrier.wait().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        waiting.iter().all(|request| !request.is_finished()),
+        "{file}: competing requests must still be waiting"
+    );
+    let began = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let (code, printers) = request(&address, "GET", "/api/v1/printers", Value::Null).await;
+        assert_eq!(code, 200, "{file}: {printers}");
+        assert_eq!(printers[0]["state"], "printing");
+        let (code, challenge) = request(
+            &address,
+            "POST",
+            "/api/v1/confirmations",
+            json!({"action":"stop","printer":"test"}),
+        )
+        .await;
+        assert_eq!(code, 201, "{file}: {challenge}");
+        let (code, stopped) = request(
+            &address,
+            "POST",
+            "/api/v1/printers/test/stop",
+            json!({"confirmation":challenge["id"]}),
+        )
+        .await;
+        assert_eq!(code, 200, "{file}: {stopped}");
+        assert_eq!(printer.commands().await, vec!["/printer/print/cancel"]);
+    })
+    .await
+    .unwrap();
+    assert!(began.elapsed() < Duration::from_secs(20), "{file}");
+
+    let replacement = data.join("replacement.json");
+    std::fs::write(&replacement, serde_json::to_vec(&repaired).unwrap()).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    drop(pipe);
+    for pending in waiting {
+        pending.await.unwrap();
+    }
+    // A normal route requires successful initialization of all saved files. A
+    // non-Stop confirmation additionally requires loading the durable ledger.
+    let (code, queue) = request(&address, "GET", "/api/v1/queue", Value::Null).await;
+    assert_eq!(code, 200, "{file}: {queue}");
+    let (code, clear) = request(
+        &address,
+        "POST",
+        "/api/v1/confirmations",
+        json!({"action":"clear","printer":"test"}),
+    )
+    .await;
+    assert_eq!(code, 201, "{file}: {clear}");
+    let ledger: Value =
+        serde_json::from_slice(&std::fs::read(data.join("confirmations.json")).unwrap()).unwrap();
+    assert!(
+        ledger["challenges"]
+            .get(clear["id"].as_str().unwrap())
+            .is_some(),
+        "{file}: repaired ledger must save new confirmations"
+    );
+    assert_eq!(printer.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_stop_stays_quick_and_recovers_after_saved_fifo_is_replaced() {
+    moonraker_fifo("saved.json", json!({})).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_stop_stays_quick_and_recovers_after_queue_fifo_is_replaced() {
+    moonraker_fifo("queue.json", json!([])).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_stop_stays_quick_and_recovers_after_safety_fifo_is_replaced() {
+    moonraker_fifo("safety.json", json!({"reviews":{}})).await;
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_stop_stays_quick_and_recovers_after_confirmations_fifo_is_replaced() {
+    moonraker_fifo("confirmations.json", json!({"challenges":{},"headers":{}})).await;
 }
