@@ -123,10 +123,19 @@ async fn connect_with_trust(
             80
         });
     let Some(value) = &config.proxy else {
-        return tokio::net::TcpStream::connect((host.trim_matches(['[', ']']), port))
+        let addresses = tokio::net::lookup_host((host.trim_matches(['[', ']']), port))
+            .await
+            .map_err(|_| refused("Printer hostname could not be resolved. Check its configured host and local DNS."))?;
+        return tokio::net::TcpStream::connect(addresses.take(64).collect::<Vec<_>>().as_slice())
             .await
             .map(|stream| Box::new(stream) as Tunnel)
-            .map_err(|_| Error::Unavailable);
+            .map_err(|error| {
+                refused(if error.kind() == std::io::ErrorKind::ConnectionRefused {
+                    "Printer connection was refused. Check its port and enable the printer API."
+                } else {
+                    "Cannot connect to printer. Check its address and network connection."
+                })
+            });
     };
     let proxy = parse(value).map_err(|_| refused(&invalid()))?;
     let operation = async {

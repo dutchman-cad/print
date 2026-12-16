@@ -45,7 +45,7 @@ Choose `simulated` in step 2 to try Print without a printer.
 | --- | --- | --- | --- |
 | Simulated printers | `simulated` | Built in, for trying the API; can simulate an offline or faulty printer, an outside job, failing jobs, and a bed sensor | Start, pause, resume, cancel, Stop |
 | Prusa printers with PrusaLink | `prusalink` | Simulated only | Start, pause, resume, cancel, Stop |
-| OctoPrint | `octoprint` | Simulated only | Start, pause, resume, cancel, Stop |
+| OctoPrint | `octoprint` | Simulated only; read-only checks explain connection, login and reply failures | Start, pause, resume, cancel, Stop |
 | Klipper with Moonraker | `moonraker` | Simulated only | Start, pause, resume, cancel, Stop |
 | Duet (RepRapFirmware, standalone) | `duet` | Simulated only | Start, pause, resume, cancel, Stop |
 | Duet with SBC (Duet Software Framework) | `duet-sbc` | Simulated only | Start, pause, resume, cancel, Stop |

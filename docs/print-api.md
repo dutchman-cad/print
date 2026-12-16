@@ -335,6 +335,11 @@ replace a newer cancellation or restore a forgotten job.
 
 ## Read-only checklist
 
+Offline OctoPrint checklist details distinguish connection refusal, hostname resolution
+failure, reply timeout, authentication failure, invalid JSON and mismatched telemetry,
+with a corrective next step. The report schema is unchanged. A CLI offline report
+exits 0; configuration failures exit 1 before reading telemetry.
+
 `GET /api/v1/printers/{id}/check` reads one printer's status twice and returns the report that
 [`check --json`](print.md#read-only-checklist-command) prints. It only reads status: no
 confirmation, upload, or machine action, and it does not consume or grant bed clearance. It may

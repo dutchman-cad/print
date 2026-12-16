@@ -1957,6 +1957,15 @@ envelopes. Repetier API-key reply validation is covered by its existing target. 
 
 ## Read-only checklist command
 
+Checks report unreachable printers as successful diagnostic reports (exit 0) with an
+offline state and a detail explaining the next step. OctoPrint details distinguish a
+refused connection, hostname resolution failure, reply timeout, rejected API key,
+invalid JSON (including HTML login pages), and mismatched telemetry. Correct the
+configured API URL, kind or credentials as directed. Configuration failures exit 1
+before making printer requests. Credentials are read from the private TOML config;
+separate API key files are not supported yet. Check each configured id separately
+when diagnosing more than one printer.
+
 The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
 4,000 ms budget, and whether state and detail match. A changed state can reflect real

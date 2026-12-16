@@ -191,7 +191,9 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| {
+                    refuse("Printer reply timed out. Check connectivity and the printer API.")
+                })?
         }
     }
     pub async fn json(&self, path: &str) -> Result<Value, Error> {
@@ -202,7 +204,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?)
+            .private_reply(serde_json::from_slice(&bytes).map_err(|_| refuse("Printer returned invalid JSON. Check the API URL; an HTML login page is not a printer API."))?)
     }
     pub async fn command(&self, path: &str, value: Value) -> Result<(), Error> {
         let body = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;
@@ -344,7 +346,7 @@ impl Client {
             Ok(snapshot)
         })
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| refuse("Printer reply timed out. Check connectivity and the printer API."))?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let connection = self.json("/api/connection").await?;
@@ -352,7 +354,7 @@ impl Client {
         let connection_state = connection
             .pointer("/current/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| refuse("Reply is not OctoPrint telemetry. Check the configured printer kind and API URL."))?;
         let job_state = job
             .get("state")
             .and_then(Value::as_str)
@@ -464,12 +466,11 @@ impl Client {
             model: self.config.model.clone(),
             state: PrinterState::Offline,
             detail: Some(
-                if matches!(error, Error::Authentication) {
-                    "Authentication failed. Check OctoPrint API key permissions."
-                } else {
-                    "Fresh OctoPrint telemetry unavailable."
-                }
-                .into(),
+                match error {
+                    Error::Authentication => "Authentication failed. Check OctoPrint API key permissions.".into(),
+                    Error::Refused(message) => message.clone(),
+                    _ => "Fresh OctoPrint telemetry unavailable. Check the printer kind, API URL and connectivity.".into(),
+                },
             ),
             needs_clearing: None,
             job_path: None,

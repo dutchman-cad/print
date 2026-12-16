@@ -215,7 +215,7 @@ impl Config {
 
     fn load_mode(path: &Path, enrollment: Option<&str>) -> Result<Self, String> {
         let file = std::fs::File::open(path)
-            .map_err(|err| format!("Cannot open config {}: {err}", path.display()))?;
+            .map_err(|_| "Cannot open config file. Check that it exists and is readable.")?;
         let metadata = file
             .metadata()
             .map_err(|_| "Cannot check config permissions.")?;
@@ -235,7 +235,7 @@ impl Config {
         let mut bytes = Vec::new();
         file.take(MAX_CONFIG_BYTES + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read config file.")?;
+            .map_err(|_| "Cannot read config file. Check that it is a readable regular file.")?;
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
         }
