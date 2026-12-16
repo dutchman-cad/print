@@ -1789,3 +1789,42 @@ async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
         );
     }
 }
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
+    for boundary in [
+        shutdown_matrix::Boundary::CommandLock,
+        shutdown_matrix::Boundary::LiveStatus,
+    ] {
+        for action in ["stop", "cancel"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            raw.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            let root = dir.path();
+            let (case, pending) =
+                shutdown_matrix::Case::pending(raw, root, "test", "one", action, boundary).await;
+            let drain = case.drain(&pending.entered, &pending.release, "test", action);
+            // No protocol Stop has been sent before the boundary is released.
+            assert_eq!(
+                f.commands()
+                    .await
+                    .iter()
+                    .filter(|c| c.as_str() == "M0")
+                    .count(),
+                0
+            );
+            drain.await;
+            assert_eq!(
+                f.commands()
+                    .await
+                    .iter()
+                    .filter(|c| c.as_str() == "M0")
+                    .count(),
+                1
+            );
+        }
+    }
+}

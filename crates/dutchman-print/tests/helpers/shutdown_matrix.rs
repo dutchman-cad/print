@@ -1,5 +1,8 @@
 //! A real HTTP service draining a confirmed command against a protocol fixture.
-use dutchman_print::{backend::Backend, printers::Printers};
+use dutchman_print::{
+    backend::{Backend, Error, Estimate, Job, Options, Printer, Reply},
+    printers::Printers,
+};
 use std::{sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tower::ServiceExt as _;
@@ -10,6 +13,7 @@ pub struct Case {
     root: std::path::PathBuf,
     path: String,
     body: String,
+    before_send: bool,
 }
 impl Case {
     pub async fn new(
@@ -18,6 +22,16 @@ impl Case {
         printer: &str,
         job: &str,
         action: &str,
+    ) -> Self {
+        Self::with_backend(raw, root, printer, job, action, false).await
+    }
+    async fn with_backend(
+        raw: Arc<dyn Backend>,
+        root: &std::path::Path,
+        printer: &str,
+        job: &str,
+        action: &str,
+        before_send: bool,
     ) -> Self {
         let root = root.join("shutdown-api");
         std::fs::create_dir_all(&root).unwrap();
@@ -37,6 +51,7 @@ impl Case {
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         Self {
             app,
+            before_send,
             safety,
             root,
             path: if action == "stop" {
@@ -67,6 +82,7 @@ impl Case {
             .await
         });
         let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+        let requested = tokio::time::Instant::now();
         socket.write_all(format!("POST {} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nPlugin-Confirmation: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", self.path, "a".repeat(64), self.body.len(), self.body).as_bytes()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(30), entered.notified())
             .await
@@ -82,8 +98,12 @@ impl Case {
         );
         release.notify_one();
         let mut response = String::new();
-        tokio::time::timeout(
-            Duration::from_secs(30),
+        tokio::time::timeout_at(
+            if self.before_send {
+                requested + Duration::from_secs(4)
+            } else {
+                tokio::time::Instant::now() + Duration::from_secs(30)
+            },
             socket.read_to_string(&mut response),
         )
         .await
@@ -123,5 +143,165 @@ impl Case {
                 .needs_clearing,
             Some(true)
         );
+    }
+}
+
+/// Test-owned boundaries at the Backend seam. Protocol dispatch still uses Printers.
+/// These deliberately do not claim to instrument Printers' private command mutex.
+#[derive(Clone, Copy)]
+pub enum Boundary {
+    CommandLock,
+    LiveStatus,
+}
+
+pub struct Pending {
+    pub entered: tokio::sync::Notify,
+    pub release: tokio::sync::Notify,
+    boundary: Boundary,
+    command: Arc<tokio::sync::Mutex<()>>,
+    held: tokio::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>,
+}
+impl Pending {
+    async fn wait(&self, raw: &Printers, printer: &str) -> Result<(), Error> {
+        match self.boundary {
+            Boundary::CommandLock => {
+                let waiting = self.command.lock();
+                tokio::pin!(waiting);
+                // Poll the lock to establish that the command actually waits on it.
+                std::future::poll_fn(|cx| {
+                    assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                self.entered.notify_one();
+                self.release.notified().await;
+                self.held.lock().await.take();
+                let _guard = waiting.await;
+            }
+            Boundary::LiveStatus => {
+                // Keep the live read pending across shutdown before delivering its result.
+                let read = async {
+                    let report = raw.printer(printer).await;
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    report
+                };
+                read.await?;
+            }
+        }
+        Ok(())
+    }
+}
+struct PendingBackend {
+    raw: Arc<Printers>,
+    pending: Arc<Pending>,
+}
+impl Backend for PendingBackend {
+    fn printer_kind(&self, p: &str) -> &str {
+        self.raw.printer_kind(p)
+    }
+    fn controls(&self, p: &str) -> Vec<&'static str> {
+        self.raw.controls(p)
+    }
+    fn check_control(&self, p: &str) -> Result<(), Error> {
+        self.raw.check_control(p)
+    }
+    fn bed_ready(&self, p: &str, d: Option<&str>) -> bool {
+        self.raw.bed_ready(p, d)
+    }
+    fn latches_terminal_reports(&self, p: &str) -> bool {
+        self.raw.latches_terminal_reports(p)
+    }
+    fn shutdown(&self) -> Reply<'_, ()> {
+        self.raw.shutdown()
+    }
+    fn printers(&self) -> Reply<'_, Vec<Printer>> {
+        self.raw.printers()
+    }
+    fn printer<'a>(&'a self, p: &'a str) -> Reply<'a, Printer> {
+        self.raw.printer(p)
+    }
+    fn clear<'a>(&'a self, p: &'a str) -> Reply<'a, ()> {
+        self.raw.clear(p)
+    }
+    fn review_action<'a>(&'a self, a: &'a str, p: &'a str, j: Option<&'a str>) -> Reply<'a, ()> {
+        self.raw.review_action(a, p, j)
+    }
+    fn prepare<'a>(
+        &'a self,
+        j: &'a str,
+        i: &'a std::path::Path,
+        p: &'a str,
+        o: Options,
+    ) -> Reply<'a, Estimate> {
+        self.raw.prepare(j, i, p, o)
+    }
+    fn start<'a>(&'a self, j: &'a str) -> Reply<'a, Job> {
+        self.raw.start(j)
+    }
+    fn pause<'a>(&'a self, p: &'a str) -> Reply<'a, Job> {
+        self.raw.pause(p)
+    }
+    fn resume<'a>(&'a self, p: &'a str) -> Reply<'a, Job> {
+        self.raw.resume(p)
+    }
+    fn job<'a>(&'a self, j: &'a str) -> Reply<'a, Job> {
+        self.raw.job(j)
+    }
+    fn forget<'a>(&'a self, j: &'a str) -> Reply<'a, ()> {
+        self.raw.forget(j)
+    }
+    fn history_file<'a>(&'a self, j: &'a str) -> Reply<'a, Option<(String, u64)>> {
+        self.raw.history_file(j)
+    }
+    fn job_printer<'a>(&'a self, j: &'a str) -> Reply<'a, String> {
+        self.raw.job_printer(j)
+    }
+    fn cancel<'a>(&'a self, j: &'a str) -> Reply<'a, Job> {
+        Box::pin(async move {
+            let printer = self.raw.job_printer(j).await?;
+            self.pending.wait(&self.raw, &printer).await?;
+            self.raw.cancel(j).await
+        })
+    }
+    fn stop<'a>(
+        &'a self,
+        p: &'a str,
+        id: &'a str,
+        n: &'a str,
+        path: Option<&'a str>,
+    ) -> Reply<'a, Printer> {
+        Box::pin(async move {
+            self.pending.wait(&self.raw, p).await?;
+            self.raw.stop(p, id, n, path).await
+        })
+    }
+}
+impl Case {
+    pub async fn pending(
+        raw: Arc<Printers>,
+        root: &std::path::Path,
+        printer: &str,
+        job: &str,
+        action: &str,
+        boundary: Boundary,
+    ) -> (Self, Arc<Pending>) {
+        let command = Arc::new(tokio::sync::Mutex::new(()));
+        let held = command.clone().lock_owned().await;
+        let pending = Arc::new(Pending {
+            entered: Default::default(),
+            release: Default::default(),
+            boundary,
+            command,
+            held: tokio::sync::Mutex::new(Some(held)),
+        });
+        let backend = Arc::new(PendingBackend {
+            raw,
+            pending: pending.clone(),
+        });
+        (
+            Self::with_backend(backend, root, printer, job, action, true).await,
+            pending,
+        )
     }
 }
