@@ -656,6 +656,207 @@ async fn uploads_are_checked_and_failed_jobs_leave_no_files() {
     );
 }
 
+// Keep every write in an isolated sandbox and inspect its siblings as well as data.
+fn assert_upload_sandbox(root: &Path, data: &Path, empty: bool) {
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    if empty {
+        assert_eq!(std::fs::read_dir(data).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn multipart_upload_boundaries_and_errors_have_exact_responses_and_cleanup() {
+    let valid = model();
+    let mut over = valid.clone();
+    over.push(0);
+    let mut unknown = form(&[("part.3mf", &valid)], &[]);
+    unknown.truncate(unknown.len() - format!("--{BOUNDARY}--\r\n").len());
+    unknown.extend_from_slice(&form(&[], &[("printer", "demo"), ("unknown", "value")]));
+    let unknown = Request::post("/api/v1/jobs")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        )
+        .body(Body::from(unknown))
+        .unwrap();
+    let cases = [
+        (
+            "exact limit",
+            upload(&[("part.3mf", &valid)], &[("printer", "demo")]),
+            201,
+            None,
+        ),
+        (
+            "one byte over",
+            upload(&[("part.3mf", &over)], &[("printer", "demo")]),
+            413,
+            Some("The upload is too big. Choose a smaller 3MF file."),
+        ),
+        (
+            "empty",
+            upload(&[("part.3mf", b"")], &[("printer", "demo")]),
+            400,
+            Some("Choose a 3MF zip file."),
+        ),
+        (
+            "missing",
+            upload(&[], &[("printer", "demo")]),
+            400,
+            Some("Choose one .3mf file."),
+        ),
+        (
+            "two files",
+            upload(
+                &[("one.3mf", &valid), ("two.3mf", &valid)],
+                &[("printer", "demo")],
+            ),
+            400,
+            Some("Choose exactly one .3mf file."),
+        ),
+        (
+            "unknown field after file",
+            unknown,
+            400,
+            Some("Use each documented job field once."),
+        ),
+    ];
+    for (case, request, status, message) in cases {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let clock = Arc::new(TestClock::default());
+        let mut config = settings(&data, clock.clone());
+        config.storage.max_upload = valid.len() as u64;
+        let app = router(simulation(clock), config);
+        let reply = accepted(&app, request, status).await;
+        if let Some(message) = message {
+            assert_eq!(reply, json!({"error": message}), "{case}");
+        } else {
+            assert_eq!(reply["state"], "ready");
+            let job = data.join(reply["id"].as_str().unwrap());
+            assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), valid);
+            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+        }
+        assert_upload_sandbox(root.path(), &data, status != 201);
+    }
+}
+
+#[tokio::test]
+async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
+    for name in [
+        "../escape.3mf".to_owned(),
+        "dir/part.3mf".into(),
+        "dir\\part.3mf".into(),
+        "...".into(),
+        "bad\u{0001}.3mf".into(),
+        format!("{}.3mf", "a".repeat(296)),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let clock = Arc::new(TestClock::default());
+        let app = router(simulation(clock.clone()), settings(&data, clock));
+        // Preserve the shared filename guard's existing acceptance policy.
+        let sanitized = dutchman_serve::upload::safe_name(&name);
+        let allowed = Path::new(&sanitized)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"));
+        let status = if allowed { 201 } else { 400 };
+        let reply = accepted(
+            &app,
+            upload(&[(&name, &model())], &[("printer", "demo")]),
+            status,
+        )
+        .await;
+        if allowed {
+            assert_eq!(reply["name"], sanitized);
+            let job = data.join(reply["id"].as_str().unwrap());
+            assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), model());
+            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+        } else {
+            assert_eq!(reply, json!({"error":"Choose one .3mf file."}));
+        }
+        assert_upload_sandbox(root.path(), &data, !allowed);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_uploads_cleanup_and_stop_answers_during_slow_upload() {
+    for disconnect in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let clock = Arc::new(TestClock::default());
+        // Stop needs a live job, so this printer is busy with one started elsewhere.
+        let config = format!("{CONFIG}external_job = \"Part\"\n");
+        let backend = Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap();
+        let app = router(Arc::new(backend), settings(&data, clock));
+        let bytes = model();
+        let mut prefix = form(&[("part.3mf", &bytes)], &[("printer", "demo")]);
+        let end = prefix
+            .windows(bytes.len())
+            .position(|part| part == bytes)
+            .unwrap()
+            + bytes.len() / 2;
+        prefix.truncate(end);
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let (polled, observed) = tokio::sync::oneshot::channel::<()>();
+        let stream = futures_util::stream::once(async move {
+            Ok::<_, std::io::Error>(bytes::Bytes::from(prefix))
+        });
+        use futures_util::StreamExt as _;
+        let stream = stream.chain(futures_util::stream::once(async move {
+            let _ = polled.send(());
+            let _ = wait.await;
+            if disconnect {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "Synthetic client disconnect",
+                ))
+            } else {
+                Ok(bytes::Bytes::new())
+            }
+        }));
+        let request = Request::post("/api/v1/jobs")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(Body::from_stream(stream))
+            .unwrap();
+        let uploading = tokio::spawn({
+            let app = app.clone();
+            async move { send(&app, request).await }
+        });
+        tokio::time::timeout(Duration::from_secs(30), observed)
+            .await
+            .unwrap()
+            .unwrap();
+        let stop = async {
+            let request = confirmed(&app, "/api/v1/printers/demo/stop", &"f".repeat(64)).await;
+            assert_eq!(accepted(&app, request, 200).await["state"], "idle");
+        };
+        tokio::time::timeout(Duration::from_secs(30), stop)
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let (status, _, body) = tokio::time::timeout(Duration::from_secs(30), uploading)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"error":"Cannot read the file upload."})
+        );
+        // Stop can persist safety state; no job directory or partial input may survive.
+        for entry in std::fs::read_dir(&data).unwrap() {
+            assert!(entry.unwrap().file_type().unwrap().is_file());
+        }
+        assert_upload_sandbox(root.path(), &data, false);
+    }
+}
+
 fn cli(path: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
         .arg("--config")
