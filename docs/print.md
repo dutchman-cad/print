@@ -358,7 +358,8 @@ JSON output has exactly one document on stdout, including failures. This applies
 `printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
 and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
 subcommand. Successful responses retain their command-specific fields. Failures return
-`{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
+a JSON object with a required `error` string and optional `sent` boolean, whose only
+value is `false`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
 to the printer. A Cancel that was not sent leaves no cancellation mark of its own;
 later status reads do not send Cancel because of that refusal, and a fresh confirmed
@@ -373,7 +374,18 @@ For example, an unsupported Stop returns:
 {"error":"This printer does not support stop. Choose a supported control.","sent":false}
 ```
 
-Other errors omit `sent`; its absence makes no delivery guarantee.
+Other errors omit `sent`; its absence makes no delivery guarantee. For example, an
+uncertain command reply (also forwarded by the queue CLI) returns:
+
+```json
+{"error":"Duet returned an unconfirmed command reply. Read fresh status to reconcile the job; the command will not be repeated."}
+```
+
+Error documents are capped at 64 KiB (65,536 bytes), including JSON escaping.
+Oversized messages keep a UTF-8 prefix, with 64 bytes reserved for object formatting
+and the delivery marker; truncation preserves `sent: false`. There is no truncation
+field. Invalid arguments return `{"error":"Invalid command arguments. Read stderr for usage."}`
+without `sent`.
 Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
 Declining an interactive confirmation returns JSON `null` and status 0 without acting;
 `print` returns the prepared job instead. If saving fails after the command acted, stdout

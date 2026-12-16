@@ -1399,6 +1399,22 @@ async fn binary_stop_sends_once_when_the_other_process_releases_within_the_budge
     );
 }
 
+fn documented_cli_errors() -> Vec<Value> {
+    let guide = include_str!("../../../docs/print.md");
+    let section = guide
+        .split("JSON output has exactly one document")
+        .nth(1)
+        .unwrap()
+        .split("`print` accepts")
+        .next()
+        .unwrap();
+    section
+        .split("```json\n")
+        .skip(1)
+        .map(|block| serde_json::from_str(block.split("```").next().unwrap()).unwrap())
+        .collect()
+}
+
 // Unsupported Stop is refused before telemetry; no listener or printer is needed.
 #[test]
 fn json_not_sent_is_typed_and_keeps_message_and_exit_code() {
@@ -1429,7 +1445,7 @@ fn json_not_sent_is_typed_and_keeps_message_and_exit_code() {
         assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
         assert_eq!(
             serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-            serde_json::json!({"error": message, "sent": false}),
+            documented_cli_errors()[0],
         );
         assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
     }
@@ -1526,4 +1542,73 @@ async fn terminal_service_errors_and_summaries_are_bounded() {
     assert!(expected.len() > 60_000);
     assert!(expected.chars().all(|ch| !ch.is_control() || ch == '\n'));
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documented_uncertain_cli_error_and_escaped_size_cap() {
+    let examples = documented_cli_errors();
+    assert_eq!(examples.len(), 2);
+    assert!(examples[1]["error"].is_string());
+    assert!(examples[1].get("sent").is_none());
+    // Forward a synthetic uncertain backend reply, then an oversized reply with
+    // escaping and multibyte characters, through the real queue CLI.
+    for reply in [
+        examples[1].clone(),
+        serde_json::json!({"error": "\"\\\n\u{1f}é".repeat(20_000), "sent": false}),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let response = reply.clone();
+        let app = axum::Router::new().fallback(move || {
+            let response = response.clone();
+            async move { (axum::http::StatusCode::BAD_REQUEST, axum::Json(response)) }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), PRINTER);
+        let mut command = cli(root.path(), &cfg);
+        command.args(["queue", "--server", &format!("http://{address}"), "list"]);
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            tokio::task::spawn_blocking(move || command.output().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if reply.get("sent").is_none() {
+            assert_eq!(actual, examples[1]);
+        } else {
+            assert_eq!(actual.as_object().unwrap().len(), 2);
+            assert_eq!(actual["sent"], false);
+            let prefix = actual["error"].as_str().unwrap();
+            assert!(reply["error"].as_str().unwrap().starts_with(prefix));
+            let encoded = serde_json::to_vec(&actual).unwrap();
+            assert!(encoded.len() <= 65_536);
+            assert!(encoded.len() > 65_400);
+        }
+        server.abort();
+    }
+}
+
+#[test]
+fn documented_argument_error_matches_binary() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let out = run(root.path(), &cfg, &["status"]);
+    assert_eq!(out.status.code(), Some(2));
+    let guide = include_str!("../../../docs/print.md");
+    let example = guide
+        .split("Invalid arguments return `")
+        .nth(1)
+        .unwrap()
+        .split('`')
+        .next()
+        .unwrap();
+    let expected: Value = serde_json::from_str(example).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        expected
+    );
 }
