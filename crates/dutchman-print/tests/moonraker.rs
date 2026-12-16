@@ -3433,6 +3433,9 @@ async fn cli_damaged_safety_refuses_actions_but_stop_still_reaches_printer() {
 }
 
 #[cfg(unix)]
+#[path = "helpers/recovery_service.rs"]
+mod recovery_service;
+#[cfg(unix)]
 #[path = "helpers/stop_then_load.rs"]
 mod stop_then_load;
 

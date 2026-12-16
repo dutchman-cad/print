@@ -1,8 +1,7 @@
 //! Late durable state must never revive a job stopped through the live fallback.
+use super::recovery_service as service;
 use super::*;
 use std::time::Duration;
-#[path = "recovery_service.rs"]
-mod service;
 
 pub(super) async fn check(kind: &str) {
     for blocked in ["jobs.json", "safety.json", "saved.json"] {

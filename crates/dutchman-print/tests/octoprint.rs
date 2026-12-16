@@ -2167,6 +2167,8 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
     }
 }
 
+#[path = "helpers/recovery_service.rs"]
+mod recovery_service;
 #[cfg(unix)]
 #[path = "helpers/stop_then_load.rs"]
 mod stop_then_load;
@@ -2175,4 +2177,12 @@ mod stop_then_load;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stopped_job_is_not_revived_when_saved_files_load_late() {
     stop_then_load::check("octoprint").await;
+}
+
+#[path = "helpers/unreadable_controls.rs"]
+mod unreadable_controls;
+
+#[tokio::test]
+async fn unreadable_saved_files_allow_only_stop_and_require_fresh_start_review() {
+    unreadable_controls::check().await;
 }

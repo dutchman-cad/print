@@ -67,6 +67,22 @@ pub(super) async fn start_config(root: &Path, settings: Option<String>) -> (Serv
     (child, address)
 }
 pub(super) async fn request(address: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    request_bytes(
+        address,
+        method,
+        path,
+        "application/json",
+        body.to_string().into_bytes(),
+    )
+    .await
+}
+pub(super) async fn request_bytes(
+    address: &str,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: Vec<u8>,
+) -> (u16, Value) {
     use base64::Engine as _;
     tokio::time::timeout(Duration::from_secs(60), async {
         let stream = tokio::net::TcpStream::connect(address).await.unwrap();
@@ -85,9 +101,13 @@ pub(super) async fn request(address: &str, method: &str, path: &str, body: Value
                     base64::engine::general_purpose::STANDARD.encode("test:synthetic-password")
                 ),
             )
-            .header("content-type", "application/json")
-            .header("Plugin-Confirmation", "0123456789abcdef".repeat(4))
-            .body(Full::new(Bytes::from(body.to_string())))
+            .header("content-type", content_type)
+            // Each confirmed action needs a token of its own.
+            .header(
+                "Plugin-Confirmation",
+                dutchman_print::new_job_id().unwrap().repeat(2),
+            )
+            .body(Full::new(Bytes::from(body)))
             .unwrap();
         let response = sender.send_request(request).await.unwrap();
         let status = response.status().as_u16();
