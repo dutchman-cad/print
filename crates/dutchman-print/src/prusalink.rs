@@ -628,7 +628,7 @@ fn digest(
 ) -> Result<String, Error> {
     let text = challenge
         .strip_prefix("Digest ")
-        .ok_or_else(|| refused("Printer needs Digest authentication."))?;
+        .ok_or_else(|| refused("Printer requires authentication. Check printer credentials."))?;
     let mut fields = std::collections::HashMap::new();
     let mut chars = text.chars().peekable();
     while chars.peek().is_some() {
@@ -663,18 +663,20 @@ fn digest(
     }
     let realm = fields
         .get("realm")
-        .ok_or_else(|| refused("Digest realm is missing."))?;
+        .ok_or_else(|| refused("Printer authentication details are missing. Check printer compatibility and read status again."))?;
     let nonce = fields
         .get("nonce")
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| refused("Digest nonce is missing."))?;
+        .ok_or_else(|| {
+            refused("Printer authentication challenge is missing. Read status again.")
+        })?;
     let algorithm = fields.get("algorithm").map(String::as_str).unwrap_or("MD5");
     if !matches!(algorithm, "MD5" | "MD5-sess") {
-        return Err(refused("Printer Digest algorithm is not supported yet."));
+        return Err(refused("Printer authentication algorithm is not supported yet. Choose a supported printer authentication method."));
     }
     let qop = fields.get("qop");
     if qop.is_some_and(|v| !v.split(',').any(|v| v.trim() == "auth")) {
-        return Err(refused("Printer Digest protection is not supported yet."));
+        return Err(refused("Printer authentication protection is not supported yet. Choose a supported printer authentication method."));
     }
     let cnonce = crate::new_job_id().map_err(Error::Failed)?;
     let mut ha1 = md5(&format!("{user}:{realm}:{password}"));
@@ -890,7 +892,7 @@ mod tests {
         let password = format!("synthetic-{}", std::process::id());
         assert!(
             matches!(digest(&challenge, "user", &password, "GET", "/", 1),
-            Err(Error::Refused(message)) if message == "Digest nonce is missing.")
+            Err(Error::Refused(message)) if message == "Printer authentication challenge is missing. Read status again.")
         );
     }
 
@@ -926,7 +928,7 @@ mod tests {
         fuzz_digest(b"Basic realm=r");
         assert!(
             matches!(digest("Basic realm=r", "synthetic-user", &password, "GET", "/", 1),
-            Err(Error::Refused(message)) if message == "Printer needs Digest authentication.")
+            Err(Error::Refused(message)) if message == "Printer requires authentication. Check printer credentials.")
         );
         // Invalid UTF-8 and oversized buffers are rejected before Digest parsing.
         fuzz_digest(&[0xff]);
@@ -1163,17 +1165,17 @@ mod tests {
     fn digest_variants_and_refusals() {
         let password = format!("synthetic-{}", std::process::id());
         for (challenge, message) in [
-            ("Basic realm=test", "Printer needs Digest authentication."),
-            ("Digest nonce=n", "Digest realm is missing."),
-            ("Digest realm=r", "Digest nonce is missing."),
-            ("Digest realm=r, nonce=\"\"", "Digest nonce is missing."),
+            ("Basic realm=test", "Printer requires authentication. Check printer credentials."),
+            ("Digest nonce=n", "Printer authentication details are missing. Check printer compatibility and read status again."),
+            ("Digest realm=r", "Printer authentication challenge is missing. Read status again."),
+            ("Digest realm=r, nonce=\"\"", "Printer authentication challenge is missing. Read status again."),
             (
                 "Digest realm=r, nonce=n, algorithm=SHA-256",
-                "Printer Digest algorithm is not supported yet.",
+                "Printer authentication algorithm is not supported yet. Choose a supported printer authentication method.",
             ),
             (
                 "Digest realm=r, nonce=n, qop=auth-int",
-                "Printer Digest protection is not supported yet.",
+                "Printer authentication protection is not supported yet. Choose a supported printer authentication method.",
             ),
         ] {
             assert!(

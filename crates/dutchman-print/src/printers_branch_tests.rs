@@ -776,7 +776,7 @@ async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_co
     backend.jobs.lock().await.insert("one".into(), p.clone());
     not_sent(
         backend.review_action("cancel", "test", Some("one")).await,
-        "The live job differs from the reviewed job. No command was sent.",
+        "The live job differs from the reviewed job. Read fresh status and confirm again.",
     );
     *m.detail.lock().await = "IDLE".into();
     *m.identity.lock().await = None;
@@ -2787,7 +2787,7 @@ async fn recovered_model_stop_binds_trimmed_name_and_preserves_live_state_on_ref
         backend.jobs.lock().await.insert("one".into(), p);
         not_sent(
             backend.stop_live("test", "7", &m.name, None).await,
-            "The live job differs from the reviewed job. No command was sent.",
+            "The live job differs from the reviewed job. Read fresh status and confirm again.",
         );
         let saved = backend.tracked("one").await.unwrap();
         assert_eq!(saved.remote.as_deref(), Some("7"));
@@ -3557,7 +3557,7 @@ async fn prusalink_resume_requires_paused_and_filename_must_match() {
     backend.jobs.lock().await.insert("one".into(), p.clone());
     not_sent(
         backend.dispatch_control(&mut p, "pause", &mut None).await,
-        "The live job differs from the reviewed job. No command was sent.",
+        "The live job differs from the reviewed job. Read fresh status and confirm again.",
     );
     assert!(m
         .requests

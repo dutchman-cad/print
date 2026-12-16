@@ -1120,10 +1120,10 @@ impl Backend for Safety {
                     .inner
                     .bed_ready(&job.printer, printer.detail.as_deref())
             {
-                return Err(Error::Refused(format!(
-                    "Check that {} has a clear bed, then acknowledge it in this run or through the server for {}.",
-                    printer.name, printer.id
-                )));
+                return Err(Error::Refused(
+                    "Bed clearance needs acknowledgement. Check the bed, then confirm it is clear."
+                        .into(),
+                ));
             }
             if state.reviews.get(id).is_none_or(|current| {
                 current.printer != review.printer
@@ -1601,7 +1601,8 @@ mod tests {
         let calls = backend.calls.load(Ordering::SeqCst);
         let expected = match safety.printer("one").await.unwrap().needs_clearing_reason {
             Some(reason) => reason,
-            None => "Check that one has a clear bed, then acknowledge it in this run or through the server for one.".into(),
+            None => "Bed clearance needs acknowledgement. Check the bed, then confirm it is clear."
+                .into(),
         };
         assert!(
             matches!(safety.start(id).await, Err(Error::Refused(message)) if message == expected)

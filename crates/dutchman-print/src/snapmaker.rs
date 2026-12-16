@@ -9,8 +9,9 @@ pub mod http;
 #[path = "snapmaker_sacp.rs"]
 pub mod sacp;
 
-pub const MONITORING_2: &str = "Snapmaker 2.0 printers are monitoring only. Snapmaker has not published an HTTP contract for uploading, starting, pausing, resuming, or stopping a job on them, only connect, status, and disconnect, so Print never sends one. Use the touchscreen or Snapmaker Luban.";
-pub const MONITORING_J1: &str = "Snapmaker J1 and Artisan printers are monitoring only. Snapmaker has not published the SACP commands for 3D printing, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the touchscreen or Snapmaker Luban.";
+pub const MONITORING_2: &str =
+    "Snapmaker 2.0 control is not supported yet. Use the touchscreen or Snapmaker Luban.";
+pub const MONITORING_J1: &str = "Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban.";
 
 /// These Snapmaker families support monitoring only.
 pub(crate) fn controls() -> Vec<&'static str> {

@@ -23,7 +23,8 @@ pub const IDLE: &str = "online, no job";
 pub const ACTIVE: &str = "online, job active";
 pub const PAUSE: &str = "Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server.";
 pub const RESUME: &str = "Repetier-Server reports no paused state, so a paused job cannot be verified. Resume the job in Repetier-Server.";
-pub const STOP: &str = "Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server.";
+pub const STOP: &str =
+    "Print can Stop only jobs it started on Repetier-Server. Stop other jobs in Repetier-Server.";
 use crate::proxy::Stream;
 
 pub struct Client {

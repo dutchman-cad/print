@@ -113,7 +113,9 @@ pub(super) fn check_materials(
         let mut found: Option<String> = None;
         let mut record = |value: &str| -> Result<(), Error> {
             if value.len() > 128 || value.chars().any(char::is_control) {
-                return Err(refuse("Sliced nozzle setting is invalid. Prepare again."));
+                return Err(refuse(
+                    "The sliced nozzle setting could not be read. Prepare again.",
+                ));
             }
             if found.as_deref().is_some_and(|old| old != value) {
                 return Err(refuse(
@@ -177,7 +179,9 @@ pub(super) fn check_materials(
         let required = filament
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-            .ok_or_else(|| refuse("Sliced filament material is invalid. Prepare again."))?;
+            .ok_or_else(|| {
+                refuse("The sliced filament material could not be read. Prepare again.")
+            })?;
         let mapping = config.ams_mapping.get(&(index + 1).to_string());
         let key = match mapping {
             Some(slot) if *slot <= 15 => format!("tray_{slot}"),
@@ -560,7 +564,7 @@ mod tests {
         for value in [json!("x".repeat(129)), json!("0.4\n")] {
             refusal(
                 check(&config, json!({"nozzle_diameter":value}), b""),
-                "Sliced nozzle setting is invalid. Prepare again.",
+                "The sliced nozzle setting could not be read. Prepare again.",
             );
         }
         refusal(check(&config, json!({"nozzle_diameter":0.4,"nozzle_type":"brass"}), b""), "Sliced nozzle material brass differs from installed nozzle material steel. Fit a matching nozzle or prepare again.");
@@ -586,7 +590,7 @@ mod tests {
                     json!({"nozzle_diameter":0.4,"filament_type":[filament]}),
                     b"",
                 ),
-                "Sliced filament material is invalid. Prepare again.",
+                "The sliced filament material could not be read. Prepare again.",
             );
         }
         let settings = json!({"nozzle_diameter":0.4,"filament_type":["PLA"]});

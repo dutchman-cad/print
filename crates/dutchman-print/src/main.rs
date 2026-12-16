@@ -852,7 +852,7 @@ async fn prepare_cli(
     // Dropping the preparation ends it.
     let prepared = tokio::select! {
         prepared = backend.prepare(id, &input, printer, options) => prepared,
-        () = stopped() => Err(Error::Refused("Stopped. Nothing was sent to the printer.".into())),
+        () = stopped() => Err(Error::Refused("Preparation stopped. Prepare and review a new job.".into())),
     };
     // Listening replaces the default action for the rest of the run, so restore it.
     tokio::spawn(async {

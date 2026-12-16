@@ -296,6 +296,9 @@ Use `--help` on the executable or any subcommand to see its commands and options
 The `help` command also shows help, for example `dutchman-print help queue add`.
 Use `--version` on the executable to print its version.
 
+Control refusals explain the next step. Unsupported controls direct you to the printer
+or vendor software; read fresh status and confirm again when the running job changes.
+
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
