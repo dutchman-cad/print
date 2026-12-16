@@ -2104,6 +2104,7 @@ mod tests {
         history_metadata: std::sync::atomic::AtomicBool,
         delayed_job: std::sync::atomic::AtomicBool,
         refuse_cancel: std::sync::atomic::AtomicBool,
+        hold_cancel_send: std::sync::atomic::AtomicBool,
         cancel_entered: Semaphore,
         cancel_release: Semaphore,
     }
@@ -2131,6 +2132,7 @@ mod tests {
                 history_metadata: std::sync::atomic::AtomicBool::new(false),
                 delayed_job: std::sync::atomic::AtomicBool::new(false),
                 refuse_cancel: std::sync::atomic::AtomicBool::new(false),
+                hold_cancel_send: std::sync::atomic::AtomicBool::new(false),
                 cancel_entered: Semaphore::new(0),
                 cancel_release: Semaphore::new(0),
             }
@@ -2287,6 +2289,11 @@ mod tests {
                     return Err(Error::NotSent("Cancel was not sent. Confirm again.".into()));
                 }
                 self.command_guard().await?;
+                if self.hold_cancel_send.load(Ordering::SeqCst) {
+                    crate::stop_deadline::sending()?;
+                    self.cancel_entered.add_permits(1);
+                    self.cancel_release.acquire().await.unwrap().forget();
+                }
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 job.state = JobState::Cancelled;
@@ -2802,6 +2809,157 @@ mod tests {
             }
             assert_eq!(backend.controls.lock().await.len(), 1);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_stop_and_cancel_are_sent_once() {
+        check_combined_stop_cancel("sent").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_stop_survives_unsent_cancel() {
+        check_combined_stop_cancel("refused").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_expires_while_cancel_is_sending() {
+        check_combined_stop_cancel("expired").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_stop_and_cancel_survive_shutdown() {
+        check_combined_stop_cancel("shutdown").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_unsent_stop_and_cancel_leave_no_bed_check() {
+        check_combined_stop_cancel("both_unsent").await;
+    }
+
+    async fn check_combined_stop_cancel(case: &str) {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        safety
+            .prepare(
+                "job0",
+                &dir.path().join("reviewed.3mf"),
+                "one",
+                Options::default(),
+            )
+            .await
+            .unwrap();
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .get_mut("job0")
+            .unwrap()
+            .started_at = Some(crate::history::now());
+        // Both confirmations are fresh before either dispatch begins.
+        let confirmations = crate::confirmation::Confirmations::new(None);
+        for action in ["stop", "cancel"] {
+            let intent = crate::confirmation::Intent {
+                action: action.into(),
+                printer: "one".into(),
+                job: (action == "cancel").then(|| "job0".into()),
+            };
+            let challenge = confirmations
+                .issue(
+                    &safety,
+                    intent.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(3600),
+                )
+                .await
+                .unwrap();
+            confirmations
+                .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+                .await
+                .unwrap();
+        }
+        let both_unsent = case == "both_unsent";
+        let refused = case == "refused" || both_unsent;
+        let expired = case == "expired" || both_unsent;
+        backend.reword_unsent.store(both_unsent, Ordering::SeqCst);
+        backend.refuse_cancel.store(refused, Ordering::SeqCst);
+        backend.hold_cancel_send.store(!refused, Ordering::SeqCst);
+        let cancel = async { crate::stop_deadline::run(safety.cancel("job0")).await };
+        let stop = async {
+            backend.cancel_entered.acquire().await.unwrap().forget();
+            let held = backend.command_lock.lock().await;
+            backend.bounded_controls.store(expired, Ordering::SeqCst);
+            let dispatch = crate::stop_deadline::run(safety.stop("one", "job0", "job0", None));
+            let result = if case == "shutdown" {
+                let (result, shutdown) = tokio::join!(dispatch, safety.shutdown());
+                shutdown.unwrap();
+                result
+            } else {
+                dispatch.await
+            };
+            drop(held);
+            backend.cancel_release.add_permits(1);
+            result
+        };
+        let (cancel, stop) = tokio::join!(cancel, stop);
+        assert_eq!(cancel.is_ok(), !refused);
+        assert_eq!(stop.is_ok(), !expired);
+        if refused {
+            assert!(matches!(cancel, Err(Error::NotSent(_))));
+        }
+        if expired {
+            assert!(matches!(stop, Err(Error::NotSent(_))));
+        }
+        let sent = backend.controls.lock().await.clone();
+        assert_eq!(
+            sent.iter().filter(|(action, _)| action == "cancel").count(),
+            usize::from(!refused)
+        );
+        assert_eq!(
+            sent.iter().filter(|(action, _)| action == "stop").count(),
+            usize::from(!expired)
+        );
+        assert_eq!(
+            safety.printer("one").await.unwrap().needs_clearing,
+            Some(!sent.is_empty())
+        );
+        if both_unsent {
+            assert!(!safety.stops.lock().await.contains_key("job0"));
+            assert_eq!(safety.job("job0").await.unwrap().state, JobState::Printing);
+            safety.printer("one").await.unwrap();
+            tokio::task::yield_now().await;
+            assert!(backend.controls.lock().await.is_empty());
+            assert_eq!(safety.history_pending.records.lock().await.len(), 1);
+            safety.shutdown().await.unwrap();
+            assert!(
+                crate::history::query(dir.path(), &crate::history::Filter::default())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            return;
+        }
+        // Stop's synthetic status can remain Printing after an unsent Cancel.
+        // Reconcile the terminal job as the next printer status would do.
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Cancelled;
+        safety.poll_history(true).await.unwrap();
+        safety.shutdown().await.unwrap();
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(matches!(
+            records[0].outcome.as_str(),
+            "stopped" | "cancelled"
+        ));
+        for _ in 0..3 {
+            safety.job("job0").await.unwrap();
+            safety.printer("one").await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*backend.controls.lock().await, sent);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]
