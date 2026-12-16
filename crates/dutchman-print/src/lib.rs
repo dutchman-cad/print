@@ -368,6 +368,29 @@ mod stop_deadline;
 
 #[cfg(test)]
 extern crate self as dutchman_print;
+// tests/helpers/moonraker.rs, loaded into unit tests, calls `crate::controls::optional`
+// as it does in the integration tests.
+#[cfg(test)]
+mod controls {
+    use serde_json::Value;
+    /// Mutate exactly one optional leaf in an otherwise valid synthetic response.
+    pub fn optional(mut value: Value, change: &Option<(String, Option<Value>)>) -> Value {
+        let Some((pointer, replacement)) = change else {
+            return value;
+        };
+        let Some((parent, key)) = pointer.rsplit_once('/') else {
+            return value;
+        };
+        if let Some(object) = value.pointer_mut(parent).and_then(Value::as_object_mut) {
+            if let Some(replacement) = replacement {
+                object.insert(key.into(), replacement.clone());
+            } else {
+                object.remove(key);
+            }
+        }
+        value
+    }
+}
 
 #[doc(hidden)]
 pub use server::fuzz_error_reply;

@@ -265,6 +265,7 @@ mod tests {
                             final_control: false,
                             deadline: Instant::now() + Duration::from_secs(4),
                             state: Arc::new(AtomicU8::new(initial)),
+                            intermediate_written: Arc::new(AtomicBool::new(false)),
                         };
                         let worker = budget.clone();
                         let mut guard = (initial == 3).then(|| InFlight(Some(budget.clone())));
