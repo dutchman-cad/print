@@ -1089,6 +1089,115 @@ mod tests {
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
     }
 
+    async fn assert_bed_check_refusal(safety: &Safety, backend: &BlockingStart, id: &str) {
+        let calls = backend.calls.load(Ordering::SeqCst);
+        assert!(
+            matches!(safety.start(id).await, Err(Error::Refused(message))
+            if message == "Check that one has a clear bed, then acknowledge it in this run or through the server for one.")
+        );
+        assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(backend.job(id).await.unwrap().state, JobState::Ready);
+    }
+
+    #[tokio::test]
+    async fn start_checks_nanosecond_clearance_boundaries() {
+        for expiry in [false, true] {
+            let limit = Duration::from_secs(if expiry { 900 } else { 10 });
+            for offset in [-1_i32, 0, 1] {
+                let (_dir, safety, backend) = prepared(&["one"]).await;
+                backend.manual_bed_check.store(true, Ordering::SeqCst);
+                let mut safety = safety.timing(
+                    Arc::new(FixedClock(Duration::ZERO)),
+                    Duration::from_secs(5),
+                    Duration::from_secs(900),
+                );
+                safety.clear("one").await.unwrap();
+                // Regular observations keep the polling gap independent of expiry.
+                if expiry {
+                    for seconds in (5..900).step_by(5) {
+                        safety.clock = Arc::new(FixedClock(Duration::from_secs(seconds)));
+                        assert_eq!(
+                            safety.printer("one").await.unwrap().needs_clearing,
+                            Some(false)
+                        );
+                    }
+                }
+                let now = match offset {
+                    -1 => limit - Duration::from_nanos(1),
+                    0 => limit,
+                    _ => limit + Duration::from_nanos(1),
+                };
+                safety.clock = Arc::new(FixedClock(now));
+                let expired = offset > 0 || (expiry && offset == 0);
+                if expired {
+                    assert_bed_check_refusal(&safety, &backend, "job0").await;
+                } else {
+                    backend.release.add_permits(1);
+                    assert_eq!(
+                        safety.start("job0").await.unwrap().state,
+                        JobState::Printing
+                    );
+                    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn start_requires_new_bed_check_after_restart_end_stop_and_offline() {
+        for event in ["restart", "end", "stop", "offline"] {
+            let (dir, safety, backend) = prepared(&["one", "one"]).await;
+            backend.manual_bed_check.store(true, Ordering::SeqCst);
+            let mut safety = safety.timing(
+                Arc::new(FixedClock(Duration::ZERO)),
+                Duration::from_secs(5),
+                Duration::from_secs(900),
+            );
+            safety.clear("one").await.unwrap();
+            assert_eq!(
+                safety.printer("one").await.unwrap().needs_clearing,
+                Some(false)
+            );
+            match event {
+                "restart" => {
+                    let store = dir.path().join("safety.json");
+                    safety.save(&store).await.unwrap();
+                    let restarted = Safety::new(backend.clone()).timing(
+                        Arc::new(FixedClock(Duration::from_nanos(1))),
+                        Duration::from_secs(5),
+                        Duration::from_secs(900),
+                    );
+                    restarted.restore(&store).await.unwrap();
+                    safety = restarted;
+                }
+                "end" => {
+                    backend.release.add_permits(1);
+                    safety.start("job0").await.unwrap();
+                    backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+                }
+                "stop" => {
+                    safety.stop("one", "", "", None).await.unwrap();
+                }
+                _ => {
+                    backend.fail_status.store(true, Ordering::SeqCst);
+                    assert!(matches!(
+                        safety.printer("one").await,
+                        Err(Error::Unavailable)
+                    ));
+                    backend.fail_status.store(false, Ordering::SeqCst);
+                }
+            }
+            assert_bed_check_refusal(&safety, &backend, "job1").await;
+            // A fresh acknowledgement permits Start again; no configuration is tightened.
+            safety.clear("one").await.unwrap();
+            backend.release.add_permits(1);
+            assert_eq!(
+                safety.start("job1").await.unwrap().state,
+                JobState::Printing
+            );
+        }
+    }
+
     #[tokio::test]
     async fn cancel_ready_preserves_clearance_but_printing_withdraws_it() {
         for job_state in [JobState::Ready, JobState::Printing] {
@@ -1276,6 +1385,7 @@ mod tests {
         calls: AtomicUsize,
         actions: AtomicUsize,
         fail_status: std::sync::atomic::AtomicBool,
+        manual_bed_check: std::sync::atomic::AtomicBool,
         remove_prepared: std::sync::atomic::AtomicBool,
         stop_loses_status: std::sync::atomic::AtomicBool,
         history_metadata: std::sync::atomic::AtomicBool,
@@ -1291,6 +1401,7 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 actions: AtomicUsize::new(0),
                 fail_status: std::sync::atomic::AtomicBool::new(false),
+                manual_bed_check: std::sync::atomic::AtomicBool::new(false),
                 remove_prepared: std::sync::atomic::AtomicBool::new(false),
                 stop_loses_status: std::sync::atomic::AtomicBool::new(false),
                 history_metadata: std::sync::atomic::AtomicBool::new(false),
@@ -1309,7 +1420,7 @@ mod tests {
 
     impl Backend for BlockingStart {
         fn bed_ready(&self, _printer: &str, _detail: Option<&str>) -> bool {
-            true
+            !self.manual_bed_check.load(Ordering::SeqCst)
         }
 
         fn printers(&self) -> Reply<'_, Vec<Printer>> {
