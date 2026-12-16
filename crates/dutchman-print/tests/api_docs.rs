@@ -147,7 +147,7 @@ fn control_route_error_schemas_document_not_sent() {
             "Missing field for {route}"
         );
         assert!(
-            line.contains("no machine command bytes were written"),
+            line.contains("nothing reached the printer"),
             "Missing meaning for {route}"
         );
         assert!(line.contains(link), "Missing explanation link for {route}");
