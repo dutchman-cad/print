@@ -110,10 +110,11 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
   control jobs; the user name defaults to `dutchman` (`--user`). See
   [Server settings and hardening](print.md#server-settings-and-hardening).
 - **Restarts.** The queue, its order, bindings, refusal reasons, and attempt markers survive a
-  restart. Bed acknowledgements do not. Tracked jobs are reconciled with live printer status
-  before control.
-- **Shutdown.** On Ctrl-C or SIGTERM, `serve` closes printer connections within three
-  seconds. It sends no machine action, so running prints continue on the printers.
+  restart. Bed acknowledgements do not. Before control, Print compares tracked jobs with live
+  printer status to establish what happened (reconciliation).
+- **Shutdown.** On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes
+  printer connections within six seconds. Shutdown itself sends no machine action.
+  See [Service shutdown](print.md#service-shutdown) for service-manager settings.
 
 ## The daily loop
 
@@ -230,8 +231,9 @@ with the printer and tracked job, and never repeat an uncertain Start. See
 
 ## Bed clearance
 
-Print will not start a job until a person has acknowledged that the printer's bed is checked
-and clear, because it cannot see the bed. The acknowledgement is its own confirmed action,
+Print requires a bed-clear signal before Start because it cannot see the bed.
+Normally a person checks and acknowledges it; PrusaLink `READY` can supply that signal
+under the conditions below. The acknowledgement is its own confirmed action,
 separate from Start, and it is recorded in [history](#history).
 
 - The running server holds the acknowledgement; a separate command cannot keep it. The CLI
@@ -284,8 +286,6 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
 
 If Stop or Cancel explicitly reports that nothing was sent, follow
 [When nothing was sent](#when-nothing-was-sent). Do not assume the printer has stopped.
-See [Stop: read this first](print.md#stop-read-this-first) for confirmation, timing and
-safety checks.
 
 ## History
 
