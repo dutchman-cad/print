@@ -273,7 +273,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
                     eprintln!("{summary}");
                 }
                 if !confirm(summary, yes)? {
-                    return Ok(());
+                    return output(&Value::Null);
                 }
                 client.json(Method::POST, &format!("/api/v1/printers/{}/clear", segment(&printer)), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?;
             }
@@ -294,7 +294,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
                 eprintln!("{summary}");
             }
             if !confirm(summary, yes)? {
-                return Ok(());
+                return output(&Value::Null);
             }
             client.json(Method::POST, &format!("{path}/dispatch"), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?
         }

@@ -270,6 +270,17 @@ written as monitoring only, without a slicer.
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
+JSON output has exactly one document on stdout, including failures. This applies to
+`printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
+and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
+subcommand. Successful responses retain their command-specific fields. Failures return
+`{"error":"message"}`; diagnostics, usage, progress, and confirmation hints go to stderr.
+Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
+Declining an interactive confirmation returns JSON `null` and status 0 without acting;
+`print` returns the prepared job instead. If saving fails after the command acted, stdout
+has the command's result, stderr has the error, and the exit status is 1.
+Help and version requests print plain text and exit 0, even alongside `--json`.
+
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
@@ -628,8 +639,9 @@ your own data folder.
 The installed legacy Orca Flatpak reports 2.0.0 in its package metadata and
 `OrcaSlicer-01.10.01.50` in CLI help. Its bundled `Bambu Lab A1 0.4 nozzle`,
 `0.20mm Standard @BBL A1`, and `Generic PLA @BBL A1` presets fail validation: relative
-extrusion is enabled, but `before_layer_change_gcode` is empty. The CLI asks for `G92 E0`
-to reset extrusion at every layer and exits with status 205 before slicing.
+extrusion is enabled, but `before_layer_change_gcode` is empty. Orca asks for `G92 E0`
+to reset extrusion at every layer and exits with status 205 before slicing; Dutchman
+reports this slicer failure with exit status 1.
 
 To use that installation, save an A1 printer preset with `G92 E0` in its before-layer-change
 G-code, and select the saved preset's name. The manual test can verify this correction by

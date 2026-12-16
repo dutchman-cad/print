@@ -56,7 +56,10 @@ fn stderr(out: &Output) -> String {
 }
 fn refused(out: Output, message: &str) {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(out.stdout.is_empty());
+    if !out.stdout.is_empty() {
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(value["error"], message);
+    }
     assert_eq!(stderr(&out).trim(), format!("dutchman-print: {message}"));
 }
 fn json(out: Output) -> Value {
@@ -505,7 +508,10 @@ fn answering_no_on_a_terminal_changes_nothing() {
     let declined = |args: &[&str], question: &str| {
         let out = answer(root.path(), &cfg, "n", args);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        assert!(out.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            Value::Null
+        );
         assert!(stderr(&out).contains(question), "{}", stderr(&out));
         assert!(stderr(&out).contains("[y/N]"), "{}", stderr(&out));
     };
@@ -687,4 +693,162 @@ fn config_mistakes_name_printer_field_and_fix() {
             "{name}"
         );
     }
+}
+
+// from_slice requires EOF after whitespace: a second document or a progress line
+// on stdout fails this assertion as well as malformed JSON.
+#[test]
+fn json_command_failure_matrix() {
+    let rows: &[&[&str]] = &[
+        &["printers", "--json"],
+        &["history", "--json"],
+        &["history", "--summary", "--json"],
+        &["check", "demo", "--json"],
+        &["fingerprint", "demo", "--json"],
+        &["print", "part.3mf", "--printer", "demo", "--json"],
+        &["status", "missing"],
+        &["cancel", "missing", "--yes"],
+        &["stop", "demo", "--yes"],
+        &["pause", "demo", "--yes"],
+        &["resume", "demo", "--yes"],
+        &["queue", "add", "part.3mf", "--printer", "demo"],
+        &["queue", "list"],
+        &["queue", "remove", "missing"],
+        &["queue", "move", "missing", "0"],
+        &["queue", "proposals"],
+        &["queue", "dispatch", "missing", "--printer", "demo", "--yes"],
+    ];
+    for row in rows {
+        for bad_arguments in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let cfg = root.path().join("missing.toml");
+            let mut args = row.to_vec();
+            // An invalid URL refuses queue operations without contacting a host.
+            if args.first() == Some(&"queue") {
+                args.splice(1..1, ["--server", "invalid"]);
+            }
+            if bad_arguments {
+                args.push("--invalid-option");
+            }
+            let out = run(root.path(), &cfg, &args);
+            assert_eq!(
+                out.status.code(),
+                Some(if bad_arguments { 2 } else { 1 }),
+                "{args:?}"
+            );
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(
+                value["error"].as_str().is_some_and(|s| !s.is_empty()),
+                "{args:?}: {value}"
+            );
+            assert!(!out.stderr.is_empty(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn json_simulated_success_and_offline_matrix() {
+    for offline in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), &format!("{PRINTER}offline = {offline}\n"));
+        for (args, field) in [
+            (vec!["printers", "--json"], None),
+            (vec!["history", "--json"], None),
+            (vec!["history", "--summary", "--json"], Some("total")),
+            (vec!["check", "demo", "--json"], Some("printer")),
+        ] {
+            let out = run(root.path(), &cfg, &args);
+            assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            if let Some(field) = field {
+                assert!(value.get(field).is_some(), "{args:?}: {value}");
+            } else {
+                assert!(value.is_array(), "{args:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn json_job_action_success_and_refusal_matrix() {
+    for action in ["status", "pause", "resume", "cancel", "stop"] {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), PRINTER);
+        let id = start(root.path(), &cfg);
+        if action == "resume" {
+            json(run(root.path(), &cfg, &["pause", "demo", "--yes"]));
+        }
+        let args = match action {
+            "status" => vec![action, id.as_str()],
+            "cancel" => vec![action, id.as_str(), "--yes"],
+            _ => vec![action, "demo", "--yes"],
+        };
+        let out = run(root.path(), &cfg, &args);
+        assert_eq!(out.status.code(), Some(0), "{action}: {}", stderr(&out));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(value.get("id").is_some(), "{action}: {value}");
+        if action != "status" {
+            let out = run(root.path(), &cfg, &[action, "missing"]);
+            assert_eq!(out.status.code(), Some(1));
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(value["error"].is_string());
+            assert!(!out.stderr.is_empty());
+        }
+    }
+}
+
+#[test]
+fn json_print_prepare_refusal_and_offline_matrix() {
+    for (offline, start_requested, code) in [(false, false, 0), (false, true, 1), (true, false, 1)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let cfg = simulated(root.path(), &format!("{PRINTER}offline = {offline}\n"));
+        let part = root.path().join("part.3mf");
+        model(&part);
+        let mut args = vec![
+            "print",
+            part.to_str().unwrap(),
+            "--printer",
+            "demo",
+            "--json",
+        ];
+        if start_requested {
+            args.push("--yes");
+        }
+        let out = run(root.path(), &cfg, &args);
+        assert_eq!(out.status.code(), Some(code), "{}", stderr(&out));
+        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if code == 0 {
+            assert_eq!(value["state"], "ready");
+            assert!(value["estimate"].is_object());
+        } else {
+            assert!(value["error"].is_string());
+            assert!(!out.stderr.is_empty());
+        }
+    }
+}
+
+/// The printer already acted, so stdout keeps that result and adds no second document.
+#[test]
+fn failed_save_after_an_action_keeps_one_json_document() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    start(root.path(), &cfg);
+    let saved = std::fs::read_dir(root.path().join("data"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("simulation-")
+                && name.ends_with(".json")
+                && !name.ends_with(".safety.json")
+        })
+        .unwrap();
+    // A folder in the way of the temporary file makes the final save fail.
+    std::fs::create_dir(saved.with_extension("new")).unwrap();
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value.get("id").is_some(), "{value}");
+    assert!(stderr(&out).contains("Cannot save simulated jobs."));
 }
