@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     pub id: String,
     pub job: String,
@@ -962,8 +961,7 @@ mod damage_regressions {
                 value[0]["future"] = serde_json::json!(true);
             }
             let bytes = serde_json::to_vec(&value).unwrap();
-
-            assert!(parse_queue(&bytes).is_err());
+            assert_eq!(parse_queue(&bytes).is_err(), wrong_type);
         }
     }
 }

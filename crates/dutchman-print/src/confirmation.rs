@@ -13,7 +13,6 @@ pub struct Intent {
     pub job: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Observation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
@@ -64,7 +63,6 @@ pub struct Challenge {
     pub expires_at: u64,
 }
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Entry {
     challenge: Challenge,
     digest: Option<String>,
@@ -72,7 +70,6 @@ struct Entry {
     job_state: Option<JobState>,
 }
 #[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Ledger {
     challenges: HashMap<String, Entry>,
     headers: HashMap<String, u64>,
@@ -1137,9 +1134,12 @@ mod damage_regressions {
             } else {
                 value["future"] = serde_json::json!(true);
             }
+            // A field from a newer version is ignored.
             let bytes = serde_json::to_vec(&value).unwrap();
-
-            assert!(serde_json::from_slice::<Ledger>(&bytes).is_err());
+            assert_eq!(
+                serde_json::from_slice::<Ledger>(&bytes).is_err(),
+                wrong_type
+            );
         }
     }
 }
@@ -1154,7 +1154,6 @@ mod damaged_ledger_disk_tests {
         for bytes in [
             b"".as_slice(),
             b"{",
-            b"{\"challenges\":{},\"headers\":{},\"future\":true}",
             b"{\"challenges\":false,\"headers\":{}}",
         ] {
             std::fs::write(&path, bytes).unwrap();

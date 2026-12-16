@@ -35,7 +35,6 @@ impl Clock for SystemClock {
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 struct Running {
     job: Job,
     created: Duration,
@@ -854,8 +853,10 @@ mod damage_regressions {
                 value["job"]["future"] = serde_json::json!(true);
             }
             let bytes = serde_json::to_vec(&value).unwrap();
-
-            assert!(serde_json::from_slice::<BTreeMap<String, Running>>(&bytes).is_err());
+            assert_eq!(
+                serde_json::from_slice::<BTreeMap<String, Running>>(&bytes).is_err(),
+                wrong_type
+            );
         }
     }
 }

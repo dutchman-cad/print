@@ -10,7 +10,6 @@ const MAX_BYTES: u64 = 32 << 20;
 const MAX_LINE: usize = 3072;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Record {
     pub printer: String,
     pub printer_kind: String,
@@ -1462,7 +1461,7 @@ mod damage_regressions {
             }
             let mut bytes = serde_json::to_vec(&value).unwrap();
             bytes.push(b'\n');
-            assert!(parse_history(&bytes).is_err());
+            assert_eq!(parse_history(&bytes).is_err(), wrong_type);
         }
     }
 }

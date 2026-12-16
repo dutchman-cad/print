@@ -90,7 +90,6 @@ pub struct Printer {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Options {
     pub printer_profile: Option<String>,
     pub print_profile: Option<String>,
@@ -129,7 +128,6 @@ impl Options {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Estimate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
@@ -145,7 +143,6 @@ pub struct Estimate {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

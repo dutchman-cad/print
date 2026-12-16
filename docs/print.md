@@ -420,8 +420,9 @@ even when a history write is stalled. A failed Stop still withdraws bed clearanc
 Startup reloads the pending file and migrates a legacy `history` map from older safety
 state. The legacy payload remains recoverable until the new file is synced, then the next
 safety checkpoint omits it. An existing pending file is authoritative, including an empty
-map, so old safety snapshots cannot resurrect finished jobs. Invalid pending files stop
-startup with recovery guidance; they never trigger legacy migration.
+one, so old safety snapshots cannot resurrect finished jobs.
+A damaged pending file is copied to `history-pending.damaged.json` and the service starts
+without it, so damaged history never blocks printer actions.
 
 The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
@@ -2061,11 +2062,7 @@ refused replies and connection failures.
 
 ### Damaged private state
 
-Existing jobs, queue entries, safety reviews, confirmation ledgers and history records
-reject unknown fields and wrong JSON types. Empty JSON snapshot files and truncated JSON
-are errors; restore a valid backup in the private data folder rather than deleting safety
-or confirmation state. Rejected input is left unchanged. Directories in place of files
-and inaccessible folders also fail; check folder permissions before retrying.
-History retains its documented torn-final-line recovery and permits an empty journal.
-Bed clearance must be acknowledged again after restart; used confirmations are never
-made reusable by ignoring a damaged ledger.
+A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
+or `confirmations.json` is refused with the file's name and left unchanged. Restore a valid
+backup of that file instead of deleting it, so used confirmations stay used. Fields written
+by a newer version are ignored. Bed clearance must be acknowledged again after every restart.

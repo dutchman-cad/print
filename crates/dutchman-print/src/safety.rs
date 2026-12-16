@@ -12,11 +12,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::sync::Mutex;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct State {
-    // Read legacy audit metadata until Pending has durably migrated it.
-    #[serde(default, rename = "history", skip_serializing)]
-    _legacy_history: HashMap<String, crate::history::Record>,
     #[serde(skip)]
     cleared: HashMap<String, bool>,
     #[serde(skip)]
@@ -30,7 +26,6 @@ struct State {
     observed: HashMap<String, (Option<String>, Option<String>)>,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Review {
     printer: String,
     path: std::path::PathBuf,
@@ -442,15 +437,15 @@ impl Safety {
         match read_state(path).await {
             Ok(bytes) if bytes.len() <= 16 << 20 => {
                 let state = parse_safety(&bytes)?;
-                if let Some(pending) = self.history_pending_path() {
-                    self.history_pending.restore(&pending, Some(&bytes)).await?;
-                }
                 *self.state.lock().await = state;
+                if let Some(pending) = self.history_pending_path() {
+                    self.history_pending.restore(&pending, Some(&bytes)).await;
+                }
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(pending) = self.history_pending_path() {
-                    self.history_pending.restore(&pending, None).await?;
+                    self.history_pending.restore(&pending, None).await;
                 }
                 Ok(())
             }
@@ -2188,8 +2183,7 @@ mod damage_regressions {
                 value["future"] = serde_json::json!(true);
             }
             let bytes = serde_json::to_vec(&value).unwrap();
-
-            assert!(parse_safety(&bytes).is_err());
+            assert_eq!(parse_safety(&bytes).is_err(), wrong_type);
         }
     }
 }

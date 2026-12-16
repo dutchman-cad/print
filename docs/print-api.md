@@ -728,9 +728,3 @@ Authentication, confirmation requirements, and request deadlines are unchanged.
 Credential privacy applies to printer status and refused commands as well as
 connection and reply errors. API responses must never repeat configured printer
 credentials or authentication values obtained from a printer.
-
-Private saved state rejects unknown record fields and incorrect JSON types. Invalid
-snapshots are not replaced with defaults. Restore a valid backup and check private data
-folder permissions on storage errors. Confirmation ledger read failures identify
-`confirmations.json` without exposing its path or confirmation values. The documented
-history torn-tail recovery remains unchanged.

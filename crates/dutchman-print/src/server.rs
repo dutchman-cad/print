@@ -73,7 +73,6 @@ impl Default for ServerConfig {
     }
 }
 #[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Saved {
     #[serde(default)]
     options: Options,
@@ -1169,7 +1168,10 @@ mod damaged_saved_tests {
             } else {
                 value["one"]["future"] = serde_json::json!(true);
             }
-            assert!(serde_json::from_value::<HashMap<String, Saved>>(value).is_err());
+            assert_eq!(
+                serde_json::from_value::<HashMap<String, Saved>>(value).is_err(),
+                wrong_type
+            );
         }
     }
 }
@@ -1202,57 +1204,28 @@ mod damaged_service_state_tests {
         )
     }
 
+    async fn printers(root: &std::path::Path) -> (StatusCode, String) {
+        let request = Request::builder()
+            .uri("/api/v1/printers")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = service(root).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
     #[tokio::test]
     async fn damaged_service_snapshots_fail_closed_without_replacing_files() {
-        for (name, newer) in [
-            (
-                "jobs.json",
-                serde_json::json!({"one":{"job":{"id":"one","printer":"demo","name":"job","state":"ready","estimate":{}},"created":{"secs":0,"nanos":0},"elapsed":{"secs":0,"nanos":0},"since":null,"future":true}}),
-            ),
-            (
-                "saved.json",
-                serde_json::json!({"one":{"created":{"secs":0,"nanos":0},"future":true}}),
-            ),
-            (
-                "queue.json",
-                serde_json::json!([{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","job":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","target":"any","attempted":false,"future":true}]),
-            ),
-            (
-                "safety.json",
-                serde_json::json!({"reviews":{},"future":true}),
-            ),
-            (
-                "history-pending.json",
-                serde_json::json!({"one":{"printer":"demo","printer_kind":"simulated","outcome":"done","ended_at":"now","future":true}}),
-            ),
-        ] {
-            for bytes in [
-                Vec::new(),
-                b"{".to_vec(),
-                b"false".to_vec(),
-                serde_json::to_vec(&newer).unwrap(),
-            ] {
+        for name in ["jobs.json", "saved.json", "queue.json", "safety.json"] {
+            for bytes in [b"".as_slice(), b"{", b"false"] {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join(name);
-                std::fs::write(&path, &bytes).unwrap();
-                let response = service(dir.path())
-                    .oneshot(
-                        Request::builder()
-                            .uri("/api/v1/printers")
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    response.status(),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "{name}"
-                );
-                let body = axum::body::to_bytes(response.into_body(), 4096)
-                    .await
-                    .unwrap();
-                let message = std::str::from_utf8(&body).unwrap();
+                std::fs::write(&path, bytes).unwrap();
+                let (status, message) = printers(dir.path()).await;
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
                 assert!(
                     message.contains("Check") || message.contains("Remove"),
                     "{name}: {message}"
@@ -1262,21 +1235,21 @@ mod damaged_service_state_tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join(name);
             std::fs::create_dir(&path).unwrap();
-            let response = service(dir.path())
-                .oneshot(
-                    Request::builder()
-                        .uri("/api/v1/printers")
-                        .body(axum::body::Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(
-                response.status(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{name}"
-            );
+            let (status, _) = printers(dir.path()).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{name}");
             assert!(path.is_dir());
+        }
+    }
+
+    #[tokio::test]
+    async fn damaged_pending_history_never_blocks_the_service() {
+        for bytes in [b"".as_slice(), b"{", b"false"] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("history-pending.json"), bytes).unwrap();
+            let (status, message) = printers(dir.path()).await;
+            assert_eq!(status, StatusCode::OK, "{message}");
+            let copy = dir.path().join("history-pending.damaged.json");
+            assert_eq!(std::fs::read(copy).unwrap(), bytes);
         }
     }
 }
