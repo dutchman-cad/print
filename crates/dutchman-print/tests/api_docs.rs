@@ -105,3 +105,74 @@ fn documented_not_sent_examples_match_cli_reply() {
         );
     }
 }
+
+#[test]
+fn control_route_error_schemas_document_not_sent() {
+    let docs = include_str!("../../../docs/print-api.md");
+    let link = "[How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent)";
+    let errors = docs.split("## Errors\n").nth(1).unwrap();
+    let schema = errors
+        .split("### How the service knows nothing was sent")
+        .next()
+        .unwrap();
+    assert!(schema.contains("required `error` string and an optional\n`\"sent\": false`"));
+    assert!(schema.contains(link));
+
+    let mut checked = BTreeSet::new();
+    for route in docs
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `POST /api/v1/"))
+        .filter_map(|line| line.split('`').next())
+        .filter(|route| {
+            matches!(
+                route.rsplit('/').next().unwrap(),
+                "confirmations"
+                    | "start"
+                    | "cancel"
+                    | "pause"
+                    | "resume"
+                    | "stop"
+                    | "clear"
+                    | "dispatch"
+            )
+        })
+    {
+        let prefix = format!("`POST /api/v1/{route}` errors may carry ");
+        let line = docs
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("Document the optional sent field for POST /api/v1/{route}"));
+        assert!(
+            line.contains("`\"sent\": false`"),
+            "Missing field for {route}"
+        );
+        assert!(
+            line.contains("no machine command bytes were written"),
+            "Missing meaning for {route}"
+        );
+        assert!(line.contains(link), "Missing explanation link for {route}");
+        let section = if route.starts_with("printers/") {
+            "### Controls"
+        } else if route.starts_with("queue/") {
+            "## Print farm queue"
+        } else {
+            "## Confirmation for machine actions"
+        };
+        let before_line = docs.split(&prefix).next().unwrap();
+        let heading = before_line
+            .lines()
+            .rev()
+            .find(|line| line.starts_with('#'))
+            .unwrap();
+        assert_eq!(
+            heading, section,
+            "Keep {route} errors in their existing section"
+        );
+        checked.insert(route);
+    }
+    assert_eq!(
+        checked.len(),
+        9,
+        "Review control route error schema coverage"
+    );
+}
