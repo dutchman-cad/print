@@ -286,14 +286,14 @@ text is for people ([Errors](print-api.md#errors)); angle brackets stand for nam
 |---|---|
 | `No compatible idle printer with a cleared bed is available.` | The entry shows this reason in `queue proposals`. Wait for a matching printer to be idle, check its bed, and acknowledge it. Check the entry's `--target`, `--kind`, and `--profile` filters and that a printer has the same kind and presets. |
 | `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
-| `The proposal changed. Read fresh status and confirm again.` | Read `queue proposals` again, then dispatch again. |
+| `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |
 | `This entry is already reviewed for another printer. Remove it and queue the original job again.` | An entry stays bound to the printer you reviewed. `queue remove` it and `queue add` the file again. |
 | `Check that <name> has a clear bed, then acknowledge it in this run or through the server for <id>.` | Look at the bed, then dispatch with `--bed-clear`. |
 | `<name> is not idle. Wait before acknowledging its bed.` | Wait until the printer is idle. |
 | `The printer changed. Read fresh status before acknowledging its bed.` | Read the printer's status and try again. |
-| `Printer readiness is unknown or the printer is busy. Read fresh status before starting.` | Check the printer; try again when it is idle. |
-| `The printer changed since you confirmed; confirm again.` | Review the new summary and confirm again. |
-| `Confirmation is invalid, used, or expired. Confirm again.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
+| `The printer is busy or its readiness is unknown. Check printer status before starting.` | Check the printer; try again when it is idle. |
+| `The printer changed since you confirmed. Ask for a new confirmation.` | Review the new summary and confirm again. |
+| `This confirmation is no longer available. Ask for a new confirmation.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
 | `This action needs confirmation in SolidCraft (or --yes on the command line).` | An API call lacked a confirmation. Request a challenge first. |
 | `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.` | See [When something fails](#5-when-something-fails). Read the `prepared` job, check the printer, then `queue remove`. |
 | `This job is already queued.` | Each prepared job can be queued once. |

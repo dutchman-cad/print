@@ -197,7 +197,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -215,7 +215,9 @@ impl Printers {
             return Err(refuse("Machine identity, firmware, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         let filename = target.filename.clone();
         if client.stored(&filename).await?.is_some() {
@@ -255,7 +257,7 @@ impl Printers {
         if let Err(error) = reply {
             let _ = self.reconcile_duet(target).await;
             return Err(if matches!(error, Error::Unavailable) {
-                refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")
+                refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")
             } else {
                 error
             });

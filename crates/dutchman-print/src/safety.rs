@@ -645,7 +645,7 @@ impl Safety {
         let digest = hash(&file_bytes(&review.path).await?);
         if digest != review.hash {
             return Err(Error::Refused(
-                "Prepared file changed. Prepare and review again.".into(),
+                "Prepared file changed. Prepare and review the job again.".into(),
             ));
         }
         Ok(Some(digest))
@@ -969,7 +969,7 @@ impl Backend for Safety {
             let job = self.inner.job(id).await?;
             if job.state != JobState::Ready {
                 return Err(Error::Refused(
-                    "Only a ready job can be started. Read status to reconcile it.".into(),
+                    "This job is not ready to start. Check its status.".into(),
                 ));
             }
             let printer = self.fresh(&job.printer).await?;
@@ -980,12 +980,16 @@ impl Backend for Safety {
                 .reviews
                 .get(id)
                 .cloned()
-                .ok_or_else(|| Error::Refused("Prepare and review this job again.".into()))?;
+                .ok_or_else(|| {
+                    Error::Refused(
+                        "This job has no saved review. Prepare and review the job again.".into(),
+                    )
+                })?;
             if review.printer != job.printer
                 || hash(&file_bytes(&review.path).await?) != review.hash
             {
                 return Err(Error::Refused(
-                    "Prepared file or printer changed. Prepare and review this job again.".into(),
+                    "Prepared file or printer changed. Prepare and review the job again.".into(),
                 ));
             }
             let mut state = self.state.lock().await;
@@ -997,7 +1001,7 @@ impl Backend for Safety {
                 ));
             }
             if printer.state != PrinterState::Idle {
-                return Err(Error::Refused("Printer readiness is unknown or the printer is busy. Read fresh status before starting.".into()));
+                return Err(Error::Refused("The printer is busy or its readiness is unknown. Check printer status before starting.".into()));
             }
             if self.barrier(&job.printer) != epoch
                 || epoch.1 != 0
@@ -1009,7 +1013,7 @@ impl Backend for Safety {
                         .get(&job.printer)
                         .cloned()
                         .unwrap_or_else(|| {
-                            "Stop requires a fresh bed check. Read status and acknowledge the bed."
+                            "Stop requires another bed check. Check the bed, then confirm it is clear."
                                 .into()
                         }),
                 ));
@@ -1030,7 +1034,7 @@ impl Backend for Safety {
                     || current.hash != review.hash
             }) {
                 return Err(Error::Refused(
-                    "Prepared job changed. Prepare and review again.".into(),
+                    "Prepared job changed. Prepare and review the job again.".into(),
                 ));
             }
             if self.stops.lock().await.get(id).copied().unwrap_or(false) {
@@ -1053,7 +1057,8 @@ impl Backend for Safety {
             }
             if self.barrier(&job.printer) != epoch {
                 return Err(Error::Refused(
-                    "Stop requires a fresh bed check. Read status and acknowledge the bed.".into(),
+                    "Stop requires another bed check. Check the bed, then confirm it is clear."
+                        .into(),
                 ));
             }
             let result = self.inner.start(id).await;
@@ -1851,7 +1856,7 @@ mod tests {
                 }
             }
             assert!(matches!(start.await, Err(Error::Refused(message))
-                if message == "Prepared job changed. Prepare and review again."));
+                if message == "Prepared job changed. Prepare and review the job again."));
             assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
             assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
             assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&true));
@@ -2509,9 +2514,9 @@ mod tests {
         );
         tokio::fs::write(&path, b"changed").await.unwrap();
         assert!(matches!(safety.review_digest(Some("job0")).await,
-            Err(Error::Refused(message)) if message == "Prepared file changed. Prepare and review again."));
+            Err(Error::Refused(message)) if message == "Prepared file changed. Prepare and review the job again."));
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review this job again."));
+            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review the job again."));
         tokio::fs::remove_file(&path).await.unwrap();
         assert!(matches!(safety.start("job0").await,
             Err(Error::Refused(message)) if message == "Prepared file is missing. Prepare and review it again."));
@@ -2527,13 +2532,13 @@ mod tests {
             .unwrap()
             .printer = "two".into();
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review this job again."));
+            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review the job again."));
         safety.state.lock().await.reviews.remove("job0");
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Prepare and review this job again."));
+            Err(Error::Refused(message)) if message == "This job has no saved review. Prepare and review the job again."));
         backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ended;
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Only a ready job can be started. Read status to reconcile it."));
+            Err(Error::Refused(message)) if message == "This job is not ready to start. Check its status."));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -2890,7 +2895,7 @@ mod tests {
                         .await
                         .unwrap()
                         .unwrap(),
-                    Err(Error::Refused(message)) if message == "Stop requires a fresh bed check. Read status and acknowledge the bed."
+                    Err(Error::Refused(message)) if message == "Stop requires another bed check. Check the bed, then confirm it is clear."
                 ));
                 timeout(Duration::from_secs(30), control)
                     .await

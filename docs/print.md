@@ -647,7 +647,7 @@ live job identity, name, and optional file path must still match.
 An unused challenge from before a service restart returns 409 with
 `The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with
-"The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
+"The printer changed since you confirmed. Ask for a new confirmation." Invalid, expired, or consumed
 challenges and reused header values also return 409. Obtain a new challenge and confirmation;
 never automatically repeat Start after an uncertain result.
 
@@ -935,6 +935,9 @@ Printer JSON includes optional `needs_clearing`, `needs_clearing_reason`, and `d
 After Stop, Cancel of a started job, or a service restart, the reason explains why
 a fresh bed check is required, even with a bed sensor. Check the bed, then confirm
 it is clear; the reason is then cleared. Start refusals include the same explanation; see [the API](print-api.md).
+If Start was already attempted or its reply was lost, check printer status to see
+whether the job started; do not repeat Start. A changed prepared file needs a new
+preparation and review.
 
 A remote bed-clear acknowledgement exists only in the running process. While it is held,
 the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).

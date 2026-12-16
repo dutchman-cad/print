@@ -413,7 +413,7 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
         backend
             .review_repetier(client, "start", "test", Some("one"))
             .await,
-        "Start was already attempted. Read status; do not repeat Start.",
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
     );
     refused(
         backend
@@ -423,11 +423,11 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
     );
     let mut guard = None;
     refused(backend.start_repetier(&mut p,&mut guard).await,
-        "Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated.");
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.");
     p.attempted = false;
     p.job.state = JobState::Cancelled;
     refused(backend.start_repetier(&mut p,&mut guard).await,
-        "Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated.");
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.");
     p.job.state = JobState::Ready;
     refused(
         backend.start_repetier(&mut p, &mut guard).await,
@@ -435,7 +435,10 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
     );
     p.profiles = backend.profiles("test").unwrap();
     *mock.live.lock().await = json!("external");
-    refused(backend.start_repetier(&mut p, &mut guard).await, "Repetier-Server readiness is unknown or the printer is busy. Wait for fresh idle status before starting.");
+    refused(
+        backend.start_repetier(&mut p, &mut guard).await,
+        "The printer is busy or its readiness is unknown. Check printer status before starting.",
+    );
     *mock.live.lock().await = json!("none");
     backend.jobs.lock().await.insert("one".into(), p.clone());
     backend
@@ -734,7 +737,7 @@ async fn prusalink_review_refuses_missing_attempted_and_modified_jobs_without_co
     backend.jobs.lock().await.insert("one".into(), p.clone());
     refused(
         backend.review_action("start", "test", Some("one")).await,
-        "Start was already attempted. Read status; do not repeat Start.",
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
     );
     *m.detail.lock().await = "PRINTING".into();
     *m.identity.lock().await = Some(7);
@@ -1056,7 +1059,7 @@ async fn repetier_start_detects_changed_review_and_bytes_before_upload_bounded()
         .unwrap();
     refused(
         backend.start_repetier(&mut p, &mut None).await,
-        "Prepared G-code changed. Prepare and review again.",
+        "Prepared file changed. Prepare and review the job again.",
     );
     assert!(m.requests.lock().await.iter().all(|a| matches!(
         a.as_str(),
@@ -1079,7 +1082,7 @@ async fn duet_start_rejects_consumed_attempt_and_changed_profiles_without_io_bou
     let mut p = target();
     p.attempted = true;
     refused(backend.start_duet(&mut p, &mut None).await,
-        "Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated.");
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.");
     p.attempted = false;
     refused(
         backend.start_duet(&mut p, &mut None).await,
@@ -1340,7 +1343,7 @@ async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation_
     backend.jobs.lock().await.insert("one".into(), p.clone());
     refused(
         backend.review_action("start", "test", Some("one")).await,
-        "Start was already attempted. Read status; do not repeat Start.",
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
     );
     refused(
         backend.review_action("cancel", "test", Some("one")).await,
@@ -1371,7 +1374,7 @@ async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation_
     }
     refused(
         backend.start_octoprint(&mut p, &mut None).await,
-        "Prepared G-code changed. Prepare and review again.",
+        "Prepared file changed. Prepare and review the job again.",
     );
     p.digest = hash(bytes);
     refused(backend.start_octoprint(&mut p,&mut None).await,"OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage.");
@@ -1410,9 +1413,9 @@ async fn consumed_starts_and_profile_changes_are_rejected_before_network_access_
         refused(
             result,
             if kind == "prusa" {
-                "Start was already attempted. Read status and reconcile the intended file and job; do not repeat Start."
+                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start."
             } else {
-                "Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."
+                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start."
             },
         );
         p.attempted = false;
@@ -1694,7 +1697,7 @@ async fn duet_dispatch_checks_bytes_and_machine_after_upload_without_starting_bo
     p.info = backend.duet.get("test").unwrap().review().await.unwrap();
     refused(
         backend.start_duet(&mut p, &mut None).await,
-        "Prepared G-code changed. Prepare and review again.",
+        "Prepared file changed. Prepare and review the job again.",
     );
     assert!(m
         .requests
@@ -1735,7 +1738,7 @@ async fn duet_dispatch_review_pause_resume_and_replaced_stop_bounded() {
     backend.jobs.lock().await.insert("one".into(), p.clone());
     refused(
         backend.review_action("start", "test", Some("one")).await,
-        "Start was already attempted. Read status; do not repeat Start.",
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
     );
     let identity = crate::duet::staged_path(&p.filename);
     {
@@ -3692,7 +3695,7 @@ async fn octoprint_start_validates_each_uploaded_and_selected_component() {
             if defect.starts_with("selected") {
                 "Selected file differs from the reviewed upload. Read status and review selection before starting."
             } else {
-                "Uploaded file validation failed. Inspect the stored name, origin, type, and size before starting."
+                "The uploaded file differs from the reviewed file. Check its stored name, location, type, and size."
             },
         );
         assert!(!p.attempted);
@@ -3856,7 +3859,7 @@ async fn prusalink_successful_cleanup_preserves_upload_validation_refusal() {
     backend.jobs.lock().await.insert("one".into(), p.clone());
     refused(
         backend.start_job(&mut p, &mut None).await,
-        "Uploaded file validation failed. Prepare and review again.",
+        "The uploaded file differs from the reviewed file. Prepare and review the job again.",
     );
     assert!(!p.attempted);
     let requests = m.requests.lock().await;
@@ -4051,7 +4054,7 @@ async fn duet_review_identity_and_prepared_content_matrix() {
             0 => result.unwrap(),
             1 | 2 => refused(
                 result,
-                "Start was already attempted. Read status; do not repeat Start.",
+                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
             ),
             _ => refused(
                 result,
@@ -4289,7 +4292,7 @@ async fn moonraker_review_checks_each_identity_and_content_component() {
             0 => result.unwrap(),
             1 | 2 => refused(
                 result,
-                "Start was already attempted. Read status; do not repeat Start.",
+                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
             ),
             _ => refused(
                 result,
@@ -4463,7 +4466,7 @@ async fn bambu_review_refuses_each_consumed_or_changed_preparation() {
         refused(
             backend.review_action("start", "test", Some("one")).await,
             if variant < 2 {
-                "Start was already attempted. Read status; do not repeat Start."
+                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start."
             } else {
                 "Prepared file or printer changed. Prepare and review again."
             },

@@ -90,7 +90,7 @@ fn storage_error() -> Error {
     )
 }
 fn refused() -> Error {
-    Error::Refused("Confirmation is invalid, used, or expired. Confirm again.".into())
+    Error::Refused("This confirmation is no longer available. Ask for a new confirmation.".into())
 }
 /// Stop and cancel must go out even when the data folder is full or read-only. Their
 /// confirmations then stay single-use in memory. If the service restarts before one expires,
@@ -288,7 +288,9 @@ impl Confirmations {
             .await?;
         let digest = safety.review_digest(intent.job.as_deref()).await?;
         if intent.action == "start" && digest.is_none() {
-            return Err(Error::Refused("Prepare and review this job again.".into()));
+            return Err(Error::Refused(
+                "This job has no saved review. Prepare and review the job again.".into(),
+            ));
         }
         let action = match intent.action.as_str() {
             "start" => "Start printing",
@@ -423,7 +425,7 @@ impl Confirmations {
             || job_state != entry.job_state
         {
             return Err(Error::Refused(
-                "The printer changed since you confirmed; confirm again.".into(),
+                "The printer changed since you confirmed. Ask for a new confirmation.".into(),
             ));
         }
         let expiry = entry.challenge.expires_at;
@@ -925,7 +927,7 @@ mod coverage_tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-                "The printer changed since you confirmed; confirm again."
+                "The printer changed since you confirmed. Ask for a new confirmation."
             );
             assert_eq!(snapshot(&c).await, before);
         }
@@ -1106,7 +1108,7 @@ mod coverage_tests {
             .await
             .unwrap_err()
             .to_string(),
-            "Prepare and review this job again."
+            "This job has no saved review. Prepare and review the job again."
         );
         assert!(c.ledger.lock().await.is_none());
         // A non-start action can have no digest, even on a printer reporting an HMS alert.

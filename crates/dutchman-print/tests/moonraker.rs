@@ -1875,7 +1875,7 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
         check(
             b.review_action("start", "test", Some("one")).await,
             if field == "attempted" {
-                "Start was already attempted. Read status; do not repeat Start."
+                "Start was already attempted. Check printer status to see whether the job started; do not repeat Start."
             } else {
                 "Prepared file or printer changed. Prepare and review again."
             },
@@ -1884,7 +1884,7 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
             match b.start("one").await {
                 Err(Error::Refused(message)) => assert_eq!(
                     message,
-                    "Prepared G-code changed. Prepare and review again."
+                    "Prepared file changed. Prepare and review the job again."
                 ),
                 other => panic!("Expected changed bytes refusal, got {other:?}"),
             }
@@ -1969,7 +1969,7 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
             .await
             .unwrap();
-        assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert_eq!(result.unwrap_err().to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
     };
@@ -2207,7 +2207,7 @@ async fn lost_start_preserves_exact_message() {
         .start("one")
         .await
         .unwrap_err()
-        .to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        .to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
     assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
     assert!(b.start("one").await.is_err());
     b.pause("test").await.unwrap();

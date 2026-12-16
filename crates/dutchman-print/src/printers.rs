@@ -1034,7 +1034,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -1052,7 +1052,9 @@ impl Printers {
             return Err(refuse("OctoPrint connection, version, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         // Use a new remote name per preparation; refuse collisions rather than overwrite.
         let filename = target.filename.clone();
@@ -1084,7 +1086,7 @@ impl Printers {
                     .and_then(Value::as_str)
                     .is_some_and(|p| p != filename)
             {
-                return Err(refuse("Uploaded file validation failed. Inspect the stored name, origin, type, and size before starting."));
+                return Err(refuse("The uploaded file differs from the reviewed file. Check its stored name, location, type, and size."));
             }
             Ok::<_, Error>(uploaded)
         }
@@ -1137,7 +1139,7 @@ impl Printers {
             let _ = self.reconcile_octoprint(target).await;
         }
         match reply {
-            Err(Error::Unavailable) => return Err(refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")),
+            Err(Error::Unavailable) => return Err(refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")),
             other => other?,
         }
         self.poll_boundary(target, guard).await?;
@@ -1326,7 +1328,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -1344,7 +1346,9 @@ impl Printers {
             return Err(refuse("Machine identity, firmware, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         let filename = target.filename.clone();
         let (code, _) = client
@@ -1402,7 +1406,7 @@ impl Printers {
         if let Err(error) = reply {
             let _ = self.reconcile_moonraker(target).await;
             return Err(if matches!(error, Error::Unavailable) {
-                refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")
+                refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")
             } else {
                 error
             });
@@ -1476,7 +1480,7 @@ impl Printers {
             return Ok(target.job.clone());
         }
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status and reconcile the intended file and job; do not repeat Start."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         let client = self.client(&target.job.printer)?;
         if self.profiles(&target.job.printer)? != target.profiles {
@@ -1487,7 +1491,7 @@ impl Printers {
         let bytes = file_bytes(&target.path).await?;
         if hash(&bytes) != target.digest {
             return Err(refuse(
-                "Prepared G-code changed. Prepare and review the job again.",
+                "Prepared file changed. Prepare and review the job again.",
             ));
         }
         check_nozzle(&bytes, &current_info)?;
@@ -1519,7 +1523,7 @@ impl Printers {
                     != Some(target.filename.as_str())
             {
                 return Err(refuse(
-                    "Uploaded file validation failed. Prepare and review again.",
+                    "The uploaded file differs from the reviewed file. Prepare and review the job again.",
                 ));
             }
             Ok(())
@@ -1552,7 +1556,7 @@ impl Printers {
         let (code, _) = match reply {
                 Ok(value) => value,
                 Err(Error::Authentication) => return Err(Error::Authentication),
-                Err(_) => return Err(refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")),
+                Err(_) => return Err(refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")),
             };
         if code != StatusCode::NO_CONTENT {
             let _ = client.json("/api/v1/storage").await;
@@ -1721,7 +1725,7 @@ impl Backend for Printers {
                     client.ready().await?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1761,7 +1765,7 @@ impl Backend for Printers {
                     crate::moonraker::ready(&live)?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1808,7 +1812,7 @@ impl Backend for Printers {
                     crate::duet::ready(&live)?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1858,7 +1862,7 @@ impl Backend for Printers {
                     crate::octoprint::ready(&live)?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1906,7 +1910,7 @@ impl Backend for Printers {
                 ready(&snapshot)?;
                 if target.attempted || target.job.state != JobState::Ready {
                     return Err(refuse(
-                        "Start was already attempted. Read status; do not repeat Start.",
+                        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                     ));
                 }
                 let bytes = file_bytes(&target.path).await?;

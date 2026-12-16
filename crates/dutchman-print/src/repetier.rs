@@ -604,7 +604,7 @@ pub fn ready(live: &Snapshot) -> Result<(), Error> {
         || live.printer.detail.as_deref() != Some(IDLE)
         || live.job.is_some()
     {
-        return Err(refuse("Repetier-Server readiness is unknown or the printer is busy. Wait for fresh idle status before starting."));
+        return Err(refuse("The printer is busy or its readiness is unknown. Check printer status before starting."));
     }
     Ok(())
 }
