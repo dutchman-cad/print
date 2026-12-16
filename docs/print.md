@@ -54,8 +54,9 @@ See [timing and refusal details](print-api.md#printer-stop-and-staged-file-clean
 | [PrusaLink](#prusalink) | Cancels the live job ID. |
 | [OctoPrint](#octoprint) | Cancels the matching origin/file path; another execution of the same file cannot be distinguished. |
 | [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Cancels the matching history execution and filename. |
-| [Bambu](#bambu-lab-lan-control-experimental) | Stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
-| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first, confirms the pause, then sends `M0` for the matching file. |
+| [Bambu](#bambu-lab-lan-control-experimental) | With `lan_control = true`, stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
+| [Bambu](#bambu-lab-lan-control-experimental), control disabled | Refuse printer Stop while `lan_control = false`, the default. Use the printer's own controls. |
+| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first, confirms the pause, then sends `M0` for the matching file; a job already paused gets only `M0`. |
 | [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. A Stop not yet sent when the connection drops goes out after the reconnect only within its four seconds. |
 | [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuse printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
