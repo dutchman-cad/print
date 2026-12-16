@@ -497,10 +497,9 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, optional `job_path`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
-Challenge issuance requires JSON Content-Type and has a 4 KiB body limit. Unknown
-intent fields are rejected. Action bodies are parsed as JSON regardless of Content-Type,
-are limited to 4 KiB, and accept only the optional string `confirmation` field. Unknown
-query fields are rejected too.
+Action bodies and queries accept only the optional string `confirmation` field.
+See [Request refusal details](#request-refusal-details) for content types, limits,
+and rejection status codes.
 
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
@@ -535,24 +534,24 @@ and `--yes` create and consume the same observation-bound challenges internally.
 
 ## Request rejection details
 
-JSON schema errors use the JSON reader's own message. History query schemas reject
-unknown fields and malformed values with 400. Queue JSON schemas reject unknown
+History queries reject unknown fields and malformed values with 400. Queue JSON schemas reject unknown
 fields; `job` and `target`, `position`, or `printer` are required for addition,
 move, or queue challenge respectively. Optional `profile`, `kind`, and intent
 `job` may be omitted or null.
 
 ### Request refusal details
 
-Dutchman Print checks login before route dispatch (except `GET /healthz`), so a
-missing or wrong login returns 401, including for an otherwise wrong method.
-Authenticated wrong methods return 405 and an `Allow` header. GET routes and
+After the browser-origin check, Dutchman Print checks login before route dispatch
+(except `GET /healthz`). Missing or wrong login returns 401, including for an
+otherwise wrong method. Authenticated wrong methods on known routes return 405
+and an `Allow` header; unknown paths return 404. GET routes and
 queue DELETE ignore request bodies; JSON syntax, media type and body size checks
-do not apply to those bodies. Unknown query fields are refused by history routes;
-other bodyless routes ignore query fields.
+do not apply to those bodies. Other bodyless routes ignore query fields.
 
 Creating a confirmation, adding to the queue, moving a queue entry and creating a
 queue confirmation read JSON bodies. They return 400 for malformed JSON, 422 for invalid
 fields, 415 for a missing or wrong content type, and 413 above 4096 body bytes.
+Schema errors use the JSON reader's own message.
 Machine action routes instead require the confirmation header before parsing the
 body: malformed JSON and unknown fields return 400 with `Use a confirmation id in
 JSON.`; bodies above 4096 bytes return 400 with `Use a small confirmation body.`
@@ -564,8 +563,8 @@ membership, returning 404 for an unknown entry; queue confirmation creation retu
 Upload bodies are 3MF or multipart, not JSON. Unknown raw-upload query fields return
 400 with `Use each documented job field once.`; uploaded file bytes above the
 configured limit return 413. JSON syntax checks do not apply to uploads.
-Unknown job/printer ids return 404 on read routes; a missing preview returns 404
-with `This job has no preview.` Encoded traversal ids cannot select private files;
+Unknown job/printer ids return 404 on read routes. See [Job JSON and states](#job-json-and-states)
+for missing previews. Encoded traversal ids cannot select private files;
 they follow the same lookup or confirmation refusals as unknown ids.
 
 Configuration errors prevent service startup before printer connections are created.
@@ -836,16 +835,11 @@ credentials or authentication values obtained from a printer.
 
 ## Standalone command line JSON
 
-The CLI retains the job, printer, history and checklist success schemas described here.
-JSON commands return one document on stdout even on failure: `{"error":"message"}`
-with exit status 1 for runtime errors or refusals, or 2 for invalid arguments.
-Diagnostics and usage are written to stderr. Declined interactive actions return `null`
-(`print` returns the prepared job) with status 0 and do not act. See [Commands](print.md#commands) for the command list and text modes.
+See [Commands](print.md#commands) for JSON command selection, success and error
+output, declined confirmations, and the result retained after a post-action save
+failure. [Exit codes](print.md#exit-codes) defines process status codes.
 
 ## Service shutdown
 
-Stopping the service accepts no new requests and gives those already being answered, such as
-a Stop or Cancel, up to three seconds to finish. Shutdown itself sends no pause, cancel or
-Start. A Start already sent can still have reached the printer; the next start of the service
-reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
-history is written within the same three seconds, and a history problem never blocks shutdown.
+See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
+pending requests, history writes, and reconciliation after restart.

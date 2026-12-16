@@ -72,7 +72,7 @@ Config mistakes are refused before printer connections are created. Diagnostics 
 the printer ID (or its numbered entry when the ID is absent or malformed), the field,
 and a correction. Fix the first reported mistake and run the command again to find the
 next one. Field type and unknown-setting errors never quote configured values.
-Ports must be integers from 1 to 65535; host settings take a hostname or IP address,
+For network printers, ports must be integers from 1 to 65535; host settings take a hostname or IP address,
 without a URL or port. Bambu `ca_file` problems are reported when Print sets up that
 printer's connection.
 
@@ -498,8 +498,8 @@ Startup reloads the pending file and migrates a legacy `history` map from older 
 state. The legacy payload remains recoverable until the new file is synced, then the next
 safety checkpoint omits it. An existing pending file is authoritative, including an empty
 one, so old safety snapshots cannot resurrect finished jobs.
-A damaged pending file is copied to `history-pending.damaged.json` and the service starts
-without it, so damaged history never blocks printer actions.
+A damaged pending file is copied to `history-pending.damaged.json` when possible, and the
+service starts without it. A failed copy is logged. Neither blocks printer actions.
 
 The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
