@@ -1,4 +1,3 @@
 ### Command line and install
 
-- Let PrusaLink Stop and Cancel open a connection while an upload or status reply is pending, including with Digest authentication.
-- Document the connection isolation in docs/print.md and docs/print-api.md.
+- PrusaLink Stop and Cancel go out right away while an upload or status reply is slow, including with Digest login.
