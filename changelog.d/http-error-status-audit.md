@@ -1,3 +1,4 @@
 ### Command line and install
 
-- The print service answers 500 when its own disk fails while checking an upload, and 413 when a job field is too large; a bad 3MF file still gets 400.
+- Return HTTP 500 when the service cannot read its own disk while checking an upload.
+- Return HTTP 413 for an oversized job field and HTTP 400 for an invalid 3MF file.
