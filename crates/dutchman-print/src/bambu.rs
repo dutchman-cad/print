@@ -783,6 +783,17 @@ impl Client {
         guard: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Result<(), Error> {
         self.check_control()?;
+        // Stop must not share a queue, pending publish, or reconnect backoff with Start.
+        // A fresh MQTT client ID also keeps this connection from evicting the monitor.
+        let stop_client =
+            if payload.pointer("/print/command").and_then(Value::as_str) == Some("stop") {
+                let client = Self::new(self.config.clone(), false).map_err(Error::Refused)?;
+                client.snapshot().await;
+                Some(client)
+            } else {
+                None
+            };
+        let active = stop_client.as_ref().unwrap_or(self);
         // Seeded from the clock in milliseconds, so it never reaches u64::MAX.
         let sequence = self
             .sequence
@@ -800,14 +811,15 @@ impl Client {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let mut reports = self.reports.subscribe();
-        let mut telemetry = self.state.borrow().clone();
+        let mut reports = active.reports.subscribe();
+        let mut telemetry = active.state.borrow().clone();
         telemetry.state_received = None;
         if command == "project_file" {
             telemetry.job_received = None;
         }
         let (sent, received) = oneshot::channel();
-        self.commands
+        active
+            .commands
             .try_send(CommandRequest {
                 payload,
                 identity: identity.map(str::to_owned),

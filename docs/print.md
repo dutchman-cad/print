@@ -1923,13 +1923,16 @@ Snapmaker 2.0, J1, and Artisan printers refuse Stop. See
 
 Duet Stop addresses the live file path: a running job is paused with `M25`, the pause is
 confirmed, and then `M0` is sent. Stop is confirmed when the printer is idle with that file
-reported as the last one processed.
+reported as the last one processed. Session login does not hold the session cache lock
+during network I/O, so Stop can log in independently of another slow login.
 
 Repetier-Server refuses printer-level Stop because `stopJob` names no job. Use Cancel for
 tracked work and stop external jobs in Repetier-Server. See
 [Repetier-Server](#repetier-server).
 
-Bambu commands use the existing monitoring MQTT connection and match replies by sequence
+Bambu Start, pause and resume use the monitoring MQTT connection. Stop and Cancel use
+a separate MQTT connection with fresh execution checks, so a busy worker, full command
+queue or reconnect backoff cannot hold them behind other commands. Replies match by sequence
 number. Reconnect never replays a command. Upload is refused when telemetry reports no SD
 card. Preparation and printing status show the current stage in `detail`; unknown stage
 codes remain visible as numbers. Dual-extruder reports without `nozzle_temper` use extruder

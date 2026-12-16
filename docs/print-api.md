@@ -720,7 +720,10 @@ Unavailable status, a live file, or a deletion failure leaves a safe explanation
 job's optional `detail`; the terminal job outcome is retained. Later status reads may
 retry cleanup. The stored terminal result remains readable after deletion.
 
-Bambu commands share the monitoring MQTT connection. Replies are matched by `sequence_id`;
+Bambu Start, pause and resume share the monitoring MQTT connection. Stop and Cancel use a
+separate connection and fresh execution checks, bypassing the shared queue and reconnect
+backoff. The separate connection first reads status for up to four seconds, then uses the
+25-second command confirmation budget. Replies are matched by `sequence_id`;
 a matching acknowledgement still requires fresh execution telemetry. Reconnect does not
 replay commands. Bambu upload refuses an explicit `sdcard: false` report. During PREPARE
 and RUNNING, `detail` adds the activity from `stg_cur`, with unknown codes shown numerically.

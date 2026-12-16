@@ -1114,3 +1114,100 @@ fn optional_full_report_fields_preserve_running_state() {
         }
     }
 }
+
+#[tokio::test]
+async fn stop_bypasses_a_full_queue_and_parked_worker() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let mut config = config(&fake);
+    config.lan_control = true;
+    let c = Client::new(config, false).unwrap();
+    let mut receipts = Vec::new();
+    for _ in 0..8 {
+        let (sent, received) = oneshot::channel();
+        assert!(c
+            .commands
+            .try_send(CommandRequest {
+                payload: json!({"print":{"command":"project_file"}}),
+                identity: None,
+                name: "Test cube".into(),
+                sent,
+            })
+            .is_ok());
+        receipts.push(received);
+    }
+    // Represents an unavailable worker, including its reconnect backoff. Its queue
+    // cannot drain, and Stop must still establish a separate connection.
+    *c.worker.lock().await = Some(tokio::spawn(std::future::pending()));
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        c.command(
+            json!({"print":{"command":"stop"}}),
+            "Test cube",
+            "FAILED",
+            None,
+            &mut None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let commands = fake.commands.lock().await;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["print"]["command"], "stop");
+    assert!(receipts
+        .iter_mut()
+        .all(|r| matches!(r.try_recv(), Err(oneshot::error::TryRecvError::Empty))));
+    drop(commands);
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_reaches_printer_while_start_reply_is_held() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let mut config = config(&fake);
+    config.lan_control = true;
+    let c = Arc::new(Client::new(config, false).unwrap());
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let start = tokio::spawn({
+        let c = c.clone();
+        async move {
+            c.command(
+                json!({"print":{"command":"project_file","subtask_name":"Test cube"}}),
+                "Test cube",
+                "RUNNING",
+                None,
+                &mut None,
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(30), fake.entered.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        c.command(
+            json!({"print":{"command":"stop"}}),
+            "Test cube",
+            "FAILED",
+            None,
+            &mut None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!start.is_finished());
+    let commands = fake.commands.lock().await;
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[1]["print"]["command"], "stop");
+    drop(commands);
+    fake.release.notify_waiters();
+    // The held Start is deliberately uncertain after Stop. It must never be replayed.
+    start.abort();
+    let _ = start.await;
+    c.shutdown().await;
+}

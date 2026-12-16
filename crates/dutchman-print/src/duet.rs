@@ -338,13 +338,15 @@ impl Client {
     /// Returns the current session key, logging in first when the session is absent or idle
     /// beyond the printer's reported timeout.
     async fn login(&self) -> Result<(Option<String>, u64), Error> {
-        let mut session = self.session.lock().await;
+        let session = self.session.lock().await;
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::Unavailable);
         }
         if session.connected && session.last.elapsed() < session.timeout {
             return Ok((session.key.clone(), session.generation));
         }
+        let generation = session.generation;
+        drop(session);
         let mut target = String::from(if self.transport == Transport::Sbc {
             "/machine/connect?"
         } else {
@@ -370,6 +372,14 @@ impl Client {
         }
         let reply: Value = crate::status_detail::json(&bytes)?;
         let (key, timeout) = login_reply(self.transport, &reply)?;
+        let mut session = self.session.lock().await;
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::Unavailable);
+        }
+        // A concurrent successful login owns the cache. Do not replace its key.
+        if session.generation != generation && session.connected {
+            return Ok((session.key.clone(), session.generation));
+        }
         session.timeout = timeout;
         session.key = key;
         session.connected = true;
@@ -1249,6 +1259,101 @@ mod reply_boundary_tests {
                 );
             }
             server.await.unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod stop_login_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn stop_overtakes_held_login_on_both_transports() {
+        for sbc in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = Arc::new(
+                Client::new(crate::config::Printer {
+                    kind: Some(if sbc { "duet-sbc" } else { "duet" }.into()),
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let pending = tokio::spawn({
+                let client = client.clone();
+                async move { client.login().await }
+            });
+            let (held, _) = listener.accept().await.unwrap();
+            let mut held = BufReader::new(held);
+            loop {
+                let mut line = String::new();
+                held.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let server = tokio::spawn(async move {
+                for step in 0..3 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    if step == 0 {
+                        assert!(line.contains("connect?"));
+                    } else if sbc {
+                        assert!(line.starts_with("POST /machine/code?async=true "));
+                    } else {
+                        assert!(line.contains(if step == 1 { "gcode=M25" } else { "gcode=M0" }));
+                    }
+                    let mut length = 0;
+                    loop {
+                        line.clear();
+                        socket.read_line(&mut line).await.unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    socket.read_exact(&mut body).await.unwrap();
+                    if sbc && step > 0 {
+                        assert_eq!(
+                            body,
+                            if step == 1 {
+                                b"M25".as_slice()
+                            } else {
+                                b"M0".as_slice()
+                            }
+                        );
+                    }
+                    let body = if step == 0 {
+                        r#"{"err":0,"sessionKey":"synthetic"}"#
+                    } else if sbc {
+                        ""
+                    } else {
+                        r#"{"buff":100}"#
+                    };
+                    socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+                held
+            });
+            tokio::time::timeout(Duration::from_secs(30), async {
+                client.gcode("M25").await.unwrap();
+                client.gcode("M0").await.unwrap();
+            })
+            .await
+            .unwrap();
+            assert!(!pending.is_finished(), "Stop waited for the held login");
+            pending.abort();
+            let _ = pending.await;
+            let mut held = server.await.unwrap();
+            let mut rest = Vec::new();
+            held.read_to_end(&mut rest).await.unwrap();
         }
     }
 }
