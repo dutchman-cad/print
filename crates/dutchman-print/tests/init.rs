@@ -583,3 +583,171 @@ fn pi_init_writes_storage_and_nozzle_and_refuses_bad_values() {
         }
     }
 }
+
+#[test]
+fn unusual_names_round_trip_and_list_as_json() {
+    for name in [
+        "Workshop printer",
+        "Maker's \"printer\"",
+        r"Workshop\printer",
+        "Étage 打印机",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let out = init(
+            dir.path(),
+            &[
+                "--kind",
+                "simulated",
+                "--id",
+                "synthetic",
+                "--name",
+                name,
+                "--output",
+                path.to_str().unwrap(),
+            ],
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_private(&path);
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.printers[0].id, "synthetic");
+        assert_eq!(config.printers[0].name, name);
+        let listed = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&path)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .args(["printers", "--json"])
+            .env_remove("DUTCHMAN_PRINT_CONFIG")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(listed.status.success(), "{}", text(&listed.stderr));
+        let reports: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+        assert_eq!(reports.as_array().unwrap().len(), 1);
+        assert_eq!(reports[0]["id"], "synthetic");
+        assert_eq!(reports[0]["name"], name);
+        assert_eq!(reports[0]["model"], config.printers[0].model);
+    }
+}
+
+#[test]
+fn quoted_credentials_load_without_appearing_in_init_output() {
+    let (listener, port) = listener();
+    let url = format!("http://127.0.0.1:{port}");
+    let secret = "init-secret-\"quoted\"-\\-é";
+    for credentials in [
+        vec!["--api-key", secret],
+        vec!["--username", "maker", "--password", secret],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut args = vec![
+            "--kind",
+            "prusalink",
+            "--url",
+            &url,
+            "--output",
+            path.to_str().unwrap(),
+        ];
+        args.extend(credentials);
+        let out = init(dir.path(), &args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        for output in [&out.stdout, &out.stderr] {
+            // Also catch a secret leaked with TOML/JSON escaping.
+            assert!(!text(output).contains("init-secret-"));
+        }
+        assert_private(&path);
+        let config = Config::load(&path).unwrap();
+        let printer = &config.printers[0];
+        assert!(
+            printer.api_key.as_deref() == Some(secret)
+                || printer.password.as_deref() == Some(secret)
+        );
+    }
+    assert_untouched(&listener);
+}
+
+#[test]
+fn bambu_ca_file_can_be_installed_after_init() {
+    let (listener, port) = listener();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let ca = dir.path().join("future CA é.pem");
+    assert!(!ca.exists());
+    let out = init(
+        dir.path(),
+        &[
+            "--kind",
+            "bambu",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port,
+            "--serial",
+            "01S00A000000000",
+            "--access-code",
+            SECRET,
+            "--ca-file",
+            ca.to_str().unwrap(),
+            "--output",
+            path.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains(SECRET));
+    assert!(!text(&out.stderr).contains(SECRET));
+    assert_private(&path);
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.printers[0].ca_file.as_ref(), Some(&ca));
+    assert_eq!(config.printers[0].access_code.as_deref(), Some(SECRET));
+    assert!(!ca.exists());
+    assert_untouched(&listener);
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_folder_fails_without_leaking_credentials_or_leaving_a_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("read-only");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // Root and processes with DAC override can still write mode 0500 folders.
+    // Detect that capability rather than assuming a particular user id.
+    let probe = folder.join("permission-probe");
+    if std::fs::File::create(&probe).is_ok() {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        eprintln!("Skipping unwritable-folder case: directory permissions can be bypassed");
+        return;
+    }
+    let path = folder.join("config.toml");
+    let out = init(
+        dir.path(),
+        &[
+            "--kind",
+            "prusalink",
+            "--url",
+            "http://127.0.0.1:1",
+            "--api-key",
+            SECRET,
+            "--output",
+            path.to_str().unwrap(),
+        ],
+    );
+    // Restore permissions before assertions so temporary-directory cleanup works.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        !out.status.success(),
+        "Run this test without permission to bypass directory modes"
+    );
+    assert!(
+        text(&out.stderr).contains("Cannot write"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!text(&out.stdout).contains(SECRET));
+    assert!(!text(&out.stderr).contains(SECRET));
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
