@@ -65,7 +65,64 @@ fn words(command: &str) -> Vec<String> {
     result
 }
 
-fn check_command(source: &str, command: &str) -> bool {
+// Keep source lines while joining shell continuations and wrapped inline spans.
+fn command_examples(markdown: &str) -> Vec<(usize, String)> {
+    let mut examples = Vec::new();
+    let mut fence = None;
+    let mut pending = String::new();
+    let mut start = 0;
+    let mut inline = false;
+    for (index, line) in markdown.lines().enumerate() {
+        let number = index + 1;
+        let trimmed = line.trim();
+        if let Some(language) = trimmed.strip_prefix("```") {
+            assert!(pending.is_empty(), "Unfinished command at line {start}");
+            fence = if fence.is_some() {
+                None
+            } else {
+                Some(language)
+            };
+            continue;
+        }
+        if fence == Some("sh") {
+            if pending.is_empty() {
+                start = number;
+            }
+            if let Some(prefix) = trimmed.strip_suffix('\\') {
+                pending.push_str(prefix);
+                pending.push(' ');
+            } else {
+                pending.push_str(trimmed);
+                examples.push((start, std::mem::take(&mut pending)));
+            }
+        } else if fence.is_none() {
+            for (part, text) in line.split('`').enumerate() {
+                if part > 0 {
+                    if inline {
+                        examples.push((start, std::mem::take(&mut pending)));
+                    } else {
+                        start = number;
+                    }
+                    inline = !inline;
+                }
+                if inline {
+                    pending.push_str(text);
+                }
+            }
+            if inline {
+                pending.push(' ');
+            }
+        }
+    }
+    assert!(fence.is_none(), "Unclosed code fence");
+    assert!(
+        !inline && pending.is_empty(),
+        "Unfinished command at line {start}"
+    );
+    examples
+}
+
+fn check_command(source: &str, line: usize, command: &str) -> bool {
     let command = command.trim();
     if !command.starts_with("dutchman-print ") {
         return false; // Binary names, paths and commands belonging to other programs.
@@ -88,7 +145,7 @@ fn check_command(source: &str, command: &str) -> bool {
                 || parsed
                     .as_ref()
                     .is_err_and(|e| e.kind() == clap::error::ErrorKind::DisplayHelp),
-            "{source}: {command}: {}",
+            "{source}:{line}: {command}: {}",
             parsed.err().map(|e| e.to_string()).unwrap_or_default()
         );
     }
@@ -108,9 +165,11 @@ fn documentation_toml_and_command_examples_parse() {
         let markdown = std::fs::read_to_string(root.join(source)).unwrap();
         let mut fence = None;
         let mut block = String::new();
-        let mut prose = String::new();
         let mut toml_count = 0;
         let mut commands = 0;
+        for (line, command) in command_examples(&markdown) {
+            commands += usize::from(check_command(source, line, &command));
+        }
         for line in markdown.lines() {
             let trimmed = line.trim();
             if let Some(language) = trimmed.strip_prefix("```") {
@@ -129,11 +188,6 @@ fn documentation_toml_and_command_examples_parse() {
                             dutchman_print::config::Config::from_text(&block, None)
                                 .unwrap_or_else(|e| panic!("{source} TOML {toml_count}: {e}"));
                         }
-                    } else if language == "sh" {
-                        let joined = block.replace("\\\n", " ");
-                        for command in joined.lines() {
-                            commands += usize::from(check_command(source, command));
-                        }
                     }
                     block.clear();
                 } else {
@@ -142,21 +196,9 @@ fn documentation_toml_and_command_examples_parse() {
             } else if fence.is_some() {
                 block.push_str(line);
                 block.push('\n');
-            } else {
-                prose.push_str(line);
-                prose.push('\n');
             }
         }
         assert!(fence.is_none(), "{source}: unclosed fence");
-        // Inline spans can wrap over lines (notably farm cancel and Pi init).
-        for (index, span) in prose.split('`').enumerate() {
-            if index % 2 == 1 {
-                commands += usize::from(check_command(
-                    source,
-                    &span.split_whitespace().collect::<Vec<_>>().join(" "),
-                ));
-            }
-        }
         assert!(commands > 0, "{source}: no command examples found");
         if source != "docs/print-api.md" {
             assert!(toml_count > 0, "{source}: no TOML examples found");
@@ -165,5 +207,47 @@ fn documentation_toml_and_command_examples_parse() {
     assert_eq!(
         fragments_seen,
         FRAGMENTS.iter().map(|(n, _, _)| *n).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn command_extraction_preserves_wrapping_and_source_lines() {
+    let markdown = concat!(
+        "A wrapped `dutchman-print cancel\n",
+        "JOB_ID` example.\n",
+        "\n",
+        "  ```sh\n",
+        "  dutchman-print print 'part name.3mf' \\\n",
+        "    --printer mini --bed-clear --yes\n",
+        "  ```\n",
+        "`dutchman-print --config config.toml fingerprint bambu [--json]`\n",
+    );
+    let examples = command_examples(markdown);
+    assert_eq!(
+        examples,
+        vec![
+            (1, "dutchman-print cancel JOB_ID".into()),
+            (
+                5,
+                "dutchman-print print 'part name.3mf'  --printer mini --bed-clear --yes".into()
+            ),
+            (
+                8,
+                "dutchman-print --config config.toml fingerprint bambu [--json]".into()
+            ),
+        ]
+    );
+    for (line, command) in examples {
+        assert!(check_command("synthetic.md", line, &command));
+    }
+}
+
+#[test]
+#[should_panic(expected = "synthetic.md:42:")]
+fn invalid_documented_flag_reports_file_and_line() {
+    check_command(
+        "synthetic.md",
+        42,
+        "dutchman-print status --server http://127.0.0.1:8730 --invalid-doc-flag",
     );
 }
