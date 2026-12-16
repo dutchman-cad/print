@@ -2406,201 +2406,205 @@ async fn optional_status_leaves_never_hide_a_printing_printer() {
 #[tokio::test]
 async fn optional_progress_uses_the_documented_fallback() {
     let f = Fake::new().await;
-
-    // Exercise the real CLI entry point alongside the backend owned by the service.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cli_stop_beside_service_prepare_start_and_poll() {
-        use std::time::Duration;
-        use tokio::time::timeout;
-        for phase in ["prepare", "start", "poll"] {
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let data = dir.path().join("data");
-            dutchman_serve::prepare_data_dir(&data).unwrap();
-            let config = dir.path().join("config.toml");
-            std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            let raw = Arc::new(
-                Printers::new(f.config())
-                    .unwrap()
-                    .with_store(data.join("jobs.json")),
-            );
-            let service = Arc::new(Safety::new(raw.clone()).with_history(data.clone()));
-            let model = input(dir.path());
-            service
-                .prepare("one", &model, "test", Options::default())
-                .await
-                .unwrap();
-            service.clear("test").await.unwrap();
-            if phase != "start" {
-                service.start("one").await.unwrap();
-            }
-            {
-                let mut machine = f.shared.machine.lock().await;
-                if phase == "start" {
-                    machine.hold_reply = Some("/printer/print/start".into());
-                } else {
-                    machine.block = Some(
-                        if phase == "prepare" {
-                            "/server/info"
-                        } else {
-                            "/server/history/list"
-                        }
-                        .into(),
-                    );
-                }
-            }
-            let held = tokio::spawn({
-                let service = service.clone();
-                async move {
-                    match phase {
-                        "prepare" => {
-                            let _ = service
-                                .prepare("two", &model, "test", Options::default())
-                                .await;
-                        }
-                        "start" => {
-                            let _ = service.start("one").await;
-                        }
-                        _ => {
-                            let _ = service.job("one").await;
-                        }
-                    }
-                }
-            });
-            timeout(Duration::from_secs(30), f.shared.entered.notified())
-                .await
-                .unwrap();
-            let before = std::fs::read(data.join("jobs.json")).unwrap();
-            let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-                .arg("--config")
-                .arg(&config)
-                .arg("--data-dir")
-                .arg(&data)
-                .args(["stop", "test", "--yes"])
-                .kill_on_drop(true)
-                .output();
-            let out = timeout(Duration::from_secs(30), child)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{phase}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(!held.is_finished(), "Stop must finish before {phase}");
-            assert_eq!(std::fs::read(data.join("jobs.json")).unwrap(), before);
-            f.shared.release.notify_one();
-            timeout(Duration::from_secs(30), held)
-                .await
-                .unwrap()
-                .unwrap();
-            service.poll_history_best_effort(false).await;
-            service.flush_history().await;
-            assert_eq!(
-                f.commands()
-                    .await
-                    .iter()
-                    .filter(|p| p.as_str() == "/printer/print/cancel")
-                    .count(),
-                1
-            );
-            assert_eq!(
-                f.commands()
-                    .await
-                    .iter()
-                    .filter(|p| p.as_str() == "/printer/print/start")
-                    .count(),
-                1
-            );
-            assert_eq!(f.shared.machine.lock().await.state, "cancelled");
-            let rows = dutchman_print::history::query(&data, &Default::default())
-                .await
-                .unwrap();
-            assert_eq!(
-                rows.iter().filter(|r| r.outcome == "stopped").count(),
-                1,
-                "{phase}: {rows:?}"
-            );
-            raw.shutdown().await.unwrap();
-        }
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
     }
+    for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+        f.shared.machine.lock().await.optional =
+            Some(("/status/display_status/progress".into(), replacement));
+        let backend = Printers::new(f.config()).unwrap();
+        let printers = backend.printers().await.unwrap();
+        assert_eq!(printers.len(), 1);
+        assert_eq!(printers[0].state, PrinterState::Printing);
+        assert_eq!(printers[0].progress, Some(0.25));
+        assert!(printers[0].controls.iter().any(|c| c == "stop"));
+    }
+}
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn service_stop_beside_cli_slicing() {
-        use std::os::unix::fs::PermissionsExt as _;
-        use std::time::Duration;
+// Exercise the real CLI entry point alongside the backend owned by the service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_stop_beside_service_prepare_start_and_poll() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for phase in ["prepare", "start", "poll"] {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         dutchman_serve::prepare_data_dir(&data).unwrap();
-        let script = dir.path().join("slice.sh");
-        // The CLI copies its input into its private job directory before invoking us.
-        // Use an explicit test-owned barrier, independent of that working directory.
-        let entered = dir.path().join("entered");
-        let release = dir.path().join("release");
-        let text = format!("#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\nexit 1\n", entered.display(), release.display());
-        // Written by a child, so no other test can hold the script open while it is run.
-        let mut writer = std::process::Command::new("sh")
-            .args(["-c", "cat > \"$0\""])
-            .arg(&script)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        std::io::Write::write_all(&mut writer.stdin.take().unwrap(), text.as_bytes()).unwrap();
-        assert!(writer.wait().unwrap().success());
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = dir.path().join("config.toml");
-        std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='orcaslicer'\npath='{}'\ndatadir='{}'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", script.display(), dir.path().display(), f.url)).unwrap();
-        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let model = input(dir.path());
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-            .arg("--config")
-            .arg(&config)
-            .arg("--data-dir")
-            .arg(&data)
-            .arg("print")
-            .arg(&model)
-            .args(["--printer", "test", "--bed-clear", "--yes"])
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while !entered.exists() {
-                assert!(child.try_wait().unwrap().is_none());
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
+        std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let raw = Arc::new(
             Printers::new(f.config())
                 .unwrap()
                 .with_store(data.join("jobs.json")),
         );
-        let service = Safety::new(raw.clone()).with_history(data.clone());
+        let service = Arc::new(Safety::new(raw.clone()).with_history(data.clone()));
+        let model = input(dir.path());
+        service
+            .prepare("one", &model, "test", Options::default())
+            .await
+            .unwrap();
+        service.clear("test").await.unwrap();
+        if phase != "start" {
+            service.start("one").await.unwrap();
+        }
         {
-            let mut m = f.shared.machine.lock().await;
-            m.state = "printing".into();
-            m.name = "external.gcode".into();
+            let mut machine = f.shared.machine.lock().await;
+            if phase == "start" {
+                machine.hold_reply = Some("/printer/print/start".into());
+            } else {
+                machine.block = Some(
+                    if phase == "prepare" {
+                        "/server/info"
+                    } else {
+                        "/server/history/list"
+                    }
+                    .into(),
+                );
+            }
         }
-        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
-            f.shared.machine.lock().await.optional =
-                Some(("/status/display_status/progress".into(), replacement));
-            let backend = Printers::new(f.config()).unwrap();
-            let printers = backend.printers().await.unwrap();
-            assert_eq!(printers.len(), 1);
-            assert_eq!(printers[0].state, PrinterState::Printing);
-            assert_eq!(printers[0].progress, Some(0.25));
-            assert!(printers[0].controls.iter().any(|c| c == "stop"));
-        }
+        let held = tokio::spawn({
+            let service = service.clone();
+            async move {
+                match phase {
+                    "prepare" => {
+                        let _ = service
+                            .prepare("two", &model, "test", Options::default())
+                            .await;
+                    }
+                    "start" => {
+                        let _ = service.start("one").await;
+                    }
+                    _ => {
+                        let _ = service.job("one").await;
+                    }
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        let before = std::fs::read(data.join("jobs.json")).unwrap();
+        let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["stop", "test", "--yes"])
+            .kill_on_drop(true)
+            .output();
+        let out = timeout(Duration::from_secs(30), child)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{phase}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!held.is_finished(), "Stop must finish before {phase}");
+        assert_eq!(std::fs::read(data.join("jobs.json")).unwrap(), before);
+        f.shared.release.notify_one();
+        timeout(Duration::from_secs(30), held)
+            .await
+            .unwrap()
+            .unwrap();
+        service.poll_history_best_effort(false).await;
+        service.flush_history().await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/cancel")
+                .count(),
+            1
+        );
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|p| p.as_str() == "/printer/print/start")
+                .count(),
+            1
+        );
+        assert_eq!(f.shared.machine.lock().await.state, "cancelled");
+        let rows = dutchman_print::history::query(&data, &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().filter(|r| r.outcome == "stopped").count(),
+            1,
+            "{phase}: {rows:?}"
+        );
+        raw.shutdown().await.unwrap();
+    }
+}
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn service_stop_beside_cli_slicing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    dutchman_serve::prepare_data_dir(&data).unwrap();
+    let script = dir.path().join("slice.sh");
+    // The CLI copies its input into its private job directory before invoking us.
+    // Use an explicit test-owned barrier, independent of that working directory.
+    let entered = dir.path().join("entered");
+    let release = dir.path().join("release");
+    let text = format!("#!/bin/sh\ntouch '{}'\ni=0\nwhile [ ! -f '{}' ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done\nexit 1\n", entered.display(), release.display());
+    // Written by a child, so no other test can hold the script open while it is run.
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\""])
+        .arg(&script)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut writer.stdin.take().unwrap(), text.as_bytes()).unwrap();
+    assert!(writer.wait().unwrap().success());
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='orcaslicer'\npath='{}'\ndatadir='{}'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", script.display(), dir.path().display(), f.url)).unwrap();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let model = input(dir.path());
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--data-dir")
+        .arg(&data)
+        .arg("print")
+        .arg(&model)
+        .args(["--printer", "test", "--bed-clear", "--yes"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !entered.exists() {
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let raw = Arc::new(
+        Printers::new(f.config())
+            .unwrap()
+            .with_store(data.join("jobs.json")),
+    );
+    let service = Safety::new(raw.clone()).with_history(data.clone());
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "printing".into();
+        m.name = "external.gcode".into();
         m.id = Some("external".into());
     }
     let live = service.printer("test").await.unwrap();
