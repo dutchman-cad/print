@@ -2263,6 +2263,7 @@ async fn repetier_upload_configuration_change_preserves_staging_without_starting
 
 // Stop mutation fixtures: an OctoPrint mock that sequences job replies and history across cancel.
 struct StopOctoMock {
+    slow: std::sync::atomic::AtomicBool,
     jobs: Mutex<std::collections::VecDeque<Value>>,
     history: Mutex<Value>,
     after_cancel: Mutex<Option<(String, Value)>>,
@@ -2280,6 +2281,9 @@ async fn stop_octo_reply(
     let _ = axum::body::to_bytes(request.into_body(), 65536)
         .await
         .unwrap();
+    if m.slow.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
     if command && path == "/api/job" {
         if let Some((state, history)) = m.after_cancel.lock().await.clone() {
             *m.state.lock().await = state;
@@ -2321,6 +2325,7 @@ async fn stop_octo_reply(
 async fn stop_octo_mock() -> (Printers, Arc<StopOctoMock>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let m = Arc::new(StopOctoMock {
+        slow: std::sync::atomic::AtomicBool::new(false),
         jobs: Mutex::new(std::collections::VecDeque::new()),
         history: Mutex::new(json!({"date":10,"success":false})),
         after_cancel: Mutex::new(None),
@@ -5004,4 +5009,24 @@ async fn branch_printer_defaults_are_live_and_idle() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_stop_identity_reads_have_fixed_budgets() {
+    use std::time::Duration;
+    for interval in [5, 30] {
+        let (backend, mock, server) = stop_octo_mock().await;
+        mock.slow.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut safety = crate::safety::Safety::new(Arc::new(backend));
+        // Exercise both supported poll interval extremes without changing acceptance.
+        safety = safety.timing(
+            Arc::new(crate::simulated::WallClock),
+            Duration::from_secs(interval),
+            Duration::from_secs(900),
+        );
+        let began = tokio::time::Instant::now();
+        assert!(safety.control_printer("test").await.is_err());
+        assert!(began.elapsed() <= Duration::from_secs(1));
+        server.abort();
+    }
 }

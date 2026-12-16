@@ -330,6 +330,25 @@ nonzero result, or one that cannot be read, is `error`. Both kinds are `offline`
 reply in the last 30 seconds. See
 [Snapmaker 2.0 and J1/Artisan](print.md#snapmaker-20-and-j1artisan).
 
+Stop confirmation timing excludes operator review and client/network transit. Each live
+Stop/Cancel confirmation identity read now has a one-second limit, independent of the
+clearance poll interval (default 5 seconds, maximum 30). Issuing and consuming the
+challenge therefore spend at most two seconds reading identity. Slow or offline printers
+can fail these reads; identity checks are never skipped to send Stop.
+
+Previously each read allowed twice the poll interval: ten seconds by default or sixty at
+the maximum, for totals of twenty or 120 seconds. PrusaLink, OctoPrint, Moonraker and
+Duet snapshots additionally have four-second limits, reducing their two-read ceiling to
+eight seconds at either interval. Bambu and Elegoo read cached telemetry and normally
+return immediately, including an unavailable result for stale/offline telemetry. Repetier
+and Snapmaker do not support printer-level Stop and refuse before reading status.
+
+There is currently no finite end-to-end Stop dispatch bound: command-lock waits and
+additional backend identity reads follow confirmation. PrusaLink, OctoPrint, Moonraker,
+Duet, Bambu and Elegoo can all exceed four seconds on this path. Elegoo alone allows
+five seconds for a send receipt. A failed confirmation sends nothing; an uncertain Stop
+must never be retried automatically. Read fresh status before another action.
+
 Stop, and Cancel of a job that started, invalidate bed clearance for the whole printer,
 including sensor-ready beds. Pending operations block proposals, Start and Clear; after completion or failure,
 read fresh status and acknowledge the bed again. Restored prepared jobs require a

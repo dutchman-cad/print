@@ -949,6 +949,10 @@ preparation and review.
 
 A remote bed-clear acknowledgement exists only in the running process. While it is held,
 the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).
+Stop/Cancel confirmation identity reads are limited to one second each regardless of this
+interval. Further backend identity checks and command waits can still delay Stop.
+A timeout can mean Stop was sent: read fresh status and do not repeat automatically.
+
 It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
 twice that interval, reconnect following unavailable telemetry, job identity or finished-job
 signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
