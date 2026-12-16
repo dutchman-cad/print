@@ -1105,7 +1105,8 @@ links appear in `detail`. Any HMS alert accompanying PAUSE reports `attention`, 
 and prevents Resume. Stop remains available for the matching live execution.
 
 Freshness requires an established MQTT connection and an incoming message within
-30 seconds. Changed fields merge onto the cached state, including across reconnects;
+30 seconds. Changed fields merge onto the cached state, including across reconnects (readiness
+for Start must be reported again after one);
 unchanged machine state and error fields need not repeat. A disconnected connection
 is offline. Reconnects back off from one to 60 seconds. Complete-report requests are
 spaced at least five minutes apart to protect P1 printers, while incoming deltas are

@@ -1064,9 +1064,24 @@ async fn monitor(
         let mut network = rumqttc::NetworkOptions::new();
         network.set_connection_timeout(4);
         events.set_network_options(network);
-        let mut state = tx.borrow().clone();
-        state.connected = false;
-        state.received = None;
+        // Readiness from an earlier connection must never approve a Start, so a
+        // new connection begins without it. The running job's state and name are
+        // kept: Stop names that job, and a full report can be minutes away.
+        let mut state = {
+            let old = tx.borrow();
+            let mut fresh = Telemetry {
+                terminal: old.terminal,
+                state_received: old.state_received,
+                job_received: old.job_received,
+                ..Telemetry::default()
+            };
+            for key in ["gcode_state", "subtask_name", "gcode_start_time"] {
+                if let Some(value) = old.fields.get(key) {
+                    fresh.fields.insert(key.into(), value.clone());
+                }
+            }
+            fresh
+        };
         let mut due = None;
         let mut subscribed = false;
         let mut transmitting: Option<oneshot::Sender<Result<(), Error>>> = None;
