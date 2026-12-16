@@ -2033,6 +2033,104 @@ async fn farm_queue_in_flight_dispatch_reserves_sensor_ready_printer() {
 }
 
 #[test]
+fn large_history_cli_counts_retained_records_and_reports_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = private_config(dir.path(), CONFIG);
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    let mut bytes = Vec::new();
+    for id in 0..20000 {
+        let row = serde_json::json!({
+            "printer": if id % 2 == 0 { "a" } else { "b" },
+            "printer_kind": "simulated", "job_id": id.to_string(),
+            "job_name": "Synthetic", "file_name": null, "file_size": null,
+            "source": null, "outcome": if id % 2 == 0 { "done" } else { "failed" },
+            "started_at": "2026-10-01T00:00:00Z", "ended_at": "2026-10-01T00:01:00Z",
+            "duration_seconds": 60, "estimate": null
+        });
+        serde_json::to_writer(&mut bytes, &row).unwrap();
+        bytes.push(b'\n');
+    }
+    let path = dir.path().join("data/history.jsonl");
+    std::fs::write(&path, &bytes).unwrap();
+    for args in [
+        vec!["history", "--json"],
+        vec!["history", "--printer", "a", "--json"],
+        vec!["history", "--outcome", "done", "--json"],
+        vec!["history", "--since", "2026-10-01T00:01:00Z", "--json"],
+        vec!["history", "--limit", "1", "--json"],
+        vec!["history", "--summary", "--json"],
+        vec!["history", "--csv"],
+        vec!["history"],
+    ] {
+        let result = cli(&config, &args);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(
+            "Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder."
+        ));
+        assert!(result.stdout.is_empty());
+    }
+    // Retain the newest 10,000 of the 20,000 synthetic records.
+    let boundary = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .nth(9999)
+        .unwrap()
+        .0
+        + 1;
+    std::fs::write(&path, &bytes[boundary..]).unwrap();
+    for (extra, count) in [
+        (vec![], 100),
+        (vec!["--limit", "10000"], 10000),
+        (vec!["--printer", "a", "--limit", "10000"], 5000),
+        (vec!["--outcome", "failed", "--limit", "10000"], 5000),
+        (
+            vec!["--since", "2026-10-01T00:01:00Z", "--limit", "10000"],
+            10000,
+        ),
+        (
+            vec!["--printer", "a", "--outcome", "failed", "--limit", "10000"],
+            0,
+        ),
+    ] {
+        let mut args = vec!["history", "--json"];
+        args.extend(extra);
+        let result = cli(&config, &args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(rows.len(), count);
+        if count == 10000 {
+            assert_eq!(rows[0]["job_id"], "19999");
+            assert_eq!(rows.last().unwrap()["job_id"], "10000");
+        }
+    }
+    let result = cli(&config, &["history", "--summary", "--json"]);
+    assert!(result.status.success());
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(summary["total"]["jobs"], 10000);
+    assert_eq!(summary["total"]["done"], 5000);
+    assert_eq!(summary["total"]["failed"], 5000);
+    assert_eq!(summary["total"]["total_seconds"], 600000);
+    assert_eq!(summary["total"]["average_seconds"], 60.0);
+    let text = cli(&config, &["history", "--limit", "10000"]);
+    assert!(text.status.success());
+    assert_eq!(
+        String::from_utf8(text.stdout).unwrap().lines().count(),
+        10000
+    );
+    let csv = cli(&config, &["history", "--csv", "--limit", "10000"]);
+    assert!(csv.status.success());
+    assert_eq!(
+        String::from_utf8(csv.stdout).unwrap().lines().count(),
+        10001
+    );
+}
+
+#[test]
 fn persistent_history_cli_filters_and_preserves_input_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let path = private_config(dir.path(), CONFIG);

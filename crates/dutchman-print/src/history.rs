@@ -1197,6 +1197,177 @@ url = "http://127.0.0.1/?token=private-token"
             ),
         ]
     }
+    // 2,500 copies of the eight-record farm are deliberately over retention.
+    // The accepted boundary is 1,250 copies; totals below are hand multiplied.
+    #[tokio::test]
+    async fn large_history_enforces_retention_and_counts_every_filter() {
+        let root = tempfile::tempdir().unwrap();
+        let mut bytes = Vec::new();
+        for _ in 0..2500 {
+            for r in farm() {
+                let before = bytes.len();
+                serde_json::to_writer(&mut bytes, &r).unwrap();
+                bytes.push(b'\n');
+                assert!(bytes.len() - before <= MAX_LINE);
+            }
+        }
+        assert!((bytes.len() as u64) < MAX_BYTES);
+        let path = root.path().join("history.jsonl");
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        let message = storage_error("").to_string();
+        for filter in [
+            Filter::default(),
+            Filter {
+                printer: Some("a".into()),
+                ..Default::default()
+            },
+            Filter {
+                outcome: Some("done".into()),
+                ..Default::default()
+            },
+            Filter {
+                since: Some("2026-10-03T00:00:00Z".into()),
+                ..Default::default()
+            },
+            Filter {
+                limit: Some(1),
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                query(root.path(), &filter).await.unwrap_err().to_string(),
+                message
+            );
+        }
+        assert_eq!(
+            summary(root.path(), &SummaryFilter::default())
+                .await
+                .unwrap_err()
+                .to_string(),
+            message
+        );
+        // Use precisely the retained boundary, without changing the reader's contract.
+        bytes.truncate(bytes.len() / 2);
+        tokio::fs::write(&path, &bytes).await.unwrap();
+        let (parsed, complete, torn) = read(root.path()).await.unwrap();
+        assert_eq!(parsed.len(), KEEP);
+        assert_eq!(complete, bytes.len() as u64);
+        assert!(!torn);
+        for (printer, outcome, since, limit, expected) in [
+            (None, None, None, None, 100),
+            (None, None, None, Some(KEEP), 10000),
+            (Some("a"), None, None, Some(KEEP), 5000),
+            (Some("missing"), None, None, Some(KEEP), 0),
+            (None, Some("done"), None, Some(KEEP), 2500),
+            (None, Some("failed"), None, Some(KEEP), 1250),
+            (None, Some("cancelled"), None, Some(KEEP), 1250),
+            (None, Some("stopped"), None, Some(KEEP), 1250),
+            (None, Some("ended"), None, Some(KEEP), 1250),
+            (
+                None,
+                Some("unresolved_after_restart"),
+                None,
+                Some(KEEP),
+                1250,
+            ),
+            (None, Some("bed_clear"), None, Some(KEEP), 1250),
+            (None, None, Some("2026-10-03T01:00:00Z"), Some(KEEP), 3750),
+            (
+                Some("a"),
+                Some("done"),
+                Some("2026-10-03T01:00:00Z"),
+                Some(17),
+                17,
+            ),
+        ] {
+            let rows = query(
+                root.path(),
+                &Filter {
+                    printer: printer.map(str::to_string),
+                    outcome: outcome.map(str::to_string),
+                    since: since.map(str::to_string),
+                    limit,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(rows.len(), expected);
+        }
+        let all = summary(root.path(), &SummaryFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            (all.total.jobs, all.total.done, all.total.bed_clears),
+            (8750, 2500, 1250)
+        );
+        assert_eq!(
+            (all.total.ran, all.total.timed_jobs, all.total.total_seconds),
+            (7500, 5000, 575000)
+        );
+        assert_eq!(all.total.average_seconds, Some(115.0));
+        assert_eq!(all.printers.len(), 2);
+        assert_eq!(
+            (all.printers[0].totals.jobs, all.printers[1].totals.jobs),
+            (3750, 5000)
+        );
+        let filtered = summary(
+            root.path(),
+            &SummaryFilter {
+                printer: Some("a".into()),
+                since: Some("2026-10-03T01:00:00Z".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                filtered.total.jobs,
+                filtered.total.done,
+                filtered.total.bed_clears
+            ),
+            (1250, 1250, 1250)
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_completes_while_large_summary_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let safety = safety(backend(Arc::new(TestClock::default())), root.path());
+        prepare(&safety, root.path(), "stop").await;
+        safety.clear("bench").await.unwrap();
+        safety.start("stop").await.unwrap();
+        safety.flush_history().await;
+        let mut line = serde_json::to_vec(&record(0)).unwrap();
+        line.push(b'\n');
+        tokio::fs::write(root.path().join("history.jsonl"), line.repeat(20000))
+            .await
+            .unwrap();
+        let held = lock(root.path()).await.unwrap();
+        let filter = SummaryFilter::default();
+        let pending = summary(root.path(), &filter);
+        tokio::pin!(pending);
+        // Poll once to establish an outstanding read waiting for the journal lock.
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(pending.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            safety.stop("bench", "stop", "part.3mf", None),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(safety.job("stop").await.unwrap().state, JobState::Cancelled);
+        drop(held);
+        assert_eq!(
+            pending.await.unwrap_err().to_string(),
+            storage_error("").to_string()
+        );
+        safety.flush_history().await;
+    }
+
     #[test]
     fn summary_counts_rates_times_and_bed_clears() {
         let s = summarize(&farm());
