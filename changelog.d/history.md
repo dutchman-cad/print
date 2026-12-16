@@ -9,3 +9,5 @@
   jobs. Mark outcomes that cannot be established after restart as unresolved. The plain-text
   history list also says "unresolved" instead of "ended" for unknown outcomes; JSON and CSV
   keep the `ended` code.
+- `--outcome unresolved` and the history API's outcome filter match those jobs too; the old codes
+  still work.

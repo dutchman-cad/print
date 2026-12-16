@@ -334,8 +334,8 @@ and the journal keeps the newest 10,000. See [Print history](print.md#print-hist
 the [API](print-api.md#print-history).
 
 Plain text labels `ended` as “unresolved” and `unresolved_after_restart` as
-“unresolved after restart”. JSON, CSV, and `--outcome` filters retain the codes
-`ended` and `unresolved_after_restart`.
+“unresolved after restart”. JSON and CSV keep the codes `ended` and
+`unresolved_after_restart`; the `--outcome` filter accepts either the code or the word.
 
 For example, plain-text `history` output for two unresolved records is:
 
