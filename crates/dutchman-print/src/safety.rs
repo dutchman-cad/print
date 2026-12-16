@@ -93,9 +93,68 @@ pub(crate) async fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-/// Replace private state only after its bytes have reached the filesystem.
+/// How long one state save may take. A disk that stops answering must not keep the
+/// locks that Stop needs.
+const SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a save may still replace the file. The caller gives up by dropping this, and
+/// the writer claims it just before the replacement, so only one of them wins.
+struct SaveClaim(Arc<std::sync::atomic::AtomicBool>);
+impl SaveClaim {
+    fn take(claimed: &std::sync::atomic::AtomicBool) -> bool {
+        !claimed.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Drop for SaveClaim {
+    fn drop(&mut self) {
+        Self::take(&self.0);
+    }
+}
+
+/// One writer per file: a stalled save keeps its temporary file to itself, even after its
+/// caller stopped waiting.
+fn save_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry(path.to_owned()).or_default().clone()
+}
+
+/// Replace private state only after its bytes have reached the filesystem. A save that
+/// takes too long is refused, and then never replaces the file later.
 pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let claim = SaveClaim(claimed.clone());
+    let (path, bytes) = (path.to_owned(), bytes.to_vec());
+    // The writer runs on its own, so it holds the file's lock until the disk answers.
+    let writer = tokio::spawn(async move {
+        let lock = save_lock(&path);
+        let _writing = lock.lock().await;
+        replace_file(&path, &bytes, &claimed).await
+    });
+    let saved = tokio::time::timeout(SAVE_LIMIT, writer).await;
+    drop(claim);
+    match saved {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(std::io::Error::other("State save stopped")),
+        Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+    }
+}
+
+async fn replace_file(
+    path: &Path,
+    bytes: &[u8],
+    claimed: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
+    if claimed.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     let temporary = path.with_extension("new");
     let mut options = tokio::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -105,12 +164,48 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     file.write_all(bytes).await?;
     file.sync_all().await?;
     drop(file);
+    if !SaveClaim::take(claimed) {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
     tokio::fs::rename(&temporary, path).await?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         tokio::fs::File::open(parent).await?.sync_all().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_save_that_took_too_long_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        write_state(&path, b"first").await.unwrap();
+        let lock = save_lock(&path);
+        let stalled = lock.lock().await;
+        let error = write_state(&path, b"too late").await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        drop(stalled);
+        write_state(&path, b"newer").await.unwrap();
+        // The lock is fair, so the refused save has already had its turn.
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        assert!(!path.with_extension("new").exists());
+    }
+
+    #[tokio::test]
+    async fn a_refused_save_stops_before_the_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        write_state(&path, b"kept").await.unwrap();
+        let claimed = std::sync::atomic::AtomicBool::new(true);
+        assert!(replace_file(&path, b"refused", &claimed).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    }
 }
 impl Safety {
     pub fn new(inner: Arc<dyn Backend>) -> Self {

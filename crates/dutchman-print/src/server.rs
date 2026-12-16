@@ -341,13 +341,20 @@ async fn checkpoint(app: &App) -> Result<(), Problem> {
         .map_err(internal)?;
     let saved = app.saved.lock().await;
     let bytes = serde_json::to_vec(&*saved).map_err(internal)?;
-    let temporary = app.config.storage.data_dir.join("saved.new");
-    tokio::fs::write(&temporary, bytes)
-        .await
-        .map_err(internal)?;
-    tokio::fs::rename(temporary, app.config.storage.data_dir.join("saved.json"))
+    crate::safety::write_state(&app.config.storage.data_dir.join("saved.json"), &bytes)
         .await
         .map_err(internal)
+}
+// Stop and Cancel have already reached the backend; a stalled disk must not
+// hide their outcome from the caller indefinitely.
+async fn action_checkpoint(app: &App, action: &str) -> Result<(), Problem> {
+    if matches!(action, "stop" | "cancel") {
+        tokio::time::timeout(std::time::Duration::from_secs(1), checkpoint(app))
+            .await
+            .map_err(internal)?
+    } else {
+        checkpoint(app).await
+    }
 }
 async fn challenge(
     State(app): State<Shared>,
@@ -826,7 +833,7 @@ async fn action(
         "pause" => app.backend.pause(id).await,
         _ => app.backend.resume(id).await,
     };
-    let saved = checkpoint(app).await;
+    let saved = action_checkpoint(app, action).await;
     let job = result.map_err(backend_error)?;
     saved.map_err(|_| sent_action_save_error(action))?;
     crate::log_action(action, &job);
@@ -907,7 +914,7 @@ async fn stop(
         .backend
         .stop(&id, identity, name, observed.job_path.as_deref())
         .await;
-    let saved = checkpoint(&app).await;
+    let saved = action_checkpoint(&app, "stop").await;
     let printer = result.map_err(backend_error)?;
     saved.map_err(|_| sent_action_save_error("stop"))?;
     Ok(Json(printer))

@@ -2163,3 +2163,9 @@ authentication, tunnel refusal and inability to reach the printer using the fixe
 proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
 and Repetier-Server. These messages contain no proxy address or login; command
 errors are unchanged.
+
+Every save of Print's state gets three seconds. On a disk that stops answering, an
+action that needs the save is refused and nothing is sent to the printer. Stop and
+Cancel wait at most a quarter of a second for each confirmation save, and at most one
+second after the printer answered; then the reply says the action was sent and asks you
+to check storage and the printer's status. A confirmation still works only once.

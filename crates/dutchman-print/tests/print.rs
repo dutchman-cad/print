@@ -5322,3 +5322,144 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         existing
     );
 }
+
+// Keep a reader available during unwinding so Tokio's blocking FIFO open can
+// finish even when a deadline assertion fails.
+#[cfg(unix)]
+struct StalledSave(PathBuf);
+#[cfg(unix)]
+impl StalledSave {
+    fn new(path: PathBuf) -> Self {
+        assert!(Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        Self(path)
+    }
+}
+#[cfg(unix)]
+impl Drop for StalledSave {
+    fn drop(&mut self) {
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_saves_do_not_delay_stop_or_cancel() {
+    for act in ["stop", "cancel"] {
+        for file in ["confirmations.new", "safety.new", "saved.new"] {
+            for before_issue in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let clock = Arc::new(TestClock::default());
+                let inner = simulation(clock.clone());
+                let app = router(inner.clone(), settings(dir.path(), clock));
+                let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+                let job = ready(&app).await;
+                let id = job["id"].as_str().unwrap();
+                accepted(
+                    &app,
+                    confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await,
+                    200,
+                )
+                .await;
+                let early = if before_issue {
+                    Some(StalledSave::new(dir.path().join(file)))
+                } else {
+                    None
+                };
+                let c = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    challenge(&app, act, (act == "cancel").then_some(id)),
+                )
+                .await
+                .unwrap();
+                let late = if before_issue {
+                    None
+                } else {
+                    Some(StalledSave::new(dir.path().join(file)))
+                };
+                // Confirmation saving is best effort. Force the later checkpoint
+                // to report its existing, explicit save error too.
+                if file == "confirmations.new" {
+                    std::fs::create_dir(dir.path().join("safety.new")).unwrap();
+                }
+                let route = if act == "stop" {
+                    "/api/v1/printers/demo/stop".to_owned()
+                } else {
+                    format!("/api/v1/jobs/{id}/cancel")
+                };
+                let path = format!("{route}?confirmation={}", c["id"].as_str().unwrap());
+                let reply = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    send(&app, action(&path, Some(&token()))),
+                )
+                .await;
+                assert_eq!(
+                    inner.job(id).await.unwrap().state,
+                    JobState::Cancelled,
+                    "{act}: {file}"
+                );
+                let (status, _, body) = reply.unwrap();
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+                let name = if act == "stop" { "Stop" } else { "Cancel" };
+                assert!(String::from_utf8_lossy(&body)
+                    .contains(&format!("{name} was sent. Cannot keep the job files.")));
+                let (status, _, body) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    send(&app, action(&path, Some(&token()))),
+                )
+                .await
+                .unwrap();
+                assert!(status.is_client_error());
+                assert!(String::from_utf8_lossy(&body)
+                    .contains("Confirmation is invalid, used, or expired. Confirm again."));
+                drop(late);
+                drop(early);
+            }
+        }
+    }
+}
+
+// Another action's stuck save holds the confirmation list, but only for a short time.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_actions_stuck_save_does_not_block_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let inner = simulation(clock.clone());
+    let app = router(inner.clone(), settings(dir.path(), clock));
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+    let job = ready(&app).await;
+    let id = job["id"].as_str().unwrap().to_owned();
+    let start = confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await;
+    accepted(&app, start, 200).await;
+    let stuck = StalledSave::new(dir.path().join("confirmations.new"));
+    let pause = tokio::spawn({
+        let app = app.clone();
+        async move {
+            let request = Request::post("/api/v1/confirmations")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"action":"pause","printer":"demo"}).to_string(),
+                ))
+                .unwrap();
+            send(&app, request).await.0
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!pause.is_finished(), "Pause must still be waiting to save");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let stop = confirmed(&app, "/api/v1/printers/demo/stop", &token()).await;
+        send(&app, stop).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(inner.job(&id).await.unwrap().state, JobState::Cancelled);
+    assert_eq!(pause.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(stuck);
+}

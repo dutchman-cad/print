@@ -282,7 +282,14 @@ impl Confirmations {
                 job_state: job.as_ref().map(|j| j.state),
             },
         );
-        let saved = self.save(ledger).await;
+        let saved = if works_without_saving(&challenge.intent.action) {
+            // Consume in memory under the ledger lock even when storage stalls.
+            tokio::time::timeout(Duration::from_millis(250), self.save(ledger))
+                .await
+                .unwrap_or(Err(Error::NotSaved))
+        } else {
+            self.save(ledger).await
+        };
         if !works_without_saving(&challenge.intent.action) {
             saved?;
         }
@@ -368,7 +375,13 @@ impl Confirmations {
                 .headers
                 .insert(hash, now.as_secs().saturating_add(600).max(expiry));
         }
-        let saved = self.save(ledger).await;
+        let saved = if works_without_saving(&intent.action) {
+            tokio::time::timeout(Duration::from_millis(250), self.save(ledger))
+                .await
+                .unwrap_or(Err(Error::NotSaved))
+        } else {
+            self.save(ledger).await
+        };
         if !works_without_saving(&intent.action) {
             saved?;
         }

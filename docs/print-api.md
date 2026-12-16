@@ -839,3 +839,9 @@ authentication, tunnel refusal and inability to reach the printer using the fixe
 proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
 and Repetier-Server. These messages contain no proxy address or login; command
 errors are unchanged.
+
+State saves are limited to three seconds; a save that takes longer is refused and never
+replaces the file later. Actions that need the save get the 503 "could not save its
+state" refusal. Stop and Cancel wait at most 250 milliseconds per confirmation save and
+one second for the save after the action; a timeout there uses the existing 500 "was
+sent" error. Confirmations stay single use in memory.
