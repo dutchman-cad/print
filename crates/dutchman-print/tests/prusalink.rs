@@ -1457,9 +1457,19 @@ async fn stalled_upload_is_deleted_and_never_started() {
     b.clear("test").await.unwrap();
     fake.shared.machine.lock().await.block_upload = true;
     // The body fits the socket buffers, so the stall is the printer never replying.
-    let result = tokio::time::timeout(std::time::Duration::from_secs(75), b.start("one"))
-        .await
-        .unwrap();
+    let request = tokio::time::timeout(std::time::Duration::from_secs(75), b.start("one"));
+    tokio::pin!(request);
+    tokio::select! {
+        _ = fake.shared.entered.notified() => {}
+        _ = &mut request => panic!("Upload completed before the peer stalled"),
+    }
+    let result = {
+        // The peer consumed the body. Advance only the silent reply deadline,
+        // keeping real I/O runnable for the required cleanup DELETE.
+        let _clock = frozen_time::FrozenTime::new();
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        request.await.unwrap()
+    };
     assert!(result.is_err());
     assert_eq!(fake.count(Method::DELETE).await, 1);
     assert_eq!(fake.count(Method::POST).await, 0);

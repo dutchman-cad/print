@@ -194,6 +194,8 @@ async fn error(kind: &str, config: Config) -> dutchman_print::backend::Error {
 }
 #[tokio::test]
 async fn http_failure_matrix_keeps_credentials_private() {
+    let mut cases = tokio::task::JoinSet::new();
+    let mut completed = 0;
     for kind in [
         "prusalink",
         "digest",
@@ -209,99 +211,114 @@ async fn http_failure_matrix_keeps_credentials_private() {
         "elegoo-sdcp",
     ] {
         for mode in ["401", "403", "500", "malformed", "drop", "echo"] {
-            let fake = Fake::new(mode).await;
-            let (settings, text) = config(kind, &fake.url);
-            if kind == "snapmaker-2" {
-                let p = settings.printers.into_iter().next().unwrap();
-                let client = dutchman_print::snapmaker::http::Client::new(p).unwrap();
-                clean(&serde_json::to_string(&client.snapshot().await).unwrap());
-                client.shutdown().await;
-            } else if !matches!(kind, "snapmaker-j1" | "bambu" | "elegoo-sdcp") {
-                let e = error(kind, settings).await;
-                clean(&format!("{e}"));
-                clean(&format!("{e:?}"));
+            // Each case owns its server, backend, history and CLI data directory.
+            // Bound concurrency so slow runners do not launch all 144 CLIs at once.
+            if cases.len() == 12 {
+                cases.join_next().await.unwrap().unwrap();
+                completed += 1;
             }
-            let (settings, _) = config(kind, &fake.url);
-            let backend = Arc::new(Printers::one_shot(settings).unwrap());
-            let reports = backend.printers().await.unwrap();
-            let refused = backend.pause("test").await.err().unwrap();
-            clean(&refused.to_string());
-            clean(&format!("{refused:?}"));
-            clean(&serde_json::to_string(&reports).unwrap());
-            let (history_dir, app) = controls::app_backend(backend.clone());
-            let safety = dutchman_print::safety::Safety::new(backend.clone())
-                .with_history(history_dir.path().to_path_buf());
-            safety.poll_history_best_effort(false).await;
-            safety.flush_history().await;
-            if let Ok(history) = std::fs::read_to_string(history_dir.path().join("history.jsonl")) {
-                clean(&history);
-            }
-            for request in [
-                Request::get("/api/v1/printers")
-                    .body(Body::empty())
-                    .unwrap(),
-                Request::post("/api/v1/confirmations")
-                    .header("Content-Type", "application/json")
-                    .body(Body::from(r#"{"printer":"test","action":"pause"}"#))
-                    .unwrap(),
-            ] {
-                let response = app.clone().oneshot(request).await.unwrap();
-                let body = axum::body::to_bytes(response.into_body(), 1 << 20)
-                    .await
-                    .unwrap();
-                clean(&String::from_utf8_lossy(&body));
-            }
-            backend.shutdown().await.unwrap();
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("config.toml");
-            std::fs::write(&path, text).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-                .arg("--config")
-                .arg(&path)
-                .arg("--data-dir")
-                .arg(dir.path().join("data"))
-                .args(["printers", "--json"])
-                .env_remove("DUTCHMAN_PRINT_PASSWORD")
-                .output()
-                .await
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{kind}/{mode}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
-            clean(&String::from_utf8_lossy(&output.stdout));
-            clean(&String::from_utf8_lossy(&output.stderr));
-            let refused = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-                .arg("--config")
-                .arg(&path)
-                .arg("--data-dir")
-                .arg(dir.path().join("data"))
-                .args(["pause", "test", "--yes"])
-                .env_remove("DUTCHMAN_PRINT_PASSWORD")
-                .output()
-                .await
-                .unwrap();
-            assert!(
-                !refused.status.success(),
-                "{kind}/{mode}: pause must be refused"
-            );
-            clean(&String::from_utf8_lossy(&refused.stdout));
-            clean(&String::from_utf8_lossy(&refused.stderr));
-            let history = dir.path().join("data/history.jsonl");
-            if history.exists() {
-                clean(&std::fs::read_to_string(history).unwrap());
-            }
-            if !matches!(kind, "snapmaker-j1" | "bambu" | "elegoo-sdcp") {
-                assert!(fake.hits.load(Ordering::SeqCst) >= 3, "{kind}/{mode}");
-            }
+            cases.spawn(redaction_case(kind, mode));
         }
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
+        completed += 1;
+    }
+    assert_eq!(completed, 72, "Every backend/reply combination must finish");
+}
+
+async fn redaction_case(kind: &'static str, mode: &'static str) {
+    let fake = Fake::new(mode).await;
+    let (settings, text) = config(kind, &fake.url);
+    if kind == "snapmaker-2" {
+        let p = settings.printers.into_iter().next().unwrap();
+        let client = dutchman_print::snapmaker::http::Client::new(p).unwrap();
+        clean(&serde_json::to_string(&client.snapshot().await).unwrap());
+        client.shutdown().await;
+    } else if !matches!(kind, "snapmaker-j1" | "bambu" | "elegoo-sdcp") {
+        let e = error(kind, settings).await;
+        clean(&format!("{e}"));
+        clean(&format!("{e:?}"));
+    }
+    let (settings, _) = config(kind, &fake.url);
+    let backend = Arc::new(Printers::one_shot(settings).unwrap());
+    let reports = backend.printers().await.unwrap();
+    let refused = backend.pause("test").await.err().unwrap();
+    clean(&refused.to_string());
+    clean(&format!("{refused:?}"));
+    clean(&serde_json::to_string(&reports).unwrap());
+    let (history_dir, app) = controls::app_backend(backend.clone());
+    let safety = dutchman_print::safety::Safety::new(backend.clone())
+        .with_history(history_dir.path().to_path_buf());
+    safety.poll_history_best_effort(false).await;
+    safety.flush_history().await;
+    if let Ok(history) = std::fs::read_to_string(history_dir.path().join("history.jsonl")) {
+        clean(&history);
+    }
+    for request in [
+        Request::get("/api/v1/printers")
+            .body(Body::empty())
+            .unwrap(),
+        Request::post("/api/v1/confirmations")
+            .header("Content-Type", "application/json")
+            .body(Body::from(r#"{"printer":"test","action":"pause"}"#))
+            .unwrap(),
+    ] {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        clean(&String::from_utf8_lossy(&body));
+    }
+    backend.shutdown().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .args(["printers", "--json"])
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{kind}/{mode}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    clean(&String::from_utf8_lossy(&output.stdout));
+    clean(&String::from_utf8_lossy(&output.stderr));
+    let refused = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&path)
+        .arg("--data-dir")
+        .arg(dir.path().join("data"))
+        .args(["pause", "test", "--yes"])
+        .env_remove("DUTCHMAN_PRINT_PASSWORD")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        !refused.status.success(),
+        "{kind}/{mode}: pause must be refused"
+    );
+    clean(&String::from_utf8_lossy(&refused.stdout));
+    clean(&String::from_utf8_lossy(&refused.stderr));
+    let history = dir.path().join("data/history.jsonl");
+    if history.exists() {
+        clean(&std::fs::read_to_string(history).unwrap());
+    }
+    if !matches!(kind, "snapmaker-j1" | "bambu" | "elegoo-sdcp") {
+        assert!(fake.hits.load(Ordering::SeqCst) >= 3, "{kind}/{mode}");
     }
 }
 

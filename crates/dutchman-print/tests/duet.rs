@@ -263,6 +263,8 @@ async fn cancel_pauses_first_then_stops_once_and_cleans_up() {
 
 #[tokio::test]
 async fn unsafe_start_cases_send_no_start() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "busy",
         "starting",
@@ -277,6 +279,10 @@ async fn unsafe_start_cases_send_no_start() {
         "tools",
         "existing",
     ] {
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
+        }
+        cases.spawn(async move {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = backend(&f, dir.path()).await;
@@ -308,6 +314,10 @@ async fn unsafe_start_cases_send_no_start() {
         if mode == "existing" {
             assert_eq!(m.files.values().next().unwrap(), b"other");
         }
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 
@@ -1124,7 +1134,8 @@ async fn failed_remote_cleanup_requires_manual_inspection() {
 
 #[tokio::test]
 async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() {
-    for changed in [false, true] {
+    // Isolated peers can wait for both reconciliation deadlines together.
+    let case = |changed| async move {
         let f = Fake::new().await;
         let b = Printers::new(f.config()).unwrap();
         f.external("processing").await;
@@ -1149,12 +1160,14 @@ async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() 
             "{error}"
         );
         assert_eq!(f.commands().await, vec!["M25"]);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
 
 #[tokio::test]
 async fn stop_waits_for_idle_and_refuses_changed_file_after_m0() {
-    for changed in [false, true] {
+    // Isolated peers can wait for both reconciliation deadlines together.
+    let case = |changed| async move {
         let f = Fake::new().await;
         let b = Printers::new(f.config()).unwrap();
         f.external("paused").await;
@@ -1180,7 +1193,8 @@ async fn stop_waits_for_idle_and_refuses_changed_file_after_m0() {
             "{error}"
         );
         assert_eq!(f.commands().await, vec!["M0"]);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
 
 #[tokio::test]
