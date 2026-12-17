@@ -15,9 +15,9 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # A newer push cancels an older run, but never one that is running on main. A run still waiting
-  # on main is replaced by a newer one, so rerun that commit's CI before tagging it.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  # Give each main commit its own group so queued runs are not replaced.
+  # Newer pushes cancel older runs only on other branches.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
