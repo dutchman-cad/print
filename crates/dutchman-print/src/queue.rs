@@ -1375,7 +1375,9 @@ mod cross_printer_tests {
         let stored = tokio::fs::read(dir.path().join("queue.json"))
             .await
             .unwrap();
-        assert!(parse_queue(&stored).unwrap()[0].reason.is_none());
+        // The synthetic entries use short job names, so read the file without ID checks.
+        let stored: Vec<Entry> = serde_json::from_slice(&stored).unwrap();
+        assert!(stored[0].reason.is_none());
         assert_eq!(proposed[0].printer.as_deref(), Some("profiled"));
         assert!(proposed[0].reason.is_none());
         assert!(proposed[1].printer.is_none());

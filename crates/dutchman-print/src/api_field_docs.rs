@@ -171,7 +171,13 @@ fn report() -> crate::check::Report {
 
 #[test]
 fn printer_fields_are_documented() {
-    assert_fields(&printer(), "## Printer JSON");
+    // The server adds last_save_failed_at to printer reports after a failed state save.
+    let mut value = serde_json::to_value(printer()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("last_save_failed_at".into(), 1_700_000_000_u64.into());
+    assert_fields(&value, "## Printer JSON");
 }
 
 #[test]

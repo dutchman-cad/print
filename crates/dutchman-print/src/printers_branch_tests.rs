@@ -526,7 +526,7 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
     assert_eq!(p.job.detail, None);
     assert!(mock.requests.lock().await.iter().any(|a| a == "listModels"));
     mock.requests.lock().await.clear();
-    refused(
+    not_sent(
         backend.stop_live("test", "9", "external", None).await,
         crate::repetier::STOP,
     );
@@ -5446,9 +5446,11 @@ async fn duet_pause_reply_is_not_cut_off_by_stop_deadline() {
     );
     drop(held);
     stop_pump_until(|| stop.is_finished()).await;
-    not_sent(
-        stop.await.unwrap(),
-        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+    // The preliminary pause reached the printer, so the outcome must never say nothing was sent.
+    let result = stop.await.unwrap();
+    assert!(
+        matches!(result, Err(ref error) if !matches!(error, Error::NotSent(_))),
+        "{result:?}"
     );
     assert_eq!(
         m.requests
@@ -5906,9 +5908,14 @@ async fn refused_dispatch_finishes_slow_save(stop: bool) {
             }
         }
     };
+    // Stop runs under the four-second send budget, which ends before the delayed checks do.
     not_sent(
         result,
-        "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
+        if stop {
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+        } else {
+            "Printer readiness is unknown or this transition is unavailable. Read fresh status."
+        },
     );
     assert!(began.elapsed() >= std::time::Duration::from_secs(8));
     let saved: BTreeMap<String, Prepared> =
@@ -5965,7 +5972,7 @@ async fn moonraker_stop_and_running_cancel_expire_behind_another_command() {
         } else {
             backend.cancel("one").await.map(|_| ())
         };
-        refused(result, MESSAGE);
+        not_sent(result, MESSAGE);
         assert!(began.elapsed() >= std::time::Duration::from_secs(4));
         assert!(lock.try_lock().is_err());
         assert_eq!(
@@ -6111,7 +6118,9 @@ async fn proxy_refusals_send_no_control_request_for_each_http_backend() {
     for kind in ["prusalink", "octoprint", "moonraker", "duet", "repetier"] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config = crate::config::Printer {
-            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            // Only PrusaLink accepts an HTTP proxy for an http:// printer; the proxy
+            // refuses the tunnel before any TLS starts.
+            url: Some(format!("https://{}", listener.local_addr().unwrap())),
             api_key: Some("synthetic-key".into()),
             slug: Some("bench".into()),
             proxy: Some(crate::proxy::test_proxy::spawn(None, 403, false).await),
@@ -6138,6 +6147,7 @@ async fn proxy_refusals_send_no_control_request_for_each_http_backend() {
             "duet" => {
                 let mut config = config;
                 config.api_key = None;
+                config.slug = None;
                 crate::duet::Client::new(config).unwrap().gcode("M0").await
             }
             _ => crate::repetier::Client::new(config)
@@ -6166,7 +6176,9 @@ async fn read_only_control_preflight_refusals_never_reach_the_printer() {
         let mut config = crate::config::Printer {
             id: "test".into(),
             kind: Some(kind.into()),
-            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            // Only PrusaLink accepts an HTTP proxy for an http:// printer; the proxy
+            // refuses the tunnel before any TLS starts.
+            url: Some(format!("https://{}", listener.local_addr().unwrap())),
             api_key: Some("synthetic-key".into()),
             slug: Some("bench".into()),
             proxy: Some(crate::proxy::test_proxy::spawn(None, 403, false).await),
@@ -6193,6 +6205,7 @@ async fn read_only_control_preflight_refusals_never_reach_the_printer() {
             }
             "duet" => {
                 config.api_key = None;
+                config.slug = None;
                 backend.duet.insert(
                     "test".into(),
                     Arc::new(crate::duet::Client::new(config.clone()).unwrap()),
@@ -6896,7 +6909,8 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                     // Observe the bed again after releasing the history request.
                     assert_eq!(
                         client.snapshot().await.unwrap().printer.needs_clearing,
-                        Some(false)
+                        Some(false),
+                        "{kind} {action} {boundary}"
                     );
                     assert!(fake.commands().await.is_empty(), "{action} {boundary}");
                 }
@@ -6966,7 +6980,8 @@ async fn monitoring_cancel_preserves_history_without_dispatch() {
             kind: Some(kind.into()),
             host: Some("127.0.0.1".into()),
             port: Some(listener.local_addr().unwrap().port()),
-            profile: Some("centauri".into()),
+            // Snapmaker monitoring takes no profile; Elegoo needs one.
+            profile: (kind == "elegoo-sdcp").then(|| "centauri".into()),
             ..Default::default()
         };
         if kind == "elegoo-sdcp" {

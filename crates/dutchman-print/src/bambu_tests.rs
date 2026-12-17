@@ -38,6 +38,20 @@ async fn state(c: &Client, expected: PrinterState, detail: &str) -> Printer {
     .await
     .unwrap()
 }
+// Pause and Resume need the printer to have reported its job on this connection. Yield
+// rather than sleep so tests with a spinning clock task still make progress.
+async fn report_job(fake: &Fake, c: &Client) {
+    fake.reports
+        .send(json!({"print":{"gcode_state":"RUNNING","gcode_start_time":123,"subtask_name":"Test cube"}}))
+        .unwrap();
+    for _ in 0..100_000 {
+        if c.snapshot().await.state == PrinterState::Printing {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the fake printer's running report never arrived");
+}
 // Observe the merged report rather than guessing when the MQTT worker runs.
 async fn bed_temperature(c: &Client, expected: f64) {
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -171,12 +185,13 @@ async fn reconnect_merges_deltas_while_full_request_is_paced() {
         .send(json!({"print":{"mc_percent":42}}))
         .unwrap();
     let p = state(&c, PrinterState::Paused, "PAUSE").await;
-    assert_eq!(p.bed_temperature, Some(99.0));
+    // A new connection keeps the job's state but not old telemetry such as the bed
+    // temperature; deltas from the new connection merge in at once.
+    assert_eq!(p.bed_temperature, None);
     assert_eq!(p.progress, Some(0.42));
     assert_eq!(fake.requests.load(Ordering::SeqCst), 1);
     Fake::wait(&fake.requests, 2).await;
-    let p = state(&c, PrinterState::Paused, "PAUSE").await;
-    assert_eq!(p.bed_temperature, Some(99.0));
+    state(&c, PrinterState::Paused, "PAUSE").await;
 }
 #[tokio::test]
 async fn authentication_and_tls_identity_fail_before_credentials() {
@@ -802,6 +817,7 @@ async fn oversized_command_fails_itself_and_the_queued_command() {
     let fake = Fake::new().await;
     let c = control_client(&fake);
     c.snapshot().await;
+    report_job(&fake, &c).await;
     let send = |param: String| {
         let c = &c;
         async move {
@@ -1391,8 +1407,10 @@ async fn queued_control_after_reply(mode: Option<u8>, action: &str) {
             tokio::task::yield_now().await;
         }
     } else if mode != Some(3) {
-        assert_eq!(outcome.unwrap().unwrap_err().to_string(),
-            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+        // Stop reports the deadline; Pause and Resume may first refuse on the live-job check.
+        // Either way nothing was sent.
+        let error = outcome.unwrap().unwrap_err();
+        assert!(matches!(error, Error::NotSent(_)), "{action}: {error:?}");
     }
     c.shutdown().await;
     assert_eq!(
@@ -1535,6 +1553,7 @@ async fn pause_sent_just_before_bambu_deadline_keeps_held_reply() {
     fake.ready.store(true, Ordering::SeqCst);
     let c = Arc::new(control_client(&fake));
     c.snapshot().await;
+    report_job(&fake, &c).await;
     fake.hold_reply.store(true, Ordering::SeqCst);
     let stop = tokio::spawn({
         let c = c.clone();
@@ -1611,6 +1630,7 @@ async fn resume_sent_just_before_bambu_deadline_keeps_held_reply() {
     fake.ready.store(true, Ordering::SeqCst);
     let c = Arc::new(control_client(&fake));
     c.snapshot().await;
+    report_job(&fake, &c).await;
     fake.hold_reply.store(true, Ordering::SeqCst);
     let stop = tokio::spawn({
         let c = c.clone();
@@ -1843,6 +1863,7 @@ async fn pause_sender_claim_before_deadline_has_uncertain_outcome() {
     fake.ready.store(true, Ordering::SeqCst);
     let c = Arc::new(control_client(&fake));
     c.snapshot().await;
+    report_job(&fake, &c).await;
     fake.hold_reply.store(true, Ordering::SeqCst);
     let stop = tokio::spawn({
         let c = c.clone();
@@ -1893,6 +1914,7 @@ async fn resume_sender_claim_before_deadline_has_uncertain_outcome() {
     fake.ready.store(true, Ordering::SeqCst);
     let c = Arc::new(control_client(&fake));
     c.snapshot().await;
+    report_job(&fake, &c).await;
     fake.hold_reply.store(true, Ordering::SeqCst);
     let stop = tokio::spawn({
         let c = c.clone();

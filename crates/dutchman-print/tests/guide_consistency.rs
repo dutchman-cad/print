@@ -294,14 +294,14 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
             ],
         ),
         (
-            r#"| [PrusaLink](#prusalink), reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |"#,
+            r#"| PrusaLink, reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |"#,
             &[(
                 include_str!("../src/prusalink.rs"),
                 "stop_waiting_for_replacement_connection_obeys_original_budget",
             )],
         ),
         (
-            r#"| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), connection failure | A connection refusal, DNS failure or TLS failure before sending reports not sent; status remains offline. |"#,
+            r#"| Bambu and Elegoo resin, connection failure | A connection refusal, DNS failure or TLS failure before sending reports not sent; status remains offline. |"#,
             &[
                 (
                     include_str!("../src/bambu_tests.rs"),
@@ -322,7 +322,7 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
             ],
         ),
         (
-            r#"| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), send budget expires first | Reports not sent and sends nothing later, including after reconnect, even while the reply receiver remains alive. |"#,
+            r#"| Bambu and Elegoo resin, send budget expires first | Reports not sent and sends nothing later, including after reconnect, even while the reply receiver remains alive. |"#,
             &[
                 (
                     include_str!("../src/bambu_tests.rs"),
@@ -339,7 +339,7 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
             ],
         ),
         (
-            r#"| [Bambu](#bambu-lab-lan-control-experimental), [Elegoo resin](#elegoo-sdcp), sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |"#,
+            r#"| Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |"#,
             &[
                 (
                     include_str!("../src/bambu_tests.rs"),

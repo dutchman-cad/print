@@ -3135,7 +3135,8 @@ mod tests {
             let retry = confirmations
                 .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
                 .await;
-            assert!(matches!(retry, Err(Error::Refused(message))
+            // A used confirmation is refused before anything reaches the printer.
+            assert!(matches!(retry, Err(Error::NotSent(message))
                 if message == "This confirmation is no longer available. Ask for a new confirmation."));
             drop(held);
             tokio::task::yield_now().await;

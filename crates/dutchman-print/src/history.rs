@@ -996,7 +996,8 @@ url = "http://127.0.0.1/?token=private-token"
         );
     }
     #[tokio::test]
-    async fn pending_history_failed_stop_still_withdraws_clearance() {
+    async fn pending_history_unsent_stop_keeps_clearance() {
+        // A Stop refused before anything reached the printer leaves the bed check as it was.
         let root = tempfile::tempdir().unwrap();
         let safety = safety(backend(Arc::new(TestClock::default())), root.path());
         safety.clear("bench").await.unwrap();
@@ -1004,13 +1005,13 @@ url = "http://127.0.0.1/?token=private-token"
             safety.printer("bench").await.unwrap().needs_clearing,
             Some(false)
         );
-        assert!(safety
-            .stop("bench", "missing", "part.3mf", None)
-            .await
-            .is_err());
+        assert!(matches!(
+            safety.stop("bench", "missing", "part.3mf", None).await,
+            Err(crate::backend::Error::NotSent(_))
+        ));
         assert_eq!(
             safety.printer("bench").await.unwrap().needs_clearing,
-            Some(true)
+            Some(false)
         );
         safety.flush_history().await;
     }

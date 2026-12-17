@@ -522,6 +522,9 @@ async fn every_documented_delivery_error_route_preserves_false() {
         );
         let id = if route.contains("/queue/") {
             "a".repeat(32)
+        } else if route == "/api/v1/jobs/{id}/start" {
+            // The queued job must go through queue dispatch, so start a job outside the queue.
+            "c".repeat(32)
         } else {
             "b".repeat(32)
         };

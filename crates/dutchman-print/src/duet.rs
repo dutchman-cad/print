@@ -963,7 +963,6 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let client = Client::new(crate::config::Printer {
             url: Some(format!("http://{address}")),
-            api_key: Some("synthetic-key".into()),
             ..Default::default()
         })
         .unwrap();
