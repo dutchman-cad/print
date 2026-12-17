@@ -1320,15 +1320,42 @@ async fn competing_cli_fixture() -> (
     (root, cfg, fake, child)
 }
 
+// A command-line process that waits on a printer gives up after its own four-second read
+// limit, so a process could not be counted on to still hold the printer when Stop's four
+// seconds end. The operating system's lock on the CLI state file is the same lock such a
+// process holds, and the test keeps it for as long as it needs.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer() {
+    use std::hash::{Hash as _, Hasher as _};
     use std::time::{Duration, Instant};
     const DEADLINE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
-    let (root, cfg, fake, mut holder) = competing_cli_fixture().await;
-    // The holder's read is the first status read. Stop's confirmation reads two more; the
-    // next read belongs to Stop's send, which must give up within four seconds.
-    fake.shared.machine.lock().await.slow_after_status_reads = Some(3);
+    let fake = stop_printer::Fake::new().await;
+    {
+        let mut machine = fake.shared.machine.lock().await;
+        machine.state = "printing".into();
+        machine.name = "external.gcode".into();
+        machine.id = Some("syntheticjob".into());
+        // Stop's confirmation reads two statuses; the next read belongs to Stop's send,
+        // which must give up within four seconds.
+        machine.slow_after_status_reads = Some(2);
+    }
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), &format!(
+        "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='demo'\nname='Synthetic'\nmodel='Synthetic'\nkind='moonraker'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", fake.url
+    ));
+    let data = root.path().join("data");
+    dutchman_serve::prepare_data_dir(&data).unwrap();
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    std::fs::canonicalize(&cfg).unwrap().hash(&mut hash);
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(data.join(format!("simulation-{:016x}.lock", hash.finish())))
+        .unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
     for (action, target, message) in [
         ("stop", "demo", DEADLINE),
         (
@@ -1362,13 +1389,10 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
         if action == "stop" {
             assert!(began.elapsed() >= Duration::from_secs(4));
         }
-        assert!(holder.try_wait().unwrap().is_none());
     }
-    holder.kill().await.unwrap();
-    holder.wait().await.unwrap();
-    fake.shared.release.notify_one();
+    // Ask for history only after the owner is gone.
+    drop(held);
     fake.shared.machine.lock().await.slow_after_status_reads = None;
-    // Drain the released request and ask for history only after the owner is gone.
     let mut command = tokio::process::Command::from(cli(root.path(), &cfg));
     command.args(["history", "--json"]).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(30), command.output())
