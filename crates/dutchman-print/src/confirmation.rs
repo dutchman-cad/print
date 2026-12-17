@@ -429,22 +429,30 @@ impl Confirmations {
         }
         drop(guard);
         let job_state = if let Some(id) = &intent.job {
-            Some(safety.job(id).await?.state)
+            Some(
+                safety
+                    .job(id)
+                    .await
+                    .map_err(crate::printers::unsent_read)?
+                    .state,
+            )
         } else {
             None
         };
+        // Nothing has been sent yet, so a read that fails here is a refusal to send.
         let observed: Observation = if works_without_saving(&intent.action) {
-            safety.control_printer(&intent.printer).await?
+            safety.control_printer(&intent.printer).await
         } else {
-            safety.printer(&intent.printer).await?
+            safety.printer(&intent.printer).await
         }
+        .map_err(crate::printers::unsent_read)?
         .into();
         let digest = safety.review_digest(intent.job.as_deref()).await?;
         if !observed.matches(&entry.challenge.observed, &intent.action)
             || digest != entry.digest
             || job_state != entry.job_state
         {
-            return Err(Error::Refused(
+            return Err(Error::NotSent(
                 "The printer changed since you confirmed. Ask for a new confirmation.".into(),
             ));
         }

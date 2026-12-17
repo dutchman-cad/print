@@ -79,6 +79,22 @@ fn not_sent(message: &str) -> Error {
 pub(crate) fn before_send(error: Error) -> Error {
     match error {
         Error::Refused(message) => Error::NotSent(message),
+        // A refused login comes before any control request is written.
+        Error::Authentication => Error::NotSent(
+            "Printer authentication failed. Nothing was sent; check its configured credentials."
+                .into(),
+        ),
+        other => other,
+    }
+}
+// For a read that precedes any control request: a failed read means nothing was sent.
+pub(crate) fn unsent_read(error: Error) -> Error {
+    match error {
+        Error::Unavailable => Error::NotSent(
+            "Cannot read the printer. Nothing was sent; read fresh status and confirm again."
+                .into(),
+        ),
+        Error::Authentication => before_send(Error::Authentication),
         other => other,
     }
 }

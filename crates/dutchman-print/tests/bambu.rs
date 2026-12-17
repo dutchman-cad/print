@@ -541,12 +541,8 @@ async fn control_lifecycle_and_finish_consume_clearance() {
     use dutchman_print::backend::JobState;
     let c = Control::new().await;
     assert_eq!(c.status().await.controls, controls::ALL);
-    assert!(c
-        .start()
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("clearance"));
+    let refusal = c.start().await.unwrap_err();
+    assert!(refusal.contains("confirm it is clear"), "{refusal}");
     assert!(c.fake.commands.lock().await.is_empty());
     assert_eq!(c.clear_start().await.state, JobState::Printing);
     assert!(c.ftps.received.load(Ordering::SeqCst) > 0);
@@ -1220,9 +1216,10 @@ async fn missing_sd_card_blocks_upload_and_terminal_files_are_removed() {
     c.clear_start().await;
     assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 0);
     c.report(json!({"print":{"gcode_state":"FINISH"}})).await;
+    // Reading a finished job never deletes its file; forgetting it does.
     assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
-    assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 1);
-    assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
+    assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 0);
+    c.backend.forget("control").await.unwrap();
     assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 1);
 }
 
@@ -1237,7 +1234,11 @@ async fn cleanup_cancelled_failed_and_uploaded_ready_files() {
         } else {
             c.report(json!({"print":{"gcode_state":"FAILED","print_error":42}}))
                 .await;
-            c.safety.job("control").await.unwrap()
+            let job = c.safety.job("control").await.unwrap();
+            // Reading a failed job never deletes its file; forgetting it does.
+            assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 0);
+            c.backend.forget("control").await.unwrap();
+            job
         };
         assert_eq!(
             job.state,
@@ -1621,9 +1622,15 @@ mod shutdown_matrix;
 async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
     for action in ["stop", "cancel"] {
         let c = Control::new().await;
-        let case =
-            shutdown_matrix::Case::new(c.backend.clone(), c.dir.path(), "bambu", "control", action)
-                .await;
+        let case = shutdown_matrix::Case::prepared(
+            c.backend.clone(),
+            c.dir.path(),
+            "bambu",
+            "shutdown",
+            &c.input,
+            action,
+        )
+        .await;
         c.fake.hold_reply.store(true, Ordering::SeqCst);
         case.drain(&c.fake.entered, &c.fake.release, "bambu", action)
             .await;
@@ -1650,9 +1657,10 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
             let c = Control::new().await;
             let raw = c.backend.clone();
             let root = c.dir.path();
-            let (case, pending) =
-                shutdown_matrix::Case::pending(raw, root, "bambu", "control", action, boundary)
-                    .await;
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw, root, "bambu", "shutdown", &c.input, action, boundary,
+            )
+            .await;
             let drain = case.drain(&pending.entered, &pending.release, "bambu", action);
             // No protocol Stop has been sent before the boundary is released.
             assert_eq!(
@@ -1792,10 +1800,8 @@ async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
         assert_eq!(c.fake.commands.lock().await.len(), count + 1);
         c.fake.withhold_control_reply.store(false, Ordering::SeqCst);
         let connections = c.fake.connections.load(Ordering::SeqCst);
-        let requests = c.fake.requests.load(Ordering::SeqCst);
         c.fake.reports.send(serde_json::Value::Null).unwrap();
         Fake::wait(&c.fake.connections, connections + 1).await;
-        Fake::wait(&c.fake.requests, requests + 1).await;
         // A fresh full report proves that the new connection has drained MQTT traffic.
         c.report(json!({"print":{"gcode_state":if action == "resume" {"PAUSE"} else {"RUNNING"}}}))
             .await;

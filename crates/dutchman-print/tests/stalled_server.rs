@@ -420,6 +420,17 @@ async fn mqtt_command(partial: bool) {
     };
     let c = dutchman_print::bambu::Client::new(p, false).unwrap();
     assert_ne!(c.snapshot().await.state, PrinterState::Offline);
+    // Pause waits until this connection has seen the job's start report.
+    fake.reports
+        .send(serde_json::json!({"print":{"gcode_state":"RUNNING","subtask_name":"Test cube","gcode_start_time":123}}))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while c.snapshot().await.state != PrinterState::Printing {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let started = Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(30),

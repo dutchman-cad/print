@@ -1220,7 +1220,8 @@ impl Backend for Safety {
                 Ok(job) => job,
                 Err(error) => {
                     self.withdraw_cancel(id).await;
-                    return Err(error);
+                    // Nothing has been sent yet, so a failed read is a refusal to send.
+                    return Err(crate::printers::unsent_read(error));
                 }
             };
             if before.state == JobState::Cancelled {
@@ -1345,7 +1346,11 @@ impl Backend for Safety {
     fn pause<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(crate::stop_deadline::control(async move {
             self.inner.check_action(printer, "pause")?;
-            let p = self.fresh(printer).await?;
+            // Nothing has been sent yet, so a failed read is a refusal to send.
+            let p = self
+                .fresh(printer)
+                .await
+                .map_err(crate::printers::unsent_read)?;
             if p.state != PrinterState::Printing {
                 return Err(Error::NotSent(
                     "Printer is not printing. Read fresh status.".into(),
@@ -1357,7 +1362,11 @@ impl Backend for Safety {
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(crate::stop_deadline::control(async move {
             self.inner.check_action(printer, "resume")?;
-            let p = self.fresh(printer).await?;
+            // Nothing has been sent yet, so a failed read is a refusal to send.
+            let p = self
+                .fresh(printer)
+                .await
+                .map_err(crate::printers::unsent_read)?;
             if p.state != PrinterState::Paused
                 || p.detail.as_deref().is_some_and(|s| {
                     !matches!(

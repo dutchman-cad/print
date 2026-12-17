@@ -218,7 +218,13 @@ fn http_check_names_login_html_wrong_kind_and_stalled_reply_without_writes() {
                 }
                 // Drain before closing, including the client disconnect after a timeout.
                 let mut rest = Vec::new();
-                stream.read_to_end(&mut rest).unwrap();
+                // A client that closes with the reply unread resets the connection; that is
+                // not a failure of what this test proves.
+                match stream.read_to_end(&mut rest) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    Err(error) => panic!("{error}"),
+                }
                 assert!(rest.is_empty());
             }
             assert_eq!(requests.len(), 2);

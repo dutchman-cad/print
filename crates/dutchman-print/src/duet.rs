@@ -443,7 +443,15 @@ impl Client {
         for attempt in 0..2 {
             let (key, generation) = self.login().await.map_err(|error| {
                 if target.starts_with("/rr_gcode?") || target.starts_with("/machine/code?") {
-                    crate::printers::before_send(error)
+                    // The login comes before any G-code is written, so a refused login
+                    // means nothing reached the printer.
+                    match error {
+                        Error::Authentication => Error::NotSent(
+                            "Printer authentication failed. Nothing was sent; check its configured credentials."
+                                .into(),
+                        ),
+                        other => crate::printers::before_send(other),
+                    }
                 } else {
                     error
                 }

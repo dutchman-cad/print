@@ -316,13 +316,17 @@ impl Fake {
         }
     }
     pub async fn wait(counter: &AtomicUsize, n: usize) {
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while counter.load(Ordering::SeqCst) < n {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        assert!(
+            waited.is_ok(),
+            "timed out waiting for {n}; the count is {}",
+            counter.load(Ordering::SeqCst)
+        );
     }
 }
 async fn read<S: tokio::io::AsyncRead + Unpin>(s: &mut S, b: &mut BytesMut) -> Result<Packet, ()> {
