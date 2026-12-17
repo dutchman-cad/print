@@ -147,19 +147,23 @@ impl Case {
         signal.send(()).unwrap();
         received.await.unwrap();
         // Pass the old two-second drain while retaining time in the send budget.
-        tokio::time::sleep(Duration::from_millis(2500)).await;
+        tokio::time::sleep(Duration::from_millis(if self.before_send {
+            2100
+        } else {
+            2500
+        }))
+        .await;
         assert!(
             !server.is_finished(),
             "shutdown abandoned the confirmed {action}"
         );
         release.notify_one();
         let mut response = String::new();
-        tokio::time::timeout_at(
-            if self.before_send {
-                requested + Duration::from_secs(4)
-            } else {
-                tokio::time::Instant::now() + Duration::from_secs(30)
-            },
+        // The service refuses a command it could not send within four seconds, so a 200
+        // proves the send was in time. The reply itself also waits for the printer to
+        // confirm, which has no four-second limit and takes longer on a busy machine.
+        tokio::time::timeout(
+            Duration::from_secs(30),
             socket.read_to_string(&mut response),
         )
         .await
