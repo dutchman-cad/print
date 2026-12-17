@@ -850,16 +850,44 @@ async fn prepare_cli(
     .map_err(Error::Refused)?;
     // The slicer runs in its own process group, so the terminal's Ctrl-C does not reach it.
     // Dropping the preparation ends it.
+    // Listen before preparing and keep the same listeners afterwards: a signal that arrives
+    // between the two must not be dropped, or the prompt would never end.
+    use futures_util::FutureExt as _;
+    let mut stop = Box::pin(stop_listener().fuse());
     let prepared = tokio::select! {
         prepared = backend.prepare(id, &input, printer, options) => prepared,
-        () = stopped() => Err(Error::Refused("Preparation stopped. Prepare and review a new job.".into())),
+        () = &mut stop => Err(Error::Refused("Preparation stopped. Prepare and review a new job.".into())),
     };
     // Listening replaces the default action for the rest of the run, so restore it.
-    tokio::spawn(async {
-        stopped().await;
+    tokio::spawn(async move {
+        stop.await;
         std::process::exit(130);
     });
     prepared
+}
+/// Starts listening for Ctrl-C and termination now, and finishes when either arrives.
+fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, Signal, SignalKind};
+        async fn arrival(signal: Option<Signal>) {
+            match signal {
+                Some(mut signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        }
+        let interrupt = signal(SignalKind::interrupt()).ok();
+        let terminate = signal(SignalKind::terminate()).ok();
+        async move {
+            tokio::select! { () = arrival(interrupt) => {} () = arrival(terminate) => {} }
+        }
+    }
+    #[cfg(not(unix))]
+    async {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 fn hardening_storage(
     dir: &Path,

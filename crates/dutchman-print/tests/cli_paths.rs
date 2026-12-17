@@ -1227,7 +1227,7 @@ async fn stop_with_held_cli_lock_keeps_deadline_and_success_receipt() {
         dutchman_serve::prepare_data_dir(&data).unwrap();
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         std::fs::canonicalize(&cfg).unwrap().hash(&mut hash);
-        let lock_path = data.join(format!("simulation-{:016x}.lock", hash.finish()));
+        let lock_path = data.join(format!("simulation-{:016x}.printers.lock", hash.finish()));
         let held = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1353,7 +1353,7 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
         .truncate(false)
         .read(true)
         .write(true)
-        .open(data.join(format!("simulation-{:016x}.lock", hash.finish())))
+        .open(data.join(format!("simulation-{:016x}.printers.lock", hash.finish())))
         .unwrap();
     rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
     for (action, target, message) in [
