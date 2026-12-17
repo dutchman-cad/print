@@ -38,9 +38,11 @@ impl Case {
         let mut settings = dutchman_print::ServerConfig::default();
         settings.storage.data_dir = root.clone();
         settings.storage.min_free = 0;
-        let (app, safety) = dutchman_print::router_with_shutdown(raw, settings);
+        let (app, safety) = dutchman_print::router_with_shutdown(raw.clone(), settings);
         safety.clear(printer).await.unwrap();
-        safety.start(job).await.unwrap();
+        // The caller prepared the job on the raw backend, so this service never saved a
+        // review for it; start it there to get a live print to stop.
+        raw.start(job).await.unwrap();
         let response = app.clone().oneshot(axum::http::Request::post("/api/v1/confirmations")
             .header("Content-Type", "application/json")
             .body(axum::body::Body::from(serde_json::json!({"action":action,"printer":printer,"job":(action == "cancel").then_some(job)}).to_string())).unwrap()).await.unwrap();

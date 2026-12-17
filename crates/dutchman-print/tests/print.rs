@@ -6679,7 +6679,6 @@ async fn binary_queue_controls_match_api_delivery_errors() {
                         "--printer",
                         "demo",
                         "--yes",
-                        "--json",
                     ];
                     if remote {
                         args.push("--bed-clear");
@@ -6757,7 +6756,7 @@ async fn binary_uncertain_pause_matches_simulated_api_delivery_error() {
                 "{}",
                 String::from_utf8_lossy(&started.stderr)
             );
-            cli(&config, &["pause", "demo", "--yes", "--json"])
+            cli(&config, &["pause", "demo", "--yes"])
         }),
     )
     .await

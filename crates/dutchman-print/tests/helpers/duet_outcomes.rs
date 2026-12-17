@@ -29,9 +29,11 @@ impl Case {
         settings.storage.data_dir = root.join("outcome-api");
         settings.storage.min_free = 0;
         std::fs::create_dir_all(&settings.storage.data_dir).unwrap();
-        let (app, safety) = dutchman_print::router_with_shutdown(raw, settings);
+        let (app, safety) = dutchman_print::router_with_shutdown(raw.clone(), settings);
         safety.clear("test").await.unwrap();
-        safety.start("one").await.unwrap();
+        // The job was prepared on the raw backend, so this service has no saved review;
+        // start it there to get a live print to control.
+        raw.start("one").await.unwrap();
         if action == "resume" {
             safety.pause("test").await.unwrap();
         }

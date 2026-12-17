@@ -1497,7 +1497,9 @@ fn not_sent_cli_controls_leave_no_history_receipt_or_queue() {
         let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
         assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(reply["sent"], false, "{action}: {reply}");
+        // An idle printer refuses the confirmation itself; the refusal never claims a send.
+        assert!(reply["error"].is_string(), "{action}: {reply}");
+        assert_ne!(reply["sent"], true, "{action}: {reply}");
         let data = root.path().join("data");
         assert!(!data.join("history.jsonl").exists(), "{action}");
         assert!(!data.join("queue.json").exists(), "{action}");
@@ -1695,7 +1697,7 @@ fn simulated_external_control_scenario_reports_nothing_sent() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n"));
     for action in ["pause", "resume"] {
-        let out = run(root.path(), &cfg, &[action, "demo", "--yes", "--json"]);
+        let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
         assert_eq!(out.status.code(), Some(1));
         assert!(stderr(&out).contains("Nothing was sent to the printer."));
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -1707,7 +1709,7 @@ fn simulated_external_control_scenario_reports_nothing_sent() {
 fn simulated_external_stop_scenario_requires_confirmation_and_reports_idle() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n"));
-    let out = run(root.path(), &cfg, &["stop", "demo", "--yes", "--json"]);
+    let out = run(root.path(), &cfg, &["stop", "demo", "--yes"]);
     assert!(stderr(&out).contains("Stop printing 'Part' on Demo"));
     assert_eq!(json(out)["state"], "idle");
 }
@@ -1718,7 +1720,7 @@ fn control_delivery_outcomes_share_failure_code() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), &format!("{PRINTER}pause_uncertain = true\n"));
     let id = start(root.path(), &cfg);
-    let uncertain = run(root.path(), &cfg, &["pause", "demo", "--yes", "--json"]);
+    let uncertain = run(root.path(), &cfg, &["pause", "demo", "--yes"]);
     assert_eq!(uncertain.status.code(), Some(1), "{}", stderr(&uncertain));
     let reply: Value = serde_json::from_slice(&uncertain.stdout).unwrap();
     assert_eq!(
@@ -1727,14 +1729,14 @@ fn control_delivery_outcomes_share_failure_code() {
     );
     assert!(reply.get("sent").is_none());
 
-    let success = run(root.path(), &cfg, &["cancel", &id, "--yes", "--json"]);
+    let success = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
     assert_eq!(success.status.code(), Some(0), "{}", stderr(&success));
     assert_eq!(
         serde_json::from_slice::<Value>(&success.stdout).unwrap()["state"],
         "cancelled"
     );
 
-    let not_sent = run(root.path(), &cfg, &["pause", "demo", "--yes", "--json"]);
+    let not_sent = run(root.path(), &cfg, &["pause", "demo", "--yes"]);
     assert_eq!(not_sent.status.code(), Some(1), "{}", stderr(&not_sent));
     let reply: Value = serde_json::from_slice(&not_sent.stdout).unwrap();
     assert_eq!(reply["sent"], false, "{reply}");
@@ -1746,7 +1748,7 @@ fn simulated_uncertain_pause_scenario_keeps_stop_and_cancel_available() {
         let root = tempfile::tempdir().unwrap();
         let cfg = simulated(root.path(), &format!("{PRINTER}pause_uncertain = true\n"));
         let id = start(root.path(), &cfg);
-        let out = run(root.path(), &cfg, &["pause", "demo", "--yes", "--json"]);
+        let out = run(root.path(), &cfg, &["pause", "demo", "--yes"]);
         assert_eq!(out.status.code(), Some(1));
         assert!(!stderr(&out).contains("Nothing was sent to the printer."));
         let value: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -1757,7 +1759,7 @@ fn simulated_uncertain_pause_scenario_keeps_stop_and_cancel_available() {
         assert!(value.get("sent").is_none());
         assert_eq!(state(root.path(), &cfg, &id), "printing");
         let target = if action == "stop" { "demo" } else { &id };
-        let outcome = json(run(root.path(), &cfg, &[action, target, "--yes", "--json"]));
+        let outcome = json(run(root.path(), &cfg, &[action, target, "--yes"]));
         assert_eq!(
             outcome["state"],
             if action == "stop" {
@@ -1854,10 +1856,7 @@ fn farm_stop_script_command_and_json_match_binary() {
     assert!(guide.contains("type == \"object\" and .sent == false"));
     assert!(guide.contains("Errors use `error`"));
     let args: Vec<_> = command.split_whitespace().collect();
-    assert_eq!(
-        args,
-        ["--config", "config.toml", "stop", "mini", "--yes", "--json"]
-    );
+    assert_eq!(args, ["--config", "config.toml", "stop", "mini", "--yes"]);
     for scenario in ["not_sent", "unknown", "success"] {
         let root = tempfile::tempdir().unwrap();
         let cfg = match scenario {

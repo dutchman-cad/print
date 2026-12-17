@@ -2833,6 +2833,12 @@ async fn assert_cli_read_has_no_printer_writes(check: bool) {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='prusalink'\nid='test'\nname='Test printer'\nmodel='Test model'\nurl='{}'\napi_key='secret'\n", fake.url)).unwrap();
+    // The CLI refuses a config that others can read.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     // CLI status locates its store by the canonical configuration path.
     use std::hash::{Hash as _, Hasher as _};
     let mut hash = std::collections::hash_map::DefaultHasher::new();

@@ -73,6 +73,12 @@ fn documented_not_sent_examples_match_cli_reply() {
         &config,
         "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\nkind='snapmaker-j1'\nhost='127.0.0.1'\n",
     ).unwrap();
+    // The CLI refuses a config that others can read.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
         .arg("--config")
         .arg(&config)

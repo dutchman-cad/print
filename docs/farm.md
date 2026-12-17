@@ -308,13 +308,13 @@ again. Bed acknowledgement alone does not release an attempted reservation.
 If Cancel explicitly reports that nothing was sent, follow
 [When nothing was sent](#when-nothing-was-sent). Do not assume the printer has stopped.
 
-For a script, Stop's JSON flag goes after the command. This POSIX shell example
+Stop always prints JSON, so a script needs no extra flag. This POSIX shell example
 needs `jq`. Use `--yes` only after a person has reviewed the printer and approved
 this Stop; it skips the interactive question. It sends Stop once and never sends Start:
 
 ```sh
 code=0
-reply=$(dutchman-print --config config.toml stop mini --yes --json) || code=$?
+reply=$(dutchman-print --config config.toml stop mini --yes) || code=$?
 if [ "$code" -eq 0 ]; then
     printf '%s\n' 'Stop completed. Inspect the bed before acknowledging clearance.'
 elif [ "$code" -eq 1 ] && printf '%s\n' "$reply" | jq -e 'type == "object" and .sent == false' >/dev/null 2>&1; then
