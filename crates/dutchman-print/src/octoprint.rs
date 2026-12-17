@@ -185,7 +185,8 @@ impl Client {
                 .header("Content-Length", body.len())
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
-            if request.method() == Method::POST && request.uri().path() == "/api/job" {
+            // The command path, not the full URI, so a prefixed printer URL is still bounded.
+            if request.method() == Method::POST && path == "/api/job" {
                 crate::stop_deadline::sending()?;
             }
             let response = sender
@@ -1034,5 +1035,70 @@ mod state_mapping_coverage {
         for invalid in [json!({}), json!(42), json!("")] {
             assert_eq!(summary(Some(&invalid), ""), PrinterState::Error);
         }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn prefixed_url_cancel_held_past_deadline_is_not_reported_unsent() {
+        use tokio::io::AsyncReadExt;
+        // Keep the runtime busy so paused time moves only when the test advances it.
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, mut request_line) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = vec![0; 4096];
+            let read = socket.read(&mut bytes).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes[..read]).into_owned();
+            seen.send(text.lines().next().unwrap_or_default().to_owned())
+                .unwrap();
+            // Hold the reply: the command reached the printer.
+            std::future::pending::<()>().await;
+        });
+        let client = Client::new(crate::config::Printer {
+            id: "test".into(),
+            name: "Test".into(),
+            model: "Test".into(),
+            kind: Some("octoprint".into()),
+            url: Some(format!("http://{address}/octoprint")),
+            api_key: Some("synthetic".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let operation = tokio::spawn(async move {
+            crate::stop_deadline::run(async {
+                client
+                    .request(
+                        Method::POST,
+                        "/api/job",
+                        Bytes::from_static(br#"{"command":"cancel"}"#),
+                        "application/json",
+                        false,
+                    )
+                    .await
+            })
+            .await
+        });
+        assert_eq!(
+            request_line.recv().await.unwrap(),
+            "POST /octoprint/api/job HTTP/1.1"
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let result = operation.await.unwrap();
+        assert!(
+            !matches!(result, Err(Error::NotSent(_))),
+            "a sent cancel was reported unsent: {result:?}"
+        );
+        server.abort();
+        clock.abort();
     }
 }

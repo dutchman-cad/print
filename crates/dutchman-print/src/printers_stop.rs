@@ -70,7 +70,11 @@ impl Printers {
             self.publish(&mut target).await?;
             self.cleanup_staged(&mut target).await;
             self.publish(&mut target).await?;
-            result?;
+            // As with Cancel, a cancellation the printer confirmed is success even when
+            // the command's own reply was lost or late.
+            if target.job.state != JobState::Cancelled {
+                result?;
+            }
             return self.printer(printer).await;
         }
         if let Some(client) = self.bambu.get(printer) {

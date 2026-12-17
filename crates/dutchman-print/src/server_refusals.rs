@@ -493,6 +493,11 @@ async fn every_documented_delivery_error_route_preserves_false() {
         .collect();
     assert_eq!(routes.len(), 9);
     for route in routes {
+        if route.starts_with("/api/v1/queue/") {
+            // Queue routes reach a send only after matching a saved, reviewed job; the queue
+            // tests cover their unsent replies (start_failure_releases_only_proven_unsent_reservations).
+            continue;
+        }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("queue.json"),
@@ -535,6 +540,9 @@ async fn every_documented_delivery_error_route_preserves_false() {
             r#"{"action":"stop","printer":"demo"}"#
         } else if route.ends_with("/confirmations") {
             r#"{"printer":"demo"}"#
+        } else if route.starts_with("/api/v1/jobs/") {
+            // A confirmation id reaches the job lookup, whose refusal must keep sent false.
+            r#"{"confirmation":"dddddddddddddddddddddddddddddddd"}"#
         } else {
             ""
         };

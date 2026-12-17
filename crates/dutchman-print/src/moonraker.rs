@@ -197,8 +197,10 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            // Match the command path, not the full URI: a printer URL with a path
+            // prefix (a reverse proxy) must still be held to the send deadline.
             if matches!(
-                request.uri().path(),
+                path,
                 "/printer/print/cancel" | "/printer/print/pause" | "/printer/print/resume"
             ) {
                 crate::stop_deadline::sending()?;

@@ -107,11 +107,20 @@ fn nozzle_metadata_refusals_are_specific() {
             "Cannot verify the sliced nozzle diameter. Use a single-nozzle PrusaSlicer profile.",
         );
     }
-    refused(check_nozzle(b"G1 X0\n", &info), "Sliced nozzle diameter is missing. Export PrusaSlicer text G-code with its settings comments.");
+    refused(
+        check_nozzle(b"G1 X0\n", &info),
+        "Sliced nozzle diameter is missing. Export PrusaSlicer text G-code with its settings comments.",
+    );
     for info in [Value::Null, json!({"info":{"nozzle_diameter":0}})] {
-        refused(check_nozzle(b"; nozzle_diameter = 0.4", &info), "Printer nozzle diameter is unknown. Check the selected printer profile before preparing again.");
+        refused(
+            check_nozzle(b"; nozzle_diameter = 0.4", &info),
+            "Printer nozzle diameter is unknown. Check the selected printer profile before preparing again.",
+        );
     }
-    refused(check_nozzle(b"; nozzle_diameter = 0.4\n; nozzle_diameter = 0.6", &info), "Installed nozzle is 0.4 mm; sliced profile requires 0.4 mm. Fit the matching nozzle or slice with the matching profile.");
+    refused(
+        check_nozzle(b"; nozzle_diameter = 0.4\n; nozzle_diameter = 0.6", &info),
+        "Installed nozzle is 0.4 mm; sliced profile requires 0.4 mm. Fit the matching nozzle or slice with the matching profile.",
+    );
     check_nozzle(
         b"; nozzle_diameter = 0.4",
         &json!({"profile":{"extruder":{"nozzleDiameter":0.4}}}),
@@ -379,7 +388,12 @@ async fn staged_cleanup_requires_idle_and_owned_name_bounded() {
         assert_eq!(p.staged, original);
         assert_eq!(!mock.requests.lock().await.is_empty(), expected_requests);
         if state == JobState::Cancelled {
-            assert_eq!(p.job.detail.as_deref(),Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+            assert_eq!(
+                p.job.detail.as_deref(),
+                Some(
+                    "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+                )
+            );
         }
         assert!(!mock
             .requests
@@ -429,12 +443,16 @@ async fn repetier_review_and_start_refuse_stale_or_untracked_work_bounded() {
         "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
     );
     let mut guard = None;
-    refused(backend.start_repetier(&mut p,&mut guard).await,
-        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.");
+    refused(
+        backend.start_repetier(&mut p, &mut guard).await,
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
+    );
     p.attempted = false;
     p.job.state = JobState::Cancelled;
-    refused(backend.start_repetier(&mut p,&mut guard).await,
-        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.");
+    refused(
+        backend.start_repetier(&mut p, &mut guard).await,
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
+    );
     p.job.state = JobState::Ready;
     refused(
         backend.start_repetier(&mut p, &mut guard).await,
@@ -540,7 +558,12 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
     p.staged = Some(p.filename.clone());
     backend.cleanup_staged(&mut p).await;
     assert_eq!(p.staged.as_deref(), Some(p.filename.as_str()));
-    assert_eq!(p.job.detail.as_deref(),Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert_eq!(
+        p.job.detail.as_deref(),
+        Some(
+            "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+        )
+    );
     task.abort();
 }
 
@@ -857,7 +880,10 @@ async fn readiness_transfer_and_unsupported_actions_have_specific_refusals_bound
     let mut snapshot = backend.client("test").unwrap().snapshot().await.unwrap();
     for transfer in [json!({"id":1}), json!(false), json!(0)] {
         snapshot.status["transfer"] = transfer;
-        refused(ready(&snapshot), "Printer is not idle and ready. Read status and resolve active work or attention before starting.");
+        refused(
+            ready(&snapshot),
+            "Printer is not idle and ready. Read status and resolve active work or attention before starting.",
+        );
     }
     snapshot.status["transfer"] = Value::Null;
     ready(&snapshot).unwrap();
@@ -985,7 +1011,12 @@ async fn cleanup_rejects_invalid_storage_and_failed_delete_bounded() {
         let staged = p.staged.clone();
         backend.cleanup_staged(&mut p).await;
         assert_eq!(p.staged, staged);
-        assert_eq!(p.job.detail.as_deref(), Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+        assert_eq!(
+            p.job.detail.as_deref(),
+            Some(
+                "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+            )
+        );
         assert_eq!(
             m.requests
                 .lock()
@@ -1076,8 +1107,10 @@ async fn repetier_start_detects_changed_review_and_bytes_before_upload_bounded()
     p.path = dir.path().join("job.gcode");
     std::fs::write(&p.path, b"; nozzle_diameter = 0.4\n").unwrap();
     p.profiles = backend.profiles("test").unwrap();
-    refused(backend.start_repetier(&mut p, &mut None).await,
-        "Server, machine configuration, build volume, or tooling changed. Prepare and review again.");
+    refused(
+        backend.start_repetier(&mut p, &mut None).await,
+        "Server, machine configuration, build volume, or tooling changed. Prepare and review again.",
+    );
     p.info = backend
         .repetier
         .get("test")
@@ -1109,8 +1142,10 @@ async fn duet_start_rejects_consumed_attempt_and_changed_profiles_without_io_bou
     let (backend, m, task) = mock().await;
     let mut p = target();
     p.attempted = true;
-    refused(backend.start_duet(&mut p, &mut None).await,
-        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.");
+    refused(
+        backend.start_duet(&mut p, &mut None).await,
+        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
+    );
     p.attempted = false;
     refused(
         backend.start_duet(&mut p, &mut None).await,
@@ -1167,8 +1202,10 @@ async fn repetier_unconfirmed_start_waits_and_never_sends_a_command_bounded() {
     let (backend, m, task) = mock().await;
     let mut p = target();
     backend.jobs.lock().await.insert("one".into(), p.clone());
-    refused(backend.wait_repetier(&mut p, "start").await,
-        "Repetier-Server command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+    refused(
+        backend.wait_repetier(&mut p, "start").await,
+        "Repetier-Server command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.",
+    );
     assert_eq!(p.job.state, JobState::Ready);
     assert!(m
         .requests
@@ -1405,11 +1442,17 @@ async fn octoprint_review_and_start_validate_saved_identity_before_any_mutation_
         "Prepared file changed. Prepare and review the job again.",
     );
     p.digest = hash(bytes);
-    refused(backend.start_octoprint(&mut p,&mut None).await,"OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage.");
+    refused(
+        backend.start_octoprint(&mut p, &mut None).await,
+        "OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage.",
+    );
     p.attempted = true;
     backend.jobs.lock().await.insert("one".into(), p.clone());
     *m.state.lock().await = "Printing".into();
-    refused(backend.wait_octoprint(&mut p,"pause").await,"OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+    refused(
+        backend.wait_octoprint(&mut p, "pause").await,
+        "OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.",
+    );
     assert!(m
         .requests
         .lock()
@@ -1448,7 +1491,10 @@ async fn consumed_starts_and_profile_changes_are_rejected_before_network_access_
             "moon" => backend.start_moonraker(&mut p, &mut None).await,
             _ => backend.start_job(&mut p, &mut None).await,
         };
-        refused(result,"Printer model, tooling, material, or plate profiles changed. Prepare and review again.");
+        refused(
+            result,
+            "Printer model, tooling, material, or plate profiles changed. Prepare and review again.",
+        );
     }
     assert!(m.requests.lock().await.is_empty());
     task.abort();
@@ -1495,7 +1541,10 @@ async fn prusalink_control_requires_live_job_transition_and_acceptance_bounded()
         1
     );
     backend.jobs.lock().await.insert("one".into(), p.clone());
-    refused(backend.wait_prusalink(&mut p,"pause").await,"PrusaLink command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+    refused(
+        backend.wait_prusalink(&mut p, "pause").await,
+        "PrusaLink command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.",
+    );
     task.abort();
 }
 
@@ -1841,7 +1890,12 @@ async fn octoprint_dispatch_cleanup_rejects_a_different_staged_name_bounded() {
     p.staged = Some("other.gcode".into());
     backend.cleanup_staged(&mut p).await;
     assert_eq!(p.staged.as_deref(), Some("other.gcode"));
-    assert_eq!(p.job.detail.as_deref(),Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert_eq!(
+        p.job.detail.as_deref(),
+        Some(
+            "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+        )
+    );
     assert!(m
         .requests
         .lock()
@@ -2025,7 +2079,12 @@ async fn duet_cleanup_keeps_mismatched_path_and_offline_status_is_reported_bound
     p.staged = Some("another.gcode".into());
     backend.cleanup_staged(&mut p).await;
     assert_eq!(p.staged.as_deref(), Some("another.gcode"));
-    assert_eq!(p.job.detail.as_deref(),Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert_eq!(
+        p.job.detail.as_deref(),
+        Some(
+            "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+        )
+    );
     assert!(m
         .requests
         .lock()
@@ -2111,7 +2170,10 @@ async fn duet_lost_command_reply_reconciles_without_retry_bounded() {
         model["job"] = json!({"file":{"fileName":identity}});
     }
     *m.command_mode.lock().await = "lost".into();
-    refused(backend.duet_control(&mut p,"pause",&mut None).await,"Duet command reply was lost. Read fresh status to reconcile the job; the command will not be repeated.");
+    refused(
+        backend.duet_control(&mut p, "pause", &mut None).await,
+        "Duet command reply was lost. Read fresh status to reconcile the job; the command will not be repeated.",
+    );
     assert_eq!(p.job.state, JobState::Printing);
     assert_eq!(
         m.requests
@@ -2549,7 +2611,10 @@ async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
         if confirmed {
             assert_eq!(result.unwrap().state, PrinterState::Idle);
         } else {
-            refused(result, "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.");
+            refused(
+                result,
+                "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.",
+            );
             assert!(started.elapsed() >= std::time::Duration::from_secs(25));
         }
         assert_eq!(
@@ -2692,7 +2757,10 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
             assert_eq!(result.unwrap().state, PrinterState::Idle);
             assert_eq!(*m.commands.lock().await, 1);
         } else {
-            refused(result, "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.");
+            refused(
+                result,
+                "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.",
+            );
             assert_eq!(*m.commands.lock().await, 1);
         }
         task.abort();
@@ -2992,8 +3060,10 @@ async fn repetier_cancel_requires_a_tracked_running_or_exact_queued_job() {
         *m.queued.lock().await =
             json!([{"id":id,"name":if name == "ours" {p.filename.as_str()} else {name}}]);
         backend.jobs.lock().await.insert("one".into(), p.clone());
-        not_sent(backend.repetier_control(&mut p, "cancel").await,
-            "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
+        not_sent(
+            backend.repetier_control(&mut p, "cancel").await,
+            "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.",
+        );
     }
     assert!(m
         .requests
@@ -3020,8 +3090,10 @@ async fn duet_control_refuses_independent_tracking_mismatches() {
         m.model.lock().await["state"]["status"] = json!("processing");
         m.model.lock().await["job"] = json!({"file":{"fileName":ours}});
         backend.jobs.lock().await.insert("one".into(), p.clone());
-        not_sent(backend.duet_control(&mut p, "pause", &mut None).await,
-            "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
+        not_sent(
+            backend.duet_control(&mut p, "pause", &mut None).await,
+            "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.",
+        );
     }
     assert!(m
         .requests
@@ -3073,8 +3145,12 @@ async fn repetier_review_requires_all_running_evidence() {
             live
         });
         backend.jobs.lock().await.insert("one".into(), p);
-        not_sent(backend.review_repetier(client, "cancel", "test", Some("one")).await,
-            "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+        not_sent(
+            backend
+                .review_repetier(client, "cancel", "test", Some("one"))
+                .await,
+            "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+        );
     }
     task.abort();
 }
@@ -3299,8 +3375,10 @@ async fn review_info_checks_nozzle_range_including_upper_boundary() {
     let (backend, m, task) = prusa_mock().await;
     for diameter in [0.0, -0.1, 10.1] {
         *m.nozzle.lock().await = json!(diameter);
-        refused(backend.review_info(backend.client("test").unwrap()).await,
-            "Printer nozzle diameter is unknown or invalid. Set nozzle_diameter to the installed size when the printer does not report it.");
+        refused(
+            backend.review_info(backend.client("test").unwrap()).await,
+            "Printer nozzle diameter is unknown or invalid. Set nozzle_diameter to the installed size when the printer does not report it.",
+        );
     }
     *m.nozzle.lock().await = json!(10.0);
     assert_eq!(
@@ -3498,7 +3576,10 @@ async fn ready_refuses_busy_detail_without_a_job() {
     let (backend, m, task) = prusa_mock().await;
     *m.detail.lock().await = "BUSY".into();
     let snapshot = backend.client("test").unwrap().snapshot().await.unwrap();
-    refused(ready(&snapshot), "Printer is not idle and ready. Read status and resolve active work or attention before starting.");
+    refused(
+        ready(&snapshot),
+        "Printer is not idle and ready. Read status and resolve active work or attention before starting.",
+    );
     task.abort();
 }
 
@@ -3600,8 +3681,10 @@ async fn octoprint_control_refuses_unattempted_and_wrong_transition() {
         } else {
             "pause"
         };
-        not_sent(backend.dispatch_control(&mut p, action, &mut None).await,
-            "No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer.");
+        not_sent(
+            backend.dispatch_control(&mut p, action, &mut None).await,
+            "No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer.",
+        );
         assert!(m
             .requests
             .lock()
@@ -3698,8 +3781,10 @@ async fn octoprint_wait_requires_matching_path_and_live_paused_state() {
                 Some(json!({"name":p.filename,"path":"other.gcode","origin":"local"}));
         }
         backend.jobs.lock().await.insert("one".into(), p.clone());
-        refused(backend.wait_octoprint(&mut p, "pause").await,
-            "OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.");
+        refused(
+            backend.wait_octoprint(&mut p, "pause").await,
+            "OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command.",
+        );
         assert!(m
             .requests
             .lock()
@@ -3879,8 +3964,10 @@ async fn moonraker_control_requires_each_execution_and_readiness_component() {
                 },
             );
         } else {
-            not_sent(backend.dispatch_control(&mut p,"pause",&mut None).await,
-                "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.");
+            not_sent(
+                backend.dispatch_control(&mut p, "pause", &mut None).await,
+                "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.",
+            );
         }
         assert_eq!(*m.commands.lock().await, 0);
         task.abort();
@@ -4044,7 +4131,10 @@ async fn octoprint_review_identity_matrix_never_sends_commands() {
         if variant < 2 {
             result.unwrap();
         } else {
-            not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+            not_sent(
+                result,
+                "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+            );
         }
         *m.state.lock().await = "Printing".into();
         *m.file.lock().await = None;
@@ -4129,7 +4219,10 @@ async fn duet_review_identity_and_prepared_content_matrix() {
         if variant < 2 {
             result.unwrap();
         } else {
-            not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status.");
+            not_sent(
+                result,
+                "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+            );
         }
     }
     m.model.lock().await["state"]["status"] = json!("processing");
@@ -4362,8 +4455,14 @@ async fn moonraker_review_checks_each_identity_and_content_component() {
         let result = backend.review_action("cancel", "test", None).await;
         match variant {
             0 => result.unwrap(),
-            4 => not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
-            _ => not_sent(result, "No matching tracked job. Read status to reconcile the printer."),
+            4 => not_sent(
+                result,
+                "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+            ),
+            _ => not_sent(
+                result,
+                "No matching tracked job. Read status to reconcile the printer.",
+            ),
         }
     }
     *m.state.lock().await = "printing".into();
@@ -4379,8 +4478,14 @@ async fn moonraker_review_checks_each_identity_and_content_component() {
         let action = if variant >= 2 { "resume" } else { "cancel" };
         let result = backend.review_action(action, "test", Some("one")).await;
         match variant {
-            0 | 1 => not_sent(result, "The live job differs from the reviewed job or readiness is unknown. Read fresh status."),
-            2 => not_sent(result, "Review the printer configuration and commission resume before resuming."),
+            0 | 1 => not_sent(
+                result,
+                "The live job differs from the reviewed job or readiness is unknown. Read fresh status.",
+            ),
+            2 => not_sent(
+                result,
+                "Review the printer configuration and commission resume before resuming.",
+            ),
             _ => result.unwrap(),
         }
     }
@@ -4824,7 +4929,12 @@ async fn octoprint_review_and_active_cleanup_keep_staged_file() {
     p.staged = Some(p.filename.clone());
     backend.cleanup_staged(&mut p).await;
     assert_eq!(p.staged.as_deref(), Some(p.filename.as_str()));
-    assert_eq!(p.job.detail.as_deref(), Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert_eq!(
+        p.job.detail.as_deref(),
+        Some(
+            "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+        )
+    );
     assert!(m
         .requests
         .lock()
@@ -4890,7 +5000,12 @@ async fn duet_cleanup_preserves_owned_staging_with_invalid_saved_filename() {
     p.filename = "foreign.gcode".into();
     backend.cleanup_staged(&mut p).await;
     assert!(p.staged.is_some());
-    assert_eq!(p.job.detail.as_deref(), Some("Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."));
+    assert_eq!(
+        p.job.detail.as_deref(),
+        Some(
+            "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
+        )
+    );
     assert!(m
         .requests
         .lock()
@@ -4945,8 +5060,14 @@ async fn prusalink_upload_failures_do_not_retry_start_or_hide_cleanup_uncertaint
         let mut guard = backend.machine("test").await.unwrap();
         let result = backend.start_job(&mut p, &mut guard).await;
         match mode {
-            "cleanup" => refused(result, "Upload failed and cleanup is not confirmed. Inspect printer storage and remove the staged file before preparing again. No print was started."),
-            "identity" => refused(result, "Machine identity, firmware, or tooling changed during upload. Prepare and review again."),
+            "cleanup" => refused(
+                result,
+                "Upload failed and cleanup is not confirmed. Inspect printer storage and remove the staged file before preparing again. No print was started.",
+            ),
+            "identity" => refused(
+                result,
+                "Machine identity, firmware, or tooling changed during upload. Prepare and review again.",
+            ),
             _ => assert!(matches!(result, Err(Error::Authentication))),
         }
         let requests = m.requests.lock().await;
@@ -5169,7 +5290,10 @@ async fn snapmaker_u1_stop_bypasses_pending_machine_command() {
             assert_eq!(result.unwrap().state, PrinterState::Idle);
             assert_eq!(*m.commands.lock().await, 1);
         } else {
-            refused(result, "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.");
+            refused(
+                result,
+                "Stop is not confirmed after waiting. Read fresh status; do not repeat the command.",
+            );
             assert_eq!(*m.commands.lock().await, 1);
         }
         release.notify_one();
@@ -6029,7 +6153,10 @@ async fn pause_resume_lock_deadline_for_each_control_backend() {
                 } else {
                     backend.resume("test").await
                 };
-                not_sent(result, "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                not_sent(
+                    result,
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+                );
                 assert_eq!(
                     began.elapsed(),
                     std::time::Duration::from_secs(4),
@@ -6310,7 +6437,10 @@ async fn prusalink_pause_resume_identity_and_send_deadlines() {
             tokio::time::advance(std::time::Duration::from_secs(1)).await;
             if slow_identity {
                 stop_pump_until(|| operation.is_finished()).await;
-                not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                not_sent(
+                    operation.await.unwrap(),
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+                );
                 assert_eq!(
                     m.requests
                         .lock()
@@ -6426,7 +6556,10 @@ async fn duet_pause_resume_identity_and_send_deadlines() {
                 tokio::time::advance(std::time::Duration::from_secs(1)).await;
                 if slow_identity {
                     stop_pump_until(|| operation.is_finished()).await;
-                    not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                    not_sent(
+                        operation.await.unwrap(),
+                        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+                    );
                     assert_eq!(
                         m.requests
                             .lock()
@@ -6548,7 +6681,10 @@ async fn octoprint_pause_resume_identity_and_send_deadlines() {
             tokio::time::advance(std::time::Duration::from_secs(1)).await;
             if slow_identity {
                 stop_pump_until(|| operation.is_finished()).await;
-                not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                not_sent(
+                    operation.await.unwrap(),
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+                );
                 assert_eq!(
                     m.requests
                         .lock()
@@ -6672,7 +6808,10 @@ async fn moonraker_and_u1_pause_resume_transport_deadlines() {
                 tokio::time::advance(std::time::Duration::from_secs(1)).await;
                 if slow_identity {
                     stop_pump_until(|| operation.is_finished()).await;
-                    not_sent(operation.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                    not_sent(
+                        operation.await.unwrap(),
+                        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+                    );
                     assert_eq!(commands.load(Ordering::SeqCst), 0);
                 } else {
                     assert!(!operation.is_finished());
@@ -6710,7 +6849,10 @@ async fn pause_resume_held_machine_lock_never_reaches_http_peer() {
             } else {
                 backend.resume("test").await
             };
-            not_sent(result, "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+            not_sent(
+                result,
+                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+            );
             drop(held);
         }
         for _ in 0..100 {
@@ -6744,8 +6886,12 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                 let backend = Arc::new(Printers::new(config).unwrap());
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("synthetic.gcode");
-                let bytes =
-                    b"; nozzle_diameter = 0.4\n; synthetic deadline fixture\nG28\nG1 X1 Y1\n";
+                // The Snapmaker U1 refuses G-code that selects no print tool.
+                let bytes: &[u8] = if kind == "snapmaker-u1" {
+                    b"; nozzle_diameter = 0.4\n; synthetic deadline fixture\nT0\nG28\nG1 X1 Y1\n"
+                } else {
+                    b"; nozzle_diameter = 0.4\n; synthetic deadline fixture\nG28\nG1 X1 Y1\n"
+                };
                 std::fs::write(&path, bytes).unwrap();
                 let mut prepared = target();
                 prepared.path = path;
@@ -6850,7 +6996,14 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                 } else {
                     drop(held);
                     fake.shared.entered.notified().await;
-                    tokio::time::advance(Duration::from_secs(4)).await;
+                    // Past the send deadline; a "sent" reply still lands inside the
+                    // client's own four-second reply timeout.
+                    tokio::time::advance(Duration::from_secs(if boundary == "sent" {
+                        2
+                    } else {
+                        4
+                    }))
+                    .await;
                 }
                 if matches!(boundary, "lost" | "stalled") {
                     if boundary == "lost" {
@@ -6860,10 +7013,12 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                         tokio::time::advance(Duration::from_secs(60)).await;
                     }
                     stop_pump_until(|| operation.is_finished()).await;
-                    let error = operation.await.unwrap().unwrap_err();
+                    // A lost reply is uncertain unless fresh status confirms the outcome;
+                    // either way it is never reported as unsent.
+                    let result = operation.await.unwrap();
                     assert!(
-                        !matches!(error, Error::NotSent(_)),
-                        "{kind} {action}: {error}"
+                        !matches!(result, Err(Error::NotSent(_))),
+                        "{kind} {action}: {result:?}"
                     );
                     fake.shared.release.notify_one();
                     // Reconcile twice: observing a later status must never replay a command.
@@ -6879,8 +7034,12 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                     fake.shared.release.notify_one();
                     stop_pump_until(|| operation.is_finished()).await;
                     let result = operation.await.unwrap();
+                    if let Err(error) = &result {
+                        let records = fake.shared.machine.lock().await.records.clone();
+                        panic!("{kind} {action}: {error:?} after {records:?}");
+                    }
                     assert_eq!(
-                        result.unwrap_or_else(|error| panic!("{kind} {action}: {error:?}")),
+                        result.unwrap(),
                         match action {
                             "pause" => PrinterState::Paused,
                             "resume" => PrinterState::Printing,
@@ -6905,7 +7064,10 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                             "{kind} {action}: {result:?}"
                         );
                     } else {
-                        not_sent(result, "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                        not_sent(
+                            result,
+                            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+                        );
                     }
                     fake.shared.release.notify_one();
                     let after = backend.tracked("one").await.unwrap();
@@ -6962,7 +7124,10 @@ async fn repetier_cancel_slow_status_preserves_history_and_bed_check() {
     stop_pump_until(|| mock.requests.try_lock().is_ok_and(|r| !r.is_empty())).await;
     tokio::time::advance(std::time::Duration::from_secs(4)).await;
     stop_pump_until(|| cancel.is_finished()).await;
-    not_sent(cancel.await.unwrap(), "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+    not_sent(
+        cancel.await.unwrap(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.",
+    );
     drop(held);
     let after = backend.tracked("one").await.unwrap();
     assert_eq!(after.history, history);
