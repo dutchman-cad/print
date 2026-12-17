@@ -794,6 +794,75 @@ impl Printers {
     }
 }
 impl Printers {
+    /// Reads a printer's status. With `save`, PrusaLink observations of tracked jobs are
+    /// saved; Stop reads without saving so a slow disk never spends its send budget.
+    async fn read_printer(&self, id: &str, save: bool) -> Result<Printer, Error> {
+        {
+            if let Some(bambu) = self.bambu.get(id) {
+                return Ok(bambu.snapshot().await);
+            }
+            if let Some(client) = self.sdcp.get(id) {
+                return Ok(client.snapshot().await);
+            }
+            if let Some(client) = self.snapmaker.get(id) {
+                return Ok(client.snapshot().await);
+            }
+            if let Some(client) = self.moonraker.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            if let Some(client) = self.duet.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            if let Some(client) = self.repetier.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            if let Some(client) = self.octoprint.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            let client = self.client(id)?;
+            let targets: Vec<_> = self
+                .jobs
+                .lock()
+                .await
+                .values()
+                .filter(|p| p.job.printer == id)
+                .cloned()
+                .collect();
+            let live =
+                crate::status_detail::read(client.snapshot(), |s| s.printer, |e| client.offline(e))
+                    .await;
+            for mut target in targets.into_iter().filter(|_| save) {
+                self.observe_prusalink(&mut target, &live);
+                // A forgotten job does not make a printer status read fail.
+                if let Err(error) = self.publish(&mut target).await {
+                    if !matches!(error, Error::NotFound) {
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(live)
+        }
+    }
     async fn wait_prusalink(&self, target: &mut Prepared, action: &str) -> Result<(), Error> {
         use std::time::Duration;
         use tokio::time::{sleep, timeout_at, Instant};
@@ -1978,71 +2047,7 @@ impl Backend for Printers {
         })
     }
     fn printer<'a>(&'a self, id: &'a str) -> Reply<'a, Printer> {
-        Box::pin(async move {
-            if let Some(bambu) = self.bambu.get(id) {
-                return Ok(bambu.snapshot().await);
-            }
-            if let Some(client) = self.sdcp.get(id) {
-                return Ok(client.snapshot().await);
-            }
-            if let Some(client) = self.snapmaker.get(id) {
-                return Ok(client.snapshot().await);
-            }
-            if let Some(client) = self.moonraker.get(id) {
-                return Ok(crate::status_detail::read(
-                    client.snapshot(),
-                    |s| s.printer,
-                    |e| client.offline(e),
-                )
-                .await);
-            }
-            if let Some(client) = self.duet.get(id) {
-                return Ok(crate::status_detail::read(
-                    client.snapshot(),
-                    |s| s.printer,
-                    |e| client.offline(e),
-                )
-                .await);
-            }
-            if let Some(client) = self.repetier.get(id) {
-                return Ok(crate::status_detail::read(
-                    client.snapshot(),
-                    |s| s.printer,
-                    |e| client.offline(e),
-                )
-                .await);
-            }
-            if let Some(client) = self.octoprint.get(id) {
-                return Ok(crate::status_detail::read(
-                    client.snapshot(),
-                    |s| s.printer,
-                    |e| client.offline(e),
-                )
-                .await);
-            }
-            let client = self.client(id)?;
-            let targets: Vec<_> = self
-                .jobs
-                .lock()
-                .await
-                .values()
-                .filter(|p| p.job.printer == id)
-                .cloned()
-                .collect();
-            let live =
-                crate::status_detail::read(client.snapshot(), |s| s.printer, |e| client.offline(e))
-                    .await;
-            for mut target in targets {
-                self.observe_prusalink(&mut target, &live);
-                // A forgotten job does not make a printer status read fail.
-                if let Err(error) = self.publish(&mut target).await {
-                    if !matches!(error, Error::NotFound) {
-                        return Err(error);
-                    }
-                }
-            }
-            Ok(live)
-        })
+        Box::pin(async move { self.read_printer(id, true).await })
     }
     fn restore_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
         Box::pin(async move {
@@ -2688,7 +2693,7 @@ mod bed_rule_tests {
                         };
                         assert_eq!(
                             configured_controls(&printer).contains(&"stop"),
-                            !description.starts_with("Refuse printer Stop"),
+                            !description.starts_with("Refuses printer Stop"),
                             "{kind}, lan_control={lan_control}, profile={profile:?}: {description}"
                         );
                     }

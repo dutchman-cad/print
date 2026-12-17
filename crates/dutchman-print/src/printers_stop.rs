@@ -22,7 +22,7 @@ impl Printers {
     ) -> Result<Printer, Error> {
         self.check_action(printer, "stop")?;
         let mut guard = self.stop_machine(printer).await?;
-        let live = self.printer(printer).await?;
+        let live = self.read_printer(printer, false).await?;
         if live.job_id.as_deref() != Some(identity)
             || live.job_name.as_deref() != Some(name)
             || live.job_path.as_deref() != job_path
