@@ -85,6 +85,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      # The tests open over 20,000 short connections in two minutes. Windows keeps each port
+      # reserved for about that long and has only 16,384 by default, so later tests could not connect.
+      - if: runner.os == 'Windows'
+        run: netsh int ipv4 set dynamicport tcp start=10000 num=55535
       - run: cargo test --workspace --locked --no-fail-fast
 
   coverage:
