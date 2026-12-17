@@ -117,8 +117,13 @@ try:
         except socket.timeout:
             pass
         else:
+            extra.settimeout(1)
+            try:
+                seen = extra.recv(200)
+            except OSError:
+                seen = b''
             extra.close()
-            raise AssertionError('Interrupted command sent another request')
+            raise AssertionError('Interrupted command sent another request', request[:80], seen)
     # History uses the same CLI lock, without needing a printer status reply.
     follow = subprocess.run(base + ['history', '--json'], stdin=subprocess.DEVNULL,
                             capture_output=True, timeout=30, env=env)

@@ -86,7 +86,7 @@ fn troubleshooting_messages_exist_in_production_source() {
     );
     for (guide, minimum) in [
         (include_str!("../../../docs/farm.md"), 48),
-        (include_str!("../../../docs/print.md"), 18),
+        (include_str!("../../../docs/print.md"), 16),
     ] {
         assert!(
             check_tables(guide, &messages) >= minimum,

@@ -1301,7 +1301,7 @@ async fn competing_cli_fixture() -> (
     }
     let root = tempfile::tempdir().unwrap();
     let cfg = config(root.path(), &format!(
-        "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Synthetic'\nmodel='Synthetic'\nkind='moonraker'\napi_key='secret'\nurl='{}'\n", fake.url
+        "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nid='demo'\nname='Synthetic'\nmodel='Synthetic'\nkind='moonraker'\napi_key='secret'\nurl='{}'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n", fake.url
     ));
     let mut command = cli(root.path(), &cfg);
     command
@@ -1860,10 +1860,10 @@ fn tracked_job_report_uses_glossary_labels_and_preserves_json_codes() {
         private(&saved, &serde_json::to_string(&stored).unwrap());
         let text = json(run(root.path(), &cfg, &["status", &id]));
         let machine = json(run(root.path(), &cfg, &["status", &id, "--json"]));
-        assert_eq!(text["state"], label, "{code}");
-        assert_eq!(machine["state"], code, "{code}");
+        assert_eq!(text["state"], label, "text {code}");
+        assert_eq!(machine["state"], code, "machine {code}");
         let persisted: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-        assert_eq!(persisted[&id]["job"]["state"], code);
+        assert_eq!(persisted[&id]["job"]["state"], code, "persisted {code}");
     }
 }
 

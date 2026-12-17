@@ -6236,6 +6236,8 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
         let entry = queue_add(&app, target).await;
         let id = entry["id"].as_str().unwrap();
         queue_clear(&app, "demo").await;
+        // Clearing the bed counts as an action; this test counts Start attempts only.
+        backend.actions.store(0, Ordering::SeqCst);
         let confirmation = accepted(
             &app,
             queue_json(

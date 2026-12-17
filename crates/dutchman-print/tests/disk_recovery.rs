@@ -175,9 +175,14 @@ async fn moonraker_fifo(file: &str, repaired: Value) {
         .collect();
     barrier.wait().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut waiting = waiting;
+    let mut early = Vec::new();
+    for request in waiting.iter_mut().filter(|request| request.is_finished()) {
+        early.push(request.await);
+    }
     assert!(
-        waiting.iter().all(|request| !request.is_finished()),
-        "{file}: competing requests must still be waiting"
+        early.is_empty(),
+        "{file}: competing requests must still be waiting: {early:?}"
     );
     let began = std::time::Instant::now();
     tokio::time::timeout(Duration::from_secs(20), async {
