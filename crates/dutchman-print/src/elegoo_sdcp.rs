@@ -1553,6 +1553,18 @@ mod command_delivery_tests {
         .unwrap();
     }
 
+    /// Writes until the socket takes no more. One large frame is not enough everywhere:
+    /// Windows accepts a whole write of any size while its send buffer has room.
+    async fn fill(socket: &mut Socket) {
+        loop {
+            let frame = Message::Binary(vec![0; 8 << 20].into());
+            match tokio::time::timeout(Duration::from_millis(500), socket.send(frame)).await {
+                Ok(sent) => sent.unwrap(),
+                Err(_) => return,
+            }
+        }
+    }
+
     #[tokio::test]
     async fn stalled_websocket_write_has_a_deadline() {
         use tokio::io::AsyncReadExt;
@@ -1566,16 +1578,14 @@ mod command_delivery_tests {
                 // Do not drain until the write deadline has actually fired.
                 held.await.unwrap();
                 let mut bytes = Vec::new();
-                // Windows resets a socket closed with unsent data; the drain only unblocks the writer.
+                // The drain only unblocks the writer; how the connection then ends is not under test.
                 let _ = ws.get_mut().read_to_end(&mut bytes).await;
             });
             let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
                 .await
                 .unwrap();
-            // Larger than loopback socket buffers, so the peer's held read blocks flush.
-            assert!(send(&mut socket, Message::Binary(vec![0; 32 << 20].into()))
-                .await
-                .is_err());
+            fill(&mut socket).await;
+            assert!(send(&mut socket, Message::text("ping")).await.is_err());
             drop(socket);
             drain.send(()).unwrap();
             peer.await.unwrap();
@@ -1584,8 +1594,8 @@ mod command_delivery_tests {
         .unwrap();
     }
 
-    // Prebuffer a synthetic frame to fill the loopback send buffer. The following
-    // keepalive uses the production write deadline, without relying on OS buffer sizes.
+    // Fill the loopback send buffer first. The following keepalive uses the production
+    // write deadline, without relying on OS buffer sizes.
     async fn stop_behind_keepalive(expire: bool, changed: bool) {
         use tokio::io::AsyncReadExt;
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -1603,7 +1613,7 @@ mod command_delivery_tests {
                 held.await.unwrap();
                 // Drain the incomplete synthetic frame before accepting the replacement.
                 let mut bytes = Vec::new();
-                // Windows resets a socket closed with unsent data; the drain only unblocks the writer.
+                // The drain only unblocks the writer; how the connection then ends is not under test.
                 let _ = first.get_mut().read_to_end(&mut bytes).await;
                 drop(first);
                 let (tcp, _) = listener.accept().await.unwrap();
@@ -1638,10 +1648,7 @@ mod command_delivery_tests {
             let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
                 .await
                 .unwrap();
-            socket
-                .feed(Message::Binary(vec![0; 32 << 20].into()))
-                .await
-                .unwrap();
+            fill(&mut socket).await;
             let c = std::sync::Arc::new(client());
             let link = Link {
                 url: format!("ws://{address}"),
