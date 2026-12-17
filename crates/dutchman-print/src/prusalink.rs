@@ -1331,7 +1331,8 @@ mod tests {
         let client = Client::new(crate::config::Printer {
             url: Some(format!("http://{}", listener.local_addr().unwrap())),
             username: Some("synthetic".into()),
-            password: Some("synthetic".into()),
+            // The fake server never checks it; a per-run value keeps real-looking secrets out.
+            password: Some(format!("synthetic-{}", std::process::id())),
             ..Default::default()
         })
         .unwrap();
