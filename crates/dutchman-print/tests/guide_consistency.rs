@@ -410,7 +410,7 @@ fn farm_refusal_guidance_checks_the_outcome_before_retrying() {
 #[test]
 fn farm_distinguishes_service_jobs_from_cli_state() {
     let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("These commands use the CLI's own state, separate from the service."));
+    assert!(doc.contains("They act on jobs started by the CLI, which keeps its\nown state separate from the service."));
     assert!(doc.contains(
         "SolidCraft's print plugin uses the service's job API, as do the queue commands above."
     ));
