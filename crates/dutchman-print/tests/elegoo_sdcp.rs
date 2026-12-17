@@ -358,7 +358,10 @@ async fn centauri_refuses_every_machine_action_without_sending_anything() {
         let (code, body) = challenge(&app, action).await;
         assert_eq!(code, StatusCode::CONFLICT, "{action}");
         assert!(
-            body["error"].as_str().unwrap().contains("monitoring only"),
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("not supported yet"),
             "{action}: {body}"
         );
     }
@@ -448,7 +451,7 @@ async fn resin_pause_and_resume_are_refused_in_favour_of_stop() {
     let (code, body) = challenge(&app, "pause").await;
     assert_eq!(code, StatusCode::CONFLICT);
     assert!(
-        body["error"].as_str().unwrap().contains("use Stop"),
+        body["error"].as_str().unwrap().contains("only Stop"),
         "{body}"
     );
     let b = Safety::new(Arc::new(Printers::new(f.config("resin")).unwrap()));
@@ -461,7 +464,7 @@ async fn resin_pause_and_resume_are_refused_in_favour_of_stop() {
     let (code, body) = challenge(&app, "resume").await;
     assert_eq!(code, StatusCode::CONFLICT);
     assert!(
-        body["error"].as_str().unwrap().contains("use Stop"),
+        body["error"].as_str().unwrap().contains("only Stop"),
         "{body}"
     );
     refused(b.resume("test").await, RESIN_PAUSE);
@@ -880,7 +883,7 @@ async fn resin_unsupported_pause_resume_leave_history_and_bed_unchanged() {
         .await;
         assert_eq!(code, StatusCode::CONFLICT, "{reply}");
         assert_eq!(reply["sent"], false, "{reply}");
-        assert!(reply["error"].as_str().unwrap().contains("use Stop"));
+        assert!(reply["error"].as_str().unwrap().contains("only Stop"));
         assert_eq!(get_report(&app, "/api/v1/history").await, history);
         let after = get_report(&app, "/api/v1/printers").await;
         assert_eq!(after[0]["needs_clearing"], before[0]["needs_clearing"]);

@@ -11,6 +11,7 @@ pub struct Case {
     route: String,
     confirmation: Value,
     history: Value,
+    needs_clearing: Option<bool>,
 }
 async fn send(app: &Router, request: Request<Body>) -> (u16, Value) {
     let response = tokio::time::timeout(Duration::from_secs(60), app.clone().oneshot(request))
@@ -24,16 +25,35 @@ async fn send(app: &Router, request: Request<Body>) -> (u16, Value) {
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 impl Case {
-    pub async fn new(raw: Arc<Printers>, root: &Path, action: &str) -> Self {
+    pub async fn new(raw: Arc<Printers>, root: &Path, input: &Path, action: &str) -> Self {
         let mut settings = dutchman_print::ServerConfig::default();
         settings.storage.data_dir = root.join("outcome-api");
         settings.storage.min_free = 0;
         std::fs::create_dir_all(&settings.storage.data_dir).unwrap();
         let (app, safety) = dutchman_print::router_with_shutdown(raw.clone(), settings);
+        // The service loads its saved files on its first request; make that request
+        // before the print starts so it cannot replace live state.
+        let (status, _) = send(
+            &app,
+            Request::get("/api/v1/printers")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, 200);
         safety.clear("test").await.unwrap();
-        // The job was prepared on the raw backend, so this service has no saved review;
-        // start it there to get a live print to control.
-        raw.start("one").await.unwrap();
+        // Prepare and start the job through this service, so it saved a review and
+        // records the print in its history.
+        safety
+            .prepare(
+                "one",
+                input,
+                "test",
+                dutchman_print::backend::Options::default(),
+            )
+            .await
+            .unwrap();
+        safety.start("one").await.unwrap();
         if action == "resume" {
             safety.pause("test").await.unwrap();
         }
@@ -47,8 +67,10 @@ impl Case {
         )
         .await;
         assert_eq!(history.0, 200);
+        let needs_clearing = safety.printer("test").await.unwrap().needs_clearing;
         Self {
             app,
+            needs_clearing,
             safety,
             confirmation,
             history: history.1,
@@ -75,7 +97,7 @@ impl Case {
         if sent {
             assert!(body.get("sent").is_none(), "{body}");
         } else {
-            assert_eq!(body["sent"], false, "{body}");
+            assert_eq!(body["sent"], false, "{} {status}: {body}", self.route);
         }
     }
     pub async fn unchanged(&self) {
@@ -89,7 +111,7 @@ impl Case {
         assert_eq!(history, self.history);
         assert_eq!(
             self.safety.printer("test").await.unwrap().needs_clearing,
-            Some(false)
+            self.needs_clearing
         );
     }
 }

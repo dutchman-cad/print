@@ -197,7 +197,7 @@ async fn stage_start_control_finish_cleanup_and_clearance() {
         .await
         .unwrap_err()
         .to_string()
-        .contains("clear bed"));
+        .contains("Bed clearance"));
     b.clear("test").await.unwrap();
     assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
     assert_eq!(b.pause("test").await.unwrap().state, JobState::Paused);
@@ -236,13 +236,17 @@ async fn stage_start_control_finish_cleanup_and_clearance() {
         m.last_file = m.file.take();
     }
     assert_eq!(b.job("one").await.unwrap().state, JobState::Ended);
-    assert!(f.shared.machine.lock().await.files.is_empty());
-    assert_eq!(deletes(&f).await, 1);
+    // A status read never deletes printer files; forgetting the finished job does.
+    assert!(!f.shared.machine.lock().await.files.is_empty());
+    assert_eq!(deletes(&f).await, 0);
     assert_eq!(b.job("one").await.unwrap().state, JobState::Ended);
-    assert_eq!(deletes(&f).await, 1);
+    assert_eq!(deletes(&f).await, 0);
     assert_eq!(b.printers().await.unwrap()[0].needs_clearing, Some(true));
     b.clear("test").await.unwrap();
     assert_eq!(b.printers().await.unwrap()[0].needs_clearing, Some(false));
+    b.forget("one").await.unwrap();
+    assert!(f.shared.machine.lock().await.files.is_empty());
+    assert_eq!(deletes(&f).await, 1);
 }
 
 #[tokio::test]
@@ -561,6 +565,10 @@ async fn halted_printer_fails_the_tracked_job() {
         m.last_file = m.file.take();
     }
     assert_eq!(b.job("one").await.unwrap().state, JobState::Failed);
+    // A status read never deletes printer files; forgetting the finished job does.
+    assert_eq!(deletes(&f).await, 0);
+    assert!(!f.shared.machine.lock().await.files.is_empty());
+    b.forget("one").await.unwrap();
     assert!(f.shared.machine.lock().await.files.is_empty());
 }
 
@@ -1153,7 +1161,8 @@ async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() 
         let expected = if changed {
             "Live job changed while Stop was pending. Read fresh status."
         } else {
-            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+            // The preliminary Pause was written, so the Stop is uncertain, not "not sent".
+            "A preliminary command may have reached the printer. Read fresh status before another action."
         };
         assert!(
             matches!(error, Error::Refused(ref message) if message == expected),
@@ -1771,10 +1780,15 @@ async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            action,
+        )
+        .await;
         f.shared.machine.lock().await.hold_reply = true;
 
         case.drain(&f.shared.entered, &f.shared.release, "test", action)
@@ -1800,12 +1814,17 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
             let root = dir.path();
-            let (case, pending) =
-                shutdown_matrix::Case::pending(raw, root, "test", "one", action, boundary).await;
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                root,
+                "test",
+                "one",
+                &input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
             let drain = case.drain(&pending.entered, &pending.release, "test", action);
             // No protocol Stop has been sent before the boundary is released.
             assert_eq!(
@@ -1839,10 +1858,7 @@ async fn controls_before_first_write_preserve_history_and_bed_clearance() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
-            let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
             let before = f.commands().await;
             {
                 let mut m = f.shared.machine.lock().await;
@@ -1872,10 +1888,7 @@ async fn preliminary_pause_then_failed_stop_is_uncertain_and_never_resent() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
-            let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
             f.shared.machine.lock().await.stop_failure = Some(failure.into());
             case.dispatch(true).await;
             assert_eq!(
@@ -1897,10 +1910,7 @@ async fn already_paused_stop_and_cancel_send_only_m0() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
         case.safety.pause("test").await.unwrap();
         let before = f.commands().await.len();
         let live = case.safety.printer("test").await.unwrap();
@@ -1927,10 +1937,7 @@ async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = duet_outcomes::Case::new(raw, dir.path(), action).await;
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
         f.shared.machine.lock().await.hold_controls = true;
         case.dispatch(true).await;
         assert_eq!(

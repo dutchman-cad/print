@@ -115,8 +115,7 @@ async fn refuses_every_action(
         .await;
         assert_eq!(code, StatusCode::CONFLICT, "{action}: {body}");
         let error = body["error"].as_str().unwrap();
-        assert!(error.contains("monitoring only"), "{action}: {error}");
-        assert!(error.contains("not published"), "{action}: {error}");
+        assert!(error.contains("not supported yet"), "{action}: {error}");
         assert_eq!(body["sent"], false, "{action}: {body}");
     }
     for route in ["stop", "pause", "resume"] {
@@ -141,7 +140,7 @@ async fn refuses_every_action(
     )
     .await;
     assert_eq!(code, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains("monitoring only"), "{text}");
+    assert!(text.contains("not supported yet"), "{text}");
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["sent"], false);
 
     let b = Safety::new(Arc::new(Printers::new(fake::config(printer)).unwrap()));
@@ -1251,7 +1250,10 @@ async fn monitoring_refusals_do_not_open_a_connection() {
             .await;
             assert_eq!(code, StatusCode::CONFLICT, "{kind} {action}: {body}");
             assert_eq!(body["sent"], false, "{kind} {action}: {body}");
-            assert!(body["error"].as_str().unwrap().contains("monitoring only"));
+            assert!(body["error"]
+                .as_str()
+                .unwrap()
+                .contains("not supported yet"));
         }
         for action in ["stop", "pause", "resume"] {
             let (code, body) = post(
@@ -1265,14 +1267,14 @@ async fn monitoring_refusals_do_not_open_a_connection() {
         }
         let backend = Printers::new(fake::config(printer)).unwrap();
         for action in ["start", "cancel", "stop", "pause", "resume"] {
-            refused(backend.check_action("test", action), "monitoring only");
+            refused(backend.check_action("test", action), "not supported yet");
         }
         refused(
             backend.stop("test", "job", "part.gcode", None).await,
-            "monitoring only",
+            "not supported yet",
         );
-        refused(backend.pause("test").await, "monitoring only");
-        refused(backend.resume("test").await, "monitoring only");
+        refused(backend.pause("test").await, "not supported yet");
+        refused(backend.resume("test").await, "not supported yet");
         assert!(
             tokio::time::timeout(Duration::from_millis(250), listener.accept())
                 .await
