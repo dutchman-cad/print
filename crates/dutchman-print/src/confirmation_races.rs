@@ -56,11 +56,21 @@ impl Backend for Mock {
     }
     fn printer<'a>(&'a self, id: &'a str) -> Reply<'a, Printer> {
         Box::pin(async move {
-            if self
-                .reads
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
+            // Take one counted read if any remain; `fetch_update` is deprecated on newer Rust.
+            let mut left = self.reads.load(Ordering::SeqCst);
+            let counted = loop {
+                let Some(next) = left.checked_sub(1) else {
+                    break false;
+                };
+                match self
+                    .reads
+                    .compare_exchange(left, next, Ordering::SeqCst, Ordering::SeqCst)
+                {
+                    Ok(_) => break true,
+                    Err(current) => left = current,
+                }
+            };
+            if counted {
                 self.barrier.wait().await;
             }
             let mut live = self.live.lock().await.clone();

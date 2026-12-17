@@ -132,10 +132,24 @@ impl Fake {
             tokio::spawn(async move {
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
-                    if refuse_connections
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                        .is_ok()
-                    {
+                    // Take one refusal if any remain (a compare-exchange loop works on every
+                    // supported Rust; `fetch_update` is deprecated on newer releases).
+                    let mut left = refuse_connections.load(Ordering::SeqCst);
+                    let refuse = loop {
+                        let Some(next) = left.checked_sub(1) else {
+                            break false;
+                        };
+                        match refuse_connections.compare_exchange(
+                            left,
+                            next,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        ) {
+                            Ok(_) => break true,
+                            Err(current) => left = current,
+                        }
+                    };
+                    if refuse {
                         refused_connections.fetch_add(1, Ordering::SeqCst);
                         drop(socket);
                         continue;
