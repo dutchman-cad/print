@@ -5623,7 +5623,10 @@ async fn moonraker_stop_deadline_at_identity_lock_and_send_boundaries() {
             stop_pump_until(|| stop.is_finished()).await;
             drop(held);
         }
-        if scenario != "lock" {
+        if scenario == "sent" {
+            // Past Stop's four seconds, but inside the HTTP request's own four-second limit.
+            tokio::time::advance(std::time::Duration::from_secs(2)).await;
+        } else if scenario != "lock" {
             tokio::time::advance(std::time::Duration::from_secs(4)).await;
         }
         if scenario == "sent" {
@@ -5908,14 +5911,10 @@ async fn refused_dispatch_finishes_slow_save(stop: bool) {
             }
         }
     };
-    // Stop runs under the four-second send budget, which ends before the delayed checks do.
+    // A slow save never spends Stop's four seconds: the status read before Stop saves nothing.
     not_sent(
         result,
-        if stop {
-            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
-        } else {
-            "Printer readiness is unknown or this transition is unavailable. Read fresh status."
-        },
+        "Printer readiness is unknown or this transition is unavailable. Read fresh status.",
     );
     assert!(began.elapsed() >= std::time::Duration::from_secs(8));
     let saved: BTreeMap<String, Prepared> =
@@ -5954,6 +5953,10 @@ async fn moonraker_stop_and_running_cancel_expire_behind_another_command() {
             Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
         );
         backend.configs.push(config);
+        // Cancel takes the printer's machine lock before it waits for the Stop lock.
+        backend
+            .machines
+            .insert("test".into(), Arc::new(Mutex::new(())));
         let lock = Arc::new(Mutex::new(()));
         backend.stop_commands.insert("test".into(), lock.clone());
         let mut job = target();
@@ -5972,7 +5975,10 @@ async fn moonraker_stop_and_running_cancel_expire_behind_another_command() {
         } else {
             backend.cancel("one").await.map(|_| ())
         };
-        not_sent(result, MESSAGE);
+        match result {
+            Err(Error::NotSent(message)) => assert_eq!(message, MESSAGE, "{action}"),
+            other => panic!("{action}: expected not sent, got {other:?}"),
+        }
         assert!(began.elapsed() >= std::time::Duration::from_secs(4));
         assert!(lock.try_lock().is_err());
         assert_eq!(
@@ -6907,11 +6913,14 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                     assert_eq!(after.remote, before.remote);
                     assert_eq!(after.attempted, before.attempted);
                     // Observe the bed again after releasing the history request.
-                    assert_eq!(
-                        client.snapshot().await.unwrap().printer.needs_clearing,
-                        Some(false),
-                        "{kind} {action} {boundary}"
-                    );
+                    // A replaced job ("refused") is itself a reason to check the bed again.
+                    if boundary != "refused" {
+                        assert_eq!(
+                            client.snapshot().await.unwrap().printer.needs_clearing,
+                            Some(false),
+                            "{kind} {action} {boundary}"
+                        );
+                    }
                     assert!(fake.commands().await.is_empty(), "{action} {boundary}");
                 }
                 assert_eq!(

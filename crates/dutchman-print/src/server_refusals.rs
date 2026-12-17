@@ -496,16 +496,22 @@ async fn every_documented_delivery_error_route_preserves_false() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("queue.json"),
-            serde_json::to_vec(&vec![queue::Entry {
-                id: "a".repeat(32),
-                job: "b".repeat(32),
-                target: "demo".into(),
-                profile: None,
-                kind: None,
-                reason: None,
-                prepared: Some("b".repeat(32)),
-                attempted: false,
-            }])
+            // A queued job starts only through queue dispatch, so the start route gets an
+            // empty queue.
+            serde_json::to_vec(&if route == "/api/v1/jobs/{id}/start" {
+                vec![]
+            } else {
+                vec![queue::Entry {
+                    id: "a".repeat(32),
+                    job: "b".repeat(32),
+                    target: "demo".into(),
+                    profile: None,
+                    kind: None,
+                    reason: None,
+                    prepared: Some("b".repeat(32)),
+                    attempted: false,
+                }]
+            })
             .unwrap(),
         )
         .unwrap();
@@ -522,9 +528,6 @@ async fn every_documented_delivery_error_route_preserves_false() {
         );
         let id = if route.contains("/queue/") {
             "a".repeat(32)
-        } else if route == "/api/v1/jobs/{id}/start" {
-            // The queued job must go through queue dispatch, so start a job outside the queue.
-            "c".repeat(32)
         } else {
             "b".repeat(32)
         };

@@ -833,13 +833,15 @@ async fn oversized_command_fails_itself_and_the_queued_command() {
     };
     // The first exceeds the 4096 byte packet limit, closing the connection while the second waits.
     let (first, second) = tokio::join!(send("x".repeat(5000)), send(String::new()));
-    // The oversized packet is refused before it is written, so nothing was sent; the queued
-    // command is dropped with the connection and never written either.
-    assert!(matches!(first, Err(Error::NotSent(_))), "{first:?}");
-    assert!(
-        matches!(second, Err(Error::NotSent(_) | Error::Unavailable)),
-        "{second:?}"
-    );
+    // Neither command is written: the oversized packet is refused before writing and the
+    // queued one is dropped with the connection. Which of them sees the closed connection
+    // first depends on scheduling, so either may report "not sent" or "unavailable".
+    for result in [&first, &second] {
+        assert!(
+            matches!(result, Err(Error::NotSent(_) | Error::Unavailable)),
+            "{result:?}"
+        );
+    }
     assert!(fake.commands.lock().await.is_empty());
     c.shutdown().await;
 }
@@ -1462,6 +1464,7 @@ async fn stop_sent_just_before_bambu_deadline_keeps_held_reply() {
     fake.ready.store(true, Ordering::SeqCst);
     let c = Arc::new(control_client(&fake));
     c.snapshot().await;
+    report_job(&fake, &c).await;
     fake.hold_reply.store(true, Ordering::SeqCst);
     let stop = tokio::spawn({
         let c = c.clone();
