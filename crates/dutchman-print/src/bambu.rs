@@ -228,6 +228,8 @@ struct Telemetry {
     job_received: Option<Instant>,
     start_received: Option<Instant>,
     reason: &'static str,
+    /// Why the last connection failed, shown while a retry is still unanswered.
+    failure: Option<&'static str>,
     terminal: bool,
     connected: bool,
     terminal_error: Option<u64>,
@@ -242,6 +244,7 @@ impl Default for Telemetry {
             job_received: None,
             start_received: None,
             reason: "Waiting for fresh Bambu telemetry.",
+            failure: None,
             terminal: false,
             connected: false,
             terminal_error: None,
@@ -511,7 +514,7 @@ impl Telemetry {
         } else if self.received.is_some() {
             "Bambu telemetry is stale. Wait for fresh reports."
         } else {
-            self.reason
+            self.failure.unwrap_or(self.reason)
         };
         let state = if !live {
             PrinterState::Offline
@@ -1090,6 +1093,8 @@ async fn monitor(
             let old = tx.borrow();
             let mut fresh = Telemetry {
                 terminal: old.terminal,
+                // A slow retry must not turn "unavailable" back into "waiting".
+                failure: old.failure,
                 // Kept so a Stop's outcome can still be confirmed; Pause and
                 // Resume wait for start_received from this connection instead.
                 state_received: old.state_received,
@@ -1184,6 +1189,7 @@ async fn monitor(
             match event {
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                     state.connected = true;
+                    state.failure = None;
                     if client.subscribe(&report, QoS::AtMostOnce).await.is_err() {
                         break;
                     }
@@ -1251,6 +1257,7 @@ async fn monitor(
                         s.received = None;
                         s.connected = false;
                         s.reason = reason;
+                        s.failure = Some(reason);
                     });
                     break;
                 }

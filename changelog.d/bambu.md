@@ -7,3 +7,4 @@
   filament, and SD-card availability first. Bed leveling is enabled by default.
 - After reconnecting, Bambu Start waits for fresh ready status, and Pause and Resume wait for
   the running job to be reported again. Stop remains available immediately.
+- Keep showing why a Bambu printer is offline while Print retries the connection.

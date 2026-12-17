@@ -98,7 +98,7 @@ async fn exercise(kind: &str, host: &str, port: u16, tls: bool) {
         if path.ends_with("history") {
             assert_eq!(value, json!([]));
         } else if path.ends_with("check") {
-            assert_eq!(value["stable_state"], true);
+            assert_eq!(value["stable_state"], true, "{kind}: {value}");
             assert_eq!(value["reads"].as_array().unwrap().len(), 2);
             for read in value["reads"].as_array().unwrap() {
                 assert_eq!(read["status"]["state"], "offline");
@@ -233,6 +233,37 @@ async fn refused_connections_keep_offline_api_and_cli_results() {
     ] {
         exercise(kind, "127.0.0.1", port, false).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bambu_keeps_the_offline_reason_while_a_retry_is_unanswered() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        // Refuse the first connection, then accept retries without ever answering.
+        drop(listener.accept().await.unwrap());
+        let mut held = Vec::new();
+        loop {
+            held.push(listener.accept().await.unwrap());
+        }
+    });
+    let config: Config = toml::from_str(&configuration("bambu", "127.0.0.1", port, false)).unwrap();
+    let backend = Printers::new(config).unwrap();
+    let report = dutchman_print::check::read(&backend, "test", None)
+        .await
+        .unwrap();
+    for read in &report.reads {
+        assert_eq!(
+            read.status.detail.as_deref(),
+            Some("Bambu connection unavailable. Check printer trust and LAN settings."),
+            "read {}",
+            read.step
+        );
+    }
+    assert!(report.stable_state);
+    backend.shutdown().await.unwrap();
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
