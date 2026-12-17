@@ -2647,8 +2647,11 @@ mod bed_rule_tests {
         let guide = include_str!("../../../docs/print.md");
         let section = guide.split("## Stop: read this first").nth(1).unwrap();
         let section = section.split("\n## ").next().unwrap();
+        // Only the Stop table: it starts at its header and ends at the first non-table line.
         let table: Vec<_> = section
             .lines()
+            .skip_while(|line| !line.starts_with("| Printer kind |"))
+            .take_while(|line| line.starts_with('|'))
             .filter(|line| line.starts_with("| ["))
             .map(|line| {
                 let mut cells = line.split('|').skip(1);
@@ -2709,7 +2712,7 @@ mod bed_rule_tests {
             .unwrap();
         assert_eq!(
             simulated.controls("demo").contains(&"stop"),
-            !description.starts_with("Refuse printer Stop")
+            !description.starts_with("Refuses printer Stop")
         );
         covered.insert(*heading);
         assert_eq!(covered.len(), table.len(), "Every Stop row needs coverage");

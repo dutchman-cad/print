@@ -550,10 +550,16 @@ async fn every_documented_delivery_error_route_preserves_false() {
             )
             .await
             .unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{route}");
+        let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 65536)
             .await
             .unwrap();
+        assert_eq!(
+            status,
+            StatusCode::CONFLICT,
+            "{route}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(
             value,

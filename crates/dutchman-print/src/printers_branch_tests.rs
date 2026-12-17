@@ -6878,8 +6878,9 @@ async fn moonraker_tracked_controls_obey_send_deadline() {
                     assert!(!operation.is_finished(), "{action}");
                     fake.shared.release.notify_one();
                     stop_pump_until(|| operation.is_finished()).await;
+                    let result = operation.await.unwrap();
                     assert_eq!(
-                        operation.await.unwrap().unwrap(),
+                        result.unwrap_or_else(|error| panic!("{kind} {action}: {error:?}")),
                         match action {
                             "pause" => PrinterState::Paused,
                             "resume" => PrinterState::Printing,
