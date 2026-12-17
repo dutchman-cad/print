@@ -52,7 +52,7 @@ part = root / 'part.3mf'
 with zipfile.ZipFile(part, 'w') as archive:
     archive.writestr('3D/test.model', '<model/>')
 args = {'prepare': ['check', 'demo', '--prepare', str(part)],
-        'prompt': ['stop', 'demo'], 'status': ['status', 'demo'],
+        'prompt': ['stop', 'demo'], 'status': ['pause', 'demo', '--yes'],
         'queue': ['queue', '--server', url, 'list'],
         'prepared-prompt': ['print', str(part), '--printer', 'demo']}[case]
 master, slave = pty.openpty()

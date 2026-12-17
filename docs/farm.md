@@ -415,7 +415,7 @@ Angle brackets stand for names, ids, or numbers.
 | `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
 | `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |
 | `This entry is already reviewed for another printer. Remove it and queue the original job again.` | An entry stays bound to the printer you reviewed. `queue remove` it and `queue add` the file again. |
-| `Check that <name> has a clear bed, then acknowledge it in this run or through the server for <id>.` | Look at the bed, then dispatch with `--bed-clear`. |
+| `Bed clearance needs acknowledgement. Check the bed, then confirm it is clear.` | Look at the bed, then dispatch with `--bed-clear`. |
 | `<name> is not idle. Wait before acknowledging its bed.` | Wait until the printer is idle. |
 | `The printer changed. Read fresh status before acknowledging its bed.` | Read the printer's status and try again. |
 | `The printer is busy or its readiness is unknown. Check printer status before starting.` | Check the printer; try again when it is idle. |

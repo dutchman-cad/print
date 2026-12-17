@@ -8,6 +8,9 @@ use std::{io::Write as _, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tower::ServiceExt as _;
 
+const PRUSALINK_CERTIFICATE: &str =
+    "Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.";
+
 fn configuration(kind: &str, host: &str, port: u16, tls: bool) -> String {
     let mut text = format!(
         "[backend]\nkind='printers'\n[[printers]]\nid='test'\nname='Test'\nmodel='Synthetic'\nkind='{kind}'\n"
@@ -130,6 +133,11 @@ async fn exercise(kind: &str, host: &str, port: u16, tls: bool) {
             value,
             json!({"error": dutchman_print::elegoo_sdcp::RESIN_FILES, "sent": false})
         );
+    } else if tls && kind == "prusalink" {
+        // PrusaLink names a failed certificate check, so the user can fix trust or the hostname.
+        assert_eq!(status, 409, "{kind}: {value}");
+        assert_eq!(value, json!({"error": PRUSALINK_CERTIFICATE}));
+        no_sent(&value);
     } else {
         assert_eq!(status, 503, "{kind}: {value}");
         assert_eq!(
@@ -196,6 +204,8 @@ async fn exercise(kind: &str, host: &str, port: u16, tls: bool) {
                 value,
                 json!({"error": dutchman_print::elegoo_sdcp::RESIN_FILES, "sent": false})
             );
+        } else if tls && kind == "prusalink" {
+            assert_eq!(value, json!({"error": PRUSALINK_CERTIFICATE}));
         } else {
             assert_eq!(
                 value,

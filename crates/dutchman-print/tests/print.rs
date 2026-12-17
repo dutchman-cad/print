@@ -166,6 +166,14 @@ async fn confirmed(app: &Router, path: &str, token: &str) -> Request<Body> {
         Some(token),
     )
 }
+/// A read never expires jobs; the next change request does. Send one that changes nothing.
+async fn expire_on_mutation(app: &Router) {
+    let request = Request::delete("/api/v1/queue/nothing-here")
+        .body(Body::empty())
+        .unwrap();
+    let status = send(app, request).await.0;
+    assert!(status.is_client_error(), "{status}");
+}
 async fn ready(app: &Router) -> Value {
     let request = confirmed(
         app,
@@ -390,6 +398,7 @@ async fn api_lifecycle_and_all_machine_routes_require_fresh_confirmation() {
         "done"
     );
     clock.advance(3601);
+    expire_on_mutation(&app).await;
     assert_eq!(
         send(&app, get(&format!("/api/v1/jobs/{id}"))).await.0,
         StatusCode::NOT_FOUND
@@ -2863,6 +2872,7 @@ async fn persistent_history_api_archives_before_expiry_and_keeps_confirmation_ch
     )
     .await;
     clock.advance(120);
+    expire_on_mutation(&app).await;
     assert_eq!(
         send(&app, get(&format!("/api/v1/jobs/{id}"))).await.0,
         StatusCode::NOT_FOUND
@@ -3517,6 +3527,9 @@ impl HeaderBackend {
     }
 }
 impl Backend for HeaderBackend {
+    fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
+        self.inner.queue_profile(printer)
+    }
     fn printers(
         &self,
     ) -> dutchman_print::backend::Reply<'_, Vec<dutchman_print::backend::Printer>> {
@@ -3564,6 +3577,7 @@ impl Backend for HeaderBackend {
         &'a self,
         printer: &'a str,
     ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        self.actions.fetch_add(1, Ordering::SeqCst);
         if let Some(error) = self.action_error() {
             return Box::pin(async move { Err(error) });
         }
@@ -3573,6 +3587,7 @@ impl Backend for HeaderBackend {
         &'a self,
         printer: &'a str,
     ) -> dutchman_print::backend::Reply<'a, dutchman_print::backend::Job> {
+        self.actions.fetch_add(1, Ordering::SeqCst);
         if let Some(error) = self.action_error() {
             return Box::pin(async move { Err(error) });
         }
@@ -6658,6 +6673,16 @@ async fn binary_queue_controls_match_api_delivery_errors() {
             // An uncertain dispatch consumes its attempt. Use a fresh queued
             // job for the binary so this comparison cannot retry that Start.
             backend.fault.store(0, Ordering::SeqCst);
+            // Only the head of the queue is proposed for a printer: take away the first
+            // entry, if the failed attempt left it queued, so the next one is the head.
+            let request = Request::delete(format!("/api/v1/queue/{id}"))
+                .body(Body::empty())
+                .unwrap();
+            let removed = send(&app, request).await.0;
+            assert!(
+                matches!(removed, StatusCode::NO_CONTENT | StatusCode::NOT_FOUND),
+                "{route}/{fault}: {removed}"
+            );
             let cli_entry = queue_add(&app, "demo").await;
             let id = cli_entry["id"].as_str().unwrap().to_owned();
             queue_clear(&app, "demo").await;
@@ -6714,6 +6739,8 @@ async fn binary_uncertain_pause_matches_simulated_api_delivery_error() {
     let clock = Arc::new(TestClock::default());
     let text = format!("{CONFIG}pause_uncertain = true\n");
     let backend = Arc::new(Simulated::new(toml::from_str(&text).unwrap(), clock.clone()).unwrap());
+    // The service keeps its state apart from the command line's, in a folder made first.
+    std::fs::create_dir_all(dir.path().join("api")).unwrap();
     let app = router(backend, settings(&dir.path().join("api"), clock));
     let job = ready(&app).await;
     let start = confirmed(

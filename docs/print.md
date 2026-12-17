@@ -389,7 +389,7 @@ cancellation mark. History recovery uses the last durable pending snapshot.
 For example, an unsupported Stop returns:
 
 ```json
-{"error":"This printer does not support stop. Choose a supported control.","sent":false}
+{"error":"Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban.","sent":false}
 ```
 
 Other errors omit `sent`; its absence makes no delivery guarantee. For example, an

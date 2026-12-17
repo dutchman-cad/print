@@ -436,9 +436,12 @@ fn dispatch_does_not_repeat_not_sent_message(message: &str) {
     assert_eq!(requests.len(), 2);
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(value, serde_json::json!({"error": message, "sent": false}));
+    // With --yes the confirmation summary is echoed first; the failure itself
+    // must then appear exactly once and without a second "nothing was sent".
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim(),
-        format!("dutchman-print: {message}")
+        stderr.trim(),
+        format!("Start job\ndutchman-print: {message}")
     );
 }
 

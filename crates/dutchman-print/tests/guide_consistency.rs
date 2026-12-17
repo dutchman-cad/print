@@ -112,7 +112,7 @@ fn guide_consistency_13() {
 fn guide_consistency_14() {
     // Long Stop sentence incorrectly implied all refusals give the deadline message; retry rule repeated.
     let doc = include_str!("../../../docs/print.md");
-    assert!(doc.contains("A Stop refused before sending is not recorded as stopped and adds no bed check.\nThis includes an expired deadline, changed live identity, or unsupported control.\nOn the command line it exits with status 1, like other refusals.\nA deadline refusal gives the deadline message on standard error and in the JSON `error` field."));
+    assert!(doc.contains("A Stop refused before sending is not recorded as stopped and adds no bed check.\nThis includes an expired deadline, changed live identity, or unsupported control.\nOn the command line it exits with status 1, like other refusals.\nFor a shell example distinguishing `sent: false` from an uncertain outcome, see\n[When nothing was sent in the farm guide](farm.md#when-nothing-was-sent).\nA deadline refusal gives the deadline message on standard error and in the JSON `error` field."));
     assert!(!doc.contains("A Stop that ran out of time, or was refused before dispatch because its live identity changed or the control is unsupported, is not recorded as stopped and does not add a bed check. On the command line it exits with status 1, like other refusals,\nand gives the deadline message below on standard error and in the JSON `error` field. Stop never automatically resends, including\nafter reconnect; after sending, Print waits up to 25 seconds for the printer to report that the job stopped."));
 }
 

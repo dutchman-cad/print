@@ -851,7 +851,7 @@ For example: `{"error":"Nothing was sent because the printer could not take it w
 An unsupported Stop also returns HTTP 409 before dispatch:
 
 ```json
-{"error":"This printer does not support stop. Choose a supported control.","sent":false}
+{"error":"Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban.","sent":false}
 ```
 
 The field is omitted for all other errors, including other refusals and uncertain

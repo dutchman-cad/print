@@ -81,7 +81,11 @@ async fn failed_save_is_reported_without_blocking_stop_and_clears_after_recovery
         printers[0]["last_save_failed_at"],
         health["last_save_failed_at"]
     );
-    assert_eq!(printers[0]["controls"], json!(["stop"]));
+    // Controls list supported actions, not live state, so a failed save leaves them alone.
+    assert_eq!(
+        printers[0]["controls"],
+        json!(["start", "pause", "resume", "cancel", "stop", "clear"])
+    );
 
     let (code, stopped) = service::request(
         &address,

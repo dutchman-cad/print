@@ -147,7 +147,7 @@ async fn moonraker_fifo(file: &str, repaired: Value) {
         let mut machine = printer.shared.machine.lock().await;
         machine.state = "printing".into();
         machine.name = "synthetic.gcode".into();
-        machine.id = Some("synthetic-execution".into());
+        machine.id = Some("syntheticexecution".into());
     }
     let settings = format!(
         "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n",

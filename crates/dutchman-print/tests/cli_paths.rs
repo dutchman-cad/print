@@ -1215,7 +1215,7 @@ async fn stop_with_held_cli_lock_keeps_deadline_and_success_receipt() {
             let mut machine = fake.shared.machine.lock().await;
             machine.state = "printing".into();
             machine.name = "external.gcode".into();
-            machine.id = Some("synthetic-job".into());
+            machine.id = Some("syntheticjob".into());
             // Issue and consume each read status; the next read belongs to Stop.
             machine.slow_after_status_reads = slow.then_some(2);
         }
@@ -1296,7 +1296,7 @@ async fn competing_cli_fixture() -> (
         let mut machine = fake.shared.machine.lock().await;
         machine.state = "printing".into();
         machine.name = "external.gcode".into();
-        machine.id = Some("synthetic-job".into());
+        machine.id = Some("syntheticjob".into());
         machine.block = Some("/server/info".into());
     }
     let root = tempfile::tempdir().unwrap();
@@ -1331,7 +1331,7 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
         ("stop", "demo", DEADLINE),
         (
             "cancel",
-            "synthetic-job",
+            "syntheticjob",
             "Another CLI command is using these printers. Wait for it to finish.",
         ),
     ] {
@@ -1447,7 +1447,7 @@ fn json_not_sent_is_typed_and_keeps_message_and_exit_code() {
         root.path(),
         "[backend]\nkind='printers'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Synthetic'\nkind='snapmaker-j1'\nhost='127.0.0.1'\n",
     );
-    let message = "This printer does not support stop. Choose a supported control.";
+    let message = "Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban.";
     // Exercise both normal persistence and Stop's bypass of unusable storage.
     for blocked_storage in [false, true] {
         let data = root
@@ -1578,11 +1578,20 @@ fn simulated_plain_control_refusals_identify_not_sent() {
     for action in ["pause", "resume"] {
         let root = tempfile::tempdir().unwrap();
         let cfg = simulated(root.path(), PRINTER);
+        // An idle printer refuses the confirmation itself, which makes no delivery claim.
         let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
         assert_eq!(out.status.code(), Some(1));
-        assert!(stderr(&out)
-            .lines()
-            .any(|line| line == "Nothing was sent to the printer."));
+        assert!(!stderr(&out).contains("Nothing was sent to the printer."));
+        if action == "pause" {
+            // A job Print did not start passes the confirmation, then the backend
+            // refuses before anything is written.
+            let external = simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n"));
+            let out = run(root.path(), &external, &[action, "demo", "--yes"]);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(stderr(&out)
+                .lines()
+                .any(|line| line == "Nothing was sent to the printer."));
+        }
         let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
         let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
         assert_eq!(out.status.code(), Some(1));
@@ -1646,9 +1655,15 @@ fn plain_cancel_distinguishes_ended_job_from_unavailable_backend() {
     assert!(run(root.path(), &cfg, &["cancel", &id, "--yes"])
         .status
         .success());
+    // An ended job is refused at the confirmation, before any backend call.
     let out = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stderr(&out).contains("Nothing was sent to the printer."));
+    assert!(stderr(&out)
+        .contains("This action is not possible now. Read fresh status and check bed clearance."));
+    assert_ne!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["sent"],
+        true
+    );
     let cfg = simulated(root.path(), &format!("{PRINTER}offline = true\n"));
     let out = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
     assert_eq!(out.status.code(), Some(1));
@@ -1696,13 +1711,18 @@ fn documented_argument_error_matches_binary() {
 fn simulated_external_control_scenario_reports_nothing_sent() {
     let root = tempfile::tempdir().unwrap();
     let cfg = simulated(root.path(), &format!("{PRINTER}external_job = 'Part'\n"));
-    for action in ["pause", "resume"] {
-        let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
-        assert_eq!(out.status.code(), Some(1));
-        assert!(stderr(&out).contains("Nothing was sent to the printer."));
-        let value: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(value["sent"], false);
-    }
+    // A running job Print did not start can be paused only on the printer: the backend
+    // refuses before writing. Resume needs a paused job, so its confirmation refuses.
+    let out = run(root.path(), &cfg, &["pause", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("Nothing was sent to the printer."));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["sent"], false);
+    let out = run(root.path(), &cfg, &["resume", "demo", "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value["error"].is_string(), "{value}");
+    assert_ne!(value["sent"], true, "{value}");
 }
 
 #[test]
@@ -1738,8 +1758,10 @@ fn control_delivery_outcomes_share_failure_code() {
 
     let not_sent = run(root.path(), &cfg, &["pause", "demo", "--yes"]);
     assert_eq!(not_sent.status.code(), Some(1), "{}", stderr(&not_sent));
+    // The ended job's printer is idle, so the confirmation refuses; that never claims a send.
     let reply: Value = serde_json::from_slice(&not_sent.stdout).unwrap();
-    assert_eq!(reply["sent"], false, "{reply}");
+    assert!(reply["error"].is_string(), "{reply}");
+    assert_ne!(reply["sent"], true, "{reply}");
 }
 
 #[test]
@@ -1785,7 +1807,11 @@ fn snapmaker_plain_controls_report_not_sent_without_connecting() {
         for action in ["stop", "pause", "resume"] {
             let out = run(root.path(), &cfg, &[action, "demo", "--yes"]);
             assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-            assert!(stderr(&out).contains("monitoring only"), "{}", stderr(&out));
+            assert!(
+                stderr(&out).contains("control is not supported yet"),
+                "{}",
+                stderr(&out)
+            );
             assert!(
                 stderr(&out)
                     .lines()
@@ -1909,6 +1935,16 @@ fn argument_errors_exit_two_before_loading_config() {
         let out = run(root.path(), &cfg, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
         assert!(!out.stderr.is_empty(), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?}");
+        // Commands whose output is always JSON also give the documented error document.
+        if args == &["print"] {
+            let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."}),
+                "{args:?}"
+            );
+        } else {
+            assert!(out.stdout.is_empty(), "{args:?}");
+        }
     }
 }
