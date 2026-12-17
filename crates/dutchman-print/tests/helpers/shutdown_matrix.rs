@@ -16,7 +16,6 @@ pub struct Case {
     job: String,
     body: String,
     before_send: bool,
-    job: String,
 }
 impl Case {
     pub async fn new(
@@ -99,7 +98,6 @@ impl Case {
             safety,
             raw,
             root,
-            job: job.into(),
             path: if action == "stop" {
                 format!("/api/v1/printers/{printer}/stop")
             } else {
