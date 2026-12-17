@@ -201,6 +201,8 @@ fn http_check_names_login_html_wrong_kind_and_stalled_reply_without_writes() {
                     }
                     Err(error) => panic!("{error}"),
                 };
+                // macOS hands out accepted sockets with the listener's non-blocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
                 let mut request = Vec::new();
                 let mut byte = [0];

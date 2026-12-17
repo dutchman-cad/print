@@ -405,6 +405,12 @@ impl Fake {
         c.slicer.as_mut().unwrap().path = Some(env!("CARGO_BIN_EXE_dutchman-fake-slicer").into());
         c
     }
+    /// Stops serving and waits until the listener is closed, so the next read is refused
+    /// rather than racing a listener that is still being torn down.
+    pub async fn stop(&mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
     pub async fn commands(&self) -> Vec<String> {
         self.shared.machine.lock().await.commands.clone()
     }

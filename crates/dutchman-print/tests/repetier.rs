@@ -225,7 +225,7 @@ async fn status_maps_only_documented_states() {
 
 #[tokio::test]
 async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
-    let f = Fake::new().await;
+    let mut f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let app = api(&f, dir.path()).await;
     f.shared.machine.lock().await.online = json!(3);
@@ -243,7 +243,7 @@ async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
         live["detail"],
         "Authentication failed. Check the Repetier-Server API key."
     );
-    drop(f);
+    f.stop().await;
     let live = printer(&app).await;
     assert_eq!(live["state"], "offline");
     assert_eq!(

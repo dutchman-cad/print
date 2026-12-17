@@ -1566,7 +1566,8 @@ mod command_delivery_tests {
                 // Do not drain until the write deadline has actually fired.
                 held.await.unwrap();
                 let mut bytes = Vec::new();
-                ws.get_mut().read_to_end(&mut bytes).await.unwrap();
+                // Windows resets a socket closed with unsent data; the drain only unblocks the writer.
+                let _ = ws.get_mut().read_to_end(&mut bytes).await;
             });
             let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
                 .await
@@ -1602,7 +1603,8 @@ mod command_delivery_tests {
                 held.await.unwrap();
                 // Drain the incomplete synthetic frame before accepting the replacement.
                 let mut bytes = Vec::new();
-                first.get_mut().read_to_end(&mut bytes).await.unwrap();
+                // Windows resets a socket closed with unsent data; the drain only unblocks the writer.
+                let _ = first.get_mut().read_to_end(&mut bytes).await;
                 drop(first);
                 let (tcp, _) = listener.accept().await.unwrap();
                 let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
