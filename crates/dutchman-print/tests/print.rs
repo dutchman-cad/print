@@ -5357,16 +5357,22 @@ async fn simultaneous_same_name_different_uploads_remain_separate_and_allow_stop
     isolation_case(true).await;
 }
 
+/// Names in a data folder, without the short-lived file a background save renames into place.
+fn settled_names(dir: &std::path::Path) -> std::collections::BTreeSet<std::ffi::OsString> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| std::path::Path::new(name).extension() != Some("new".as_ref()))
+        .collect()
+}
+
 #[tokio::test]
 async fn disconnected_half_upload_leaves_no_job_or_folder() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::default());
     let app = router(simulation(clock.clone()), settings(dir.path(), clock));
     let existing = ready(&app).await;
-    let before: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
+    let before = settled_names(dir.path());
     let bytes = form(&[("same.3mf", &model())], &[("printer", "demo")]);
     let (request, tx, waiting) = held_isolation_upload();
     let cloned = app.clone();
@@ -5377,9 +5383,8 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
     tokio::time::timeout(Duration::from_secs(60), waiting.notified())
         .await
         .unwrap();
-    let during: Vec<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+    let during: Vec<_> = settled_names(dir.path())
+        .into_iter()
         .filter(|name| !before.contains(name))
         .collect();
     assert_eq!(during.len(), 1);
@@ -5408,10 +5413,7 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
             .0,
         StatusCode::NOT_FOUND
     );
-    let after: std::collections::BTreeSet<_> = std::fs::read_dir(dir.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
+    let after = settled_names(dir.path());
     assert_eq!(after, before);
     assert_eq!(
         accepted(
