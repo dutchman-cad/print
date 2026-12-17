@@ -149,9 +149,13 @@ async fn moonraker_fifo(file: &str, repaired: Value) {
         machine.name = "synthetic.gcode".into();
         machine.id = Some("syntheticexecution".into());
     }
+    // A second, idle printer takes the competing requests: Print only issues a Pause for a
+    // job it tracks, so an untracked running job would be refused before any file is read.
+    let idle = fake::Fake::new().await;
     let settings = format!(
-        "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n",
-        serde_json::to_string(&printer.url).unwrap()
+        "[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='idle'\nname='Idle'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n",
+        serde_json::to_string(&printer.url).unwrap(),
+        serde_json::to_string(&idle.url).unwrap()
     );
     let (_service, address) = start_config(dir.path(), Some(settings)).await;
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(13));
@@ -161,13 +165,14 @@ async fn moonraker_fifo(file: &str, repaired: Value) {
             let barrier = barrier.clone();
             tokio::spawn(async move {
                 barrier.wait().await;
-                // Unlike Stop, Pause must read durable confirmations. For the other
-                // files this request first waits for normal service initialization.
+                // Unlike Stop, a bed-clear confirmation must read durable confirmations.
+                // For the other files this request first waits for normal service
+                // initialization.
                 request(
                     &address,
                     "POST",
                     "/api/v1/confirmations",
-                    json!({"action":"pause","printer":"test"}),
+                    json!({"action":"clear","printer":"idle"}),
                 )
                 .await
             })

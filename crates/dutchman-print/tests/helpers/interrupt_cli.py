@@ -67,6 +67,7 @@ child = subprocess.Popen(base + args, stdin=slave, stderr=slave,
                          stdout=subprocess.PIPE, env=env, preexec_fn=reset_signals)
 os.close(slave)
 connection = None
+held = []
 transcript = b''
 try:
     deadline = time.monotonic() + 30
@@ -80,6 +81,23 @@ try:
             request += byte
             assert len(request) < 65536
         assert request.startswith(b'GET '), request
+        # A printer client may open its connections together: take every connection made
+        # before the signal, so only a request made after it counts as extra.
+        held = [connection]
+        listener.settimeout(0.5)
+        while True:
+            try:
+                other, _ = listener.accept()
+            except socket.timeout:
+                break
+            other.settimeout(30)
+            seen = b''
+            while not seen.endswith(b'\r\n\r\n'):
+                byte = other.recv(1)
+                assert byte, 'CLI closed before sending headers'
+                seen += byte
+            held.append(other)
+        listener.settimeout(30)
         # Hold the response so the signal lands during a real pending read.
     else:
         while not (marker.exists() if case == 'prepare' else b'[y/N]' in transcript):
@@ -102,15 +120,16 @@ try:
     if case != 'prepared-prompt':
         assert code in (-sig, 1, 128 + sig), code
     if connection is not None:
-        # Drain the request socket before closing and reject additional requests.
-        connection.settimeout(5)
-        remainder = b''
-        while True:
-            chunk = connection.recv(4096)
-            if not chunk:
-                break
-            remainder += chunk
-        assert not remainder, remainder
+        # Drain the request sockets before closing and reject additional requests.
+        for held_connection in held:
+            held_connection.settimeout(5)
+            remainder = b''
+            while True:
+                chunk = held_connection.recv(4096)
+                if not chunk:
+                    break
+                remainder += chunk
+            assert not remainder, remainder
         listener.settimeout(0.2)
         try:
             extra, _ = listener.accept()
@@ -136,6 +155,8 @@ finally:
     if child.poll() is None:
         child.kill()
         child.wait(timeout=15)
+    for held_connection in held:
+        held_connection.close()
     if connection is not None:
         connection.close()
     listener.close()

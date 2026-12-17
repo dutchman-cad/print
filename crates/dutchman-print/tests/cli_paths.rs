@@ -1326,7 +1326,9 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
     use std::time::{Duration, Instant};
     const DEADLINE: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
     let (root, cfg, fake, mut holder) = competing_cli_fixture().await;
-    fake.shared.machine.lock().await.slow = true;
+    // The holder's read is the first status read. Stop's confirmation reads two more; the
+    // next read belongs to Stop's send, which must give up within four seconds.
+    fake.shared.machine.lock().await.slow_after_status_reads = Some(3);
     for (action, target, message) in [
         ("stop", "demo", DEADLINE),
         (
@@ -1365,7 +1367,7 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
     holder.kill().await.unwrap();
     holder.wait().await.unwrap();
     fake.shared.release.notify_one();
-    fake.shared.machine.lock().await.slow = false;
+    fake.shared.machine.lock().await.slow_after_status_reads = None;
     // Drain the released request and ask for history only after the owner is gone.
     let mut command = tokio::process::Command::from(cli(root.path(), &cfg));
     command.args(["history", "--json"]).kill_on_drop(true);
@@ -1841,6 +1843,11 @@ fn tracked_job_report_uses_glossary_labels_and_preserves_json_codes() {
                 .to_string_lossy()
                 .starts_with("simulation-")
                 && path.extension().is_some_and(|ext| ext == "json")
+                // The safety state sits beside the job state; only the jobs file holds the id.
+                && std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .is_some_and(|value| value.get(&id).and_then(|v| v.get("job")).is_some())
         })
         .unwrap();
     let original: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
