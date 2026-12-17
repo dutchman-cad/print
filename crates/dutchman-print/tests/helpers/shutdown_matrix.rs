@@ -10,7 +10,6 @@ use tower::ServiceExt as _;
 pub struct Case {
     app: axum::Router,
     safety: Arc<dutchman_print::safety::Safety>,
-    raw: Arc<dyn Backend>,
     root: std::path::PathBuf,
     path: String,
     job: String,
@@ -18,17 +17,8 @@ pub struct Case {
     before_send: bool,
 }
 impl Case {
-    pub async fn new(
-        raw: Arc<Printers>,
-        root: &std::path::Path,
-        printer: &str,
-        job: &str,
-        action: &str,
-    ) -> Self {
-        Self::with_backend(raw, root, printer, job, None, action, false).await
-    }
-    /// Like `new`, but the job is not prepared yet: this service prepares and starts it
-    /// itself, so it saved a review and records the print in its history.
+    /// The job is not prepared yet: this service prepares and starts it itself, so it
+    /// holds the saved review and records the print in its history.
     #[allow(dead_code)] // Used by the Bambu, Duet, Moonraker, PrusaLink, OctoPrint and Repetier cases.
     pub async fn prepared(
         raw: Arc<Printers>,
@@ -38,14 +28,14 @@ impl Case {
         input: &std::path::Path,
         action: &str,
     ) -> Self {
-        Self::with_backend(raw, root, printer, job, Some(input), action, false).await
+        Self::with_backend(raw, root, printer, job, input, action, false).await
     }
     async fn with_backend(
         raw: Arc<dyn Backend>,
         root: &std::path::Path,
         printer: &str,
         job: &str,
-        input: Option<&std::path::Path>,
+        input: &std::path::Path,
         action: &str,
         before_send: bool,
     ) -> Self {
@@ -54,35 +44,25 @@ impl Case {
         let mut settings = dutchman_print::ServerConfig::default();
         settings.storage.data_dir = root.clone();
         settings.storage.min_free = 0;
-        let (app, safety) = dutchman_print::router_with_shutdown(raw.clone(), settings);
-        match input {
-            Some(input) => {
-                // The service loads its saved files on its first request; make that
-                // request before the print starts so it cannot replace live state.
-                let response = app
-                    .clone()
-                    .oneshot(
-                        axum::http::Request::get("/api/v1/printers")
-                            .body(axum::body::Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                assert!(response.status().is_success());
-                safety.clear(printer).await.unwrap();
-                safety
-                    .prepare(job, input, printer, Options::default())
-                    .await
-                    .unwrap();
-                safety.start(job).await.unwrap();
-            }
-            // The caller prepared the job on the raw backend, so this service never saved a
-            // review for it; start it there to get a live print to stop.
-            None => {
-                safety.clear(printer).await.unwrap();
-                raw.start(job).await.unwrap();
-            }
-        }
+        let (app, safety) = dutchman_print::router_with_shutdown(raw, settings);
+        // The service loads its saved files on its first request; make that request
+        // before the print starts so it cannot replace live state.
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/api/v1/printers")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        safety.clear(printer).await.unwrap();
+        safety
+            .prepare(job, input, printer, Options::default())
+            .await
+            .unwrap();
+        safety.start(job).await.unwrap();
         let response = app.clone().oneshot(axum::http::Request::post("/api/v1/confirmations")
             .header("Content-Type", "application/json")
             .body(axum::body::Body::from(serde_json::json!({"action":action,"printer":printer,"job":(action == "cancel").then_some(job)}).to_string())).unwrap()).await.unwrap();
@@ -96,7 +76,6 @@ impl Case {
             before_send,
             job: job.into(),
             safety,
-            raw,
             root,
             path: if action == "stop" {
                 format!("/api/v1/printers/{printer}/stop")
@@ -374,17 +353,7 @@ impl Backend for PendingBackend {
     }
 }
 impl Case {
-    pub async fn pending(
-        raw: Arc<Printers>,
-        root: &std::path::Path,
-        printer: &str,
-        job: &str,
-        action: &str,
-        boundary: Boundary,
-    ) -> (Self, Arc<Pending>) {
-        Self::pending_with(raw, root, printer, job, None, action, boundary).await
-    }
-    /// Like `pending`, but this service prepares and starts the job itself (see `prepared`).
+    /// Like `prepared`, with Stop or Cancel held at `boundary` until released.
     #[allow(dead_code)] // Used by the Bambu, Duet, Moonraker, PrusaLink, OctoPrint and Repetier cases.
     pub async fn pending_prepared(
         raw: Arc<Printers>,
@@ -395,14 +364,14 @@ impl Case {
         action: &str,
         boundary: Boundary,
     ) -> (Self, Arc<Pending>) {
-        Self::pending_with(raw, root, printer, job, Some(input), action, boundary).await
+        Self::pending_with(raw, root, printer, job, input, action, boundary).await
     }
     async fn pending_with(
         raw: Arc<Printers>,
         root: &std::path::Path,
         printer: &str,
         job: &str,
-        input: Option<&std::path::Path>,
+        input: &std::path::Path,
         action: &str,
         boundary: Boundary,
     ) -> (Self, Arc<Pending>) {
