@@ -405,12 +405,11 @@ async fn start_stages_without_print_then_explicit_controls_and_completion_need_c
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let b = f.backend(dir.path()).await;
-    assert!(b
-        .start("one")
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("clear bed"));
+    let refused = b.start("one").await.unwrap_err().to_string();
+    assert!(
+        refused.contains("Bed clearance needs acknowledgement"),
+        "{refused}"
+    );
     b.clear("test").await.unwrap();
     assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
     assert_eq!(b.pause("test").await.unwrap().state, JobState::Paused);
@@ -1456,16 +1455,23 @@ async fn printer_stop_external_file_and_cleanup_terminal_outcomes() {
                     JobState::Failed
                 }
             );
-            assert_eq!(j.detail.is_some(), failure);
-            let m = f.shared.machine.lock().await;
-            assert_eq!(
+            // A status read never deletes printer files: the staged file stays until an
+            // explicit action (here, forgetting the finished job) removes it.
+            assert_eq!(j.detail, None);
+            let deletes = |m: &Machine| {
                 m.records
                     .iter()
-                    .filter(|(method, path, _)| *method == Method::DELETE
-                        && path.starts_with("/api/files/local/dutchman-"))
-                    .count(),
-                1
-            );
+                    .filter(|(method, path, _)| {
+                        *method == Method::DELETE && path.starts_with("/api/files/local/dutchman-")
+                    })
+                    .count()
+            };
+            assert_eq!(deletes(&*f.shared.machine.lock().await), 0);
+            b.forget("one").await.unwrap();
+            let m = f.shared.machine.lock().await;
+            assert_eq!(deletes(&m), 1);
+            // The file is gone only when the printer accepted the delete.
+            assert_eq!(m.name.is_some(), failure);
         }
     }
 }
@@ -2049,7 +2055,8 @@ async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
                         } else if moment == "cancel_reply" {
                             let _ = backend.cancel("one").await;
                         } else {
-                            let _ = backend.start("one").await;
+                            let result = backend.start("one").await;
+                            eprintln!("{moment}: start -> {result:?}");
                         }
                         StatusCode::OK
                     }
@@ -2073,7 +2080,7 @@ async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
             socket.write_all(b"POST /action HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
             timeout(Duration::from_secs(15), fake.shared.entered.notified())
                 .await
-                .unwrap();
+                .unwrap_or_else(|_| panic!("{moment}: the command never reached the printer"));
         }
         let before = fake.commands().await;
         stop.send(()).unwrap();
@@ -2082,9 +2089,11 @@ async fn service_shutdown_preserves_jobs_and_lets_cancel_finish() {
             fake.shared.machine.lock().await.block = false;
             fake.shared.release.notify_one();
         }
-        timeout(Duration::from_secs(5), server)
+        // Draining waits up to five seconds for requests that cannot finish, inside the
+        // six-second shutdown limit.
+        timeout(Duration::from_secs(8), server)
             .await
-            .unwrap()
+            .unwrap_or_else(|_| panic!("{moment}: the service did not stop within its limit"))
             .unwrap()
             .unwrap();
         if moment != "cancel_reply" {
@@ -2242,6 +2251,7 @@ async fn controls_not_sent_preserve_history_and_bed_state() {
         for failure in ["connect", "login", "deadline"] {
             let mut f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("history")).unwrap();
             let backend = Safety::new(Arc::new(Printers::new(f.config()).unwrap()))
                 .with_history(dir.path().join("history"));
             backend
@@ -2338,6 +2348,7 @@ async fn written_controls_with_lost_or_stalled_replies_are_uncertain_and_not_res
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("history");
+            std::fs::create_dir_all(&root).unwrap();
             let backend = Safety::new(Arc::new(Printers::new(f.config()).unwrap()))
                 .with_history(root.clone());
             backend
@@ -2358,7 +2369,11 @@ async fn written_controls_with_lost_or_stalled_replies_are_uncertain_and_not_res
             )
             .await
             .unwrap();
-            assert!(result.is_err(), "{action}/{failure}: {result:?}");
+            // Stop and Cancel succeed when fresh status then confirms the printer stopped,
+            // even though their own reply was lost; Pause and Resume stay uncertain.
+            if matches!(action, "pause" | "resume") {
+                assert!(result.is_err(), "{action}/{failure}: {result:?}");
+            }
             assert!(
                 !matches!(result, Err(Error::NotSent(_))),
                 "{action}/{failure}"
@@ -2396,10 +2411,15 @@ async fn confirmed_controls_drain_protocol_reply_at_shutdown() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            action,
+        )
+        .await;
         f.shared.machine.lock().await.hold_reply = true;
         case.drain(&f.shared.entered, &f.shared.release, "test", action)
             .await;
@@ -2424,12 +2444,16 @@ async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
-            let (case, pending) =
-                shutdown_matrix::Case::pending(raw, dir.path(), "test", "one", action, boundary)
-                    .await;
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                dir.path(),
+                "test",
+                "one",
+                &input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
             assert_eq!(
                 f.commands()
                     .await

@@ -14,6 +14,7 @@ pub struct Case {
     path: String,
     body: String,
     before_send: bool,
+    job: String,
 }
 impl Case {
     pub async fn new(
@@ -23,7 +24,20 @@ impl Case {
         job: &str,
         action: &str,
     ) -> Self {
-        Self::with_backend(raw, root, printer, job, action, false).await
+        Self::with_backend(raw, root, printer, job, action, false, None).await
+    }
+    /// Prepare `job` from `input` through the service so it holds the saved review and the
+    /// history row a real Start leaves, then start it there. The caller must not prepare it.
+    #[allow(dead_code)] // Used by the Moonraker, PrusaLink, OctoPrint and Repetier cases.
+    pub async fn prepared(
+        raw: Arc<Printers>,
+        root: &std::path::Path,
+        printer: &str,
+        job: &str,
+        input: &std::path::Path,
+        action: &str,
+    ) -> Self {
+        Self::with_backend(raw, root, printer, job, action, false, Some(input)).await
     }
     async fn with_backend(
         raw: Arc<dyn Backend>,
@@ -32,6 +46,7 @@ impl Case {
         job: &str,
         action: &str,
         before_send: bool,
+        input: Option<&std::path::Path>,
     ) -> Self {
         let root = root.join("shutdown-api");
         std::fs::create_dir_all(&root).unwrap();
@@ -39,10 +54,34 @@ impl Case {
         settings.storage.data_dir = root.clone();
         settings.storage.min_free = 0;
         let (app, safety) = dutchman_print::router_with_shutdown(raw.clone(), settings);
-        safety.clear(printer).await.unwrap();
-        // The caller prepared the job on the raw backend, so this service never saved a
-        // review for it; start it there to get a live print to stop.
-        raw.start(job).await.unwrap();
+        // The service loads its saved files at the first request, replacing whatever the
+        // job's history record held; make that request before the job exists.
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/api/v1/printers")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        match input {
+            Some(input) => {
+                safety
+                    .prepare(job, input, printer, Options::default())
+                    .await
+                    .unwrap();
+                safety.clear(printer).await.unwrap();
+                safety.start(job).await.unwrap();
+            }
+            None => {
+                safety.clear(printer).await.unwrap();
+                // The caller prepared the job on the raw backend, so this service never saved
+                // a review for it; start it there to get a live print to stop.
+                raw.start(job).await.unwrap();
+            }
+        }
         let response = app.clone().oneshot(axum::http::Request::post("/api/v1/confirmations")
             .header("Content-Type", "application/json")
             .body(axum::body::Body::from(serde_json::json!({"action":action,"printer":printer,"job":(action == "cancel").then_some(job)}).to_string())).unwrap()).await.unwrap();
@@ -54,6 +93,7 @@ impl Case {
         Self {
             app,
             before_send,
+            job: job.into(),
             safety,
             root,
             path: if action == "stop" {
@@ -158,7 +198,13 @@ impl Case {
         let rows = dutchman_print::history::query(&self.root, &Default::default())
             .await
             .unwrap();
-        assert_eq!(rows.len(), 1, "one history entry: {rows:?}");
+        // Clearing the bed leaves its own row; the stopped job must add exactly one more.
+        assert_eq!(
+            rows.iter().filter(|row| row.outcome != "bed_clear").count(),
+            1,
+            "one history entry for the job: {rows:?}; job now {:?}",
+            self.safety.job(&self.job).await
+        );
         let terminal: Vec<_> = rows
             .iter()
             .filter(|row| matches!(row.outcome.as_str(), "stopped" | "cancelled"))
@@ -324,6 +370,30 @@ impl Case {
         action: &str,
         boundary: Boundary,
     ) -> (Self, Arc<Pending>) {
+        Self::pending_with(raw, root, printer, job, action, boundary, None).await
+    }
+    /// Like `pending`, preparing `job` from `input` through the service first.
+    #[allow(dead_code)] // Used by the Moonraker, PrusaLink, OctoPrint and Repetier cases.
+    pub async fn pending_prepared(
+        raw: Arc<Printers>,
+        root: &std::path::Path,
+        printer: &str,
+        job: &str,
+        input: &std::path::Path,
+        action: &str,
+        boundary: Boundary,
+    ) -> (Self, Arc<Pending>) {
+        Self::pending_with(raw, root, printer, job, action, boundary, Some(input)).await
+    }
+    async fn pending_with(
+        raw: Arc<Printers>,
+        root: &std::path::Path,
+        printer: &str,
+        job: &str,
+        action: &str,
+        boundary: Boundary,
+        input: Option<&std::path::Path>,
+    ) -> (Self, Arc<Pending>) {
         let command = Arc::new(tokio::sync::Mutex::new(()));
         let held = command.clone().lock_owned().await;
         let pending = Arc::new(Pending {
@@ -338,7 +408,7 @@ impl Case {
             pending: pending.clone(),
         });
         (
-            Self::with_backend(backend, root, printer, job, action, true).await,
+            Self::with_backend(backend, root, printer, job, action, true, input).await,
             pending,
         )
     }

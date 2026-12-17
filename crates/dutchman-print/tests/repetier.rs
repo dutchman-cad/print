@@ -314,7 +314,7 @@ async fn upload_queue_and_start_once_then_cancel_and_clean_up() {
     assert_eq!(cancelled["state"], "cancelled");
     assert_eq!(f.actions().await[3], "stopJob");
     // The staged model and any queued copy are removed once the printer is idle.
-    assert_eq!(names(&f).await, (vec![], vec![]));
+    assert_eq!(names(&f).await, (vec![], vec![]), "{cancelled}");
     assert_eq!(job(&app).await["state"], "cancelled");
     assert_eq!(
         f.actions().await,
@@ -350,7 +350,7 @@ async fn key_goes_only_in_the_header_and_requests_name_the_slug() {
 }
 
 #[tokio::test]
-async fn finished_job_ends_and_its_staged_model_is_removed() {
+async fn finished_job_ends_and_its_staged_model_is_removed_when_it_is_forgotten() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let app = api(&f, dir.path()).await;
@@ -359,7 +359,8 @@ async fn finished_job_ends_and_its_staged_model_is_removed() {
     f.finish().await;
     // The REST interface does not say whether the job finished or was stopped.
     assert_eq!(job(&app).await["state"], "ended");
-    assert_eq!(names(&f).await, (vec![], vec![]));
+    // A status read never removes anything from the printer.
+    assert_eq!(names(&f).await, (vec![staged()], vec![]));
     let removals = f
         .actions()
         .await
@@ -379,6 +380,25 @@ async fn finished_job_ends_and_its_staged_model_is_removed() {
     assert_eq!(live["needs_clearing"], true);
     ok(&app, "clear", None).await;
     assert_eq!(printer(&app).await["needs_clearing"], false);
+
+    // Forgetting the finished job is what removes its staged model.
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let safety = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    safety
+        .prepare("one", &input(dir.path()), "test", Options::default())
+        .await
+        .unwrap();
+    safety.clear("test").await.unwrap();
+    safety.start("one").await.unwrap();
+    f.finish().await;
+    assert_eq!(
+        safety.job("one").await.unwrap().state,
+        dutchman_print::backend::JobState::Ended
+    );
+    assert_eq!(names(&f).await, (vec![staged()], vec![]));
+    safety.forget("one").await.unwrap();
+    assert_eq!(names(&f).await, (vec![], vec![]));
 }
 
 #[tokio::test]
@@ -475,7 +495,10 @@ async fn controls_act_only_on_the_tracked_job() {
         let (code, body) = act(&app, action, None).await;
         assert_eq!(code, StatusCode::CONFLICT, "{action}");
         if action == "stop" {
-            assert!(error(&body).contains("stopJob cannot name"), "{body}");
+            assert!(
+                error(&body).contains("Print can Stop only jobs it started on Repetier-Server"),
+                "{body}"
+            );
         }
     }
     // The backend refuses a Stop of the external job even with its exact identity.
@@ -484,7 +507,12 @@ async fn controls_act_only_on_the_tracked_job() {
         .stop("test", "11", "external", None)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("stopJob cannot name"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("Print can Stop only jobs it started on Repetier-Server"),
+        "{error}"
+    );
     assert!(f.commands().await.is_empty());
 
     let f = Fake::new().await;
@@ -1017,10 +1045,15 @@ async fn confirmed_controls_drain_protocol_reply_at_shutdown() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            action,
+        )
+        .await;
         f.shared.machine.lock().await.hold_stop_reply = true;
         case.drain(&f.shared.entered, &f.shared.release, "test", action)
             .await;
@@ -1045,12 +1078,16 @@ async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
-            let (case, pending) =
-                shutdown_matrix::Case::pending(raw, dir.path(), "test", "one", action, boundary)
-                    .await;
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                dir.path(),
+                "test",
+                "one",
+                &input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
             assert_eq!(
                 f.actions()
                     .await

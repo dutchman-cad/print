@@ -491,12 +491,11 @@ async fn start_upload_headers_live_controls_and_bed_clearance() {
     let fake = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let b = fake.backend(dir.path()).await;
-    assert!(b
-        .start("one")
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("Test printer"));
+    let refused = b.start("one").await.unwrap_err().to_string();
+    assert!(
+        refused.contains("Bed clearance needs acknowledgement"),
+        "{refused}"
+    );
     b.clear("test").await.unwrap();
     assert_eq!(b.printers().await.unwrap()[0].needs_clearing, Some(false));
     assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
@@ -1013,7 +1012,19 @@ async fn a_pending_stop_survives_failed_reconciliation_until_status_returns() {
         .iter()
         .any(|r| r.method == Method::DELETE));
     fake.shared.machine.lock().await.wrong_id = false;
-    assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+    // A Cancel that was never sent leaves no mark behind: a status read neither sends it
+    // on its own nor hides that the job is still printing.
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
+    assert!(!fake
+        .shared
+        .machine
+        .lock()
+        .await
+        .records
+        .iter()
+        .any(|r| r.method == Method::DELETE));
+    // Only a new, explicit Cancel stops it.
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
     assert_eq!(fake.count(Method::POST).await, 1);
     assert!(fake
         .shared
@@ -2726,6 +2737,8 @@ async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
 // Start is explicit setup. Every tested read observes a completed execution with a
 // staged file, so even an accidental cleanup request is counted as a write.
 async fn assert_api_read_has_no_printer_writes(uri: &str) {
+    // The service accepts only generated job ids.
+    const JOB: &str = "0123456789abcdef0123456789abcdef";
     use tower::ServiceExt as _;
     let fake = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
@@ -2736,11 +2749,11 @@ async fn assert_api_read_has_no_printer_writes(uri: &str) {
     );
     let safety = Safety::new(raw.clone()).with_history(dir.path().into());
     safety
-        .prepare("one", &slicer_input(dir.path()), "test", Options::default())
+        .prepare(JOB, &slicer_input(dir.path()), "test", Options::default())
         .await
         .unwrap();
     safety.clear("test").await.unwrap();
-    safety.start("one").await.unwrap();
+    safety.start(JOB).await.unwrap();
     safety.flush_history().await;
     safety.save(&dir.path().join("safety.json")).await.unwrap();
     fake.shared.machine.lock().await.state = "FINISHED".into();
@@ -2751,7 +2764,7 @@ async fn assert_api_read_has_no_printer_writes(uri: &str) {
     settings.storage.keep = std::time::Duration::ZERO;
     std::fs::write(
         dir.path().join("saved.json"),
-        r#"{"one":{"created":{"secs":0,"nanos":0},"preview":null}}"#,
+        format!(r#"{{"{JOB}":{{"created":{{"secs":0,"nanos":0}},"preview":null}}}}"#),
     )
     .unwrap();
     let app = dutchman_print::router(raw, settings);
@@ -2759,10 +2772,16 @@ async fn assert_api_read_has_no_printer_writes(uri: &str) {
         .oneshot(axum::http::Request::get(uri).body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    let _ = axum::body::to_bytes(response.into_body(), 1 << 20)
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{uri}: {}",
+        String::from_utf8_lossy(&body)
+    );
     let machine = fake.shared.machine.lock().await;
     let writes = machine
         .records
@@ -2775,7 +2794,7 @@ async fn assert_api_read_has_no_printer_writes(uri: &str) {
 
 #[tokio::test]
 async fn get_job_never_writes_to_printer() {
-    assert_api_read_has_no_printer_writes("/api/v1/jobs/one").await;
+    assert_api_read_has_no_printer_writes("/api/v1/jobs/0123456789abcdef0123456789abcdef").await;
 }
 #[tokio::test]
 async fn get_printers_never_writes_to_printer() {
@@ -2832,7 +2851,7 @@ async fn assert_cli_read_has_no_printer_writes(check: bool) {
     let fake = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='prusalink'\nid='test'\nname='Test printer'\nmodel='Test model'\nurl='{}'\napi_key='secret'\n", fake.url)).unwrap();
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='prusalink'\nid='test'\nname='Test printer'\nmodel='Test model'\nurl='{}'\napi_key='secret'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), fake.url)).unwrap();
     // The CLI refuses a config that others can read.
     #[cfg(unix)]
     {
@@ -2846,10 +2865,15 @@ async fn assert_cli_read_has_no_printer_writes(check: bool) {
     let state = dir
         .path()
         .join(format!("simulation-{:016x}.printers.json", hash.finish()));
-    let backend = fake.backend(dir.path()).await;
+    let raw = Arc::new(Printers::new(fake.config()).unwrap());
+    let backend = Safety::new(raw.clone());
+    backend
+        .prepare("one", &slicer_input(dir.path()), "test", Options::default())
+        .await
+        .unwrap();
     backend.clear("test").await.unwrap();
     backend.start("one").await.unwrap();
-    backend.persist_jobs(&state).await.unwrap();
+    raw.save(&state).await.unwrap();
     fake.shared.machine.lock().await.state = "FINISHED".into();
     fake.shared.machine.lock().await.records.clear();
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
@@ -2902,7 +2926,7 @@ async fn print_panel_read_endpoints_never_write_to_printer() {
     // The panel is an external API consumer; exercise the reads it can use here.
     for uri in [
         "/api/v1/printers",
-        "/api/v1/jobs/one",
+        "/api/v1/jobs/0123456789abcdef0123456789abcdef",
         "/api/v1/queue",
         "/api/v1/queue/proposals",
         "/api/v1/history",
@@ -2920,10 +2944,15 @@ async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &slicer_input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &slicer_input(dir.path()),
+            action,
+        )
+        .await;
         f.shared.machine.lock().await.hold_reply = true;
 
         case.drain(&f.shared.entered, &f.shared.release, "test", action)
@@ -2952,12 +2981,17 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &slicer_input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
             let root = dir.path();
-            let (case, pending) =
-                shutdown_matrix::Case::pending(raw, root, "test", "one", action, boundary).await;
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                root,
+                "test",
+                "one",
+                &slicer_input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
             let drain = case.drain(&pending.entered, &pending.release, "test", action);
             // No protocol Stop has been sent before the boundary is released.
             assert_eq!(
@@ -2995,11 +3029,15 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &slicer_input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let mut case =
-            shutdown_matrix::Case::new(raw.clone(), dir.path(), "test", "one", "stop").await;
+        let mut case = shutdown_matrix::Case::prepared(
+            raw.clone(),
+            dir.path(),
+            "test",
+            "one",
+            &slicer_input(dir.path()),
+            "stop",
+        )
+        .await;
         let pause = if pause_pending {
             f.shared.machine.lock().await.hold_reply = true;
             let backend = raw.clone();

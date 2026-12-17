@@ -109,12 +109,11 @@ async fn stage_start_control_finish_and_clearance() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let b = backend(&f, dir.path()).await;
-    assert!(b
-        .start("one")
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("clear bed"));
+    let refused = b.start("one").await.unwrap_err().to_string();
+    assert!(
+        refused.contains("Bed clearance needs acknowledgement"),
+        "{refused}"
+    );
     b.clear("test").await.unwrap();
     assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
     assert_eq!(b.pause("test").await.unwrap().state, JobState::Paused);
@@ -237,7 +236,8 @@ async fn lost_reply_and_replacement_execution_are_never_retried_or_controlled() 
     f.shared.machine.lock().await.history_state = "completed".into();
     assert_eq!(b.job("one").await.unwrap().state, JobState::Paused);
     assert!(b.cancel("one").await.is_err());
-    assert!(b.job("one").await.is_err());
+    // A read cannot tie the replacement execution to this job, so it stays as it was.
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Paused);
     assert_eq!(
         f.commands().await,
         vec!["/printer/print/start", "/printer/print/pause"]
@@ -327,19 +327,24 @@ async fn job_outcomes_are_distinct_and_idle_is_not_success() {
                 f.shared.machine.lock().await.state = "standby".into();
                 assert_eq!(b.job("one").await.unwrap().state, expected);
             }
-            assert!(f.shared.machine.lock().await.bytes.is_empty());
-            assert_eq!(
-                f.shared
-                    .machine
-                    .lock()
-                    .await
-                    .records
+            // A status read never deletes printer files; forgetting the finished job does.
+            let deletes = |m: &fake::Machine| {
+                m.records
                     .iter()
-                    .filter(|(method, path, _)| method == "DELETE"
-                        && path.starts_with("/server/files/gcodes/dutchman-"))
-                    .count(),
-                1
-            );
+                    .filter(|(method, path, _)| {
+                        method == "DELETE" && path.starts_with("/server/files/gcodes/dutchman-")
+                    })
+                    .count()
+            };
+            {
+                let m = f.shared.machine.lock().await;
+                assert!(!m.bytes.is_empty());
+                assert_eq!(deletes(&m), 0);
+            }
+            b.forget("one").await.unwrap();
+            let m = f.shared.machine.lock().await;
+            assert!(m.bytes.is_empty());
+            assert_eq!(deletes(&m), 1);
         } else {
             assert!(!f.shared.machine.lock().await.bytes.is_empty());
         }
@@ -1850,12 +1855,8 @@ async fn dispatch_review_rejects_missing_consumed_and_changed_preparations() {
     let path = input(dir.path());
     let b = Printers::new(f.config()).unwrap();
     let check = |result: Result<(), Error>, expected: &str| match result {
-        Err(Error::NotSent(message))
-            if expected == "No matching tracked job. Read status to reconcile the printer." =>
-        {
-            assert_eq!(message, expected)
-        }
-        Err(Error::Refused(message)) => assert_eq!(message, expected),
+        // Review runs before anything is sent, so a refusal here may be either kind.
+        Err(Error::NotSent(message) | Error::Refused(message)) => assert_eq!(message, expected),
         other => panic!("Expected {expected}, got {other:?}"),
     };
     check(
@@ -2222,7 +2223,8 @@ async fn lost_start_preserves_exact_message() {
     f.shared.machine.lock().await.history_state = "completed".into();
     assert_eq!(b.job("one").await.unwrap().state, JobState::Paused);
     assert!(b.cancel("one").await.is_err());
-    assert!(b.job("one").await.is_err());
+    // A read cannot tie the replacement execution to this job, so it stays as it was.
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Paused);
     assert_eq!(
         f.commands().await,
         vec!["/printer/print/start", "/printer/print/pause"]
@@ -3174,6 +3176,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
                 .arg(data)
                 .args(["serve", "--listen", &address.to_string()])
                 .env_remove("DUTCHMAN_PRINT_PASSWORD")
+                .env("DUTCHMAN_FAKE_SLICER_ANY_ARGS", "1")
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
@@ -3204,7 +3207,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         dutchman_serve::prepare_data_dir(&data).unwrap();
         let model = input(root.path());
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        let reviewed = Safety::new(raw.clone());
+        let reviewed = Safety::new(raw.clone()).with_history(data.clone());
         reviewed
             .prepare(JOB, &model, "test", Options::default())
             .await
@@ -3453,6 +3456,8 @@ async fn cli_damaged_safety_refuses_actions_but_stop_still_reaches_printer() {
         let mut machine = f.shared.machine.lock().await;
         machine.state = "printing".into();
         machine.name = "synthetic.gcode".into();
+        machine.id = Some("E123".into());
+        machine.history_state = "in_progress".into();
     }
     let out = run(&["stop", "test", "--yes"]);
     assert!(
@@ -3500,7 +3505,7 @@ async fn cli_stop_deadline_preserves_nothing_sent_error_and_refusal_exit() {
     }
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), f.url)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3530,7 +3535,7 @@ async fn cli_stop_deadline_preserves_nothing_sent_error_and_refusal_exit() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-        json!({"error": MESSAGE})
+        json!({"error": MESSAGE, "sent": false})
     );
     assert!(String::from_utf8_lossy(&out.stderr)
         .lines()
@@ -3558,7 +3563,7 @@ async fn cli_cancel_deadline_preserves_running_job_and_refusal_exit() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, format!("[backend]\nkind='printers'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", f.url)).unwrap();
+    std::fs::write(&config, format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl='{}'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), f.url)).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -3616,7 +3621,7 @@ async fn cli_cancel_deadline_preserves_running_job_and_refusal_exit() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&out.stdout).unwrap(),
-        json!({"error": MESSAGE})
+        json!({"error": MESSAGE, "sent": false})
     );
     assert!(String::from_utf8_lossy(&out.stderr)
         .lines()
@@ -3647,10 +3652,15 @@ async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let case = shutdown_matrix::Case::new(raw, dir.path(), "test", "one", action).await;
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            action,
+        )
+        .await;
         f.shared.machine.lock().await.hold_reply = Some("/printer/print/cancel".into());
 
         case.drain(&f.shared.entered, &f.shared.release, "test", action)
@@ -3676,12 +3686,17 @@ async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
             let f = Fake::new().await;
             let dir = tempfile::tempdir().unwrap();
             let raw = Arc::new(Printers::new(f.config()).unwrap());
-            raw.prepare("one", &input(dir.path()), "test", Options::default())
-                .await
-                .unwrap();
             let root = dir.path();
-            let (case, pending) =
-                shutdown_matrix::Case::pending(raw, root, "test", "one", action, boundary).await;
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                root,
+                "test",
+                "one",
+                &input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
             let drain = case.drain(&pending.entered, &pending.release, "test", action);
             // No protocol Stop has been sent before the boundary is released.
             assert_eq!(
@@ -3713,11 +3728,15 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let raw = Arc::new(Printers::new(f.config()).unwrap());
-        raw.prepare("one", &input(dir.path()), "test", Options::default())
-            .await
-            .unwrap();
-        let mut case =
-            shutdown_matrix::Case::new(raw.clone(), dir.path(), "test", "one", "stop").await;
+        let mut case = shutdown_matrix::Case::prepared(
+            raw.clone(),
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            "stop",
+        )
+        .await;
         let pause = if pause_pending {
             f.shared.machine.lock().await.hold_reply = Some("/printer/print/pause".into());
             let backend = raw.clone();
