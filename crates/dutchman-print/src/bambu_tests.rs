@@ -921,7 +921,9 @@ async fn shutdown_during_the_first_snapshot_never_connects() {
     // The single threaded runtime polls shutdown before the new monitor first runs.
     let (printer, ()) = tokio::join!(c.snapshot(), c.shutdown());
     assert_eq!(printer.state, PrinterState::Offline);
-    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    // Count sign-ins, not bare connections: a client from another test can still be
+    // retrying a port this fake was just given, but it cannot pass this fake's TLS.
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
     assert!(c.worker.lock().await.is_none());
 }
 
