@@ -6347,8 +6347,16 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
         )
         .await;
         safety.flush_history().await;
-        let rows = accepted(&app, get("/api/v1/history"), 200).await;
-        assert_eq!(rows.as_array().unwrap().len(), 1, "{target}: {rows}");
+        // The bed acknowledgement has its own row; the job has exactly one, for its one Start.
+        let rows: Vec<_> = accepted(&app, get("/api/v1/history"), 200)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["outcome"] != "bed_clear")
+            .cloned()
+            .collect();
+        assert_eq!(rows.len(), 1, "{target}: {rows:?}");
         assert!(rows[0]["started_at"].is_string());
         assert_eq!(rows[0]["job_id"], started["id"]);
     }
