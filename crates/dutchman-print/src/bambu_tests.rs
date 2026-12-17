@@ -833,8 +833,13 @@ async fn oversized_command_fails_itself_and_the_queued_command() {
     };
     // The first exceeds the 4096 byte packet limit, closing the connection while the second waits.
     let (first, second) = tokio::join!(send("x".repeat(5000)), send(String::new()));
-    assert!(matches!(first, Err(Error::Unavailable)), "{first:?}");
-    assert!(matches!(second, Err(Error::Unavailable)), "{second:?}");
+    // The oversized packet is refused before it is written, so nothing was sent; the queued
+    // command is dropped with the connection and never written either.
+    assert!(matches!(first, Err(Error::NotSent(_))), "{first:?}");
+    assert!(
+        matches!(second, Err(Error::NotSent(_) | Error::Unavailable)),
+        "{second:?}"
+    );
     assert!(fake.commands.lock().await.is_empty());
     c.shutdown().await;
 }
