@@ -22,6 +22,29 @@ const EXPIRED: &str = "Nothing was sent because the printer could not take it wi
 fn expired() -> Error {
     Error::NotSent(EXPIRED.into())
 }
+/// A read made before any command is written: it gets the same four seconds, and a
+/// failure to reach the printer means nothing was sent.
+pub(crate) async fn before_send<T>(
+    read: impl std::future::Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let began = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(4), read).await;
+    // A read that used up the budget before failing did not answer in time.
+    let spent = began.elapsed() >= Duration::from_millis(3500);
+    match result {
+        Err(_) => Err(expired()),
+        Ok(Err(Error::Unavailable)) if spent => Err(expired()),
+        Ok(Err(Error::Unavailable)) => Err(Error::NotSent(
+            "Cannot connect to the printer. Nothing was sent; read fresh status and confirm again."
+                .into(),
+        )),
+        Ok(Err(Error::Authentication)) => Err(Error::NotSent(
+            "The printer did not accept the sign-in. Nothing was sent; check its access key, then confirm again."
+                .into(),
+        )),
+        Ok(other) => other,
+    }
+}
 pub(crate) fn current() -> Option<Budget> {
     CURRENT.try_with(Clone::clone).ok()
 }
@@ -79,7 +102,17 @@ pub(crate) fn intermediate_writing() {
     }
 }
 pub(crate) fn sending() -> Result<(), Error> {
+    // Removing a finished job's staged file is not a command the budget governs.
+    if CLEANUP.try_with(|_| ()).is_ok() {
+        return Ok(());
+    }
     current().map_or(Ok(()), |budget| budget.sending())
+}
+tokio::task_local! { static CLEANUP: (); }
+/// Runs the removal of a finished job's staged file. It happens after the command
+/// that ended the job has been answered, so the send budget no longer applies to it.
+pub(crate) async fn cleanup<T>(future: impl std::future::Future<Output = T>) -> T {
+    CLEANUP.scope((), future).await
 }
 pub(crate) async fn run<T>(
     future: impl std::future::Future<Output = Result<T, Error>>,

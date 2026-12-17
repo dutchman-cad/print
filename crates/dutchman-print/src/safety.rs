@@ -1216,7 +1216,7 @@ impl Backend for Safety {
             }
             // Other Starts on this printer wait while the Cancel is out.
             let pending = self.block_printer(&printer);
-            let before = match self.inner.job(id).await {
+            let before = match crate::stop_deadline::before_send(self.inner.job(id)).await {
                 Ok(job) => job,
                 Err(error) => {
                     self.withdraw_cancel(id).await;

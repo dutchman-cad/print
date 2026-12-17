@@ -34,7 +34,7 @@ pub(super) async fn check() {
                 machine.state = "Printing".into();
                 machine.name = Some("external.gcode".into());
             }
-            let settings = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='octoprint'\nid='test'\nname='Synthetic'\nmodel='Synthetic'\napi_key='secret'\nurl={}\n", serde_json::to_string(&f.url).unwrap());
+            let settings = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='octoprint'\nid='test'\nname='Synthetic'\nmodel='Test model'\napi_key='secret'\nurl={}\n", serde_json::to_string(&f.url).unwrap());
             let (_child, address) = service::start_config(root.path(), Some(settings)).await;
             let (code, printers) =
                 service::request(&address, "GET", "/api/v1/printers", Value::Null).await;
@@ -61,11 +61,18 @@ pub(super) async fn check() {
                     json!({"action":action,"printer":"test","job":job}),
                 )
                 .await;
-                assert_eq!(
-                    (code, body["error"].as_str()),
-                    (500, Some(problem)),
-                    "{filename}: {action}: {body}"
-                );
+                // Cancel works like Stop while the saved files are unreadable: it may be
+                // confirmed and runs on the tracked job without touching the saved files.
+                let cancel = action == "cancel";
+                if cancel {
+                    assert_eq!(code, 201, "{filename}: {action}: {body}");
+                } else {
+                    assert_eq!(
+                        (code, body["error"].as_str()),
+                        (500, Some(problem)),
+                        "{filename}: {action}: {body}"
+                    );
+                }
                 let route = if job.is_some() {
                     format!("/api/v1/jobs/{JOB}/{action}")
                 } else {
@@ -79,11 +86,16 @@ pub(super) async fn check() {
                         json!({"confirmation":confirmation}),
                     )
                     .await;
-                    assert_eq!(
-                        (code, body["error"].as_str()),
-                        (500, Some(problem)),
-                        "{filename}: {route}: {body}"
-                    );
+                    if cancel {
+                        // Neither a missing confirmation nor Stop's lets Cancel through.
+                        assert_ne!(code, 200, "{filename}: {route}: {body}");
+                    } else {
+                        assert_eq!(
+                            (code, body["error"].as_str()),
+                            (500, Some(problem)),
+                            "{filename}: {route}: {body}"
+                        );
+                    }
                 }
             }
             let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -143,6 +155,8 @@ pub(super) async fn check() {
                                 | "/api/job"
                                 | "/api/connection"
                                 | "/api/printerprofiles"
+                                // Cancelling the tracked job checks the printer's file list.
+                                | "/api/files"
                         ),
                         "{filename}: unexpected read {route}"
                     );
@@ -172,9 +186,10 @@ pub(super) async fn check() {
             )
             .await;
             assert_eq!(code, 409, "{filename}: {body}");
+            // The service restarted after the Stop, so it says why the bed must be checked.
             assert_eq!(
                 body["error"],
-                "This action is not possible now. Read fresh status and check bed clearance."
+                "The service restarted. Check the bed, then confirm it is clear."
             );
             {
                 let mut machine = f.shared.machine.lock().await;

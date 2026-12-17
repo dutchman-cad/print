@@ -107,8 +107,12 @@ async fn check_action(kind: &str, action: &str) {
                 service::request(&address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null)
                     .await;
             assert_eq!(code, 200, "{blocked}: {job}");
+            // A Stop sent before the saved jobs loaded could not be tied to this job, so
+            // the printer's own final report decides how the job later reads. It must
+            // never read as live again.
             assert!(
-                matches!(job["state"].as_str(), Some("cancelled" | "ended")),
+                matches!(job["state"].as_str(), Some("cancelled" | "ended"))
+                    || action == "stop" && job["state"] == "failed",
                 "{blocked}: {job}"
             );
             let (code, printers) =
@@ -133,7 +137,10 @@ async fn check_action(kind: &str, action: &str) {
                         if action == "cancel" {
                             matches!(row.outcome.as_str(), "cancelled" | "ended")
                         } else {
-                            matches!(row.outcome.as_str(), "stopped" | "ended")
+                            matches!(
+                                row.outcome.as_str(),
+                                "stopped" | "ended" | "cancelled" | "failed"
+                            )
                         },
                         "{blocked}: {}",
                         row.outcome

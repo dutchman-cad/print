@@ -253,7 +253,7 @@ impl Printers {
         let Some(staged) = target.staged.clone() else {
             return;
         };
-        let cleanup = async {
+        let cleanup = crate::stop_deadline::cleanup(async {
             let live = if let Ok(client) = self.client(&target.job.printer) {
                 client.snapshot().await?.printer
             } else {
@@ -318,7 +318,7 @@ impl Printers {
                     Err(Error::Unavailable)
                 }
             }
-        }
+        })
         .await;
         if cleanup.is_ok() {
             target.staged = None;
