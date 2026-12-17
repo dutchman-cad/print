@@ -114,19 +114,24 @@ tokio::task_local! { static CLEANUP: (); }
 pub(crate) async fn cleanup<T>(future: impl std::future::Future<Output = T>) -> T {
     CLEANUP.scope((), future).await
 }
-pub(crate) async fn run<T>(
-    future: impl std::future::Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
-    run_with(future, false).await
+/// The command future is boxed at the call, so a caller's own future stays small
+/// however deep the printer's command path is (debug builds on Windows overflowed).
+pub(crate) fn run<'a, T: 'a>(
+    future: impl std::future::Future<Output = Result<T, Error>> + 'a,
+) -> impl std::future::Future<Output = Result<T, Error>> + 'a {
+    run_with(Box::pin(future), false)
 }
 /// Pause/Resume share the caller's budget, including readiness reads.
-pub(crate) async fn control<T>(
-    future: impl std::future::Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
-    if current().is_some() {
-        future.await
-    } else {
-        run_with(future, true).await
+pub(crate) fn control<'a, T: 'a>(
+    future: impl std::future::Future<Output = Result<T, Error>> + 'a,
+) -> impl std::future::Future<Output = Result<T, Error>> + 'a {
+    let future = Box::pin(future);
+    async move {
+        if current().is_some() {
+            future.await
+        } else {
+            run_with(future, true).await
+        }
     }
 }
 pub(crate) fn final_control() -> bool {
