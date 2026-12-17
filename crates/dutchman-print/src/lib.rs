@@ -220,6 +220,15 @@ pub fn fuzz_pending(bytes: &[u8]) {
     history_pending::fuzz_pending(bytes);
 }
 
+#[doc(hidden)]
+pub fn fuzz_headers(data: &[u8]) {
+    server::fuzz_headers(data);
+}
+#[doc(hidden)]
+pub fn fuzz_proxy(data: &[u8]) {
+    proxy::fuzz_parse(data);
+}
+
 #[cfg(test)]
 mod terminal_tests {
     use super::*;

@@ -156,6 +156,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "moonraker_monitor"
+path = "fuzz_targets/moonraker_monitor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "confirmations"
 path = "fuzz_targets/confirmations.rs"
 test = false
@@ -163,8 +170,43 @@ doc = false
 bench = false
 
 [[bin]]
+name = "proxy"
+path = "fuzz_targets/proxy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "error_reply"
 path = "fuzz_targets/error_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "server_headers"
+path = "fuzz_targets/server_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "confirmation"
+path = "fuzz_targets/confirmation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upload_3mf"
+path = "fuzz_targets/upload_3mf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slicer_archive"
+path = "fuzz_targets/slicer_archive.rs"
 test = false
 doc = false
 bench = false

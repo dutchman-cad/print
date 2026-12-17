@@ -208,19 +208,7 @@ async fn connect_with_trust(
                 ));
             }
         }
-        let reply = std::str::from_utf8(&headers)
-            .map_err(|_| refused("Invalid proxy reply. Check proxy configuration."))?;
-        let mut status = reply.lines().next().unwrap_or_default().split_whitespace();
-        let version = status.next();
-        let code = status.next();
-        if !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) || code != Some("200") {
-            return Err(refused(match code {
-                Some("407") => "Proxy requires authentication. Check proxy credentials.",
-                Some("403") => "Proxy refused the tunnel. Check proxy access rules.",
-                Some("502") => "Proxy cannot reach the printer. Check printer availability.",
-                _ => "Proxy refused the tunnel. Check proxy configuration.",
-            }));
-        }
+        parse_reply(&headers)?;
         Ok(stream)
     };
     tokio::time::timeout(std::time::Duration::from_secs(3), operation)
@@ -231,6 +219,35 @@ async fn connect_with_trust(
 #[cfg(test)]
 #[path = "../tests/helpers/connect_proxy.rs"]
 pub(crate) mod test_proxy;
+
+fn parse_reply(headers: &[u8]) -> Result<(), Error> {
+    let reply = std::str::from_utf8(headers)
+        .map_err(|_| refused("Invalid proxy reply. Check proxy configuration."))?;
+    let mut status = reply.lines().next().unwrap_or_default().split_whitespace();
+    let version = status.next();
+    let code = status.next();
+    if !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) || code != Some("200") {
+        return Err(refused(match code {
+            Some("407") => "Proxy requires authentication. Check proxy credentials.",
+            Some("403") => "Proxy refused the tunnel. Check proxy access rules.",
+            Some("502") => "Proxy cannot reach the printer. Check printer availability.",
+            _ => "Proxy refused the tunnel. Check proxy configuration.",
+        }));
+    }
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if data.len() > 8192 {
+        return;
+    }
+    let _ = parse_reply(data);
+    if let Ok(text) = std::str::from_utf8(data) {
+        let _ = parse(text);
+        let _ = decode_credentials(text);
+    }
+}
 
 #[cfg(test)]
 mod tests {

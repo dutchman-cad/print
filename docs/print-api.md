@@ -1073,7 +1073,7 @@ Queue mutations share the service's state-write lock and use durable private sta
 replacement. Entries and their job files survive restart and normal job expiry while
 queued. Remote bed acknowledgements are still withdrawn at restart.
 
-Without a match,
+Each proposal has `id`, nullable `printer`, and nullable `reason`. Without a match,
 `reason` is the stored refusal, otherwise the first otherwise eligible, unreserved
 printer's `needs_clearing_reason` when `needs_clearing` is true, or
 `No compatible idle printer with a cleared bed is available.` if no such reason exists.

@@ -203,9 +203,9 @@ entry before removing it.
 information is in `GET /api/v1/printers`, and a tracked job is in
 `GET /api/v1/jobs/{id}`; for a queue entry, use its `prepared` job id. The CLI commands
 `status JOB_ID` and `cancel JOB_ID` take tracked CLI job ids; `pause PRINTER_ID` and
-`resume PRINTER_ID` take configured printer ids. These commands use the CLI's own state, separate from the service.
-For service jobs use the API or SolidCraft.
-Each pause or resume needs a fresh confirmation challenge
+`resume PRINTER_ID` take configured printer ids. They act on jobs started by the CLI, which keeps its
+own state separate from the service. For service jobs use the API or SolidCraft, and for
+pause and resume each action needs a fresh confirmation challenge
 ([Confirmation](print-api.md#confirmation-for-machine-actions)).
 
 ### 5. When something fails

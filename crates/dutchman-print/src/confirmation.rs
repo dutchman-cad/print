@@ -501,6 +501,15 @@ impl Confirmations {
     }
 }
 
+#[doc(hidden)]
+pub fn fuzz_parse(data: &[u8]) {
+    if data.len() > 65_536 {
+        return;
+    }
+    let _ = serde_json::from_slice::<Ledger>(data);
+    let _ = serde_json::from_slice::<Intent>(data);
+}
+
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
