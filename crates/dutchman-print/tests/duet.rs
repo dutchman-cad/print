@@ -10,6 +10,9 @@ mod ipv6;
 mod slicer_fixture;
 #[path = "helpers/stalled_reply.rs"]
 mod stalled_reply;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, JobState, Options, PrinterState},
@@ -1253,7 +1256,7 @@ async fn tls_front_with_certificate(
         .next()
         .unwrap()
         .to_owned();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         loop {
@@ -1346,7 +1349,7 @@ async fn https_refuses_to_start_without_usable_system_trust() {
 #[tokio::test]
 async fn https_name_that_tls_cannot_use_is_unavailable_after_the_tunnel() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let proxy = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -1497,7 +1500,7 @@ async fn slow_status_and_incomplete_machine_identity_are_refused() {
 #[tokio::test]
 async fn stalled_upload_is_unavailable() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let (accepted, stalled) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
@@ -1539,7 +1542,7 @@ async fn stalled_upload_is_unavailable() {
 #[test]
 fn sbc_client_dropped_outside_a_runtime_sends_no_disconnect() {
     use std::io::{Read as _, Write as _};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = synthetic_server::listen_std();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let mut paths = Vec::new();
@@ -1589,7 +1592,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
