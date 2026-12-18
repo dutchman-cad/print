@@ -966,15 +966,18 @@ because no command was requested. `NotSaved` is a separate error variant.
 
 | Message or template | Already says nothing was sent |
 |---|---|
+| Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | No |
 | Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | No |
 | Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | No |
 | Cannot build the Bambu command. Review the start profile. | No |
 | Cannot connect to proxy. Check proxy availability and configuration. | No |
+| Cannot connect to the printer. Nothing was sent; read fresh status and confirm again. | Yes |
 | Cannot read history-pending.json. Check the private data folder and restore a valid backup. | No |
 | Cannot read sliced 3MF metadata. | No |
 | Cannot read sliced filament settings. Prepare again. | No |
 | Cannot read sliced settings. Prepare again. | No |
 | Cannot read the FTPS reply. Check printer compatibility. | No |
+| Cannot read the printer. Nothing was sent; read fresh status and confirm again. | Yes |
 | Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname. | No |
 | Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname. | No |
 | Cannot verify the sliced nozzle diameter. Use a single-nozzle PrusaSlicer profile. | No |
@@ -995,14 +998,16 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Duet has no free sessions. Close another connected client or wait for its session to expire, then read status again. | No |
 | Duet reported a failed upload. Inspect storage before preparing again. | No |
 | Duet returned an unconfirmed command reply. Read fresh status to reconcile the job; the command will not be repeated. | No |
+| Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software. | No |
 | Elegoo Centauri printers are monitoring only. There is no published control contract for them, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the printer's screen or Elegoo's software. | Yes |
 | Elegoo connection lost. Reconnecting; status is not fresh until a new report arrives. | No |
+| Elegoo connection unavailable before the command was sent. Read fresh status and confirm again. | No |
 | Elegoo connection unavailable. Check the printer's host, port, and network. | No |
 | Elegoo status is stale. Wait for fresh reports. | No |
-| FTPS TLS identity could not be verified. Check this printer's CA or fingerprint. | No |
 | FTPS data TLS could not be verified. No print was started. | No |
 | FTPS data TLS did not resume the control session. No file bytes were sent. | No |
 | FTPS reply is too long. Check printer compatibility. | No |
+| FTPS TLS identity could not be verified. Check this printer's CA or fingerprint. | No |
 | FTPS upload failed and cleanup is not confirmed. Inspect storage and remove the staged file before preparing again. No print was started. | No |
 | FTPS upload stopped making progress. No print was started. | No |
 | Invalid proxy reply. Check proxy configuration. | No |
@@ -1057,14 +1062,20 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Prepared 3MF changed. Prepare and review again. | No |
 | Prepared file changed. Prepare and review the job again. | No |
 | Prepared file or printer changed. Prepare and review again. | No |
+| Print can send only Stop to Elegoo resin printers. Pause or resume on the printer. | No |
+| Print can Stop only jobs it started on Repetier-Server. Stop other jobs in Repetier-Server. | No |
 | Print did not start this job, so it cannot pause or resume it. Use Stop. | No |
 | Print slices FDM G-code only, and resin printers need CTB or GOO files from a resin slicer. Send resin jobs from that slicer or the printer, then monitor or Stop them here. | No |
+| Printer authentication algorithm is not supported yet. Choose a supported printer authentication method. | No |
+| Printer authentication challenge is missing. Read status again. | No |
+| Printer authentication details are missing. Check printer compatibility and read status again. | No |
+| Printer authentication failed. Nothing was sent; check its configured credentials. | Yes |
+| Printer authentication protection is not supported yet. Choose a supported printer authentication method. | No |
+| Printer control capability is missing. Review the installed pause and cancel macros. | No |
 | Printer Digest algorithm is not supported yet. | No |
 | Printer Digest protection is not supported yet. | No |
-| Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname. | No |
-| Printer Stop is unavailable for this backend. | No |
-| Printer control capability is missing. Review the installed pause and cancel macros. | No |
 | Printer does not support the required PUT upload API. Update PrusaLink before preparing again. | No |
+| Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname. | No |
 | Printer identity is unknown. Read fresh status before Stop. | No |
 | Printer is not idle and ready. Read status and resolve active work or attention before starting. | No |
 | Printer is not printing. Read fresh status. | No |
@@ -1081,7 +1092,9 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Printer refused the FTPS operation. Check storage, LAN control permission, and printer compatibility. | No |
 | Printer refused the job command. Read status before another action. | No |
 | Printer refused the upload. Check storage before preparing again. | No |
+| Printer requires authentication. Check printer credentials. | No |
 | Printer serial or firmware is missing. Check PrusaLink setup and update its firmware before preparing again. | No |
+| Printer Stop is unavailable for this backend. | No |
 | Printer storage is ambiguous. Set storage to one available writable storage path name. | No |
 | Printer storage is unavailable. Read storage again. | No |
 | Printer storage path is not supported. Check printer storage. | No |
@@ -1109,6 +1122,7 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Repetier-Server returned another printer's configuration. Check slug. | No |
 | Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server. | No |
 | Request a queue confirmation before dispatch. | No |
+| Resin job preparation and Start are not supported yet. Send jobs from a resin slicer or the printer; monitor or Stop them here. | No |
 | Resume behaviour has not been commissioned. Review the printer macros and set resume_commissioned before resuming. | No |
 | Review the printer configuration and commission resume before resuming. | No |
 | Selected file differs from the reviewed upload. Read status and review selection before starting. | No |
@@ -1118,26 +1132,28 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Sliced 3MF has too many entries. | No |
 | Sliced 3MF metadata exceeds the size limit. | No |
 | Sliced 3MF metadata is missing. Prepare and review it again. | No |
-| Sliced G-code changes tools with ACTIVATE_EXTRUDER, which cannot be checked. Slice with T tool commands. | No |
-| Sliced G-code selects an unknown tool. Slice for an installed tool. | No |
-| Sliced G-code selects no tool. Slice with a Snapmaker U1 profile that selects the print tool. | No |
 | Sliced filament list is unknown. Prepare again. | No |
 | Sliced filament list is unknown. Prepare with filament_type metadata before starting. | No |
 | Sliced filament material is invalid. Prepare again. | No |
+| Sliced G-code changes tools with ACTIVATE_EXTRUDER, which cannot be checked. Slice with T tool commands. | No |
+| Sliced G-code selects an unknown tool. Slice for an installed tool. | No |
+| Sliced G-code selects no tool. Slice with a Snapmaker U1 profile that selects the print tool. | No |
 | Sliced nozzle diameter is missing. Export PrusaSlicer text G-code with its settings comments. | No |
 | Sliced nozzle diameter is missing. Export text G-code with its settings comments. | No |
 | Sliced nozzle diameter is missing. Prepare with nozzle_diameter metadata. | No |
 | Sliced nozzle setting is invalid. Prepare again. | No |
 | Sliced nozzle settings are ambiguous. Prepare a single-nozzle profile. | No |
 | Sliced nozzle settings disagree. Prepare and review again. | No |
+| Snapmaker 2.0 control is not supported yet. Use the touchscreen or Snapmaker Luban. | No |
 | Snapmaker 2.0 printers are monitoring only. Snapmaker has not published an HTTP contract for uploading, starting, pausing, resuming, or stopping a job on them, only connect, status, and disconnect, so Print never sends one. Use the touchscreen or Snapmaker Luban. | Yes |
-| Snapmaker J1 and Artisan printers are monitoring only. Snapmaker has not published the SACP commands for 3D printing, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the touchscreen or Snapmaker Luban. | Yes |
 | Snapmaker connection lost. Reconnecting; status is not fresh until a new reply arrives. | No |
 | Snapmaker connection unavailable. Check the printer's host, port, and network, then read status again. | No |
 | Snapmaker connection unavailable. Check the printer's host, port, and network. | No |
 | Snapmaker did not confirm the connection in time, so Print kept no connection. Approve the request on the touchscreen when it appears, then retry by reading status again. | No |
 | Snapmaker has not published the print state, so Print never reports idle or printing. | No |
 | Snapmaker has published only IDLE, so Print does not recognise this status. Check the printer. | No |
+| Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban. | No |
+| Snapmaker J1 and Artisan printers are monitoring only. Snapmaker has not published the SACP commands for 3D printing, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the touchscreen or Snapmaker Luban. | Yes |
 | Snapmaker status is stale. Wait for fresh replies. | No |
 | Snapmaker status is stale. Wait for fresh status. | No |
 | Staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | No |
@@ -1149,26 +1165,28 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Start was already attempted. Check printer status to see whether the job started; do not repeat Start. | No |
 | Start was already attempted. Read status to reconcile it; Start will not be repeated. | No |
 | Stop is not confirmed after waiting. Read fresh status; do not repeat the command. | No |
+| Stop is not supported yet for this printer. Use the printer controls. | No |
 | Storage has insufficient or unknown free space. Check printer storage. | No |
 | Stored file identity differs from the tracked job. Read fresh status. | No |
-| The Duet session expired before the command was accepted. It was not resent; read fresh status before another action. | No |
-| The Snapmaker connect reply carried no usable token. Read status again to retry. | No |
-| The Snapmaker printer no longer accepts this connection. Read status again to request a new one, then approve it on the touchscreen. | No |
-| The Snapmaker printer refused the connection request. Check the touchscreen, then read status again. | No |
 | The active toolhead is unknown. Read fresh status and review the printer. | No |
 | The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status. | No |
 | The connection failed while sending the command. It may have reached the printer and will not be resent; read fresh status. | No |
+| The Duet session expired before the command was accepted. It was not resent; read fresh status before another action. | No |
 | The installed head is not a printing head, so this machine is not a printer right now. | No |
 | The job completed before Stop was confirmed. Read fresh status. | No |
 | The job ended while the command was pending. Read fresh status. | No |
+| The job is already in that state. Read fresh status before another action. | No |
 | The job is already in that state. | No |
 | The live job changed. Confirm Stop again. | No |
 | The live job changed. Read fresh status and confirm Stop again. | No |
 | The live job differs from the reviewed job or readiness is unknown. Read fresh status. | No |
 | The live job differs from the reviewed job. No command was sent. | No |
+| The live job differs from the reviewed job. Read fresh status and confirm again. | No |
 | The printer changed since you confirmed. Ask for a new confirmation. | No |
 | The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Yes |
 | The printer connection was lost before the command was sent. It was not sent; read fresh status. | Yes |
+| The printer did not accept the sign-in. Nothing was sent; check its access key, then confirm again. | Yes |
+| The printer has no active job. Read fresh status before another action. | No |
 | The printer has no active job. | No |
 | The printer is busy or its readiness is unknown. Check printer status before starting. | No |
 | The printer reports a different mainboard than mainboard_id. Check the configured host. | No |
@@ -1176,11 +1194,19 @@ because no command was requested. `NotSaved` is a separate error variant.
 | The queued job started while its removal was pending. Read fresh status before another action. | No |
 | The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start. | No |
 | The right-aligned-five convention supports at most four filaments and slots 0–3. | No |
+| The running job could not be identified. Read fresh status before Stop. | No |
+| The service restarted. Ask for a new confirmation. | No |
+| The sliced filament material could not be read. Prepare again. | No |
+| The sliced nozzle setting could not be read. Prepare again. | No |
+| The Snapmaker connect reply carried no usable token. Read status again to retry. | No |
+| The Snapmaker printer no longer accepts this connection. Read status again to request a new one, then approve it on the touchscreen. | No |
+| The Snapmaker printer refused the connection request. Check the touchscreen, then read status again. | No |
 | The tracked job changed. Read fresh status before another action. | No |
 | The uploaded file differs from the reviewed file. Check its stored name, location, type, and size. | No |
 | The uploaded file differs from the reviewed file. Prepare and review the job again. | No |
 | This confirmation is no longer available. Ask for a new confirmation. | No |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | No |
+| This job has already ended. Read fresh status before another action. | No |
 | This job has already ended. | No |
 | This job is already queued. | No |
 | This printer does not support this action. Choose a supported control. | No |
@@ -1205,9 +1231,10 @@ because no command was requested. `NotSaved` is a separate error variant.
 
 <!-- not-sent-boundaries
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
-backend.rs 4b7d94758e5f73db1d0ecdf6242358393c972a22ab0f8eb02ca2b92427e9fd8e
+backend.rs cde62a3e94275795c83759b18fdba9eeecec9fdbcb4774c86c620071aef958cd
 backend.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
 bambu.rs 1628b72b25203162bf31429610b650f6e0a957ba2b3092e0d3e38f1f80c7a71e
+bambu.rs 22148d3a3dfcd23afce996cb24c202248127d1de42d77ccbe78c4abc4bf0990e
 bambu.rs 36135b4c892e4c13feb6be6cbca4cce6ab5a39e2abc4b030df8120d8f50c07dc
 bambu.rs 6a55ef14a0690a3f070a0057d993aa57f58c15f01720ad0aa3bc455ef7128664
 bambu_control.rs 16f49e433fdd32186e53fe57ad70d721613b7cefd41a9fd632e58b109ec15349
@@ -1216,16 +1243,16 @@ bambu_control.rs 2360aed4a90982a6dec86540ad16dc3ed97f50970efbf6e40c926984e976d8e
 bambu_control.rs 29b6ad1f683264a833fb9c5c3251a2e03992f8f0b0d83f986e79d530ace606b5
 bambu_control.rs 2e74e151a2ef5ee2507a58683fe4bf9695e4ea7c3b87bbab341081cd1bcecdbc
 bambu_control.rs 3f2488de6adc5421e6aa48dbc65fea185bc75a1bb25ef1862997ff27d259a54f
-bambu_control.rs 44cba6bb440a4053f92b1f56b14d495b85d147537da8d181bbfb74e85443ea33
 bambu_control.rs 53b5af13bdd86bc37bf61f0fb9f3760638d70bea40b157f17da4f7b8afdd2dad
 bambu_control.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+bambu_control.rs 734768b21b2badd2f0c815dcc627c22a7501f7e0502da41d0d18c655b1e29e88
 bambu_control.rs 73a27c3398706a695d0544256cfb8134644faaa626006443f41aa454ad824f85
 bambu_control.rs 77548f6e418a3c375de2c7f10bdaf071cb4bdfa4622d787ae086264bc5700b59
 bambu_control.rs 807221b6e2dba2ec29ede3c7552d41d60cde39797cb4932254e9f7a55149cb4b
 bambu_control.rs 9fc1442c65e8c4f536178e5c566c6c148b51f85d8efaeaaf44479b090edfecc1
 bambu_control.rs ac6c6de4683255bdeea0a61c83fc332c85fe18ed1863c54740ad7bffd47eee39
 bambu_control.rs b87759d31a94fa6a357277f22c5efa126f27699857ed5210f468d3a360ced1ab
-bambu_control.rs cdcb4ec302dc9aac3b527db44b665096a2a2de5173baf9e400d42d0febd6fd99
+bambu_control.rs d661d4bf22bac2593068bf3638f9e9e217438d2443af07a1b1880ed908bdfc9d
 bambu_control.rs decfdcd591859e3edf4fd69c749dc3c99f10213a6b71aab64e6a4c4f8ebeb222
 bambu_control.rs e907d64c3853220494b92d615125d780aef4d5c5e4846cba2f71853de379bb58
 bambu_control.rs eb1618200b1eef5e98106269aef3c581a171c7f48d61eed3df3da8d8154f63c6
@@ -1243,11 +1270,15 @@ bambu_ftps.rs e6507e0ad34758d7f11d72fe6685a05dd7afd14bc4992c29edbe593dc9904d65
 bambu_ftps.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 bambu_ftps.rs fec6d95dc68fcfb3e5f4324efb255287a7a256ba1fbcbb10f5f5012492ad048c
 confirmation.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
+confirmation.rs 458f7ad60b0054a8038e21172dd4ed12d44f8d99850633db42e72fb381219e72
+confirmation.rs a723aaf9a565c131bcaca64bcf9481a3ec70c5ddeb428c888508d274aaa6a77f
+confirmation.rs f68fc5345a35bd6328c8b8c60c152d89c6f4332bfae1206e697bab9f22c448e4
 duet.rs 113be0e7003398a62e3790bddf8f6f91319d7698a11c93089f3da636cadc676d
 duet.rs 4b7d58ac66e2d2b023322609f9392c8b3d79e0f821283c2ed54c21d88a1ff877
 duet.rs 4ecfb6c4e338204225f4211280beef2c3395f351d31f9e1dff0fd645d2dd786d
 duet.rs 51cadf2bc15db0efef71a79ea9da3321a3533df1d8a7a128310ed2db0adec02c
 duet.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+duet.rs 5ebf808fe2399ed30c9fb5526f59eafbd458b4470c3eb0a52cfe0ae95591843b
 duet.rs 61427e3faf9e936a0e44da18e80bea3c88b53b7530b3776c1a53a6c41fb26c32
 duet.rs 97186d30902c63c69a530445014e8013a70a5422030bb96ee9144c81ec02b7ac
 duet.rs e039cf7a2d528ce7ee5cb474d55eccf7466c134661cb9e96c394a61547a06792
@@ -1265,9 +1296,10 @@ elegoo_sdcp.rs 94b499615f4742024167af38cf9878525f94948d8dac0bb151ad78cf26a2ce55
 elegoo_sdcp.rs a1e55f05fcd1a9f607fc8d7c51b036b6c039d28083f8fa55f56b38ba4d50739e
 elegoo_sdcp.rs b02fd11948385f05e360c7be5fa17ed14cc8fa8052480ad43fcdea0bc82fae47
 elegoo_sdcp.rs c556d32398e31ace35e27cab9ba2aab7bff2e9e853121a7b5dd5f612ad6bd7b7
+elegoo_sdcp.rs c7a99c0b706f87f6a796ad6843723343dad633a678237dedad149844c8b8603d
 elegoo_sdcp.rs e4858eb50641992c5d07a67aa23aaad3d9a084ada9bece6cb6927a738273dbb7
 elegoo_sdcp.rs f2ef92394d465c33f041ce11a1ae0c6d89b8ee8918b86db0ec6049d5174c6dca
-main.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+error_reply.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 moonraker.rs 1027ad564d3a9b2d878fa5171af55067b4c1fbec1cd13e0a27b2f353257347e8
 moonraker.rs 15906f0b3d763ed871bf422b59f04f6bf7d43cdc090443f37eb8085fd148c99d
 moonraker.rs 23bf23fc423272e282698e17e8c66106fa69a1d8619e7904d368c8fc2d4939e0
@@ -1303,9 +1335,12 @@ printers.rs 22c0eb3a5ced6d0074fdca0cfa323c54abb5f4fe8f859319810c900fd18761a1
 printers.rs 24bcbe9ce64c3a5e8c6a3b7e885f6e82f953381488955a57b6a434092055dccf
 printers.rs 25baed8d33ad15dd6a43c8f91f2b812302eb18eda7e349ca0c2acac97b9eb0fb
 printers.rs 2668b31029c4e0d4dcf1be8c98cd7a153b7292aa48cc368b19e11418859775a0
+printers.rs 2914aa3fd2ceb73eb0cdb0c082df02a38f0af2ebeea3a57f5a83bd313ae9b762
 printers.rs 2b82cddaf5bcd706ca7bd03a533b8487ee157118a1d2b531f3b988bc93a08514
 printers.rs 2dc8b7de170250d2635fdf24a4753458424eff32f4931044296bd50d92a1dc15
 printers.rs 30680b68fd898aec2d4cffd9710b485c1600e032087644659b68f570f66b427f
+printers.rs 369a4dc9e547a393c5cef42d8c0028eec8e6c85e7e6200ee5a7cdbac38576afd
+printers.rs 3d0860aae1a688950cc611b7e8f94f006d77e0fac608674ad98f683773a87df9
 printers.rs 40796d3d2f22e88e9e1f6c548bd0a52923810bdc921e17a6ed2240f83b363d39
 printers.rs 426fcb4f710727560bfcdbd6836886ff3cd8284f1d3fafb0fb9648c104b0182d
 printers.rs 4c644b6ef17e624505eb0a280e6af7466cedc4050a219f234ebabdb69a558946
@@ -1313,9 +1348,11 @@ printers.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
 printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
 printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
 printers.rs 5f37364deef4aa945a25a5f0b1ddfcbd9eeec343698e62f6c3624b5aadefb083
 printers.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
 printers.rs 66e9864feff7db238fd078299971ac2d32bd0fe51ea1b88fc1bf5e8cc612e6b3
+printers.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db
 printers.rs 6bf3d45b3025bc9f8c61bcbf6988c58947328e23a4a0432caed7493ab8b69283
 printers.rs 6c085ea0fbd621cfe91fd5861bad675f39689a7afe593a7800e4fa4009b8aae6
 printers.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
@@ -1342,11 +1379,9 @@ printers.rs b992ec3fbb0d93d1afe9a554b57006f42a0edf3a0f9232f1d80443b3b6d8f91f
 printers.rs bcbbee1654ed8ee48d1c2c288e5bac842327d05ba29eb331fb0f1c43685ed419
 printers.rs c3621e9ea1c089c3c12a3f8d71e1dbdeb014a137874ef7ccdd8162c2e9ac1e96
 printers.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
-printers.rs c3c8c66f8edeff5f4712959a704f21e653390f26a78faa77cc0231de589f67e8
 printers.rs c477d44e3d0164b658088bf606a8eae191050eb03dc9f89e8cae232220c6df47
 printers.rs c4cb3c9e80cc46782ecb3f3fb377f89ab4e4b7a63e8c717a5c988aa1394c78b2
 printers.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
-printers.rs c759fea94a622405ae12d48049b9d4b17d8ce736e78c6479bbc62f492861b80e
 printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
 printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
 printers.rs dafce18c18650cf35010e91277b83308f4a35ed39510fefaf026557471f333f9
@@ -1361,6 +1396,7 @@ printers.rs ebcdf45fc4da85d172d30a25af470d23911ffe33955bf613da6ae7958cc29de3
 printers.rs ef8b40d1ae691ddaeafb502e43ab3c05995c25e9c60119bcb8192eef3c0c7bff
 printers.rs f552c31098676013457d303b544f10472ee21dc98f6419eaec01668cd666456c
 printers.rs f8c84e3bc678027d6ba5746b7e7a4b46a5f8efcf7007125047e9983e00d52ec3
+printers.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 printers.rs ff77743ef70519324f9d320831ce2c4dd0eab0adc0ce9f4eab0175e53db55c6e
 printers_duet.rs 14fb073bd97201f1639c8157bd26cf9a70f6816d6a21398ce4ec63fefbef03b0
 printers_duet.rs 1f8a3ff9bd2564f0cc9c9125acc27e0da391eb78ee48d97ebe4ffb329564353e
@@ -1405,40 +1441,39 @@ printers_repetier.rs c2db93b8daf2ab635619faf9385a27f7a3344275985ebc84863a79ef812
 printers_repetier.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
 printers_repetier.rs d972c8d3c42fdf910af6575e148e99c0664a5df967fccf6b245354057162cca0
 printers_repetier.rs f4ab54499abe259f83e3e8780b33427aa0f1c46c2a597d142b1ca5b1379958fb
-printers_stop.rs 059ef4a43f36706ed7e37e36614194bbb3b44f7c440a07e0338d175a128cdbaa
 printers_stop.rs 1f8a3ff9bd2564f0cc9c9125acc27e0da391eb78ee48d97ebe4ffb329564353e
 printers_stop.rs 624bfd567ffd57f3e1698840af897685eb88f19fcb3919e51a2542bb3203495d
 printers_stop.rs 6f4dd5a13de8d0301d49b2e147254fe5191cf4c8adf291b2653977d515413f27
 printers_stop.rs 9f49d67b775a04ae59453f24307cac0f21fc652ada9a7a634ad0aef464333643
+printers_stop.rs a80273bed5c4849cabc766fcae05de09d5cd6ba8ea5df5d077820fb53389ec60
 printers_stop.rs c443cf570b7c6f9fb71add6e4444520b2cddfaa4c4df827edd31cb18fdc1c41c
 printers_stop.rs ce0ee131c22644a26a7360c3b6d55ac38fc0975251a9a30c55f0c7a085a81f3f
 printers_stop.rs d29266b353bee21aaed9cdccc7a7b81b7828c65d6bc3b52430ae969295936e93
 printers_stop.rs ecd8b20bd8442d41f3b4d1ae1246382fa118248ce83cd6a8de3ae590b2dcd46c
 proxy.rs 1716fb91b8502d8ab63b56d85b062fc5e6173fdc6556f12d8a4ab3901b2a180b
+proxy.rs 353d3a6f85d391dedd3c3411595a71b8e16694235ab46a6f41e0b7f102ce84cb
 proxy.rs 5799c225d8776dc179c4cab48184ab27a1f60bf707d1bb1d07f00f72ef66e026
 proxy.rs 7f71466bd31bb02d071c4f6fab5f3b0f99d865be966e06c2eafd1f2e90f20b6b
 proxy.rs a8dff80f2b76d60bd01ab96bb2386510bcb891bb67082964cf48f757420e5a7f
 proxy.rs d1d24e676a8d7a0b8a41608d4f43665f5b18dd9310a6db6cb5e4751dbd3d6ce6
-proxy.rs d549d5e9ad22818783c82f4e3c1044b4885961da731108a75d185ac2b7ae4e57
 proxy.rs f0fbdf5bacc84f45790a75c50f0c55ceab91e2135a7ca6a349a724bca8c12e33
 proxy.rs f4f0838c49aefbee5ccedadf70a1bf425295f3134d3b1000417fe9d74fe2dcb3
 proxy.rs fdd4288d5b91420bcaa13307f1f253296127579d310f0272c22de556c1c44b87
-prusalink.rs 0a41eb24e75b72bdd4a79d0eb24c4a28ec70074718e1afb6c00878eb45ccdc70
+prusalink.rs 05148ff8511da4a1951b3385a9e470196c2c7f889f8b57055e15d547c1f1d375
 prusalink.rs 2eae3128d246b96d660bb6e11a4551de6fda38053cfcc4477cf65d29499b10de
 prusalink.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 prusalink.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
-prusalink.rs 634a053841b49db9199d9ff343c1fd8651e7d400467694233d54c91d375067c0
 prusalink.rs 6ae7ad4ba935a2d4fd2a8f89f70e52804a5e3a75aa417560605d71e8b5122972
-prusalink.rs 89628bbb66ca50cf74521b83d8d4a3fc158b748b21e85e6d823d81033d00116b
+prusalink.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
+prusalink.rs 853d57a4b880f2322a1167813e60dd65c80cb0bd3e6b0cf4fbbb9789636982ba
 prusalink.rs 939f75f250995656ae92ea1aa03151f2f9b6b16cb8d470e14260d8f49e1f874b
-prusalink.rs a02886c9b3586ddfc96f05c720edb611f7b73f838a2273d1713ff57bfd46870c
-prusalink.rs cbb43bb18a0fe80e9b96aa7642785909dc85c94fe61d7077ad98ff85fa7bb476
-prusalink.rs cc8529a3dfff898282d8a8e9224c78cf89b9707dc1d5c22fcf831f728537967d
-prusalink.rs cd494a060846d098681700be22fef5e07131001b89eeb8cbba3c56a6e32e0d30
+prusalink.rs a02352cb45c8612e1a45c9c12b5d3aee5de67380405b8101544e0dda796baf4b
+prusalink.rs c35b9c2b886238acf4a25eb8bd93ca373448e6c398423422f5712d2b42c43988
+prusalink.rs d925a257d4bfe3e5cf28277d7ac030fec38189d8e52fa4df2488e58f5fe2b0ff
 prusalink.rs e0fbed8f2838d3c252af9278ecf71c5b47083eb1cfcb66371ed8ddf0cba41bcc
-prusalink.rs e145d497f341d875cdc8c0a68fae47fd557bfef5192ac2e552dbc929ca948d82
 prusalink.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 prusalink.rs fb81479f4c5d863a09b750ab401c4050f027b14459743b158c5b566cf4085924
+prusalink.rs fdb46877fea1cb1a68a9bbc94a52dc516e1ab27cb047462ed5a47922fb5bd268
 prusalink.rs fef9ea1e06520921b665cf65e25ad4d5957e956f286b93ba25599a50c495db6e
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
@@ -1464,17 +1499,21 @@ repetier.rs ecbdf18fa808706c1ff5784516abffb49850ff563f288ed04da2555da475fbb9
 safety.rs 45a72f03f2eea0babc1d88c44ff373cdfa9ddaf2646fcde93ea87207da26369c
 safety.rs ed201c8c5f17dad23335bd7f0d14b0b6ba7778e79146316fe9e11b9d00f60370
 safety.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+server.rs 2d5880b2c7bdc1b747e41832d7c1d256b9ea20a8c8ec513152c2f7be60cda2d6
 server.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 server.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+simulated.rs 0b24a30cfff5d11964a1c880d5818cb26f62a98f6c197a6adb64a66e55b0f87f
+simulated.rs 12e427e7ce9c17752c0af1a983778a0985e3aaf32f44162a1903c20d7b072136
+simulated.rs 610c5a696abe85d94dc8861e22d65443a25d34ae26e90961279c8943ac45d315
 simulated.rs 648caa6a90d314bd4a8f0c601f3a115cda2b56a3854d9d6516849e2805db76b3
-simulated.rs 6ecc5fda01c2622d3511eca3820d15040b3543beb7e63e4c35c9428aadc86457
 simulated.rs 95f71387259f903c7b14bf2a06e66000c75a72b73f95d7ecc3a7475a25f7432c
 simulated.rs 9b21535bd3853c2fc24f217caf308498eff8ab09e4e793f43f41ec38f751fb1e
-simulated.rs b273663013b974d93424c4b56fdf0c5a96e2945d1eb59c59d76a76b07d3907eb
-simulated.rs e1894d3c0d65e28ca2b9117989376045b155bc7477ed342c59c8f32a45ec81d9
 simulated.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
 snapmaker.rs 9432aca305390d9637a2f85055d432d5e23630e9d75a90cffedb8149a0ebccde
 stop_deadline.rs 5c1f21e548c74cf4c263bd2cf558acff431b5b42dfed09854649161c73a41f2d
+stop_deadline.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db
+stop_deadline.rs 78b927770f3feb341539e1503efd76ff5827cb3a48c18af2661dc1560247e0f3
+stop_deadline.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 end-not-sent-boundaries -->
 
 ## Printer Stop and staged file cleanup

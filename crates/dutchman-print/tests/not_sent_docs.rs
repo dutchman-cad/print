@@ -94,15 +94,51 @@ fn production(text: &str) -> String {
     source
 }
 
-fn inventory(root: &Path, dir: &Path, actual: &mut BTreeSet<String>, docs: &str) {
+/// Source files loaded only by `#[cfg(test)]` module declarations, such as
+/// `#[cfg(test)] #[path = "x.rs"] mod x;` or `#[cfg(test)] mod x;`.
+fn test_only_files(dir: &Path, found: &mut BTreeSet<String>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
-            inventory(root, &path, actual, docs);
+            test_only_files(&path, found);
+            continue;
+        }
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        for after in text.split("#[cfg(test)]").skip(1) {
+            let after = after.trim_start();
+            if let Some(rest) = after.strip_prefix("#[path = \"") {
+                found.insert(rest.split('"').next().unwrap().to_owned());
+            } else if let Some(rest) = after.strip_prefix("mod ") {
+                let name = rest
+                    .split(|c: char| c == ';' || c.is_whitespace())
+                    .next()
+                    .unwrap();
+                found.insert(format!("{name}.rs"));
+            }
+        }
+    }
+}
+
+fn inventory(
+    root: &Path,
+    dir: &Path,
+    actual: &mut BTreeSet<String>,
+    docs: &str,
+    missing: &mut Vec<String>,
+    test_only: &BTreeSet<String>,
+) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            inventory(root, &path, actual, docs, missing, test_only);
             continue;
         }
         if path.extension().and_then(|s| s.to_str()) != Some("rs")
             || path.file_stem().unwrap().to_string_lossy().contains("test")
+            || test_only.contains(path.file_name().unwrap().to_string_lossy().as_ref())
         {
             continue;
         }
@@ -115,11 +151,11 @@ fn inventory(root: &Path, dir: &Path, actual: &mut BTreeSet<String>, docs: &str)
             .replace('\\', "/");
         for expression in boundaries(&source) {
             for literal in expression.split('"').skip(1).step_by(2) {
-                if literal.contains(' ') && (literal.contains('.') || literal.contains(';')) {
-                    assert!(
-                        docs.contains(literal),
-                        "Document not-sent message in {relative}: {literal}"
-                    );
+                if literal.contains(' ')
+                    && (literal.contains('.') || literal.contains(';'))
+                    && !docs.contains(literal)
+                {
+                    missing.push(format!("{relative}: {literal}"));
                 }
             }
             actual.insert(format!(
@@ -129,18 +165,23 @@ fn inventory(root: &Path, dir: &Path, actual: &mut BTreeSet<String>, docs: &str)
         }
         // Constants feed match arms and message() helpers, so guard them separately.
         for declaration in source.split("const ").skip(1) {
-            let declaration = declaration.split(';').next().unwrap();
-            if !declaration.split('=').next().unwrap().contains("str") {
-                continue;
-            }
-            let Some(value) = declaration.split('"').nth(1) else {
+            // The type is before `=`; the message may itself contain `;`, so read the
+            // whole string literal rather than stopping at the first semicolon.
+            let Some((name, rest)) = declaration.split_once('=') else {
                 continue;
             };
-            if value.contains(' ') && (value.contains('.') || value.contains(';')) {
-                assert!(
-                    docs.contains(value),
-                    "Document shared message in {relative}: {value}"
-                );
+            if name.contains(';') || !name.contains("str") {
+                continue;
+            }
+            let rest = rest.trim_start();
+            let Some(value) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) else {
+                continue;
+            };
+            if value.contains(' ')
+                && (value.contains('.') || value.contains(';'))
+                && !docs.contains(value)
+            {
+                missing.push(format!("{relative} (shared): {value}"));
             }
         }
     }
@@ -168,7 +209,15 @@ fn not_sent_boundaries_require_inventory_review() {
         .collect();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut actual = BTreeSet::new();
-    inventory(&root, &root, &mut actual, table);
+    let mut missing = Vec::new();
+    let mut test_only = BTreeSet::new();
+    test_only_files(&root, &mut test_only);
+    inventory(&root, &root, &mut actual, table, &mut missing, &test_only);
+    assert!(
+        missing.is_empty(),
+        "List these not-sent messages in the table:\n{}",
+        missing.join("\n")
+    );
     assert_eq!(actual, expected, "Review every changed error boundary, list its messages in the not-sent table, then update its SHA-256 inventory entry. Include Refused preflight conversions.");
 }
 
@@ -192,4 +241,16 @@ fn live() { not_sent("Later production refusal."); }"#,
         boundaries(&source),
         vec![r#"not_sent("Later production refusal.")"#]
     );
+}
+
+#[test]
+fn shared_messages_keep_text_after_a_semicolon() {
+    let source = "pub const NOTE: &str = \"First part; second part.\";";
+    let declaration = source.split("const ").nth(1).unwrap();
+    let (_, rest) = declaration.split_once('=').unwrap();
+    let value = rest
+        .trim_start()
+        .strip_prefix('"')
+        .and_then(|r| r.split('"').next());
+    assert_eq!(value, Some("First part; second part."));
 }
