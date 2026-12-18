@@ -975,6 +975,8 @@ async fn shutdown_aborts_a_monitor_that_does_not_stop() {
         let _held = held;
         std::future::pending::<()>().await;
     }));
+    // No socket work remains: only the monitor shutdown deadline must elapse.
+    tokio::time::pause();
     c.shutdown().await;
     assert_eq!(Arc::strong_count(&alive), 1);
     assert!(c.worker.lock().await.is_none());
@@ -983,15 +985,20 @@ async fn shutdown_aborts_a_monitor_that_does_not_stop() {
 #[tokio::test]
 async fn delete_gives_up_on_a_silent_printer() {
     let fake = Fake::new().await;
-    let (port, server, _accepted) = silent().await;
+    let (port, server, accepted) = silent().await;
     let mut config = config(&fake);
     config.ftps_port = Some(port);
     let c = Client::new(config, false).unwrap();
-    let begin = std::time::Instant::now();
-    assert!(matches!(
-        c.delete("job.gcode.3mf").await,
-        Err(Error::Unavailable)
-    ));
+    let begin = tokio::time::Instant::now();
+    let request = c.delete("job.gcode.3mf");
+    tokio::pin!(request);
+    tokio::select! {
+        _ = accepted.notified() => {}
+        _ = &mut request => panic!("Delete completed before the peer stalled"),
+    }
+    // The peer retains its socket; only the TLS deadline can make progress.
+    tokio::time::pause();
+    assert!(matches!(request.await, Err(Error::Unavailable)));
     assert!(begin.elapsed() >= Duration::from_secs(15));
     server.abort();
 }
