@@ -11,6 +11,10 @@ use crate::backend::{
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
+    /// Time for confirmation lifetimes and replay retention. Test clocks may advance it.
+    fn confirmation_now(&self) -> Duration {
+        self.now()
+    }
 }
 
 pub struct WallClock;
@@ -19,6 +23,11 @@ impl Clock for WallClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
+    }
+    fn confirmation_now(&self) -> Duration {
+        static ORIGIN: std::sync::OnceLock<(Duration, Instant)> = std::sync::OnceLock::new();
+        let (epoch, started) = ORIGIN.get_or_init(|| (self.now(), Instant::now()));
+        epoch.saturating_add(started.elapsed())
     }
 }
 
@@ -128,16 +137,20 @@ impl Simulated {
         let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err("Cannot read simulated jobs.".into()),
+            Err(_) => return Err("Cannot read simulated jobs. Check the private data folder and restore a valid backup.".into()),
         };
         let mut bytes = Vec::new();
         file.take((16 << 20) + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "Cannot read simulated jobs.")?;
+            .map_err(|_| "Cannot read simulated jobs. Check the private data folder and restore a valid backup.")?;
+        self.restore_bytes(path, &bytes, service)
+    }
+
+    fn restore_bytes(&self, path: &Path, bytes: &[u8], service: bool) -> Result<(), String> {
         if bytes.len() > 16 << 20 {
             return Err("Simulated job storage is too big.".into());
         }
-        let mut jobs: BTreeMap<String, Running> = serde_json::from_slice(&bytes).map_err(|_| {
+        let mut jobs: BTreeMap<String, Running> = serde_json::from_slice(bytes).map_err(|_| {
             "Cannot read simulated jobs. Remove the simulation state file to reset it."
         })?;
         if jobs.len() > 5000 {
@@ -223,7 +236,7 @@ impl Simulated {
             return Err(Error::Unavailable);
         }
         if self.external(printer).is_some() {
-            return Err(Error::Refused(
+            return Err(Error::NotSent(
                 "Print did not start this job, so it cannot pause or resume it. Use Stop.".into(),
             ));
         }
@@ -234,14 +247,27 @@ impl Simulated {
                 r.job.printer == printer
                     && matches!(r.job.state, JobState::Printing | JobState::Paused)
             })
-            .ok_or_else(|| Error::Refused("The printer has no active job.".into()))?;
+            .ok_or_else(|| {
+                Error::NotSent(
+                    "The printer has no active job. Read fresh status before another action."
+                        .into(),
+                )
+            })?;
         let expected = if pause {
             JobState::Printing
         } else {
             JobState::Paused
         };
         if running.job.state != expected {
-            return Err(Error::Refused("The job is already in that state.".into()));
+            return Err(Error::NotSent(
+                "The job is already in that state. Read fresh status before another action.".into(),
+            ));
+        }
+        if pause && self.config(printer).is_some_and(|p| p.pause_uncertain) {
+            return Err(Error::Failed(
+                "The simulated pause outcome is uncertain. Read fresh status before another action."
+                    .into(),
+            ));
         }
         if pause {
             if let Some(since) = running.since.take() {
@@ -279,7 +305,7 @@ impl Backend for Simulated {
         if self.controls(printer).contains(&action) {
             Ok(())
         } else {
-            Err(Error::Refused(format!(
+            Err(Error::NotSent(format!(
                 "This printer does not support {action}. Choose a supported control."
             )))
         }
@@ -315,8 +341,12 @@ impl Backend for Simulated {
 
     fn restore_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
         Box::pin(async move {
-            self.restore_inner(path, true).map_err(Error::Failed)?;
-            Ok(())
+            // Off the service's threads: a disk that stops answering must not hold up Stop.
+            match crate::safety::read_state(path).await {
+                Ok(bytes) => self.restore_bytes(path, &bytes, true).map_err(Error::Failed),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(Error::Failed("Cannot read simulated jobs. Check the private data folder and restore a valid backup.".into())),
+            }
         })
     }
     fn persist_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
@@ -340,6 +370,7 @@ impl Backend for Simulated {
                         controls: self.controls(&p.id).into_iter().map(String::from).collect(),
                         detail: None,
                         needs_clearing: None,
+                        needs_clearing_reason: None,
                         id: p.id.clone(),
                         name: p.name.clone(),
                         model: p.model.clone(),
@@ -471,7 +502,9 @@ impl Backend for Simulated {
             let mut jobs = self.jobs()?;
             let target = jobs.get(job).ok_or(Error::NotFound)?;
             if target.job.state != JobState::Ready {
-                return Err(Error::Refused("Only a ready job can be started.".into()));
+                return Err(Error::Refused(
+                    "This job is not ready to start. Prepare and review a new job.".into(),
+                ));
             }
             self.refuse_start(&target.job.printer)?;
             if jobs.values().any(|r| {
@@ -498,7 +531,9 @@ impl Backend for Simulated {
                 target.job.state,
                 JobState::Ready | JobState::Printing | JobState::Paused
             ) {
-                return Err(Error::Refused("This job has already ended.".into()));
+                return Err(Error::NotSent(
+                    "This job has already ended. Read fresh status before another action.".into(),
+                ));
             }
             target.job.state = JobState::Cancelled;
             target.since = None;
@@ -519,7 +554,7 @@ impl Backend for Simulated {
             }
             if let Some(external) = self.external(printer) {
                 if identity != EXTERNAL_ID || name != external {
-                    return Err(Error::Refused(
+                    return Err(Error::NotSent(
                         "The live job changed. Read fresh status and confirm Stop again.".into(),
                     ));
                 }
@@ -537,7 +572,7 @@ impl Backend for Simulated {
                     })
                     .filter(|r| r.job.id == identity && r.job.name == name)
                     .ok_or_else(|| {
-                        Error::Refused(
+                        Error::NotSent(
                             "The live job changed. Read fresh status and confirm Stop again."
                                 .into(),
                         )
@@ -591,11 +626,11 @@ fn remove_job_files(path: &Path, id: &str) {
 }
 
 #[cfg(test)]
-mod coverage_tests {
+pub(crate) mod coverage_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    pub(super) fn backend() -> Simulated {
+    pub(crate) fn backend() -> Simulated {
         let config = toml::from_str(
             "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
         )
@@ -723,15 +758,15 @@ mod coverage_tests {
         backend.cancel("job").await.unwrap();
         assert_eq!(
             backend.cancel("job").await.unwrap_err().to_string(),
-            "This job has already ended."
+            "This job has already ended. Read fresh status before another action."
         );
         assert_eq!(
             backend.start("job").await.unwrap_err().to_string(),
-            "Only a ready job can be started."
+            "This job is not ready to start. Prepare and review a new job."
         );
         assert_eq!(
             backend.pause("demo").await.unwrap_err().to_string(),
-            "The printer has no active job."
+            "The printer has no active job. Read fresh status before another action."
         );
         assert!(matches!(
             backend.pause("missing").await,
@@ -776,7 +811,7 @@ mod listed_controls {
             std::fs::write(&file, b"synthetic").unwrap();
             assert_eq!(
                 b.restore(&file.join("state.json")).unwrap_err(),
-                "Cannot read simulated jobs."
+                "Cannot read simulated jobs. Check the private data folder and restore a valid backup."
             );
         }
         b.history_finish("absent", JobState::Done);
@@ -823,13 +858,201 @@ mod listed_controls {
         b.jobs.lock().unwrap().get_mut("job").unwrap().job.state = JobState::Paused;
         assert_eq!(
             b.change("demo", true).unwrap_err().to_string(),
-            "The job is already in that state."
+            "The job is already in that state. Read fresh status before another action."
         );
         assert_eq!(b.change("demo", false).unwrap().state, JobState::Printing);
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             b.restore(dir.path()).unwrap_err(),
-            "Cannot read simulated jobs."
+            "Cannot read simulated jobs. Check the private data folder and restore a valid backup."
+        );
+    }
+    #[tokio::test]
+    async fn restart_saved_simulation_live_state_matrix() {
+        // Simulation has no upload, attempt, remote Start or cancelling checkpoint:
+        // those transitions are synchronous. Its persisted boundaries are Ready and Printing.
+        for active in [false, true] {
+            for live in ["ours", "other", "idle", "offline"] {
+                let first = backend();
+                let mut record = running("demo", Duration::ZERO);
+                if active {
+                    record.job.state = JobState::Printing;
+                    record.since = Some(Duration::ZERO);
+                }
+                first.jobs.lock().unwrap().insert("job".into(), record);
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("jobs.json");
+                first.save(&path).unwrap();
+                let mut restored = backend();
+                if live == "other" {
+                    restored.printers.first_mut().unwrap().external_job = Some("External".into());
+                } else if live == "offline" {
+                    restored.printers.first_mut().unwrap().offline = true;
+                }
+                restored.restore_jobs(&path).await.unwrap();
+                assert_eq!(
+                    restored.job("job").await.unwrap().state,
+                    if active {
+                        JobState::Printing
+                    } else {
+                        JobState::Ready
+                    }
+                );
+                let printer = restored.printer("demo").await.unwrap();
+                if live == "offline" {
+                    assert!(restored.cancel("job").await.is_err());
+                } else if live == "other" || active {
+                    let identity = printer.job_id.as_deref().unwrap();
+                    if live == "other" {
+                        assert_eq!(identity, "external");
+                    }
+                    restored
+                        .stop("demo", identity, printer.job_name.as_deref().unwrap(), None)
+                        .await
+                        .unwrap();
+                    assert_ne!(
+                        restored.printer("demo").await.unwrap().job_id.as_deref(),
+                        Some("external")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_jobs_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(serde_json::from_slice::<BTreeMap<String, Running>>(&bytes).is_err());
+        }
+        let valid = serde_json::json!({"one":{"job":{"id":"one","printer":"one","name":"job","state":"ready","estimate":{}},"created":{"secs":0,"nanos":0},"elapsed":{"secs":0,"nanos":0},"since":null}});
+        assert!(serde_json::from_value::<BTreeMap<String, Running>>(valid).is_ok());
+        for wrong_type in [false, true] {
+            let mut value = serde_json::json!({"job":{"job":{"id":"one","printer":"one","name":"job","state":"ready","estimate":{}},"created":{"secs":0,"nanos":0},"elapsed":{"secs":0,"nanos":0},"since":null}});
+            assert!(serde_json::from_value::<BTreeMap<String, Running>>(value.clone()).is_ok());
+            if wrong_type {
+                value["job"]["created"] = serde_json::json!(false);
+            } else {
+                value["job"]["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<BTreeMap<String, Running>>(&bytes).is_err(),
+                wrong_type
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_jobs_disk_tests {
+    use super::*;
+    #[test]
+    fn damaged_jobs_restore_preserves_file() {
+        let backend = coverage_tests::backend();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jobs.json");
+        for bytes in [b"".as_slice(), b"{", b"{\"job\":false}"] {
+            std::fs::write(&path, bytes).unwrap();
+            let message = backend.restore_for_history(&path).unwrap_err();
+            assert!(message.contains("state file"));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let folder = dir.path().join("directory");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(backend
+            .restore_for_history(&folder)
+            .unwrap_err()
+            .contains("restore a valid backup"));
+        assert!(folder.is_dir());
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn backend(external: bool) -> Simulated {
+        let mut text = "[backend]\nkind='simulated'\n[[printers]]\nid='one'\nname='Synthetic'\nmodel='Synthetic'\n".to_owned();
+        if external {
+            text.push_str("external_job='External'\n");
+        }
+        Simulated::new(
+            toml::from_str(&text).unwrap(),
+            Arc::new(SystemClock::default()),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_refusals_leave_synthetic_printer_unchanged() {
+        for external in [false, true] {
+            let backend = backend(external);
+            let before = serde_json::to_value(backend.printers().await.unwrap()).unwrap();
+            assert!(matches!(backend.pause("one").await, Err(Error::NotSent(_))));
+            assert!(matches!(
+                backend.resume("one").await,
+                Err(Error::NotSent(_))
+            ));
+            assert!(matches!(
+                backend.stop("one", "stale", "stale", None).await,
+                Err(Error::NotSent(_))
+            ));
+            assert!(matches!(
+                backend.check_action("one", "unsupported"),
+                Err(Error::NotSent(_))
+            ));
+            assert_eq!(
+                serde_json::to_value(backend.printers().await.unwrap()).unwrap(),
+                before
+            );
+            assert!(backend.jobs().unwrap().is_empty());
+            assert!(backend.ended_external.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn ended_cancel_and_repeated_transitions_leave_job_unchanged() {
+        let backend = backend(false);
+        backend.jobs().unwrap().insert(
+            "job".into(),
+            Running {
+                job: Job {
+                    detail: None,
+                    id: "job".into(),
+                    printer: "one".into(),
+                    name: "Synthetic".into(),
+                    state: JobState::Paused,
+                    estimate: Estimate::default(),
+                    progress: None,
+                    seconds_left: None,
+                },
+                created: Duration::ZERO,
+                elapsed: Duration::ZERO,
+                since: None,
+            },
+        );
+        assert!(matches!(backend.pause("one").await, Err(Error::NotSent(_))));
+        assert_eq!(
+            backend.jobs().unwrap().get("job").unwrap().job.state,
+            JobState::Paused
+        );
+        backend.resume("one").await.unwrap();
+        assert!(matches!(
+            backend.resume("one").await,
+            Err(Error::NotSent(_))
+        ));
+        backend.cancel("job").await.unwrap();
+        assert!(matches!(
+            backend.cancel("job").await,
+            Err(Error::NotSent(_))
+        ));
+        assert_eq!(
+            backend.jobs().unwrap().get("job").unwrap().job.state,
+            JobState::Cancelled
         );
     }
 }

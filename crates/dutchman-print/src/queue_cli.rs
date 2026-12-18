@@ -1,5 +1,5 @@
 //! Thin client of the running server; queue commands never open backend connections.
-use super::{confirm, output};
+use super::{confirm, output, CliError};
 use axum::body::Body;
 use clap::{Args, Subcommand};
 use hyper::{Method, Request, Uri};
@@ -74,7 +74,7 @@ impl Client {
         body: Vec<u8>,
         upload: bool,
         confirmed: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CliError> {
         let uri: Uri = format!("{}{path}", self.server.trim_end_matches('/'))
             .parse()
             .map_err(|_| "Use an HTTP server URL.")?;
@@ -149,11 +149,7 @@ impl Client {
                     serde_json::from_slice(&bytes).map_err(|_| "Cannot read queue JSON.")?
                 };
                 if !status.is_success() {
-                    return Err(value
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("The queue server refused the request.")
-                        .to_string());
+                    return Err(CliError::from_queue(&value));
                 }
                 Ok(value)
             }
@@ -164,7 +160,7 @@ impl Client {
         tokio::time::timeout(Duration::from_secs(900), task)
             .await
             .map_err(|_| {
-                "Queue request timed out. Read status before another dispatch.".to_string()
+                CliError::from("Queue request timed out. Read status before another dispatch.")
             })?
     }
     async fn json(
@@ -173,18 +169,23 @@ impl Client {
         path: &str,
         value: Value,
         confirmed: bool,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, CliError> {
         self.request(
             method,
             path,
-            serde_json::to_vec(&value).map_err(|_| "Cannot encode queue fields.")?,
+            // A request without fields has no body.
+            if value.is_null() {
+                Vec::new()
+            } else {
+                serde_json::to_vec(&value).map_err(|_| "Cannot encode queue fields.")?
+            },
             false,
             confirmed,
         )
         .await
     }
 }
-pub(super) async fn run(flags: Flags) -> Result<(), String> {
+pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
     let client = Client {
         server: flags.server,
         user: flags.user,
@@ -270,10 +271,10 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
                     .and_then(Value::as_str)
                     .ok_or("Cannot read confirmation summary.")?;
                 if yes {
-                    eprintln!("{summary}");
+                    eprintln!("{}", dutchman_print::terminal_text(summary));
                 }
                 if !confirm(summary, yes)? {
-                    return Ok(());
+                    return output(&Value::Null).map_err(Into::into);
                 }
                 client.json(Method::POST, &format!("/api/v1/printers/{}/clear", segment(&printer)), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?;
             }
@@ -291,13 +292,87 @@ pub(super) async fn run(flags: Flags) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .ok_or("Cannot read confirmation summary.")?;
             if yes {
-                eprintln!("{summary}");
+                eprintln!("{}", dutchman_print::terminal_text(summary));
             }
             if !confirm(summary, yes)? {
-                return Ok(());
+                return output(&Value::Null).map_err(Into::into);
             }
             client.json(Method::POST, &format!("{path}/dispatch"), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?
         }
     };
-    output(&result)
+    output(&result).map_err(Into::into)
+}
+
+/// Read public health with the same response cap and deadline as queue reads.
+pub(super) async fn health(server: &str) -> Result<Value, String> {
+    Client {
+        server: server.into(),
+        user: "dutchman".into(),
+    }
+    .request(Method::GET, "/healthz", Vec::new(), false, false)
+    .await
+    .map_err(|error| error.message)
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn refused_connection_reports_queue_server_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = Client {
+            server: format!("http://{address}"),
+            user: "test".into(),
+        };
+        assert_eq!(
+            client
+                .request(Method::GET, "/api/v1/queue", Vec::new(), false, false)
+                .await
+                .unwrap_err(),
+            "Cannot connect to the queue server."
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_reply_requires_status_before_another_dispatch() {
+        use tokio::io::AsyncReadExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (received, ready) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+                assert!(request.len() < 65536);
+            }
+            received.send(()).unwrap();
+            let mut remainder = Vec::new();
+            socket.read_to_end(&mut remainder).await.unwrap();
+            assert!(remainder.is_empty());
+        });
+        let request = tokio::spawn(async move {
+            let client = Client {
+                server: format!("http://{address}"),
+                user: "test".into(),
+            };
+            client
+                .request(Method::GET, "/api/v1/queue", Vec::new(), false, false)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(30), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(901)).await;
+        assert_eq!(
+            request.await.unwrap().unwrap_err(),
+            "Queue request timed out. Read status before another dispatch."
+        );
+        server.abort();
+    }
 }

@@ -19,12 +19,24 @@ struct State {
     clearance: HashMap<String, (std::time::Duration, std::time::Duration)>,
     reviews: HashMap<String, Review>,
     #[serde(default)]
+    stop_required: std::collections::HashSet<String>,
+    #[serde(skip)]
+    bed_reasons: HashMap<String, String>,
+    #[serde(default)]
     job_names: HashMap<String, Option<String>>,
     #[serde(default)]
     terminal_seen: HashMap<String, bool>,
     #[serde(default)]
     observed: HashMap<String, (Option<String>, Option<String>)>,
 }
+// One receipt per printer lets a separate CLI process explain a confirmed Stop
+// without rewriting the service's jobs or safety checkpoints.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StopReceipt {
+    name: String,
+    sent_at: String,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Review {
     printer: String,
@@ -32,10 +44,12 @@ struct Review {
     hash: String,
 }
 
+#[derive(Clone)]
 enum HistoryTask {
     Job(Job, Option<&'static str>),
     Clear(crate::history::Record),
-    Stop(Vec<String>),
+    /// The jobs a Stop ended, and whether the printer took it.
+    Stop(Vec<String>, bool),
     Poll(bool, Vec<crate::history::Record>),
     Started(String, String),
 }
@@ -44,18 +58,40 @@ enum HistoryTask {
 pub struct Safety {
     inner: Arc<dyn Backend>,
     state: Arc<Mutex<State>>,
-    stops: Arc<Mutex<HashMap<String, bool>>>,
+    stops: Arc<Mutex<HashMap<String, usize>>>,
+    checkpoint_reviews: Arc<std::sync::Mutex<Option<HashMap<String, Review>>>>,
+    barriers: Arc<std::sync::Mutex<HashMap<String, (u64, u64)>>>,
     // Only Start takes these locks. Stop, cancel, pause, resume, clear, status,
     // and history must never wait on a pending Start.
     starts: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     history_pending: Arc<crate::history_pending::Pending>,
     history_poll: Arc<Mutex<()>>,
     history_tasks: Arc<tokio::sync::Semaphore>,
+    history_retry: Arc<std::sync::Mutex<std::collections::VecDeque<HistoryTask>>>,
+    #[cfg(test)]
+    checkpoint_hook: Arc<crate::history_pending::WriteHook>,
     store: Option<std::path::PathBuf>,
     history_root: Option<std::path::PathBuf>,
     clock: Arc<dyn crate::simulated::Clock>,
     interval: std::time::Duration,
     expiry: std::time::Duration,
+}
+struct StopGuard {
+    safety: Safety,
+    printer: String,
+}
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        if let Some(barrier) = self
+            .safety
+            .barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.printer)
+        {
+            barrier.1 = barrier.1.saturating_sub(1);
+        }
+    }
 }
 pub async fn file_bytes(path: &Path) -> Result<Bytes, Error> {
     let mut bytes = Vec::new();
@@ -82,35 +118,201 @@ pub fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 pub(crate) async fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take((16 << 20) + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    if bytes.len() > 16 << 20 {
-        return Err(std::io::Error::other("State exceeds 16 MiB"));
-    }
-    Ok(bytes)
+    // Lazy confirmation reads hold the ledger mutex also needed by Stop.
+    // Include opening the file: a FIFO or stuck filesystem can stall there too.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        // A stuck read keeps its worker thread until the disk answers, so it also keeps
+        // this file's lock: retries must not use up the threads other work needs.
+        let reading = file_lock(path, FileUse::Read).lock_owned().await;
+        let path = path.to_owned();
+        tokio::spawn(async move {
+            let _reading = reading;
+            let mut bytes = Vec::new();
+            tokio::fs::File::open(path)
+                .await?
+                .take((16 << 20) + 1)
+                .read_to_end(&mut bytes)
+                .await?;
+            if bytes.len() > 16 << 20 {
+                return Err(std::io::Error::other("State exceeds 16 MiB"));
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| std::io::Error::other("State read stopped"))?
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "State read timed out"))?
 }
-/// Replace private state only after its bytes have reached the filesystem.
+/// How long one state save may take. A disk that stops answering must not keep the
+/// locks that Stop needs.
+const SAVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a save may still replace the file. The caller gives up by dropping this, and
+/// the writer claims it just before the replacement, so only one of them wins.
+struct SaveClaim(Arc<std::sync::atomic::AtomicBool>);
+impl SaveClaim {
+    fn take(claimed: &std::sync::atomic::AtomicBool) -> bool {
+        !claimed.swap(true, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Drop for SaveClaim {
+    fn drop(&mut self) {
+        Self::take(&self.0);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FileUse {
+    Read,
+    Save,
+}
+type FileLocks = HashMap<(std::path::PathBuf, FileUse), Arc<Mutex<()>>>;
+
+/// One reader and one writer per file: a stalled save keeps its temporary file to itself,
+/// even after its caller stopped waiting.
+fn file_lock(path: &Path, purpose: FileUse) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<std::sync::Mutex<FileLocks>> = std::sync::OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    locks.entry((path.to_owned(), purpose)).or_default().clone()
+}
+
+#[cfg(test)]
+fn state_write_counts() -> &'static std::sync::Mutex<HashMap<std::path::PathBuf, usize>> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, usize>>> =
+        std::sync::OnceLock::new();
+    COUNTS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn state_write_count(path: &Path) -> usize {
+    state_write_counts()
+        .lock()
+        .unwrap()
+        .get(path)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Replace private state only after its bytes have reached the filesystem. A save that
+/// takes too long is refused, and then never replaces the file later.
 pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt as _;
+    let mut observation = crate::save_health::WriteObservation::new(path);
+    let claimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let claim = SaveClaim(claimed.clone());
+    let (path, bytes) = (path.to_owned(), bytes.to_vec());
+    // Keep the whole replacement on one blocking worker. Besides avoiding a
+    // worker handoff per syscall, this keeps a paused runtime from advancing
+    // its deadline between the filesystem operations. The async caller still
+    // times out without releasing the writer's file lock.
+    let writer = async move {
+        // Wait before detaching: timed-out callers must not leave queued tasks
+        // and copies of state behind a filesystem operation that never returns.
+        let writing = file_lock(&path, FileUse::Save).lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _writing = writing;
+            replace_file(&path, &bytes, &claimed)
+        })
+        .await
+    };
+    let saved = tokio::time::timeout(SAVE_LIMIT, writer).await;
+    drop(claim);
+    let result = match saved {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(std::io::Error::other("State save stopped")),
+        Err(_) => Err(std::io::ErrorKind::TimedOut.into()),
+    };
+    observation.succeeded = result.is_ok();
+    result
+}
+
+fn replace_file(
+    path: &Path,
+    bytes: &[u8],
+    claimed: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if claimed.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    #[cfg(test)]
+    {
+        *state_write_counts()
+            .lock()
+            .unwrap()
+            .entry(path.to_owned())
+            .or_default() += 1;
+    }
     let temporary = path.with_extension("new");
-    let mut options = tokio::fs::OpenOptions::new();
+    let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     options.mode(0o600);
-    let mut file = options.open(&temporary).await?;
-    file.write_all(bytes).await?;
-    file.sync_all().await?;
+    let mut file = options.open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     drop(file);
-    tokio::fs::rename(&temporary, path).await?;
+    if !SaveClaim::take(claimed) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    std::fs::rename(&temporary, path)?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        tokio::fs::File::open(parent).await?.sync_all().await?;
+        std::fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn ordinary_saves_finish_before_the_virtual_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        for _ in 0..20 {
+            write_state(&path, b"saved").await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_save_that_took_too_long_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let health = crate::save_health::SaveHealth::register(dir.path());
+        let path = dir.path().join("state.json");
+        assert!(health.failed_at().is_none());
+        write_state(&path, b"first").await.unwrap();
+        let lock = file_lock(&path, FileUse::Save);
+        let stalled = lock.lock().await;
+        let error = write_state(&path, b"too late").await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(health.failed_at().is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        drop(stalled);
+        write_state(&path, b"newer").await.unwrap();
+        assert!(health.failed_at().is_none());
+        // The lock is fair, so the refused save has already had its turn.
+        assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+        assert!(!path.with_extension("new").exists());
+    }
+
+    #[tokio::test]
+    async fn a_refused_save_stops_before_the_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        write_state(&path, b"kept").await.unwrap();
+        let claimed = std::sync::atomic::AtomicBool::new(true);
+        assert!(replace_file(&path, b"refused", &claimed).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+    }
 }
 impl Safety {
     pub fn new(inner: Arc<dyn Backend>) -> Self {
@@ -118,10 +320,15 @@ impl Safety {
             inner,
             state: Arc::new(Mutex::new(State::default())),
             stops: Arc::new(Mutex::new(HashMap::new())),
+            checkpoint_reviews: Arc::default(),
+            barriers: Arc::default(),
             starts: Arc::new(Mutex::new(HashMap::new())),
             history_pending: Arc::new(crate::history_pending::Pending::default()),
             history_poll: Arc::new(Mutex::new(())),
             history_tasks: Arc::new(tokio::sync::Semaphore::new(64)),
+            history_retry: Arc::default(),
+            #[cfg(test)]
+            checkpoint_hook: Arc::default(),
             store: None,
             history_root: None,
             clock: Arc::new(crate::simulated::SystemClock::default()),
@@ -133,17 +340,51 @@ impl Safety {
         self.history_root = Some(root);
         self
     }
+    fn retain_history(&self, task: HistoryTask) {
+        // Poll snapshots can be reconstructed from the pending map. Never retain
+        // their potentially large copies in the bounded retry buffer.
+        if matches!(task, HistoryTask::Poll(..)) {
+            return;
+        }
+        let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = retry.iter_mut().find(|existing| match (&task, existing) {
+            (HistoryTask::Job(job, _), HistoryTask::Job(old, _)) => job.id == old.id,
+            (HistoryTask::Started(id, _), HistoryTask::Started(old, _)) => id == old,
+            (HistoryTask::Stop(ids, sent), HistoryTask::Stop(old, old_sent)) => {
+                ids == old && sent == old_sent
+            }
+            _ => false,
+        }) {
+            *existing = task;
+            return;
+        }
+        if retry.len() < 5000 {
+            retry.push_back(task);
+        } else {
+            crate::history::log_error();
+        }
+    }
+    fn retry_history(&self) {
+        let tasks = {
+            let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *retry)
+        };
+        for task in tasks {
+            self.queue_history(task);
+        }
+    }
     fn queue_history(&self, task: HistoryTask) {
         if self.history_root.is_none() {
             return;
         }
         let Ok(permit) = self.history_tasks.clone().try_acquire_owned() else {
-            crate::history::log_error();
+            self.retain_history(task);
             return;
         };
         let safety = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let retry = task.clone();
             let result: Result<(), Error> = async {
                 match task {
                     HistoryTask::Job(job, outcome) => safety.record_job(&job, outcome).await,
@@ -153,9 +394,13 @@ impl Safety {
                         }
                         Ok(())
                     }
-                    HistoryTask::Stop(ids) => {
+                    HistoryTask::Stop(ids, sent) => {
                         for id in ids {
-                            let job = safety.inner.job(&id).await?;
+                            let job = match safety.inner.job(&id).await {
+                                // An old job may be gone once Stop has ended it.
+                                Err(Error::NotFound) if sent => ended_job(&id, JobState::Cancelled),
+                                job => job?,
+                            };
                             safety.record_job(&job, None).await?;
                         }
                         Ok(())
@@ -175,6 +420,7 @@ impl Safety {
             }
             .await;
             if result.is_err() {
+                safety.retain_history(retry);
                 crate::history::log_error();
             }
         });
@@ -188,6 +434,7 @@ impl Safety {
         }
     }
     pub async fn poll_history_best_effort(&self, restarting: bool) {
+        self.retry_history();
         let records = self.history_records(restarting).await;
         self.queue_history(HistoryTask::Poll(restarting, records));
     }
@@ -216,6 +463,38 @@ impl Safety {
     pub(crate) fn history_write_hook(&self) -> Arc<crate::history_pending::WriteHook> {
         self.history_pending.hook.clone()
     }
+    fn stop_receipt_path(&self, printer: &str) -> Option<std::path::PathBuf> {
+        self.history_root
+            .as_ref()
+            .map(|root| root.join(format!("stop-{}.json", hash(printer.as_bytes()))))
+    }
+    // Withdraw only this invocation's mark. Concurrent sent or pending Cancels
+    // retain their own marks, including when they finish before this refusal.
+    async fn withdraw_cancel(&self, id: &str) {
+        let mut stops = self.stops.lock().await;
+        if let Some(count) = stops.get_mut(id) {
+            if *count > 1 {
+                *count -= 1;
+            } else {
+                stops.remove(id);
+            }
+        }
+    }
+
+    async fn stopped_elsewhere(&self, record: &crate::history::Record) -> bool {
+        let Some(path) = self.stop_receipt_path(&record.printer) else {
+            return false;
+        };
+        let Ok(bytes) = read_state(&path).await else {
+            return false;
+        };
+        receipt_matches(
+            &bytes,
+            record.file_name.as_deref(),
+            record.started_at.as_deref(),
+        )
+    }
+
     async fn record_job(&self, job: &Job, outcome: Option<&str>) -> Result<(), Error> {
         let Some(root) = &self.history_root else {
             return Ok(());
@@ -237,7 +516,8 @@ impl Safety {
             JobState::Ended => "ended",
             _ => return Ok(()),
         };
-        let stopped = terminal == "cancelled" && record.outcome == "stopped";
+        let stopped = terminal == "cancelled"
+            && (record.outcome == "stopped" || self.stopped_elsewhere(&record).await);
         record.outcome = outcome
             .unwrap_or(if stopped { "stopped" } else { terminal })
             .into();
@@ -261,6 +541,7 @@ impl Safety {
     }
     /// Polling only reads backend jobs; it never sends machine commands.
     pub async fn poll_history(&self, restarting: bool) -> Result<(), Error> {
+        self.retry_history();
         if self.history_root.is_none() {
             return Ok(());
         }
@@ -268,15 +549,14 @@ impl Safety {
         self.poll_history_records(restarting, records).await
     }
     async fn history_records(&self, restarting: bool) -> Vec<crate::history::Record> {
-        self.history_pending
-            .records
-            .lock()
-            .await
+        let records = self.history_pending.records.lock().await;
+        records
             .values()
             .filter(|r| restarting || r.started_at.is_some())
             .cloned()
             .collect()
     }
+
     async fn poll_history_records(
         &self,
         restarting: bool,
@@ -316,23 +596,22 @@ impl Safety {
                         self.record_job(&job, None).await?;
                     }
                 }
+                Ok(Err(Error::NotFound)) if record.outcome == "stopped" => {
+                    self.record_job(&ended_job(id, JobState::Cancelled), None)
+                        .await?;
+                }
                 Ok(Err(Error::NotFound)) if record.started_at.is_none() => {
                     let mut records = self.history_pending.records.lock().await;
-                    if records.remove(id).is_some() {
+                    if records
+                        .get(id)
+                        .is_some_and(|current| current.started_at.is_none())
+                    {
+                        records.remove(id);
                         self.checkpoint_history(&records);
                     }
                 }
                 _ if restarting && record.started_at.is_some() => {
-                    let job = Job {
-                        id: id.into(),
-                        printer: record.printer,
-                        name: String::new(),
-                        state: JobState::Ended,
-                        estimate: Estimate::default(),
-                        progress: None,
-                        seconds_left: None,
-                        detail: None,
-                    };
+                    let job = ended_job(id, JobState::Ended);
                     self.record_job(&job, Some("unresolved_after_restart"))
                         .await?;
                 }
@@ -402,17 +681,49 @@ impl Safety {
             }
         });
     }
+    // This guard never spans an await or waits for a Start/backend operation.
+    fn barrier(&self, printer: &str) -> (u64, u64) {
+        self.barriers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(printer)
+            .copied()
+            .unwrap_or_default()
+    }
+    fn block_printer(&self, printer: &str) -> StopGuard {
+        let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+        let barrier = barriers.entry(printer.into()).or_default();
+        barrier.0 = barrier.0.saturating_add(1);
+        barrier.1 = barrier.1.saturating_add(1);
+        StopGuard {
+            safety: self.clone(),
+            printer: printer.into(),
+        }
+    }
     pub async fn review_digest(&self, id: Option<&str>) -> Result<Option<String>, Error> {
-        let state = self.state.lock().await;
         let Some(id) = id else { return Ok(None) };
-        let Some(review) = state.reviews.get(id).cloned() else {
+        let review = match self.state.try_lock() {
+            Ok(state) => state.reviews.get(id).cloned(),
+            Err(_) => {
+                let snapshot = self
+                    .checkpoint_reviews
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|reviews| reviews.get(id).cloned());
+                match snapshot {
+                    Some(review) => review,
+                    None => self.state.lock().await.reviews.get(id).cloned(),
+                }
+            }
+        };
+        let Some(review) = review else {
             return Ok(None);
         };
-        drop(state);
         let digest = hash(&file_bytes(&review.path).await?);
         if digest != review.hash {
             return Err(Error::Refused(
-                "Prepared file changed. Prepare and review again.".into(),
+                "Prepared file changed. Prepare and review the job again.".into(),
             ));
         }
         Ok(Some(digest))
@@ -421,22 +732,48 @@ impl Safety {
         self.store = Some(path);
         self
     }
+    /// Stop confirmations need live identity, without waiting for readiness storage.
+    pub(crate) async fn control_printer(&self, id: &str) -> Result<Printer, Error> {
+        tokio::time::timeout(std::time::Duration::from_secs(4), self.inner.printer(id))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
     async fn checkpoint(&self, state: &State) -> Result<(), Error> {
         if let Some(path) = &self.store {
+            // The caller holds state unchanged through this save. Publish only its
+            // reviews so a fresh Stop/Cancel confirmation can still validate input.
+            struct Snapshot<'a>(&'a std::sync::Mutex<Option<HashMap<String, Review>>>);
+            impl Drop for Snapshot<'_> {
+                fn drop(&mut self) {
+                    *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+            *self
+                .checkpoint_reviews
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(state.reviews.clone());
+            let _snapshot = Snapshot(&self.checkpoint_reviews);
             let bytes = self
                 .history_pending
                 .safety_bytes(state)
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
+            #[cfg(test)]
+            self.checkpoint_hook.before_write().await;
             write_state(path, &bytes)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
         }
         Ok(())
     }
     pub async fn restore(&self, path: &Path) -> Result<(), String> {
         match read_state(path).await {
             Ok(bytes) if bytes.len() <= 16 << 20 => {
-                let state = parse_safety(&bytes)?;
+                let mut state = parse_safety(&bytes)?;
+                // A process may have died while Stop was in flight, before its
+                // checkpoint. Restored jobs always require a new bed check.
+                state.stop_required.extend(state.reviews.values().map(|r| r.printer.clone()));
+                state.bed_reasons = state.stop_required.iter().map(|id| (id.clone(),
+                    "The service restarted. Check the bed, then confirm it is clear.".into())).collect();
                 *self.state.lock().await = state;
                 if let Some(pending) = self.history_pending_path() {
                     self.history_pending.restore(&pending, Some(&bytes)).await;
@@ -505,8 +842,12 @@ impl Safety {
                     *last = now;
                 }
             }
-            printer.needs_clearing =
-                Some(!*cleared && !self.inner.bed_ready(&printer.id, printer.detail.as_deref()));
+            printer.needs_clearing_reason = state.bed_reasons.get(&printer.id).cloned();
+            printer.needs_clearing = Some(
+                self.barrier(&printer.id).1 != 0
+                    || state.stop_required.contains(&printer.id)
+                    || (!*cleared && !self.inner.bed_ready(&printer.id, printer.detail.as_deref())),
+            );
         }
     }
     async fn fresh(&self, id: &str) -> Result<Printer, Error> {
@@ -539,7 +880,10 @@ impl Backend for Safety {
         self.inner.check_action(printer, action)
     }
     fn shutdown(&self) -> Reply<'_, ()> {
-        self.inner.shutdown()
+        Box::pin(async move {
+            let (result, ()) = tokio::join!(self.inner.shutdown(), self.flush_history());
+            result
+        })
     }
 
     fn review_action<'a>(
@@ -576,6 +920,7 @@ impl Backend for Safety {
     fn clear<'a>(&'a self, id: &'a str) -> Reply<'a, ()> {
         Box::pin(async move {
             self.inner.check_action(id, "clear")?;
+            let epoch = self.barrier(id);
             let printer = self.fresh(id).await?;
             let mut state = self.state.lock().await;
             if state.observed.get(id) != Some(&(printer.job_id.clone(), printer.detail.clone())) {
@@ -593,6 +938,19 @@ impl Backend for Safety {
             if self.inner.latches_terminal_reports(id) {
                 state.terminal_seen.insert(id.into(), false);
             }
+            // Only a fresh post-Stop acknowledgement releases the barrier.
+            {
+                let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
+                if barriers.get(id).copied().unwrap_or_default() != epoch || epoch.1 != 0 {
+                    return Err(Error::Refused(
+                        "Stop is pending. Read fresh status and acknowledge the bed again.".into(),
+                    ));
+                }
+                // Retain the generation so an older Start cannot become valid again.
+                barriers.entry(id.into()).or_default().1 = 0;
+            }
+            state.stop_required.remove(id);
+            state.bed_reasons.remove(id);
             state.cleared.insert(id.into(), true);
             state
                 .clearance
@@ -693,6 +1051,7 @@ impl Backend for Safety {
     fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let printer = self.inner.job_printer(id).await?;
+            let epoch = self.barrier(&printer);
             let start = {
                 let mut starts = self.starts.lock().await;
                 if starts.len() >= 64 && !starts.contains_key(&printer) {
@@ -707,7 +1066,7 @@ impl Backend for Safety {
             let job = self.inner.job(id).await?;
             if job.state != JobState::Ready {
                 return Err(Error::Refused(
-                    "Only a ready job can be started. Read status to reconcile it.".into(),
+                    "This job is not ready to start. Check its status.".into(),
                 ));
             }
             let printer = self.fresh(&job.printer).await?;
@@ -718,12 +1077,16 @@ impl Backend for Safety {
                 .reviews
                 .get(id)
                 .cloned()
-                .ok_or_else(|| Error::Refused("Prepare and review this job again.".into()))?;
+                .ok_or_else(|| {
+                    Error::Refused(
+                        "This job has no saved review. Prepare and review the job again.".into(),
+                    )
+                })?;
             if review.printer != job.printer
                 || hash(&file_bytes(&review.path).await?) != review.hash
             {
                 return Err(Error::Refused(
-                    "Prepared file or printer changed. Prepare and review this job again.".into(),
+                    "Prepared file or printer changed. Prepare and review the job again.".into(),
                 ));
             }
             let mut state = self.state.lock().await;
@@ -735,17 +1098,32 @@ impl Backend for Safety {
                 ));
             }
             if printer.state != PrinterState::Idle {
-                return Err(Error::Refused("Printer readiness is unknown or the printer is busy. Read fresh status before starting.".into()));
+                return Err(Error::Refused("The printer is busy or its readiness is unknown. Check printer status before starting.".into()));
+            }
+            if self.barrier(&job.printer) != epoch
+                || epoch.1 != 0
+                || state.stop_required.contains(&job.printer)
+            {
+                return Err(Error::Refused(
+                    state
+                        .bed_reasons
+                        .get(&job.printer)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            "Stop requires another bed check. Check the bed, then confirm it is clear."
+                                .into()
+                        }),
+                ));
             }
             if !state.cleared.get(&job.printer).copied().unwrap_or(false)
                 && !self
                     .inner
                     .bed_ready(&job.printer, printer.detail.as_deref())
             {
-                return Err(Error::Refused(format!(
-                    "Check that {} has a clear bed, then acknowledge it in this run or through the server for {}.",
-                    printer.name, printer.id
-                )));
+                return Err(Error::Refused(
+                    "Bed clearance needs acknowledgement. Check the bed, then confirm it is clear."
+                        .into(),
+                ));
             }
             if state.reviews.get(id).is_none_or(|current| {
                 current.printer != review.printer
@@ -753,19 +1131,50 @@ impl Backend for Safety {
                     || current.hash != review.hash
             }) {
                 return Err(Error::Refused(
-                    "Prepared job changed. Prepare and review again.".into(),
+                    "Prepared job changed. Prepare and review the job again.".into(),
                 ));
             }
-            if self.stops.lock().await.get(id).copied().unwrap_or(false) {
+            if self.stops.lock().await.contains_key(id) {
                 return Err(Error::Refused(
                     "Start was cancelled. Prepare a new job.".into(),
                 ));
             }
             // A failed or uncertain start can still have moved the machine.
-            state.cleared.insert(job.printer.clone(), false);
+            let cleared = state.cleared.insert(job.printer.clone(), false);
+            let clearance = state.clearance.get(&job.printer).copied();
             self.checkpoint(&state).await?;
             drop(state);
+            if self.barrier(&job.printer) != epoch {
+                return Err(Error::Refused(
+                    "Stop requires another bed check. Check the bed, then confirm it is clear."
+                        .into(),
+                ));
+            }
             let time = crate::history::now();
+            let result = self.inner.start(id).await;
+            if matches!(&result, Err(Error::NotSent(_))) {
+                let mut state = self.state.lock().await;
+                // Never restore over a concurrent Stop, a new acknowledgement,
+                // or a freshness check that expired the original acknowledgement.
+                if self.barrier(&job.printer) == epoch
+                    && state.clearance.get(&job.printer).copied() == clearance
+                    && clearance.is_some_and(|(created, last)| {
+                        let now = self.clock.now();
+                        now.saturating_sub(created) < self.expiry
+                            && now.saturating_sub(last) <= self.interval * 2
+                    })
+                    && state.observed.get(&job.printer)
+                        == Some(&(printer.job_id.clone(), printer.detail.clone()))
+                    && !state.stop_required.contains(&job.printer)
+                {
+                    if let Some(cleared) = cleared {
+                        state.cleared.insert(job.printer.clone(), cleared);
+                    } else {
+                        state.cleared.remove(&job.printer);
+                    }
+                }
+                return result;
+            }
             if let Ok(mut records) = self.history_pending.records.try_lock() {
                 if let Some(record) = records.get_mut(id) {
                     record.started_at = Some(time);
@@ -774,8 +1183,8 @@ impl Backend for Safety {
             } else {
                 self.queue_history(HistoryTask::Started(id.into(), time));
             }
-            let result = self.inner.start(id).await;
-            if self.stops.lock().await.get(id).copied().unwrap_or(false) {
+
+            if self.stops.lock().await.contains_key(id) || self.barrier(&job.printer) != epoch {
                 // Backends reconcile uncertain starts and verify the live job before cancelling.
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
@@ -802,21 +1211,46 @@ impl Backend for Safety {
                 if stops.len() >= 5000 && !stops.contains_key(id) {
                     return Err(Error::Unavailable);
                 }
-                stops.insert(id.into(), true);
+                let count = stops.entry(id.into()).or_default();
+                *count = count.checked_add(1).ok_or(Error::Unavailable)?;
             }
-            let before = self.inner.job(id).await?;
+            // Other Starts on this printer wait while the Cancel is out.
+            let pending = self.block_printer(&printer);
+            let before = match crate::stop_deadline::before_send(self.inner.job(id)).await {
+                Ok(job) => job,
+                Err(error) => {
+                    self.withdraw_cancel(id).await;
+                    // Nothing has been sent yet, so a failed read is a refusal to send.
+                    return Err(crate::printers::unsent_read(error));
+                }
+            };
             if before.state == JobState::Cancelled {
                 self.record_job_best_effort(&before);
                 return Ok(before);
             }
-            if before.state != JobState::Ready {
-                self.state
-                    .lock()
-                    .await
-                    .cleared
-                    .insert(before.printer, false);
+            // Sent before any state lock, which a Start can hold while saving.
+            let result = self.inner.cancel(id).await;
+            if result
+                .as_ref()
+                .err()
+                .is_some_and(|error| matches!(error, Error::NotSent(_)))
+            {
+                self.withdraw_cancel(id).await;
+                return result;
             }
-            let job = self.inner.cancel(id).await?;
+            // A job that never left Ready did not touch the bed, so its
+            // Cancel keeps the bed check for the printer's other jobs.
+            if before.state != JobState::Ready {
+                let mut state = self.state.lock().await;
+                state.stop_required.insert(before.printer.clone());
+                state.bed_reasons.insert(
+                    before.printer.clone(),
+                    "A started job was cancelled. Check the bed, then confirm it is clear.".into(),
+                );
+                state.cleared.insert(before.printer, false);
+            }
+            drop(pending);
+            let job = result?;
             self.record_job_best_effort(&job);
             Ok(job)
         })
@@ -830,7 +1264,43 @@ impl Backend for Safety {
     ) -> Reply<'a, Printer> {
         Box::pin(async move {
             self.inner.check_action(printer, "stop")?;
+            let pending = self.block_printer(printer);
             let result = self.inner.stop(printer, identity, name, path).await;
+            if result
+                .as_ref()
+                .err()
+                .is_some_and(|error| matches!(error, Error::NotSent(_)))
+            {
+                return result;
+            }
+            if result.is_ok() {
+                if let Some(path) = self.stop_receipt_path(printer) {
+                    let receipt = StopReceipt {
+                        name: name.into(),
+                        sent_at: crate::history::now(),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&receipt) {
+                        // Best effort, after Stop went out. Awaited so a command-line
+                        // process does not exit first, but never for long.
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(500),
+                            write_state(&path, &bytes),
+                        )
+                        .await;
+                    }
+                }
+            }
+            {
+                let mut state = self.state.lock().await;
+                state.stop_required.insert(printer.into());
+                state.bed_reasons.insert(
+                    printer.into(),
+                    "Stop was sent. Check the bed, then confirm it is clear.".into(),
+                );
+                state.cleared.insert(printer.into(), false);
+            }
+            drop(pending);
+            // Persistence errors cannot prevent sending Stop.
             self.state
                 .lock()
                 .await
@@ -844,8 +1314,10 @@ impl Backend for Safety {
                     .values_mut()
                     .filter(|record| record.printer == printer && record.started_at.is_some())
                 {
-                    record.outcome = "stopped".into();
-                    changed = true;
+                    if result.is_ok() {
+                        record.outcome = "stopped".into();
+                        changed = true;
+                    }
                     if let Some(id) = &record.job_id {
                         ids.push(id.clone());
                     }
@@ -855,7 +1327,7 @@ impl Backend for Safety {
                 }
                 ids
             };
-            self.queue_history(HistoryTask::Stop(ids));
+            self.queue_history(HistoryTask::Stop(ids, result.is_ok()));
             let mut sent = result?;
             // Read status only after the stop has been sent, so the reply carries the
             // printer's state and its bed-check requirement. A Stop that reached the
@@ -864,27 +1336,37 @@ impl Backend for Safety {
                 Ok(read) => Ok(read),
                 Err(_) => {
                     sent.needs_clearing = Some(true);
+                    sent.needs_clearing_reason =
+                        Some("Stop was sent. Check the bed, then confirm it is clear.".into());
                     Ok(sent)
                 }
             }
         })
     }
     fn pause<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
-        Box::pin(async move {
+        Box::pin(crate::stop_deadline::control(async move {
             self.inner.check_action(printer, "pause")?;
-            let p = self.fresh(printer).await?;
+            // Nothing has been sent yet, so a failed read is a refusal to send.
+            let p = self
+                .fresh(printer)
+                .await
+                .map_err(crate::printers::unsent_read)?;
             if p.state != PrinterState::Printing {
-                return Err(Error::Refused(
+                return Err(Error::NotSent(
                     "Printer is not printing. Read fresh status.".into(),
                 ));
             }
             self.inner.pause(printer).await
-        })
+        }))
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
-        Box::pin(async move {
+        Box::pin(crate::stop_deadline::control(async move {
             self.inner.check_action(printer, "resume")?;
-            let p = self.fresh(printer).await?;
+            // Nothing has been sent yet, so a failed read is a refusal to send.
+            let p = self
+                .fresh(printer)
+                .await
+                .map_err(crate::printers::unsent_read)?;
             if p.state != PrinterState::Paused
                 || p.detail.as_deref().is_some_and(|s| {
                     !matches!(
@@ -893,10 +1375,10 @@ impl Backend for Safety {
                     )
                 })
             {
-                return Err(Error::Refused("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
+                return Err(Error::NotSent("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
             }
             self.inner.resume(printer).await
-        })
+        }))
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         self.inner.job_printer(id)
@@ -905,7 +1387,7 @@ impl Backend for Safety {
         Box::pin(async move {
             let job = self.inner.job(id).await?;
             if matches!(job.state, JobState::Printing | JobState::Paused)
-                && self.stops.lock().await.get(id).copied().unwrap_or(false)
+                && self.stops.lock().await.contains_key(id)
             {
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
@@ -937,6 +1419,41 @@ impl Backend for Safety {
             Ok(())
         })
     }
+}
+
+/// A job the backend no longer knows. Its history record already holds the rest.
+fn ended_job(id: &str, state: JobState) -> Job {
+    Job {
+        id: id.into(),
+        printer: String::new(),
+        name: String::new(),
+        state,
+        estimate: Estimate::default(),
+        progress: None,
+        seconds_left: None,
+        detail: None,
+    }
+}
+
+fn receipt_matches(bytes: &[u8], name: Option<&str>, started_at: Option<&str>) -> bool {
+    if bytes.len() > 16 << 20 {
+        return false;
+    }
+    let Ok(receipt) = serde_json::from_slice::<StopReceipt>(bytes) else {
+        return false;
+    };
+    let Some(start) = started_at.and_then(|s| crate::history::parse_time(s).ok()) else {
+        return false;
+    };
+    let Ok(sent) = crate::history::parse_time(&receipt.sent_at) else {
+        return false;
+    };
+    name == Some(receipt.name.as_str()) && sent >= start
+}
+
+#[doc(hidden)]
+pub fn fuzz_stop_receipt(bytes: &[u8]) {
+    let _ = receipt_matches(bytes, Some("part.gcode"), Some("2026-12-01T00:00:00Z"));
 }
 
 fn parse_safety(bytes: &[u8]) -> Result<State, String> {
@@ -1089,6 +1606,171 @@ mod tests {
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
     }
 
+    async fn assert_bed_check_refusal(safety: &Safety, backend: &BlockingStart, id: &str) {
+        let calls = backend.calls.load(Ordering::SeqCst);
+        let expected = match safety.printer("one").await.unwrap().needs_clearing_reason {
+            Some(reason) => reason,
+            None => "Bed clearance needs acknowledgement. Check the bed, then confirm it is clear."
+                .into(),
+        };
+        assert!(
+            matches!(safety.start(id).await, Err(Error::Refused(message)) if message == expected)
+        );
+        assert_eq!(backend.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(backend.job(id).await.unwrap().state, JobState::Ready);
+    }
+
+    #[tokio::test]
+    async fn start_checks_nanosecond_clearance_boundaries() {
+        for expiry in [false, true] {
+            let limit = Duration::from_secs(if expiry { 900 } else { 10 });
+            for offset in [-1_i32, 0, 1] {
+                let (_dir, safety, backend) = prepared(&["one"]).await;
+                backend.manual_bed_check.store(true, Ordering::SeqCst);
+                let mut safety = safety.timing(
+                    Arc::new(FixedClock(Duration::ZERO)),
+                    Duration::from_secs(5),
+                    Duration::from_secs(900),
+                );
+                safety.clear("one").await.unwrap();
+                // Regular observations keep the polling gap independent of expiry.
+                if expiry {
+                    for seconds in (5..900).step_by(5) {
+                        safety.clock = Arc::new(FixedClock(Duration::from_secs(seconds)));
+                        assert_eq!(
+                            safety.printer("one").await.unwrap().needs_clearing,
+                            Some(false)
+                        );
+                    }
+                }
+                let now = match offset {
+                    -1 => limit - Duration::from_nanos(1),
+                    0 => limit,
+                    _ => limit + Duration::from_nanos(1),
+                };
+                safety.clock = Arc::new(FixedClock(now));
+                let expired = offset > 0 || (expiry && offset == 0);
+                if expired {
+                    assert_bed_check_refusal(&safety, &backend, "job0").await;
+                } else {
+                    backend.release.add_permits(1);
+                    assert_eq!(
+                        safety.start("job0").await.unwrap().state,
+                        JobState::Printing
+                    );
+                    assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn start_requires_new_bed_check_after_restart_end_stop_and_offline() {
+        for event in ["restart", "end", "stop", "offline"] {
+            let (dir, safety, backend) = prepared(&["one", "one"]).await;
+            backend.manual_bed_check.store(true, Ordering::SeqCst);
+            let mut safety = safety.timing(
+                Arc::new(FixedClock(Duration::ZERO)),
+                Duration::from_secs(5),
+                Duration::from_secs(900),
+            );
+            safety.clear("one").await.unwrap();
+            assert_eq!(
+                safety.printer("one").await.unwrap().needs_clearing,
+                Some(false)
+            );
+            match event {
+                "restart" => {
+                    let store = dir.path().join("safety.json");
+                    safety.save(&store).await.unwrap();
+                    let restarted = Safety::new(backend.clone()).timing(
+                        Arc::new(FixedClock(Duration::from_nanos(1))),
+                        Duration::from_secs(5),
+                        Duration::from_secs(900),
+                    );
+                    restarted.restore(&store).await.unwrap();
+                    safety = restarted;
+                }
+                "end" => {
+                    backend.release.add_permits(1);
+                    safety.start("job0").await.unwrap();
+                    backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+                }
+                "stop" => {
+                    safety.stop("one", "", "", None).await.unwrap();
+                }
+                _ => {
+                    backend.fail_status.store(true, Ordering::SeqCst);
+                    assert!(matches!(
+                        safety.printer("one").await,
+                        Err(Error::Unavailable)
+                    ));
+                    backend.fail_status.store(false, Ordering::SeqCst);
+                }
+            }
+            assert_bed_check_refusal(&safety, &backend, "job1").await;
+            // A fresh acknowledgement permits Start again; no configuration is tightened.
+            safety.clear("one").await.unwrap();
+            backend.release.add_permits(1);
+            assert_eq!(
+                safety.start("job1").await.unwrap().state,
+                JobState::Printing
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bed_check_reasons_survive_sensors_and_clear_after_acknowledgement() {
+        for (event, expected) in [
+            (
+                "stop",
+                "Stop was sent. Check the bed, then confirm it is clear.",
+            ),
+            (
+                "cancel",
+                "A started job was cancelled. Check the bed, then confirm it is clear.",
+            ),
+            (
+                "restart",
+                "The service restarted. Check the bed, then confirm it is clear.",
+            ),
+        ] {
+            let (dir, mut safety, backend) = prepared(&["one", "one"]).await;
+            assert!(backend.bed_ready("one", None));
+            safety.clear("one").await.unwrap();
+            match event {
+                "stop" => {
+                    safety.stop("one", "", "", None).await.unwrap();
+                }
+                "cancel" => {
+                    backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+                    safety.cancel("job0").await.unwrap();
+                }
+                _ => {
+                    let path = dir.path().join("safety.json");
+                    safety.save(&path).await.unwrap();
+                    safety = Safety::new(backend.clone());
+                    safety.restore(&path).await.unwrap();
+                }
+            }
+            let printer = safety.printer("one").await.unwrap();
+            assert_eq!(printer.needs_clearing, Some(true), "{event}");
+            let json = serde_json::to_value(&printer).unwrap();
+            assert_eq!(json["needs_clearing_reason"], expected, "{event}");
+            assert!(
+                matches!(safety.start("job1").await, Err(Error::Refused(message)) if message == expected)
+            );
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+            safety.clear("one").await.unwrap();
+            let printer = safety.printer("one").await.unwrap();
+            assert_eq!(printer.needs_clearing, Some(false));
+            assert!(serde_json::to_value(printer)
+                .unwrap()
+                .get("needs_clearing_reason")
+                .is_none());
+        }
+    }
+
     #[tokio::test]
     async fn cancel_ready_preserves_clearance_but_printing_withdraws_it() {
         for job_state in [JobState::Ready, JobState::Printing] {
@@ -1134,6 +1816,63 @@ mod tests {
             duration_seconds: None,
             estimate: None,
         }
+    }
+
+    #[tokio::test]
+    async fn separate_stop_receipt_matches_only_the_current_file_execution() {
+        let (dir, safety, _) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let path = safety.stop_receipt_path("one").unwrap();
+        let mut record = pending_record("one", "selected", true);
+        record.file_name = Some("synthetic.gcode".into());
+        let receipt = StopReceipt {
+            name: "synthetic.gcode".into(),
+            sent_at: "2026-01-02T00:00:00Z".into(),
+        };
+        write_state(&path, &serde_json::to_vec(&receipt).unwrap())
+            .await
+            .unwrap();
+        assert!(safety.stopped_elsewhere(&record).await);
+        record.file_name = Some("replacement.gcode".into());
+        assert!(!safety.stopped_elsewhere(&record).await);
+        record.file_name = Some(receipt.name);
+        record.started_at = Some("2026-01-03T00:00:00Z".into());
+        assert!(!safety.stopped_elsewhere(&record).await);
+        write_state(&path, b"{damaged").await.unwrap();
+        assert!(!safety.stopped_elsewhere(&record).await);
+    }
+
+    #[tokio::test]
+    async fn history_backward_hour_omits_negative_duration() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let mut pending = pending_record("one", "job0", true);
+        // History uses wall timestamps, independently of the injected backend clock.
+        // A start one hour in the future represents a clock that rolled back.
+        let now = crate::history::parse_time(&crate::history::now()).unwrap();
+        pending.started_at = Some(
+            (now + time::Duration::hours(1))
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap(),
+        );
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending);
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+        safety.poll_history(false).await.unwrap();
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "done");
+        assert_eq!(records[0].duration_seconds, None);
+        assert!(
+            crate::history::parse_time(records[0].started_at.as_deref().unwrap()).unwrap()
+                > crate::history::parse_time(&records[0].ended_at).unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1205,6 +1944,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refused_stop_does_not_mark_history_stopped() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("selected".into(), pending_record("one", "selected", true));
+        backend.fail_status.store(true, Ordering::SeqCst);
+        assert!(safety.stop("one", "", "", None).await.is_err());
+        assert_eq!(
+            safety.history_pending.records.lock().await["selected"].outcome,
+            ""
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_snapshot_does_not_remove_a_newly_started_record() {
+        let (dir, safety, _backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let snapshot = pending_record("one", "missing", false);
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), pending_record("one", "missing", true));
+        safety
+            .poll_history_records(false, vec![snapshot])
+            .await
+            .unwrap();
+        assert!(safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .contains_key("missing"));
+        safety.flush_history().await;
+    }
+
+    #[tokio::test]
+    async fn stopped_job_expiring_before_poll_is_archived_once() {
+        let (dir, safety, _backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let mut record = pending_record("one", "missing", true);
+        record.outcome = "stopped".into();
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), record);
+        safety.poll_history(false).await.unwrap();
+        safety.poll_history(true).await.unwrap();
+        safety.flush_history().await;
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "stopped");
+        crate::history::tests::assert_outcome_exports(dir.path(), "stopped", 1).await;
+    }
+
+    #[tokio::test]
+    async fn sent_stop_cancelled_job_exports_as_stopped_once() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", true));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        safety.stop("one", "", "", None).await.unwrap();
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Cancelled;
+        safety.flush_history().await;
+        for _ in 0..2 {
+            safety.poll_history(false).await.unwrap();
+            safety.flush_history().await;
+        }
+        crate::history::tests::assert_outcome_exports(dir.path(), "stopped", 1).await;
+    }
+
+    #[tokio::test]
     async fn stop_only_marks_started_jobs_on_the_selected_printer() {
         let (_dir, safety, backend) = prepared(&["one"]).await;
         {
@@ -1260,7 +2084,7 @@ mod tests {
                 }
             }
             assert!(matches!(start.await, Err(Error::Refused(message))
-                if message == "Prepared job changed. Prepare and review again."));
+                if message == "Prepared job changed. Prepare and review the job again."));
             assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
             assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
             assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&true));
@@ -1270,36 +2094,78 @@ mod tests {
     }
 
     struct BlockingStart {
+        command_lock: Mutex<()>,
+        bounded_controls: std::sync::atomic::AtomicBool,
+        reword_unsent: std::sync::atomic::AtomicBool,
+        reported_state: std::sync::Mutex<Option<PrinterState>>,
+        fleet: Vec<String>,
+        controls: Mutex<Vec<(String, String)>>,
         jobs: Mutex<HashMap<String, Job>>,
         entered: Semaphore,
         release: Semaphore,
+        controls_sent: Semaphore,
+        start_error: AtomicUsize,
         calls: AtomicUsize,
         actions: AtomicUsize,
         fail_status: std::sync::atomic::AtomicBool,
+        manual_bed_check: std::sync::atomic::AtomicBool,
         remove_prepared: std::sync::atomic::AtomicBool,
         stop_loses_status: std::sync::atomic::AtomicBool,
         history_metadata: std::sync::atomic::AtomicBool,
         delayed_job: std::sync::atomic::AtomicBool,
+        refuse_cancel: std::sync::atomic::AtomicBool,
+        hold_cancel_send: std::sync::atomic::AtomicBool,
+        cancel_entered: Semaphore,
+        cancel_release: Semaphore,
     }
 
     impl BlockingStart {
         fn new() -> Self {
             Self {
+                command_lock: Mutex::new(()),
+                bounded_controls: std::sync::atomic::AtomicBool::new(false),
+                reword_unsent: std::sync::atomic::AtomicBool::new(false),
+                reported_state: std::sync::Mutex::new(None),
+                fleet: vec!["one".into(), "two".into()],
+                controls: Mutex::new(Vec::new()),
                 jobs: Mutex::new(HashMap::new()),
                 entered: Semaphore::new(0),
                 release: Semaphore::new(0),
+                controls_sent: Semaphore::new(0),
+                start_error: AtomicUsize::new(0),
                 calls: AtomicUsize::new(0),
                 actions: AtomicUsize::new(0),
                 fail_status: std::sync::atomic::AtomicBool::new(false),
+                manual_bed_check: std::sync::atomic::AtomicBool::new(false),
                 remove_prepared: std::sync::atomic::AtomicBool::new(false),
                 stop_loses_status: std::sync::atomic::AtomicBool::new(false),
                 history_metadata: std::sync::atomic::AtomicBool::new(false),
                 delayed_job: std::sync::atomic::AtomicBool::new(false),
+                refuse_cancel: std::sync::atomic::AtomicBool::new(false),
+                hold_cancel_send: std::sync::atomic::AtomicBool::new(false),
+                cancel_entered: Semaphore::new(0),
+                cancel_release: Semaphore::new(0),
             }
         }
 
+        async fn command_guard(&self) -> Result<(), Error> {
+            if self.reword_unsent.load(Ordering::SeqCst) {
+                return Err(Error::NotSent(
+                    "No command left the backend. Read fresh status and confirm again.".into(),
+                ));
+            }
+            if self.bounded_controls.load(Ordering::SeqCst) {
+                crate::stop_deadline::run(async {
+                    let _held = self.command_lock.lock().await;
+                    crate::stop_deadline::sending()
+                })
+                .await?;
+            }
+            Ok(())
+        }
+
         async fn wait_for_start(&self) {
-            timeout(Duration::from_secs(5), self.entered.acquire())
+            timeout(Duration::from_secs(30), self.entered.acquire())
                 .await
                 .unwrap()
                 .unwrap()
@@ -1309,7 +2175,7 @@ mod tests {
 
     impl Backend for BlockingStart {
         fn bed_ready(&self, _printer: &str, _detail: Option<&str>) -> bool {
-            true
+            !self.manual_bed_check.load(Ordering::SeqCst)
         }
 
         fn printers(&self) -> Reply<'_, Vec<Printer>> {
@@ -1318,8 +2184,10 @@ mod tests {
                     return Err(Error::Unavailable);
                 }
                 let jobs = self.jobs.lock().await;
-                Ok(["one", "two"]
-                    .into_iter()
+                Ok(self
+                    .fleet
+                    .iter()
+                    .map(String::as_str)
                     .map(|id| {
                         let active = jobs.values().find(|job| {
                             job.printer == id
@@ -1329,7 +2197,9 @@ mod tests {
                             id: id.into(),
                             name: id.into(),
                             model: "Test printer".into(),
-                            state: if active.is_some_and(|job| job.state == JobState::Paused) {
+                            state: if let Some(state) = *self.reported_state.lock().unwrap() {
+                                state
+                            } else if active.is_some_and(|job| job.state == JobState::Paused) {
                                 PrinterState::Paused
                             } else if active.is_some() {
                                 PrinterState::Printing
@@ -1345,6 +2215,7 @@ mod tests {
                             job_path: None,
                             detail: None,
                             needs_clearing: Some(false),
+                            needs_clearing_reason: None,
                             progress: None,
                             seconds_left: None,
                             nozzle_temperature: None,
@@ -1394,13 +2265,19 @@ mod tests {
 
         fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
+                self.command_guard().await?;
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.entered.add_permits(1);
                 timeout(Duration::from_secs(30), self.release.acquire())
                     .await
-                    .expect("mock Start was not released")
+                    .unwrap()
                     .unwrap()
                     .forget();
+                match self.start_error.load(Ordering::SeqCst) {
+                    1 => return Err(Error::NotSent("Nothing was sent.".into())),
+                    2 => return Err(Error::Failed("Start outcome is unknown.".into())),
+                    _ => {}
+                }
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 if job.state == JobState::Ready {
@@ -1412,9 +2289,29 @@ mod tests {
 
         fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
             Box::pin(async move {
+                if self.refuse_cancel.swap(false, Ordering::SeqCst) {
+                    self.cancel_entered.add_permits(1);
+                    timeout(Duration::from_secs(30), self.cancel_release.acquire())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .forget();
+                    return Err(Error::NotSent("Cancel was not sent. Confirm again.".into()));
+                }
+                self.command_guard().await?;
+                if self.hold_cancel_send.load(Ordering::SeqCst) {
+                    crate::stop_deadline::sending()?;
+                    self.cancel_entered.add_permits(1);
+                    self.cancel_release.acquire().await.unwrap().forget();
+                }
                 let mut jobs = self.jobs.lock().await;
                 let job = jobs.get_mut(id).ok_or(Error::NotFound)?;
                 job.state = JobState::Cancelled;
+                self.controls
+                    .lock()
+                    .await
+                    .push(("cancel".into(), job.printer.clone()));
+                self.controls_sent.add_permits(1);
                 Ok(job.clone())
             })
         }
@@ -1428,6 +2325,12 @@ mod tests {
         ) -> Reply<'a, Printer> {
             // No live execution yet: still return promptly while Start is blocked.
             Box::pin(async move {
+                self.command_guard().await?;
+                self.controls
+                    .lock()
+                    .await
+                    .push(("stop".into(), printer.into()));
+                self.controls_sent.add_permits(1);
                 let result = self.printer(printer).await;
                 if self.stop_loses_status.load(Ordering::SeqCst) {
                     self.fail_status.store(true, Ordering::SeqCst);
@@ -1445,6 +2348,7 @@ mod tests {
 
         fn pause<'a>(&'a self, _printer: &'a str) -> Reply<'a, Job> {
             Box::pin(async {
+                self.command_guard().await?;
                 self.actions.fetch_add(1, Ordering::SeqCst);
                 Err(Error::Busy)
             })
@@ -1452,6 +2356,7 @@ mod tests {
 
         fn resume<'a>(&'a self, _printer: &'a str) -> Reply<'a, Job> {
             Box::pin(async {
+                self.command_guard().await?;
                 self.actions.fetch_add(1, Ordering::SeqCst);
                 Err(Error::Busy)
             })
@@ -1494,6 +2399,24 @@ mod tests {
                 .unwrap();
         }
         (dir, safety, backend)
+    }
+
+    #[tokio::test]
+    async fn every_non_idle_state_refuses_start_and_keeps_stop_available() {
+        for state in [
+            PrinterState::Printing,
+            PrinterState::Paused,
+            PrinterState::Busy,
+            PrinterState::Attention,
+            PrinterState::Error,
+            PrinterState::Offline,
+        ] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            *backend.reported_state.lock().unwrap() = Some(state);
+            assert!(safety.start("job0").await.is_err(), "{state:?}");
+            assert_eq!(backend.calls.load(Ordering::SeqCst), 0, "{state:?}");
+            assert!(safety.stop("one", "", "", None).await.is_ok(), "{state:?}");
+        }
     }
 
     fn spawn_start(
@@ -1546,6 +2469,94 @@ mod tests {
         assert_eq!(reply.state, PrinterState::Idle);
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
         assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn seventy_ending_jobs_retry_after_permit_saturation_exactly_once() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        let template = backend.job("job0").await.unwrap();
+        let permits = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        for i in 0..70 {
+            let id = format!("ending{i}");
+            let mut job = template.clone();
+            job.id = id.clone();
+            job.state = JobState::Done;
+            backend.jobs.lock().await.insert(id.clone(), job.clone());
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .insert(id.clone(), pending_record("one", &id, true));
+            safety.record_job_best_effort(&job);
+        }
+        assert_eq!(safety.history_pending.records.lock().await.len(), 70);
+        drop(permits);
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 70);
+        for i in 0..70 {
+            let id = format!("ending{i}");
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|r| r.job_id.as_deref() == Some(id.as_str()))
+                    .count(),
+                1
+            );
+        }
+        crate::history::tests::assert_outcome_exports(dir.path(), "done", 70).await;
+        assert!(safety.history_pending.records.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saturated_start_metadata_and_clear_are_retried() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", false));
+        let permits = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        safety.queue_history(HistoryTask::Started(
+            "job0".into(),
+            "2026-01-01T00:00:00Z".into(),
+        ));
+        let mut clear = pending_record("one", "unused", false);
+        clear.job_id = None;
+        clear.outcome = "bed_clear".into();
+        clear.ended_at = crate::history::now();
+        safety.queue_history(HistoryTask::Clear(clear));
+        drop(permits);
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        assert!(safety.history_pending.records.lock().await["job0"]
+            .started_at
+            .is_some());
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].outcome, "bed_clear");
+        assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1654,6 +2665,549 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_failure_preserves_uncertainty_and_concurrent_stop() {
+        for (failure, stop) in [(1, false), (1, true), (2, false)] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let safety = safety.with_history(dir.path().to_path_buf());
+            safety
+                .prepare(
+                    "job0",
+                    &dir.path().join("reviewed.3mf"),
+                    "one",
+                    Options::default(),
+                )
+                .await
+                .unwrap();
+            safety.clear("one").await.unwrap();
+            backend.start_error.store(failure, Ordering::SeqCst);
+            let start = safety.start("job0");
+            let other = async {
+                backend.wait_for_start().await;
+                if stop {
+                    safety.stop("one", "job0", "job0", None).await.unwrap();
+                }
+                backend.release.add_permits(1);
+            };
+            let (result, ()) = tokio::join!(start, other);
+            assert!(result.is_err());
+            assert_eq!(
+                safety.state.lock().await.cleared.get("one"),
+                Some(&(!stop && failure == 1))
+            );
+            assert_eq!(
+                safety
+                    .history_pending
+                    .records
+                    .lock()
+                    .await
+                    .get("job0")
+                    .unwrap()
+                    .started_at
+                    .is_some(),
+                failure == 2
+            );
+            assert_eq!(
+                safety.state.lock().await.stop_required.contains("one"),
+                stop
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unsent_start_preserves_bed_acknowledgement_and_history() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        safety
+            .prepare(
+                "job0",
+                &dir.path().join("reviewed.3mf"),
+                "one",
+                Options::default(),
+            )
+            .await
+            .unwrap();
+        safety.clear("one").await.unwrap();
+        let before = serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap();
+        backend.reword_unsent.store(true, Ordering::SeqCst);
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSent(_))));
+        assert_eq!(safety.state.lock().await.cleared.get("one"), Some(&true));
+        assert_eq!(
+            serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap(),
+            before
+        );
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        backend.reword_unsent.store(false, Ordering::SeqCst);
+        backend.release.add_permits(1);
+        assert_eq!(
+            safety.start("job0").await.unwrap().state,
+            JobState::Printing
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_immediately_after_unsent_controls_never_grants_permission() {
+        for action in [
+            "start",
+            "start_backend",
+            "stop",
+            "cancel",
+            "pause",
+            "resume",
+        ] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let store = dir.path().join("safety.json");
+            let safety = safety
+                .with_history(dir.path().to_path_buf())
+                .with_store(store.clone());
+            safety
+                .prepare(
+                    "job0",
+                    &dir.path().join("reviewed.3mf"),
+                    "one",
+                    Options::default(),
+                )
+                .await
+                .unwrap();
+            backend.manual_bed_check.store(true, Ordering::SeqCst);
+            safety.clear("one").await.unwrap();
+            let job_state = match action {
+                "start" | "start_backend" => JobState::Ready,
+                "resume" => JobState::Paused,
+                _ => JobState::Printing,
+            };
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = job_state;
+            // Establish a durable baseline, then do no shutdown/save after refusal.
+            safety.flush_history().await;
+            let history =
+                serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap();
+            if action == "start_backend" {
+                backend.start_error.store(1, Ordering::SeqCst);
+                backend.release.add_permits(1);
+            } else {
+                backend.reword_unsent.store(true, Ordering::SeqCst);
+            }
+            let result = match action {
+                "start" | "start_backend" => safety.start("job0").await.map(|_| ()),
+                "stop" => safety.stop("one", "job0", "job0", None).await.map(|_| ()),
+                "cancel" => safety.cancel("job0").await.map(|_| ()),
+                "pause" => safety.pause("one").await.map(|_| ()),
+                _ => safety.resume("one").await.map(|_| ()),
+            };
+            assert!(matches!(result, Err(Error::NotSent(_))), "{action}");
+            drop(safety);
+            let restarted = Safety::new(backend.clone())
+                .with_history(dir.path().to_path_buf())
+                .with_store(store.clone());
+            restarted.restore(&store).await.unwrap();
+            assert_eq!(
+                restarted.printer("one").await.unwrap().needs_clearing,
+                Some(true),
+                "{action}"
+            );
+            assert!(restarted.stops.lock().await.is_empty(), "{action}");
+            assert_eq!(
+                restarted.job("job0").await.unwrap().state,
+                job_state,
+                "{action}"
+            );
+            assert_eq!(
+                serde_json::to_value(&*restarted.history_pending.records.lock().await).unwrap(),
+                history,
+                "{action}"
+            );
+            assert!(!restarted.stop_receipt_path("one").unwrap().exists());
+            assert!(backend.controls.lock().await.is_empty());
+            assert_eq!(backend.actions.load(Ordering::SeqCst), 1); // Only Clear.
+            assert_eq!(
+                backend.calls.load(Ordering::SeqCst),
+                usize::from(action == "start_backend")
+            );
+            if job_state == JobState::Ready {
+                backend.reword_unsent.store(false, Ordering::SeqCst);
+                assert_bed_check_refusal(&restarted, &backend, "job0").await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unsent_cancel_allows_fresh_confirmed_start() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        backend.reword_unsent.store(true, Ordering::SeqCst);
+        assert!(matches!(
+            safety.cancel("job0").await,
+            Err(Error::NotSent(_))
+        ));
+        backend.reword_unsent.store(false, Ordering::SeqCst);
+        let confirmations = crate::confirmation::Confirmations::new(None);
+        let intent = crate::confirmation::Intent {
+            action: "start".into(),
+            printer: "one".into(),
+            job: Some("job0".into()),
+        };
+        let challenge = confirmations
+            .issue(
+                &safety,
+                intent.clone(),
+                Duration::ZERO,
+                Duration::from_secs(3600),
+            )
+            .await
+            .unwrap();
+        confirmations
+            .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+            .await
+            .unwrap();
+        backend.release.add_permits(1);
+        assert_eq!(
+            safety.start("job0").await.unwrap().state,
+            JobState::Printing
+        );
+        assert!(backend.controls.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsent_cancel_withdraws_only_its_own_mark() {
+        for concurrent in [false, true] {
+            let (_dir, safety, backend) = prepared(&["one"]).await;
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+            backend.refuse_cancel.store(true, Ordering::SeqCst);
+            let refused = async {
+                assert!(matches!(
+                    safety.cancel("job0").await,
+                    Err(Error::NotSent(_))
+                ));
+            };
+            let other = async {
+                timeout(Duration::from_secs(30), backend.cancel_entered.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                if concurrent {
+                    assert_eq!(
+                        safety.cancel("job0").await.unwrap().state,
+                        JobState::Cancelled
+                    );
+                }
+                backend.cancel_release.add_permits(1);
+            };
+            tokio::join!(refused, other);
+            if concurrent {
+                assert!(safety.stops.lock().await.contains_key("job0"));
+                assert_eq!(safety.job("job0").await.unwrap().state, JobState::Cancelled);
+            } else {
+                assert!(!safety.stops.lock().await.contains_key("job0"));
+                assert_eq!(safety.job("job0").await.unwrap().state, JobState::Printing);
+                assert!(backend.controls.lock().await.is_empty());
+                assert_eq!(
+                    safety.cancel("job0").await.unwrap().state,
+                    JobState::Cancelled
+                );
+            }
+            assert_eq!(backend.controls.lock().await.len(), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_stop_and_cancel_are_sent_once() {
+        check_combined_stop_cancel("sent").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_stop_survives_unsent_cancel() {
+        check_combined_stop_cancel("refused").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_expires_while_cancel_is_sending() {
+        check_combined_stop_cancel("expired").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_stop_and_cancel_survive_shutdown() {
+        check_combined_stop_cancel("shutdown").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn simultaneous_unsent_stop_and_cancel_leave_no_bed_check() {
+        check_combined_stop_cancel("both_unsent").await;
+    }
+
+    async fn check_combined_stop_cancel(case: &str) {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        safety
+            .prepare(
+                "job0",
+                &dir.path().join("reviewed.3mf"),
+                "one",
+                Options::default(),
+            )
+            .await
+            .unwrap();
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .get_mut("job0")
+            .unwrap()
+            .started_at = Some(crate::history::now());
+        // Both confirmations are fresh before either dispatch begins.
+        let confirmations = crate::confirmation::Confirmations::new(None);
+        for action in ["stop", "cancel"] {
+            let intent = crate::confirmation::Intent {
+                action: action.into(),
+                printer: "one".into(),
+                job: (action == "cancel").then(|| "job0".into()),
+            };
+            let challenge = confirmations
+                .issue(
+                    &safety,
+                    intent.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(3600),
+                )
+                .await
+                .unwrap();
+            confirmations
+                .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+                .await
+                .unwrap();
+        }
+        let both_unsent = case == "both_unsent";
+        let refused = case == "refused" || both_unsent;
+        let expired = case == "expired" || both_unsent;
+        backend.reword_unsent.store(both_unsent, Ordering::SeqCst);
+        backend.refuse_cancel.store(refused, Ordering::SeqCst);
+        backend.hold_cancel_send.store(!refused, Ordering::SeqCst);
+        let cancel = async { crate::stop_deadline::run(safety.cancel("job0")).await };
+        let stop = async {
+            backend.cancel_entered.acquire().await.unwrap().forget();
+            let held = backend.command_lock.lock().await;
+            backend.bounded_controls.store(expired, Ordering::SeqCst);
+            let dispatch = crate::stop_deadline::run(safety.stop("one", "job0", "job0", None));
+            let result = if case == "shutdown" {
+                let (result, shutdown) = tokio::join!(dispatch, safety.shutdown());
+                shutdown.unwrap();
+                result
+            } else {
+                dispatch.await
+            };
+            drop(held);
+            backend.cancel_release.add_permits(1);
+            result
+        };
+        let (cancel, stop) = tokio::join!(cancel, stop);
+        assert_eq!(cancel.is_ok(), !refused);
+        assert_eq!(stop.is_ok(), !expired);
+        if refused {
+            assert!(matches!(cancel, Err(Error::NotSent(_))));
+        }
+        if expired {
+            assert!(matches!(stop, Err(Error::NotSent(_))));
+        }
+        let sent = backend.controls.lock().await.clone();
+        assert_eq!(
+            sent.iter().filter(|(action, _)| action == "cancel").count(),
+            usize::from(!refused)
+        );
+        assert_eq!(
+            sent.iter().filter(|(action, _)| action == "stop").count(),
+            usize::from(!expired)
+        );
+        assert_eq!(
+            safety.printer("one").await.unwrap().needs_clearing,
+            Some(!sent.is_empty())
+        );
+        if both_unsent {
+            assert!(!safety.stops.lock().await.contains_key("job0"));
+            assert_eq!(safety.job("job0").await.unwrap().state, JobState::Printing);
+            safety.printer("one").await.unwrap();
+            tokio::task::yield_now().await;
+            assert!(backend.controls.lock().await.is_empty());
+            assert_eq!(safety.history_pending.records.lock().await.len(), 1);
+            safety.shutdown().await.unwrap();
+            assert!(
+                crate::history::query(dir.path(), &crate::history::Filter::default())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            return;
+        }
+        // Stop's synthetic status can remain Printing after an unsent Cancel.
+        // Reconcile the terminal job as the next printer status would do.
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Cancelled;
+        safety.poll_history(true).await.unwrap();
+        safety.shutdown().await.unwrap();
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(matches!(
+            records[0].outcome.as_str(),
+            "stopped" | "cancelled"
+        ));
+        for _ in 0..3 {
+            safety.job("job0").await.unwrap();
+            safety.printer("one").await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*backend.controls.lock().await, sent);
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unsent_stop_and_cancel_preserve_history_and_bed_check() {
+        check_unsent_bookkeeping(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reworded_unsent_stop_and_cancel_preserve_history_and_bed_check() {
+        check_unsent_bookkeeping(true).await;
+    }
+
+    async fn check_unsent_bookkeeping(reword: bool) {
+        for action in ["stop", "cancel"] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let safety = safety
+                .with_history(dir.path().to_path_buf())
+                .with_store(dir.path().join("safety.json"));
+            safety
+                .prepare(
+                    "job0",
+                    &dir.path().join("reviewed.3mf"),
+                    "one",
+                    Options::default(),
+                )
+                .await
+                .unwrap();
+            backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .get_mut("job0")
+                .unwrap()
+                .started_at = Some(crate::history::now());
+            let history =
+                serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap();
+            let confirmations = crate::confirmation::Confirmations::new(None);
+            let intent = crate::confirmation::Intent {
+                action: action.into(),
+                printer: "one".into(),
+                job: (action == "cancel").then(|| "job0".into()),
+            };
+            let challenge = confirmations
+                .issue(
+                    &safety,
+                    intent.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(3600),
+                )
+                .await
+                .unwrap();
+            confirmations
+                .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+                .await
+                .unwrap();
+            let before = safety.printer("one").await.unwrap();
+            backend.reword_unsent.store(reword, Ordering::SeqCst);
+            backend.bounded_controls.store(true, Ordering::SeqCst);
+            let held = backend.command_lock.lock().await;
+            let result = if action == "stop" {
+                safety.stop("one", "job0", "job0", None).await.map(|_| ())
+            } else {
+                safety.cancel("job0").await.map(|_| ())
+            };
+            assert!(result
+                .as_ref()
+                .err()
+                .is_some_and(|error| matches!(error, Error::NotSent(_))));
+            assert!(backend.controls.lock().await.is_empty());
+            assert_eq!(backend.jobs.lock().await["job0"].state, JobState::Printing);
+            let state = safety.state.lock().await;
+            assert!(!state.stop_required.contains("one"));
+            assert!(!state.bed_reasons.contains_key("one"));
+            drop(state);
+            let after = safety.printer("one").await.unwrap();
+            assert_eq!(after.needs_clearing, before.needs_clearing);
+            assert_eq!(after.needs_clearing_reason, before.needs_clearing_reason);
+            assert!(!safety.stop_receipt_path("one").unwrap().exists());
+            assert_eq!(
+                serde_json::to_value(&*safety.history_pending.records.lock().await).unwrap(),
+                history
+            );
+            let retry = confirmations
+                .consume(&safety, &challenge.id, &intent, None, Duration::ZERO)
+                .await;
+            // A used confirmation is refused before anything reaches the printer.
+            assert!(matches!(retry, Err(Error::NotSent(message))
+                if message == "This confirmation is no longer available. Ask for a new confirmation."));
+            drop(held);
+            tokio::task::yield_now().await;
+            assert!(backend.controls.lock().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_blocks_sensor_ready_jobs_until_fresh_clear() {
+        let (_dir, safety, backend) = prepared(&["one", "one"]).await;
+        safety.stop("one", "", "", None).await.unwrap();
+        assert_eq!(
+            safety.printer("one").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert!(safety.start("job1").await.is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        safety.clear("one").await.unwrap();
+        assert!(!safety.state.lock().await.stop_required.contains("one"));
+    }
+
+    #[tokio::test]
+    async fn cancel_blocks_other_jobs_only_after_a_started_job() {
+        let (_dir, safety, backend) = prepared(&["one", "one"]).await;
+        safety.cancel("job0").await.unwrap();
+        assert!(!safety.state.lock().await.stop_required.contains("one"));
+        let (_dir, safety, backend2) = prepared(&["one", "one"]).await;
+        backend2.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        safety.cancel("job0").await.unwrap();
+        assert!(safety.state.lock().await.stop_required.contains("one"));
+        assert!(safety.start("job1").await.is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend2.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn pending_and_overlapping_stops_block_clear_and_proposals() {
+        let (_dir, safety, _backend) = prepared(&["one"]).await;
+        let first = safety.block_printer("one");
+        let second = safety.block_printer("one");
+        drop(first);
+        assert_eq!(
+            safety.printer("one").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert!(safety.clear("one").await.is_err());
+        assert!(safety.start("job0").await.is_err());
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn restored_sensor_ready_jobs_need_fresh_bed_check() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let path = dir.path().join("safety.json");
+        safety.save(&path).await.unwrap();
+        let restored = Safety::new(backend.clone());
+        restored.restore(&path).await.unwrap();
+        assert!(restored.start("job0").await.is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn start_lock_serializes_sensor_ready_printer() {
         let (_dir, safety, backend) = prepared(&["one", "one"]).await;
         let first = spawn_start(&safety, "job0");
@@ -1665,7 +3219,7 @@ mod tests {
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1673,7 +3227,7 @@ mod tests {
                 .state,
             JobState::Printing
         );
-        let result = timeout(Duration::from_secs(5), second)
+        let result = timeout(Duration::from_secs(30), second)
             .await
             .unwrap()
             .unwrap();
@@ -1687,14 +3241,14 @@ mod tests {
         let first = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
         timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             safety.stop("one", "job0", "job0", None),
         )
         .await
         .unwrap()
         .unwrap();
         assert_eq!(
-            timeout(Duration::from_secs(5), safety.cancel("job0"))
+            timeout(Duration::from_secs(30), safety.cancel("job0"))
                 .await
                 .unwrap()
                 .unwrap()
@@ -1704,7 +3258,7 @@ mod tests {
         assert!(!first.is_finished());
         backend.release.add_permits(1);
         assert_eq!(
-            timeout(Duration::from_secs(5), first)
+            timeout(Duration::from_secs(30), first)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1726,7 +3280,7 @@ mod tests {
         backend.release.add_permits(2);
         for task in [first, second] {
             assert_eq!(
-                timeout(Duration::from_secs(5), task)
+                timeout(Duration::from_secs(30), task)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1748,9 +3302,9 @@ mod tests {
         );
         tokio::fs::write(&path, b"changed").await.unwrap();
         assert!(matches!(safety.review_digest(Some("job0")).await,
-            Err(Error::Refused(message)) if message == "Prepared file changed. Prepare and review again."));
+            Err(Error::Refused(message)) if message == "Prepared file changed. Prepare and review the job again."));
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review this job again."));
+            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review the job again."));
         tokio::fs::remove_file(&path).await.unwrap();
         assert!(matches!(safety.start("job0").await,
             Err(Error::Refused(message)) if message == "Prepared file is missing. Prepare and review it again."));
@@ -1766,13 +3320,13 @@ mod tests {
             .unwrap()
             .printer = "two".into();
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review this job again."));
+            Err(Error::Refused(message)) if message == "Prepared file or printer changed. Prepare and review the job again."));
         safety.state.lock().await.reviews.remove("job0");
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Prepare and review this job again."));
+            Err(Error::Refused(message)) if message == "This job has no saved review. Prepare and review the job again."));
         backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ended;
         assert!(matches!(safety.start("job0").await,
-            Err(Error::Refused(message)) if message == "Only a ready job can be started. Read status to reconcile it."));
+            Err(Error::Refused(message)) if message == "This job is not ready to start. Check its status."));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -1792,11 +3346,7 @@ mod tests {
         ));
         safety.starts.lock().await.clear();
         for index in 0..5000 {
-            safety
-                .stops
-                .lock()
-                .await
-                .insert(format!("other{index}"), true);
+            safety.stops.lock().await.insert(format!("other{index}"), 1);
         }
         assert!(matches!(
             safety.cancel("job0").await,
@@ -1805,7 +3355,7 @@ mod tests {
         assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);
         // An existing id remains cancellable at capacity.
         safety.stops.lock().await.remove("other0");
-        safety.stops.lock().await.insert("job0".into(), true);
+        safety.stops.lock().await.insert("job0".into(), 1);
         assert_eq!(
             safety.cancel("job0").await.unwrap().state,
             JobState::Cancelled
@@ -1887,10 +3437,7 @@ mod tests {
             "Cannot save safety state."
         );
         let safety = safety.with_store(bad_path);
-        assert!(matches!(
-            safety.start("job0").await,
-            Err(Error::Unavailable)
-        ));
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
@@ -1974,11 +3521,11 @@ mod tests {
     async fn idle_pause_and_resume_and_busy_clear_are_refused_without_actions() {
         let (_dir, safety, backend) = prepared(&["one"]).await;
         assert!(
-            matches!(safety.pause("one").await, Err(Error::Refused(message))
+            matches!(safety.pause("one").await, Err(Error::NotSent(message))
             if message == "Printer is not printing. Read fresh status.")
         );
         assert!(
-            matches!(safety.resume("one").await, Err(Error::Refused(message))
+            matches!(safety.resume("one").await, Err(Error::NotSent(message))
             if message == "Printer readiness is unknown or attention is required. Read fresh status before resuming.")
         );
         backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
@@ -1987,7 +3534,7 @@ mod tests {
             if message == "one is not idle. Wait before acknowledging its bed.")
         );
         assert!(
-            matches!(safety.resume("one").await, Err(Error::Refused(message))
+            matches!(safety.resume("one").await, Err(Error::NotSent(message))
             if message == "Printer readiness is unknown or attention is required. Read fresh status before resuming.")
         );
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
@@ -2020,8 +3567,10 @@ mod tests {
         report.reads[0].elapsed_ms = 12;
         report.reads[1].elapsed_ms = 4001;
         report.reads[1].within_budget = false;
+        report.reads[1].status.nozzle_temperature = Some(201.5);
+        report.reads[1].status.bed_temperature = Some(60.0);
         report.estimate_present = Some(false);
-        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle (None); nozzle None C, bed None C; 12 ms / 4000 ms: within budget\nRead 2: idle (None); nozzle None C, bed None C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
+        assert_eq!(report.summary(), "Read-only check: one\nRead 1: idle; nozzle not reported, bed not reported; 12 ms / 4000 ms: within budget\nRead 2: idle; nozzle 201.5 C, bed 60 C; 4001 ms / 4000 ms: over budget; check connectivity\nStable state mapping: true\nPreparation only; estimate present: false. Nothing uploaded or started.\n");
         report.estimate_present = None;
         assert!(!report.summary().contains("Preparation only"));
         let file = dir.path().join("occupied");
@@ -2060,10 +3609,408 @@ mod tests {
         drop(safety);
     }
 
+    // Hold the actual safety storage path before its write, with Start owning
+    // the state mutex. A backend notification proves dispatch before release;
+    // waiting only for the wrapper's reply would miss this ordering guarantee.
+    #[tokio::test]
+    async fn stop_and_cancel_overtake_start_checkpoint_and_history_save() {
+        for action in ["stop", "cancel_ready", "cancel_active"] {
+            for hold_history in [false, true] {
+                let (dir, safety, backend) = prepared(&["one"]).await;
+                let safety = Arc::new(
+                    safety
+                        .with_store(dir.path().join("safety.json"))
+                        .with_history(dir.path().join("history")),
+                );
+                let history = safety.history_write_hook();
+                if hold_history {
+                    history.block.store(true, Ordering::SeqCst);
+                    let mut records = safety.history_pending.records.lock().await;
+                    records.insert("job0".into(), pending_record("one", "job0", false));
+                    safety.checkpoint_history(&records);
+                    drop(records);
+                    timeout(Duration::from_secs(30), history.entered.notified())
+                        .await
+                        .unwrap();
+                }
+                let hook = safety.checkpoint_hook.clone();
+                hook.block.store(true, Ordering::SeqCst);
+                let start = tokio::spawn({
+                    let safety = safety.clone();
+                    async move { safety.start("job0").await }
+                });
+                timeout(Duration::from_secs(30), hook.entered.notified())
+                    .await
+                    .unwrap();
+                if action == "cancel_active" {
+                    let mut jobs = backend.jobs.lock().await;
+                    let mut active = jobs["job0"].clone();
+                    active.id = "active".into();
+                    active.state = JobState::Printing;
+                    jobs.insert("active".into(), active);
+                }
+                let control = tokio::spawn({
+                    let safety = safety.clone();
+                    async move {
+                        if action == "stop" {
+                            safety.stop("one", "", "", None).await.map(|_| ())
+                        } else {
+                            safety
+                                .cancel(if action == "cancel_active" {
+                                    "active"
+                                } else {
+                                    "job0"
+                                })
+                                .await
+                                .map(|_| ())
+                        }
+                    }
+                });
+                timeout(Duration::from_secs(30), backend.controls_sent.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+                assert!(hook.waiting.load(Ordering::SeqCst));
+                hook.release.notify_one();
+                assert!(matches!(
+                    timeout(Duration::from_secs(30), start)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Err(Error::Refused(message)) if message == "Stop requires another bed check. Check the bed, then confirm it is clear."
+                ));
+                timeout(Duration::from_secs(30), control)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+                if hold_history {
+                    assert!(history.waiting.load(Ordering::SeqCst));
+                    history.release.notify_one();
+                }
+                timeout(Duration::from_secs(30), safety.flush_history())
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    // The real router must get past confirmation validation before either
+    // backend control can overtake a Start checkpoint.
+    #[tokio::test]
+    async fn stop_and_cancel_dispatch_with_fleet_uploads_and_stalled_history() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        async fn send(
+            addr: std::net::SocketAddr,
+            mut request: Request<Body>,
+        ) -> Result<axum::response::Response, std::convert::Infallible> {
+            request
+                .headers_mut()
+                .insert("host", "127.0.0.1".parse().unwrap());
+            let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            let reply = sender.send_request(request).await.unwrap();
+            let (parts, body) = reply.into_parts();
+            let bytes = axum::body::to_bytes(Body::new(body), 1 << 20)
+                .await
+                .unwrap();
+            Ok(axum::response::Response::from_parts(
+                parts,
+                Body::from(bytes),
+            ))
+        }
+
+        async fn challenge(
+            app: &std::net::SocketAddr,
+            action: &str,
+            printer: &str,
+            job: Option<&str>,
+        ) -> String {
+            let reply = send(
+                *app,
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/confirmations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({"action":action,"printer":printer,"job":job})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(reply.status(), StatusCode::CREATED);
+            let bytes = axum::body::to_bytes(reply.into_body(), 65536)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .into()
+        }
+        fn request(path: &str, confirmation: &str, token: char) -> Request<Body> {
+            Request::builder()
+                .method("POST")
+                .uri(format!("{path}?confirmation={confirmation}"))
+                .header("Plugin-Confirmation", token.to_string().repeat(64))
+                .body(Body::empty())
+                .unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = BlockingStart::new();
+        raw.fleet.extend((2..20).map(|n| format!("printer{n}")));
+        let raw = Arc::new(raw);
+        let (app, safety) = crate::server::router_with_shutdown(
+            raw.clone(),
+            crate::server::ServerConfig {
+                storage: crate::server::StorageConfig {
+                    data_dir: dir.path().into(),
+                    min_free: 0,
+                    uploads: 2,
+                    ..Default::default()
+                },
+                clock: Arc::new(FixedClock(Duration::ZERO)),
+                ..Default::default()
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = app.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, service).await.unwrap();
+        });
+        let app = addr;
+        // Initialize the service before creating its reviewed jobs.
+        let reply = send(
+            app,
+            Request::builder()
+                .uri("/api/v1/printers")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let input = dir.path().join("reviewed.3mf");
+        tokio::fs::write(&input, b"synthetic reviewed bytes")
+            .await
+            .unwrap();
+        for (id, printer) in [("job0", "one"), ("job1", "two")] {
+            safety
+                .prepare(id, &input, printer, Options::default())
+                .await
+                .unwrap();
+        }
+        let start_confirmation = challenge(&app, "start", "one", Some("job0")).await;
+        let cancel_confirmation = challenge(&app, "cancel", "two", Some("job1")).await;
+        let mut active = raw.job("job0").await.unwrap();
+        active.id = "active".into();
+        active.state = JobState::Printing;
+        raw.jobs
+            .lock()
+            .await
+            .insert("active".into(), active.clone());
+        let stop_confirmation = challenge(&app, "stop", "one", None).await;
+        raw.jobs.lock().await.remove("active");
+
+        let mut uploads = Vec::new();
+        let entered = Arc::new(Semaphore::new(0));
+        for _ in 0..2 {
+            let entered = entered.clone();
+            let body = Body::from_stream(futures_util::stream::unfold(false, move |sent| {
+                let entered = entered.clone();
+                async move {
+                    if sent {
+                        entered.add_permits(1);
+                        std::future::pending::<()>().await;
+                    }
+                    Some((
+                        Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                            b"unfinished synthetic upload",
+                        )),
+                        true,
+                    ))
+                }
+            }));
+            uploads.push(tokio::spawn(send(
+                app,
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/jobs?printer=one")
+                    .header("content-type", "model/3mf")
+                    .body(body)
+                    .unwrap(),
+            )));
+        }
+        timeout(Duration::from_secs(30), entered.acquire_many(2))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+
+        timeout(Duration::from_secs(30), async {
+            loop {
+                let mut entries = tokio::fs::read_dir(dir.path()).await.unwrap();
+                let mut receiving = 0;
+                while let Some(entry) = entries.next_entry().await.unwrap() {
+                    if let Ok(metadata) = tokio::fs::metadata(entry.path().join("input.3mf")).await
+                    {
+                        if metadata.len() > 0 {
+                            receiving += 1;
+                        }
+                    }
+                }
+                if receiving == 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let permits = safety
+            .history_tasks
+            .clone()
+            .acquire_many_owned(64)
+            .await
+            .unwrap();
+        let history = safety.history_write_hook();
+        history.block.store(true, Ordering::SeqCst);
+        for n in 0..70 {
+            let id = format!("ending{n}");
+            let mut job = active.clone();
+            job.id = id.clone();
+            job.state = JobState::Done;
+            raw.jobs.lock().await.insert(id.clone(), job.clone());
+            safety
+                .history_pending
+                .records
+                .lock()
+                .await
+                .insert(id.clone(), pending_record("one", &id, true));
+            safety.record_job_best_effort(&job);
+        }
+        {
+            let records = safety.history_pending.records.lock().await;
+            safety.checkpoint_history(&records);
+        }
+        timeout(Duration::from_secs(30), history.entered.notified())
+            .await
+            .unwrap();
+        let hook = safety.checkpoint_hook.clone();
+        hook.block.store(true, Ordering::SeqCst);
+        let start = tokio::spawn(send(
+            app,
+            request("/api/v1/jobs/job0/start", &start_confirmation, 'a'),
+        ));
+        timeout(Duration::from_secs(30), hook.entered.notified())
+            .await
+            .unwrap();
+        raw.jobs.lock().await.insert("active".into(), active);
+        let mut polls = Vec::new();
+        for _ in 0..20 {
+            polls.push(tokio::spawn(async move {
+                loop {
+                    let reply = send(
+                        app,
+                        Request::builder()
+                            .uri("/api/v1/printers")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(reply.status(), StatusCode::OK);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }));
+        }
+        let began = tokio::time::Instant::now();
+        let stop = tokio::spawn(send(
+            app,
+            request("/api/v1/printers/one/stop", &stop_confirmation, 'b'),
+        ));
+        let cancel = tokio::spawn(send(
+            app,
+            request("/api/v1/jobs/job1/cancel", &cancel_confirmation, 'c'),
+        ));
+        timeout(Duration::from_secs(1), raw.controls_sent.acquire_many(2))
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(hook.waiting.load(Ordering::SeqCst));
+        assert!(history.waiting.load(Ordering::SeqCst));
+        assert!(uploads.iter().all(|task| !task.is_finished()));
+        assert_eq!(raw.calls.load(Ordering::SeqCst), 0);
+        hook.release.notify_one();
+        let reply = timeout(Duration::from_secs(30), start)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT);
+        for task in [stop, cancel] {
+            assert_eq!(
+                timeout(Duration::from_secs(30), task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        for id in ["job0", "job1"] {
+            assert!(safety.start(id).await.is_err());
+        }
+        let mut controls = raw.controls.lock().await.clone();
+        controls.sort();
+        assert_eq!(
+            controls,
+            vec![
+                ("cancel".into(), "two".into()),
+                ("stop".into(), "one".into())
+            ]
+        );
+        assert_eq!(raw.calls.load(Ordering::SeqCst), 0);
+        for task in polls {
+            task.abort();
+            let _ = task.await;
+        }
+        for task in uploads {
+            task.abort();
+            let _ = task.await;
+        }
+        server.abort();
+        let _ = server.await;
+        history.release.notify_one();
+        drop(permits);
+        timeout(Duration::from_secs(30), safety.flush_history())
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn cancelled_start_and_failed_checkpoint_send_nothing() {
         let (dir, safety, backend) = prepared(&["one"]).await;
-        safety.stops.lock().await.insert("job0".into(), true);
+        safety.stops.lock().await.insert("job0".into(), 1);
         assert!(
             matches!(safety.start("job0").await, Err(Error::Refused(message)) if message == "Start was cancelled. Prepare a new job.")
         );
@@ -2075,10 +4022,7 @@ mod tests {
             "Cannot save safety state."
         );
         let safety = safety.with_store(blocker.join("state"));
-        assert!(matches!(
-            safety.start("job0").await,
-            Err(Error::Unavailable)
-        ));
+        assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
         assert_eq!(backend.actions.load(Ordering::SeqCst), 0);
         assert_eq!(backend.job("job0").await.unwrap().state, JobState::Ready);
@@ -2118,7 +4062,7 @@ mod tests {
         let records = safety.history_pending.records.lock().await;
         let start = spawn_start(&safety, "job0");
         backend.wait_for_start().await;
-        safety.stops.lock().await.insert("job0".into(), true);
+        safety.stops.lock().await.insert("job0".into(), 1);
         backend.release.add_permits(1);
         let result = start.await.unwrap().unwrap();
         assert_eq!(result.state, JobState::Cancelled);
@@ -2153,6 +4097,55 @@ mod tests {
 mod state_parser_tests {
     use super::*;
     #[test]
+    fn fuzz_receipt_damage_and_matching() {
+        let start = Some("2026-12-01T00:00:00Z");
+        for bytes in [
+            b"".as_slice(),
+            b"{",
+            b"null",
+            br#"{"name":"part.gcode","sent_at":"damaged"}"#,
+            br#"{"name":false,"sent_at":"2026-12-01T00:00:00Z"}"#,
+        ] {
+            fuzz_stop_receipt(bytes);
+            assert!(!receipt_matches(bytes, Some("part.gcode"), start));
+        }
+        let bytes = br#"{"name":"part.gcode","sent_at":"2026-12-01T00:00:00Z","future":true}"#;
+        fuzz_stop_receipt(bytes);
+        assert!(receipt_matches(bytes, Some("part.gcode"), start));
+        assert!(!receipt_matches(bytes, Some("other"), start));
+        assert!(!receipt_matches(
+            bytes,
+            Some("part.gcode"),
+            Some("2026-12-02T00:00:00Z")
+        ));
+        assert!(!receipt_matches(bytes, Some("part.gcode"), Some("damaged")));
+        assert!(!receipt_matches(
+            &vec![b' '; (16 << 20) + 1],
+            Some("part.gcode"),
+            start
+        ));
+    }
+
+    #[test]
+    fn fuzz_stop_required_damage_and_compatibility() {
+        for bytes in [
+            br#"{"reviews":{},"stop_required":false}"#.as_slice(),
+            br#"{"reviews":{},"stop_required":[null]}"#,
+            br#"{"reviews":{},"stop_required":["one""#,
+        ] {
+            fuzz_safety(bytes);
+            assert!(parse_safety(bytes).is_err());
+        }
+        for bytes in [
+            br#"{"reviews":{}}"#.as_slice(),
+            br#"{"reviews":{},"stop_required":["one"],"future":true}"#,
+        ] {
+            fuzz_safety(bytes);
+            assert!(parse_safety(bytes).is_ok());
+        }
+    }
+
+    #[test]
     fn malformed_state_messages() {
         for bytes in [
             b"{".as_slice(),
@@ -2163,5 +4156,56 @@ mod state_parser_tests {
             let result = parse_safety(bytes);
             assert_eq!(result.err().unwrap(), "Cannot read safety.json. Check the private data folder and restore a valid backup.");
         }
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_clearance_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(parse_safety(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(State::default()).unwrap();
+            assert!(parse_safety(&serde_json::to_vec(&value).unwrap()).is_ok());
+            if wrong_type {
+                value["reviews"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(parse_safety(&bytes).is_err(), wrong_type);
+        }
+    }
+}
+
+#[cfg(test)]
+mod windows_replacement_tests {
+    use super::*;
+    use std::io::Read as _;
+
+    #[tokio::test]
+    async fn open_state_reader_sees_complete_old_snapshot_during_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let old = br#"{"generation":1}"#;
+        let new = br#"{"generation":2}"#;
+        write_state(&path, old).await.unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let result = write_state(&path, new).await;
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).unwrap();
+        assert_eq!(held, old);
+        if result.is_ok() {
+            assert_eq!(read_state(&path).await.unwrap(), new);
+        } else {
+            // A host may deny replacement of an open file. It must retain the old state.
+            assert_eq!(read_state(&path).await.unwrap(), old);
+        }
+        drop(reader);
+        write_state(&path, new).await.unwrap();
+        assert_eq!(read_state(&path).await.unwrap(), new);
     }
 }

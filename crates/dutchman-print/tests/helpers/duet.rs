@@ -1,7 +1,6 @@
 //! Synthetic RepRapFirmware HTTP responses on a test-owned loopback socket.
 #![allow(dead_code)]
-#[path = "stalled_reply.rs"]
-mod stalled_reply;
+use super::stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -15,6 +14,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub replies: BTreeMap<String, Value>,
     pub password: Option<String>,
     pub sessions_full: bool,
@@ -41,9 +41,12 @@ pub struct Machine {
     pub upload_lost: bool,
     pub bad_size: bool,
     pub lost: bool,
+    /// Fail only M0, after recording its single arrival.
+    pub stop_failure: Option<String>,
     pub stall_start: Option<bool>,
     pub block: Option<String>,
     pub hold_controls: bool,
+    pub hold_reply: bool,
     /// Every request to this path is refused with 401, even with a fresh session.
     pub unauthorized: Option<String>,
     /// A blocked request is refused with 401 once released.
@@ -294,6 +297,14 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         "/rr_gcode" => {
             let code = query.get("gcode").cloned().unwrap_or_default();
             m.commands.push(code.clone());
+            if code == "M0" {
+                match m.stop_failure.as_deref() {
+                    Some("refused") => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                    Some("timed out") => return stalled_reply::response(false),
+                    Some("connection lost") => return Response::new(Body::new(Broken)),
+                    _ => {}
+                }
+            }
             if let Some(file) = code
                 .strip_prefix("M32 \"")
                 .and_then(|c| c.strip_suffix('"'))
@@ -333,6 +344,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
+    let value = crate::controls::optional(value, &m.optional);
+    if path == "/rr_gcode" && m.hold_reply {
+        m.hold_reply = false;
+        drop(m);
+        shared.entered.notify_one();
+        shared.release.notified().await;
+    }
     axum::Json(value).into_response()
 }
 impl Fake {
@@ -360,6 +378,7 @@ impl Fake {
                 heat: json!({"heaters":[{"current":59.0,"active":60,"standby":0,"state":"active"},{"current":201.5,"active":205,"standby":0,"state":"active"}],"bedHeaters":[0,-1,-1],"chamberHeaters":[-1]}),
                 firmware: "3.5.0".into(),
                 files: BTreeMap::new(),
+                optional: None,
                 records: vec![],
                 commands: vec![],
                 command_state: None,
@@ -369,8 +388,10 @@ impl Fake {
                 stall_start: None,
                 bad_size: false,
                 lost: false,
+                stop_failure: None,
                 block: None,
                 hold_controls: false,
+                hold_reply: false,
                 unauthorized: None,
                 expire_blocked: false,
                 model_delay: std::time::Duration::ZERO,

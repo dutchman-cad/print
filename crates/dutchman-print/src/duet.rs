@@ -242,7 +242,16 @@ impl Http {
         let operation = async {
             let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
-            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+            let socket = crate::proxy::connect(&self.config, &self.uri)
+                .await
+                .map_err(|error| {
+                    crate::printers::control_connect(
+                        error,
+                        !upload
+                            && (target.starts_with("/rr_gcode?")
+                                || target.starts_with("/machine/code?")),
+                    )
+                })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;
@@ -250,7 +259,15 @@ impl Http {
                     tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket)
                         .await
-                        .map_err(|_| Error::Unavailable)?,
+                        .map_err(|error| {
+                            crate::status_detail::certificate(&error);
+                            crate::printers::control_connect(
+                                Error::Unavailable,
+                                !upload
+                                    && (target.starts_with("/rr_gcode?")
+                                        || target.starts_with("/machine/code?")),
+                            )
+                        })?,
                 )
             } else {
                 socket
@@ -298,9 +315,26 @@ impl Http {
             if let Some(key) = key {
                 request = request.header("X-Session-Key", key);
             }
+            let stop = body.as_ref() == b"M0"
+                || target.contains("gcode=M0")
+                || (crate::stop_deadline::final_control()
+                    && (target.starts_with("/machine/code") || target.starts_with("/rr_gcode")));
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            let _in_flight = if !stop
+                && (target.starts_with("/machine/code") || target.starts_with("/rr_gcode"))
+            {
+                Some(crate::stop_deadline::intermediate()?)
+            } else {
+                None
+            };
+            if stop {
+                crate::stop_deadline::sending()?;
+            }
+            if _in_flight.is_some() {
+                crate::stop_deadline::intermediate_writing();
+            }
             let response = sender
                 .send_request(request)
                 .await
@@ -327,7 +361,7 @@ impl Http {
         } else {
             tokio::time::timeout(STATUS_TIMEOUT, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
 }
@@ -335,13 +369,15 @@ impl Client {
     /// Returns the current session key, logging in first when the session is absent or idle
     /// beyond the printer's reported timeout.
     async fn login(&self) -> Result<(Option<String>, u64), Error> {
-        let mut session = self.session.lock().await;
+        let session = self.session.lock().await;
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Error::Unavailable);
         }
         if session.connected && session.last.elapsed() < session.timeout {
             return Ok((session.key.clone(), session.generation));
         }
+        let generation = session.generation;
+        drop(session);
         let mut target = String::from(if self.transport == Transport::Sbc {
             "/machine/connect?"
         } else {
@@ -365,8 +401,16 @@ impl Client {
         if code != StatusCode::OK {
             return Err(Error::Unavailable);
         }
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let reply: Value = crate::status_detail::json(&bytes)?;
         let (key, timeout) = login_reply(self.transport, &reply)?;
+        let mut session = self.session.lock().await;
+        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::Unavailable);
+        }
+        // A concurrent successful login owns the cache. Do not replace its key.
+        if session.generation != generation && session.connected {
+            return Ok((session.key.clone(), session.generation));
+        }
         session.timeout = timeout;
         session.key = key;
         session.connected = true;
@@ -397,7 +441,21 @@ impl Client {
         resend: bool,
     ) -> Result<Bytes, Error> {
         for attempt in 0..2 {
-            let (key, generation) = self.login().await?;
+            let (key, generation) = self.login().await.map_err(|error| {
+                if target.starts_with("/rr_gcode?") || target.starts_with("/machine/code?") {
+                    // The login comes before any G-code is written, so a refused login
+                    // means nothing reached the printer.
+                    match error {
+                        Error::Authentication => Error::NotSent(
+                            "Printer authentication failed. Nothing was sent; check its configured credentials."
+                                .into(),
+                        ),
+                        other => crate::printers::before_send(other),
+                    }
+                } else {
+                    error
+                }
+            })?;
             let (code, bytes) = self
                 .http
                 .raw(method.clone(), target, body.clone(), key.as_deref(), upload)
@@ -441,7 +499,7 @@ impl Client {
         let bytes = self
             .call(Method::GET, target, Bytes::new(), false, true)
             .await?;
-        let reply = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let reply = crate::status_detail::json(&bytes)?;
         let session = self.session.lock().await;
         self.config
             .private_reply_with(reply, session.key.as_deref())
@@ -508,7 +566,7 @@ impl Client {
                 false,
             )
             .await?;
-        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?;
+        let reply: Value = crate::status_detail::json(&bytes)?;
         if reply.get("buff").and_then(Value::as_u64).is_none() {
             return Err(Error::Unavailable);
         }
@@ -598,7 +656,7 @@ impl Client {
                 true,
             )
             .await?;
-        let reply: Value = serde_json::from_slice(&reply).map_err(|_| Error::Unavailable)?;
+        let reply: Value = crate::status_detail::json(&reply)?;
         if reply.get("err").and_then(Value::as_u64) != Some(0) {
             return Err(refuse(
                 "Duet reported a failed upload. Inspect storage before preparing again.",
@@ -638,7 +696,7 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let [state, job, heat, tools] = self.models(["state", "job", "heat", "tools"]).await?;
@@ -719,7 +777,7 @@ impl Client {
             .models(["boards", "network", "move.axes", "tools"])
             .await?;
         let board = boards.as_array().and_then(|b| b.first());
-        let tools = tools.as_array().ok_or(Error::Unavailable)?;
+        let tools = tools.as_array().ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let [tool] = tools.as_slice() else {
             return Err(refuse(
                 "Material slot assignments are unresolved. Use a reviewed single-tool Duet printer.",
@@ -792,6 +850,7 @@ impl Client {
                 .into(),
             ),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,
@@ -804,7 +863,7 @@ impl Client {
 }
 pub fn ready(live: &Snapshot) -> Result<(), Error> {
     if live.printer.state != PrinterState::Idle || live.status.as_deref() != Some("idle") {
-        return Err(refuse("Duet readiness is unknown or the printer is busy. Wait for fresh idle status before starting."));
+        return Err(refuse("The printer is busy or its readiness is unknown. Check printer status before starting."));
     }
     Ok(())
 }
@@ -905,6 +964,75 @@ pub fn fuzz_parse(data: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .http
+            .raw(Method::GET, "/rr_gcode?gcode=M0", Bytes::new(), None, false)
+            .await
+            .is_ok());
+        server.await.unwrap();
+
+        assert!(matches!(
+            client
+                .http
+                .raw(Method::GET, "/status", Bytes::new(), None, false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .http
+                .raw(Method::GET, "/rr_gcode?gcode=M0", Bytes::new(), None, false)
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .http
+                .raw(Method::GET, "/status", Bytes::new(), None, false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        let result = crate::stop_deadline::run(async {
+            crate::stop_deadline::intermediate_writing();
+            client
+                .http
+                .raw(Method::GET, "/rr_gcode?gcode=M0", Bytes::new(), None, false)
+                .await
+                .map(|_| ())
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Refused(_))));
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -993,7 +1121,7 @@ mod tests {
             file: None,
             last_file: None,
         };
-        let message = "Duet readiness is unknown or the printer is busy. Wait for fresh idle status before starting.";
+        let message = "The printer is busy or its readiness is unknown. Check printer status before starting.";
         assert!(matches!(ready(&live), Err(Error::Refused(s)) if s == message));
         live.printer.state = PrinterState::Idle;
         live.status = None;
@@ -1023,6 +1151,18 @@ mod state_mapping_coverage {
     use super::*;
     #[test]
     fn synthetic_state_branches() {
+        for value in [
+            json!({}),
+            json!({"state":42}),
+            json!({"state":""}),
+            json!({"state":"unknown"}),
+        ] {
+            assert_eq!(
+                parse_state(value.get("state").and_then(Value::as_str)).0,
+                PrinterState::Error,
+                "{value}"
+            );
+        }
         assert_eq!(
             parse_state(Some("idle")).0,
             PrinterState::Idle,
@@ -1170,5 +1310,165 @@ mod listed_login_tests {
         fuzz_parse(b"{");
         fuzz_parse(br#"{"status":"idle"}"#);
         assert_eq!(parse_state(Some("idle")).0, PrinterState::Idle);
+    }
+}
+
+#[cfg(test)]
+mod filename_boundary_tests {
+    use super::*;
+    #[test]
+    fn filename_limit_and_one_past() {
+        assert!(safe_filename(&"a".repeat(100)));
+        assert!(!safe_filename(&"a".repeat(100 + 1)));
+    }
+}
+
+#[cfg(test)]
+mod reply_boundary_tests {
+    use super::*;
+    #[tokio::test]
+    async fn json_reply_limit_and_one_past() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        for size in [1 << 20, (1 << 20) + 1] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let mut reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+                )
+                .into_bytes();
+                let mut body = b"{}".to_vec();
+                body.resize(size, b' ');
+                reply.extend(body);
+                // The oversized body may be rejected before the peer consumes it.
+                let _ = socket.write_all(&reply).await;
+                let mut rest = Vec::new();
+                let _ = socket.read_to_end(&mut rest).await;
+            });
+            let client = Client::new(crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                ..Default::default()
+            })
+            .unwrap();
+            let result = client
+                .http
+                .raw(
+                    Method::GET,
+                    "/rr_model?key=state",
+                    Bytes::new(),
+                    None,
+                    false,
+                )
+                .await;
+            if size == 1 << 20 {
+                assert_eq!(result.unwrap().1.len(), size);
+            } else {
+                assert_eq!(
+                    result.err().unwrap().to_string(),
+                    "The backend is unavailable or offline. Try again later."
+                );
+            }
+            server.await.unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod stop_login_tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn stop_overtakes_held_login_on_both_transports() {
+        for sbc in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = Arc::new(
+                Client::new(crate::config::Printer {
+                    kind: Some(if sbc { "duet-sbc" } else { "duet" }.into()),
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let pending = tokio::spawn({
+                let client = client.clone();
+                async move { client.login().await }
+            });
+            let (held, _) = listener.accept().await.unwrap();
+            let mut held = BufReader::new(held);
+            loop {
+                let mut line = String::new();
+                held.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let server = tokio::spawn(async move {
+                for step in 0..3 {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    if step == 0 {
+                        assert!(line.contains("connect?"));
+                    } else if sbc {
+                        assert!(line.starts_with("POST /machine/code?async=true "));
+                    } else {
+                        assert!(line.contains(if step == 1 { "gcode=M25" } else { "gcode=M0" }));
+                    }
+                    let mut length = 0;
+                    loop {
+                        line.clear();
+                        socket.read_line(&mut line).await.unwrap();
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    socket.read_exact(&mut body).await.unwrap();
+                    if sbc && step > 0 {
+                        assert_eq!(
+                            body,
+                            if step == 1 {
+                                b"M25".as_slice()
+                            } else {
+                                b"M0".as_slice()
+                            }
+                        );
+                    }
+                    let body = if step == 0 {
+                        r#"{"err":0,"sessionKey":"synthetic"}"#
+                    } else if sbc {
+                        ""
+                    } else {
+                        r#"{"buff":100}"#
+                    };
+                    socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+                held
+            });
+            tokio::time::timeout(Duration::from_secs(30), async {
+                client.gcode("M25").await.unwrap();
+                client.gcode("M0").await.unwrap();
+            })
+            .await
+            .unwrap();
+            assert!(!pending.is_finished(), "Stop waited for the held login");
+            pending.abort();
+            let _ = pending.await;
+            let mut held = server.await.unwrap();
+            let mut rest = Vec::new();
+            held.read_to_end(&mut rest).await.unwrap();
+        }
     }
 }

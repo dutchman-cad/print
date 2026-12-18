@@ -9,8 +9,29 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+use tokio::time::Instant;
+#[path = "helpers/frozen_time.rs"]
+mod frozen_time;
+
+// Freeze only after the peer has consumed the request (and sent any partial reply).
+// Socket I/O uses real time; only the deliberately silent response deadline advances.
+async fn expire_after_request<T>(
+    request: impl std::future::Future<Output = T>,
+    reached: &tokio::sync::Notify,
+    elapsed: Duration,
+) -> T {
+    tokio::pin!(request);
+    tokio::select! {
+        _ = reached.notified() => {}
+        _ = &mut request => panic!("Request completed before the peer stalled"),
+    }
+    let _clock = frozen_time::FrozenTime::new();
+    tokio::time::advance(elapsed).await;
+    request.await
+}
+
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -25,6 +46,8 @@ async fn read(kind: &str, partial: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let reached = Arc::new(AtomicBool::new(false));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let signal = stalled.clone();
     let sent = reached.clone();
     let protocol = kind.to_owned();
     let server = tokio::spawn(async move {
@@ -32,6 +55,7 @@ async fn read(kind: &str, partial: bool) {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let sent = sent.clone();
+            let signal = signal.clone();
             let protocol = protocol.clone();
             peers.spawn(async move {
                 let mut request = [0; 4096];
@@ -49,6 +73,7 @@ async fn read(kind: &str, partial: bool) {
                     socket.write_all(prefix).await.unwrap();
                 }
                 sent.store(true, Ordering::SeqCst);
+                signal.notify_one();
                 std::future::pending::<()>().await;
                 drop(socket);
             });
@@ -119,35 +144,38 @@ async fn read(kind: &str, partial: bool) {
         );
     }
     let started = Instant::now();
-    // Real time is intentional: paused Tokio time can expire before OS socket I/O runs.
-    tokio::time::timeout(status_budget(), async {
-        macro_rules! http {
-            ($module:ident) => {{
-                let c = dutchman_print::$module::Client::new(p).unwrap();
-                assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
-            }};
-        }
-        macro_rules! monitor {
-            ($c:expr) => {{
-                let c = $c.unwrap();
-                let status = c.snapshot().await;
-                assert_eq!(status.state, PrinterState::Offline);
-                assert!(status.detail.is_some());
-            }};
-        }
-        match kind {
-            "prusalink" => http!(prusalink),
-            "octoprint" => http!(octoprint),
-            "moonraker" | "snapmaker-u1" => http!(moonraker),
-            "duet" | "duet-sbc" => http!(duet),
-            "repetier" => http!(repetier),
-            "bambu" => monitor!(dutchman_print::bambu::Client::new(p, true)),
-            "elegoo-sdcp" => monitor!(dutchman_print::elegoo_sdcp::Client::new(p)),
-            "snapmaker-2" => monitor!(dutchman_print::snapmaker::http::Client::new(p)),
-            "snapmaker-j1" => monitor!(dutchman_print::snapmaker::sacp::Client::new(p)),
-            _ => panic!("unknown test kind"),
-        }
-    })
+    expire_after_request(
+        tokio::time::timeout(status_budget(), async {
+            macro_rules! http {
+                ($module:ident) => {{
+                    let c = dutchman_print::$module::Client::new(p).unwrap();
+                    assert!(matches!(c.snapshot().await, Err(Error::Unavailable)));
+                }};
+            }
+            macro_rules! monitor {
+                ($c:expr) => {{
+                    let c = $c.unwrap();
+                    let status = c.snapshot().await;
+                    assert_eq!(status.state, PrinterState::Offline);
+                    assert!(status.detail.is_some());
+                }};
+            }
+            match kind {
+                "prusalink" => http!(prusalink),
+                "octoprint" => http!(octoprint),
+                "moonraker" | "snapmaker-u1" => http!(moonraker),
+                "duet" | "duet-sbc" => http!(duet),
+                "repetier" => http!(repetier),
+                "bambu" => monitor!(dutchman_print::bambu::Client::new(p, true)),
+                "elegoo-sdcp" => monitor!(dutchman_print::elegoo_sdcp::Client::new(p)),
+                "snapmaker-2" => monitor!(dutchman_print::snapmaker::http::Client::new(p)),
+                "snapmaker-j1" => monitor!(dutchman_print::snapmaker::sacp::Client::new(p)),
+                _ => panic!("unknown test kind"),
+            }
+        }),
+        &stalled,
+        Duration::from_secs(4),
+    )
     .await
     .unwrap();
     assert!(started.elapsed() <= status_budget());
@@ -183,16 +211,19 @@ cases! {
 
 // Test command transports separately from job reconciliation: the latter translates
 // Unavailable into a backend-specific lost-reply refusal and may read status again.
-async fn command(kind: &str, partial: bool) {
+async fn command(kind: &str, partial: bool, disconnect: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let commands = Arc::new(AtomicUsize::new(0));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let signal = stalled.clone();
     let observed = commands.clone();
     let server = tokio::spawn(async move {
         let mut peers = JoinSet::new();
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let observed = observed.clone();
+            let signal = signal.clone();
             peers.spawn(async move {
                 let mut request = Vec::new();
                 let mut byte = [0];
@@ -241,6 +272,10 @@ async fn command(kind: &str, partial: bool) {
                         .await
                         .unwrap();
                 }
+                signal.notify_one();
+                if disconnect {
+                    return;
+                }
                 // Retain and drain the connection until the client closes it. A
                 // second request on the same connection is also a repeated command.
                 while socket.read(&mut byte).await.unwrap_or(0) != 0 {
@@ -269,7 +304,7 @@ async fn command(kind: &str, partial: bool) {
     let seconds = if kind == "prusalink" { 15 } else { 4 };
     let budget = Duration::from_secs(seconds * if cfg!(windows) { 3 } else { 2 });
     let started = Instant::now();
-    let result = tokio::time::timeout(budget, async {
+    let request = tokio::time::timeout(budget, async {
         match kind {
             "octoprint" => {
                 dutchman_print::octoprint::Client::new(p)
@@ -306,21 +341,29 @@ async fn command(kind: &str, partial: bool) {
             }
             _ => panic!("unknown command test kind"),
         }
-    })
-    .await
-    .unwrap();
+    });
+    let result = if disconnect {
+        request.await.unwrap()
+    } else {
+        expire_after_request(request, &stalled, Duration::from_secs(seconds))
+            .await
+            .unwrap()
+    };
     assert!(
         matches!(result, Err(Error::Unavailable)),
         "{kind}: {result:?}"
     );
-    assert!(started.elapsed() >= Duration::from_secs(seconds));
+    assert_uncertain(result.unwrap_err());
+    if !disconnect {
+        assert!(started.elapsed() >= Duration::from_secs(seconds));
+    }
     assert_eq!(commands.load(Ordering::SeqCst), 1, "{kind}: command count");
 }
 
 macro_rules! command_cases {
     ($($silent:ident, $partial:ident, $kind:literal;)*) => {$(
-        #[tokio::test] async fn $silent() { command($kind, false).await; }
-        #[tokio::test] async fn $partial() { command($kind, true).await; }
+        #[tokio::test] async fn $silent() { command($kind, false, false).await; }
+        #[tokio::test] async fn $partial() { command($kind, true, false).await; }
     )*};
 }
 command_cases! {
@@ -331,6 +374,28 @@ command_cases! {
     repetier_command_stalled, repetier_command_partial, "repetier";
     duet_command_stalled, duet_command_partial, "duet";
     duet_sbc_command_stalled, duet_sbc_command_partial, "duet-sbc";
+}
+
+// A delivery failure must stay uncertain through CLI/API error serialization.
+fn assert_uncertain(error: Error) {
+    assert!(!matches!(error, Error::NotSent(_)), "{error:?}");
+    let document = dutchman_print::error_reply::CliError::from(error).document();
+    assert_ne!(document.get("sent"), Some(&serde_json::json!(false)));
+}
+
+macro_rules! disconnected_cases {
+    ($($name:ident, $kind:literal;)*) => {$(
+        #[tokio::test]
+        async fn $name() { command($kind, false, true).await; }
+    )*};
+}
+disconnected_cases! {
+    prusalink_command_disconnected, "prusalink";
+    octoprint_command_disconnected, "octoprint";
+    moonraker_command_disconnected, "moonraker";
+    duet_command_disconnected, "duet";
+    dsf_command_disconnected, "duet-sbc";
+    repetier_command_disconnected, "repetier";
 }
 
 #[allow(dead_code, clippy::panic)]
@@ -355,6 +420,17 @@ async fn mqtt_command(partial: bool) {
     };
     let c = dutchman_print::bambu::Client::new(p, false).unwrap();
     assert_ne!(c.snapshot().await.state, PrinterState::Offline);
+    // Pause waits until this connection has seen the job's start report.
+    fake.reports
+        .send(serde_json::json!({"print":{"gcode_state":"RUNNING","subtask_name":"Test cube","gcode_start_time":123}}))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while c.snapshot().await.state != PrinterState::Printing {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let started = Instant::now();
     let result = tokio::time::timeout(
         Duration::from_secs(30),
@@ -368,7 +444,9 @@ async fn mqtt_command(partial: bool) {
     )
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), "Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.");
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.");
+    assert_uncertain(error);
     assert!(started.elapsed() >= Duration::from_secs(10));
     assert_eq!(fake.commands.lock().await.len(), 1);
     c.shutdown().await;
@@ -383,7 +461,9 @@ async fn sdcp_command(partial: bool) {
     let result = tokio::time::timeout(Duration::from_secs(45), c.stop("task", "part.ctb"))
         .await
         .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "Stop reply was lost. It was sent once and will not be resent; read fresh status before another action.");
+    assert_uncertain(error);
     assert_eq!(fake.commands(130).await.len(), 1);
     c.shutdown().await;
 }

@@ -16,14 +16,14 @@ each step links to [print.md](print.md) (the companion guide) or [print-api.md](
 
 ## What Print does for a farm
 
-Print keeps one list of your printers, prepares 3MF files with your own slicer, holds a
-first-in, first-out queue of prepared jobs, and suggests which idle printer can take
-each queued job. It records finished jobs and bed checks in a history.
+Print keeps one list of your printers and prepares 3MF files with your own slicer.
+It holds prepared jobs in arrival order and suggests which idle printer can take each job.
+It records finished jobs and bed checks in a history.
 
 Print never starts a print by itself. Every start, pause, resume, cancel, Stop, and bed
 acknowledgement needs a person to confirm it. Each confirmation is tied to what the printer
-reported when the person reviewed it; if the printer changed, the action is refused and you
-confirm again. Proposals reserve nothing and start nothing. Nothing retries a start
+reported when the person reviewed it. If the printer changed, the action is refused.
+Review its fresh status and confirm again. Proposals reserve nothing and start nothing. Nothing retries a start
 automatically, including after a restart.
 
 Print is not released yet and has been tested against simulated printers. Before you rely
@@ -75,9 +75,10 @@ filament_profile = "Loaded material"
 resume_commissioned = false
 ```
 
-Make the file private (`chmod 600 config.toml` on Unix); Print refuses a config that group or
-other users can read. To write a first printer, run `dutchman-print init`, which asks
-questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
+Make the file private (`chmod 600 config.toml` on Unix).
+Print refuses group and other permissions on Unix, including write or execute permission.
+To create a config for your first printer, run `dutchman-print init`.
+It asks questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
 again with `--output` and copy the block. The key names for each kind are in its section of
 [print.md](print.md); the slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
@@ -103,17 +104,20 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
 - **Data folder.** `--data-dir` (or `DUTCHMAN_PRINT_DATA`) holds the queue, tracked jobs,
   challenges, and `history.jsonl`. The default is in the system temporary folder, which
   system cleanup can remove, so choose a persistent private folder and use the same one
-  every time. Only one server may use a folder at once. After a killed process, remove
-  `serve.lock` in it only once the process has stopped.
+  every time. Only one server may use a folder at once. Its lock ends with the process, so
+  after a power cut no lock cleanup is needed. Leave `serve.lock` in place.
 - **Access.** `serve` listens on `127.0.0.1:8730` by default. Set
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
   [Server settings and hardening](print.md#server-settings-and-hardening).
-- **Restarts.** The queue, its order, bindings, refusal reasons, and attempt markers survive a
-  restart. Bed acknowledgements do not. Tracked jobs are reconciled with live printer status
-  before control.
-- **Shutdown.** On Ctrl-C or SIGTERM, `serve` closes printer connections within three
-  seconds. It sends no machine action, so running prints continue on the printers.
+- **Restarts.** The queue and its order survive a restart.
+  Entries keep their assigned printers, refusal reasons, and marks that Start may have been sent.
+  Bed acknowledgements do not. Before control, Print compares tracked jobs with live
+  printer status to establish what happened (reconciliation).
+- **Shutdown.** Give your service manager at least ten seconds before a forced kill; keep any longer existing timeout.
+  On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes
+  printer connections within six seconds. Shutdown itself sends no machine action.
+  See [Service shutdown](print.md#service-shutdown) for service-manager settings.
 
 ## The daily loop
 
@@ -124,8 +128,8 @@ The full description is [Print farm queue](print.md#print-farm-queue); the route
 
 ### 1. Prepare and queue a job
 
-`queue add` uploads the 3MF, slices it with the presets of the printer you name in
-`--printer`, and appends it to the queue:
+`queue add` uploads the 3MF and slices it with the presets of the printer named in
+`--printer`. It then appends the prepared job to the queue:
 
 ```sh
 dutchman-print queue add bracket.3mf --printer mini
@@ -152,7 +156,7 @@ dutchman-print queue proposals
 dutchman-print queue move ENTRY_ID 0
 ```
 
-Proposals walk the entries in order and the printers in config order. Each printer is
+Proposals check the entries in queue order and the printers in config order. Each printer is
 proposed once, to its earliest compatible entry. Busy, offline, uncleared, incompatible,
 and monitoring-only printers are skipped, and an entry with no match does not block later
 ones. An entry without a match shows a reason. `move` takes a zero-based position.
@@ -169,11 +173,29 @@ dutchman-print queue dispatch ENTRY_ID --printer mini --bed-clear
 a separate Clear confirmation first; Print then shows a Start summary, for example
 `Start printing 'bracket' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is
 its own question. `--yes` approves both without asking; use it only in a script that
-follows your own bed check. Once you review an entry for a printer it stays bound to that
-printer; to change it before any attempt, `queue remove` it and add the original job
-again.
+follows your own bed check. Once you review an entry for a printer it stays bound to that printer.
+To change it before any attempt, `queue remove` it and add the original job again.
 
-A successful dispatch removes the entry from the queue and returns the tracked job.
+While Stop is pending, the printer gets no queue proposals and cannot start a queued job
+or accept a bed acknowledgement. After Stop finishes, follow [Stopping](#stopping).
+For Cancel and other bed checks, follow [Bed clearance](#bed-clearance).
+The queue never starts the next job automatically.
+
+Read the dispatch result before doing anything with the entry.
+An attempt mark records that Start may have been sent.
+A printer reservation prevents other entries from being proposed to that printer.
+
+#### Dispatch outcomes
+
+| Dispatch outcome | Queue entry and printer reservation | What to do next |
+|---|---|---|
+| Explicit “nothing was sent” | The entry stays queued with a reason; its attempt mark is cleared and its queue reservation is released. | Fix the cause, read `queue proposals`, and confirm dispatch afresh. Existing bed checks still apply. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
+| [Uncertain](print.md#words-used-here) outcome or another failure after Start was attempted | The entry stays queued with a reason and `attempted = true`; its printer remains reserved even if status says idle. | Read the `prepared` job and inspect the printer. Reconcile, then remove the entry as described under [When something fails](#5-when-something-fails). Never retry automatically. |
+| Successful dispatch | The entry is removed and its queue reservation ends; the tracked job is returned. The printer's live state and bed checks still determine whether it can take another job. | Monitor the tracked job. The next entry never starts automatically; read proposals and check the bed before confirming another dispatch. |
+
+If Start was sent but saving its result failed, do not treat the error as permission to
+retry. Read the tracked job and queue, inspect the printer, and reconcile any retained
+entry before removing it.
 
 ### 4. Monitor
 
@@ -188,33 +210,67 @@ pause and resume each action needs a fresh confirmation challenge
 
 ### 5. When something fails
 
-- **A refusal leaves the entry queued** with a `reason`. Fix the cause and try again.
-- **After a start attempt begins**, the entry is marked `attempted` and can never be
-  dispatched again, even after a failure, an uncertain result, or a restart. Its printer stays
-  reserved, so it gets no proposals, until you remove the entry.
+- **Read the outcome first.** A refusal leaves the entry queued with a `reason`.
+  Follow [Dispatch outcomes](#dispatch-outcomes) before deciding whether another dispatch is safe.
 - **Reconcile first.** Read the entry's `prepared` job (`GET /api/v1/jobs/{id}`) and look at
   the printer. Then run `dutchman-print queue remove ENTRY_ID`. Removing an entry never
   cancels or retries anything and keeps the job records.
-- **There is no automatic retry.** To print the part again, add it to the queue again.
+- **To print again after an [uncertain](print.md#words-used-here) attempt**, reconcile and remove the entry, then add the original file to the queue again.
+
+### When nothing was sent
+
+“Nothing was sent” or `"sent": false` in an error means this action sent no command to
+change the printer. It does not mean the printer is idle or stopped: work already
+running may continue. The refusal adds no action result to history and does not change
+other queue entries. Read fresh status and look at the printer before deciding what to
+do next; another attempt needs a new confirmation.
+
+| Action refused as [not sent](print.md#words-used-here) | What stays the same and what to do next |
+|---|---|
+| Start | The job has not started from this request; no history start time is added. A still-fresh bed acknowledgement is kept. Fix the refusal's cause, then review a new Start confirmation. |
+| Stop | The refusal records no stop and adds no bed check. Do not assume the printer stopped. Confirm again from fresh status; if Stop still cannot go out, use the printer's own control. |
+| Cancel | The job is not cancelled by this request; no new bed check or cancellation mark remains from it. Later status reads do not send Cancel because of this refusal. Review a new Cancel confirmation if still needed. |
+| Pause | The printer has not paused from this request. Bed clearance, history and queue membership are unchanged by the refusal. If still printing, review a new Pause confirmation. |
+| Resume | The printer has not resumed from this request. Bed clearance, history and queue membership are unchanged by the refusal. If still paused and ready, review a new Resume confirmation. |
+| Queue dispatch | The entry stays queued with the refusal as its reason. Its attempt mark is cleared and its printer reservation released; a still-fresh bed acknowledgement is kept and no history start time is added. Fix the cause, read proposals, then confirm dispatch again. If saving the cleared mark fails, restart can retain the reservation; reconcile before removing the entry. |
+
+Existing bed checks still apply; a concurrent Stop or Cancel can require a new one, and
+acknowledgements can expire. A missing `sent` field leaves sending unknown: reconcile
+with the printer and tracked job, and never repeat an [uncertain](print.md#words-used-here) Start. See
+[Stop: read this first](print.md#stop-read-this-first) for control timing and safety checks.
 
 ## Bed clearance
 
-Print will not start a job until a person has acknowledged that the printer's bed is checked
-and clear, because it cannot see the bed. The acknowledgement is its own confirmed action,
+Print requires a bed-clear signal before Start because it cannot see the bed.
+Normally a person checks and acknowledges it; PrusaLink `READY` can supply that signal
+under the conditions below. The acknowledgement is its own confirmed action,
 separate from Start, and it is recorded in [history](#history).
 
 - The running server holds the acknowledgement; a separate command cannot keep it. The CLI
   `clear <printer>` only explains this; use `queue dispatch --bed-clear` or the API route
   `POST /api/v1/printers/{id}/clear`.
 - Only idle printers can be acknowledged.
-- While one is held, the server polls that printer every 5 seconds
-  (`--clearance-interval-seconds`, 2 to 30). It is withdrawn when the printer leaves idle,
-  a read fails, the job identity changes, after 15 minutes (`--clearance-expiry-minutes`,
-  1 to 120), or on restart. Any start attempt consumes it, even a failed one.
+- After Stop, Cancel of a started job, or a service restart, check and acknowledge the bed before the next Start.
+  This also applies to printers with a bed sensor. An idle or
+  sensor-ready report cannot replace this check: Print cannot know whether parts or debris
+  were left behind. A Stop or Cancel explicitly refused as [not sent](print.md#words-used-here) adds no bed check.
+  Cancelling a ready job before Start does not require this extra check.
+  Printer status includes `needs_clearing_reason` to explain the check; Start refusals give
+  the same reason. A fresh bed acknowledgement clears the reason.
+- For polling intervals, expiry, withdrawal conditions, and consumption by Start, see
+  [Controls and bed clearance](print-api.md#controls).
+  An explicit not-sent refusal preserves an otherwise fresh acknowledgement; a concurrent Stop still requires a new bed check.
 - Printers whose own firmware reports the bed state: a PrusaLink printer in `READY` state
-  counts as the operator's bed-clear signal and needs no remote acknowledgement; `IDLE`
-  still does. Print has no bed sensor of its own, and clearance is not proof that nothing
-  moved between polls.
+  normally counts as the operator's bed-clear signal; `IDLE` still needs a remote
+  acknowledgement. When Stop, Cancel of a started job, or restart requires a bed check,
+  `READY` also needs the fresh acknowledgement described above. Print has no bed sensor of its own.
+  Clearance is not proof that nothing moved between polls.
+
+For example, on a morning after the service restarts, yesterday's queue is still there,
+but yesterday's bed acknowledgements are gone. Before dispatching the next prepared job to
+the MINI, read its status, remove any overnight print and debris, and check the plate.
+Once it is idle, use `queue dispatch ENTRY_ID --printer mini --bed-clear` and approve Clear,
+then Start, even if the MINI reports `READY`.
 
 Details: [Controls and bed clearance in the API](print-api.md#controls) and each printer's section in
 [print.md](print.md).
@@ -231,14 +287,49 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   dutchman-print --config config.toml stop mini
   ```
 
-  Print shows the live job's name, identity, state, and progress and asks you to confirm.
-  `--yes` skips the prompt. Stop needs no bed acknowledgement and withdraws the bed
-  clearance. It sends one command and waits up to 25 seconds; it never resends. If the
-  result is unconfirmed, read the printer's status, and check and acknowledge the bed again
-  afterwards.
-- **External jobs.** Jobs not started by Print are not tracked, appear in no history, and
-  can only be ended with printer Stop. Not every kind supports Stop; the `controls` list in
-  `GET /api/v1/printers` says what each printer accepts. Details: [Stop a printer](print.md#stop-a-printer-and-clean-staged-files).
+  See [Stop: read this first](print.md#stop-read-this-first) for confirmation,
+  timing, supported printers and the bed check afterwards. The `controls` list in
+  `GET /api/v1/printers` says what each printer accepts.
+
+Use the outcomes in [Stop: read this first](print.md#stop-read-this-first) to choose
+the next queue step. Stop never removes queue entries or clears an attempted entry's
+printer reservation, including after a confirmed Stop.
+
+| Stop outcome | Queue entry and printer reservation | What to do next |
+|---|---|---|
+| Explicit “nothing was sent” | Entries and reservations stay as they were; this Stop adds no bed check. | Follow [When nothing was sent](#when-nothing-was-sent). Read fresh status and confirm Stop again if needed; existing bed checks and attempted reservations still apply. |
+| [Uncertain](print.md#words-used-here) outcome | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the printer and read fresh status. Reconcile any attempted entry against its `prepared` job, then remove it to release its reservation. Check and acknowledge the bed before a new dispatch. |
+| Confirmed Stop | Entries and reservations stay as they were; the printer needs a fresh bed acknowledgement before another start. | Inspect the bed and freshly acknowledge it. If an attempted entry remains, reconcile its tracked job and remove the entry to release its reservation. Read proposals and confirm the next dispatch yourself. |
+
+Unattempted entries remain available for a fresh proposal once the printer is eligible.
+To print an attempted part again after reconciliation and removal, add it to the queue
+again. Bed acknowledgement alone does not release an attempted reservation.
+
+If Cancel explicitly reports that nothing was sent, follow
+[When nothing was sent](#when-nothing-was-sent). Do not assume the printer has stopped.
+
+Stop always prints JSON, so a script needs no extra flag. This POSIX shell example
+needs `jq`. Use `--yes` only after a person has reviewed the printer and approved
+this Stop; it skips the interactive question. It sends Stop once and never sends Start:
+
+```sh
+code=0
+reply=$(dutchman-print --config config.toml stop mini --yes) || code=$?
+if [ "$code" -eq 0 ]; then
+    printf '%s\n' 'Stop completed. Inspect the bed before acknowledging clearance.'
+elif [ "$code" -eq 1 ] && printf '%s\n' "$reply" | jq -e 'type == "object" and .sent == false' >/dev/null 2>&1; then
+    printf '%s\n' 'Nothing was sent. Read fresh status, fix the cause, and confirm Stop again if needed.'
+elif [ "$code" -eq 2 ]; then
+    printf '%s\n' 'The command was not understood. Read stderr and fix the command.'
+else
+    printf '%s\n' 'Outcome uncertain. Inspect the printer and read fresh status before another action.'
+fi
+```
+
+Errors use `error` for the message and include `sent` only when nothing was sent.
+A missing `sent` does not prove delivery: the last branch conservatively handles
+uncertain outcomes, other errors, and unreadable output. Exit code 1 alone cannot
+distinguish them. No branch retries an action. Never resend Start automatically.
 
 ## History
 
@@ -249,21 +340,43 @@ dutchman-print --data-dir /srv/print-data history --printer mini --outcome done 
 dutchman-print --data-dir /srv/print-data history --json
 ```
 
-Filters combine: `--printer` is a printer id, `--outcome` is one of `done`, `cancelled`,
-`failed`, `stopped`, `ended`, `unresolved_after_restart`, or `bed_clear`, `--since` is an
-inclusive RFC 3339 time, and `--limit` is 1 to 10,000 (default 100). Newest records come
-first. `stopped` is a tracked job ended by printer Stop; `ended` means the printer could not
-establish how the job ended; `unresolved_after_restart` means an attempted job could not be
-reconciled at startup, which does not say whether it succeeded. The API route is
+Filters combine:
+
+- `--printer` is a printer id.
+- `--outcome` is one of `done`, `cancelled`, `failed`, `stopped`, `ended`,
+  `unresolved_after_restart`, or `bed_clear`.
+- `--since` is an inclusive RFC 3339 time.
+- `--limit` is 1 to 10,000 (default 100).
+
+Newest records come first.
+`stopped` is a tracked job ended by printer Stop.
+`ended` means the printer could not establish how the job ended.
+`unresolved_after_restart` means Print could not establish what happened to an attempted job
+when the service restarted. Read this as uncertainty: it does not say whether it succeeded.
+The API route is
 `GET /api/v1/history` with the same filters as query fields. Records hold metadata only,
 and the journal keeps the newest 10,000. See [Print history](print.md#print-history) and
 the [API](print-api.md#print-history).
 
+Plain text labels `ended` as “[unresolved](print.md#words-used-here)” and `unresolved_after_restart` as
+“unresolved after restart”. JSON and CSV keep the codes `ended` and
+`unresolved_after_restart`. The `--outcome` filter accepts either the code or the displayed
+words. Use `--outcome unresolved` for `ended`.
+Use `--outcome "unresolved after restart"` for `unresolved_after_restart`.
+Keep the quotes so the shell passes the words as one value.
+
+For example, plain-text `history` output for two unresolved records is:
+
+```text
+2026-10-03T01:00:00Z bench unresolved after restart Bracket
+2026-10-02T01:00:00Z bench unresolved Gear
+```
+
 ## Using it from SolidCraft
 
-SolidCraft's print plugin uses the same job API as the commands above. The documentation
-here describes the Plugin API and what it implies, not the plugin's panel layout; the plugin
-is in [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
+SolidCraft's print plugin uses the service's job API, as do the queue commands above.
+The standalone job commands keep separate state, as explained under [Monitor](#4-monitor).
+This section describes the Plugin API; for the plugin itself, see [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
 - The host sends the 3MF as a raw body with `Content-Type: model/3mf`.
 - For each machine action, the plugin's read step fetches a challenge from
@@ -281,24 +394,55 @@ is in [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
 Messages are quoted as Print writes them. Clients should branch on the status code; the
 text is for people ([Errors](print-api.md#errors)).
+Angle brackets stand for names, ids, or numbers.
 
 | Message | What to do |
 |---|---|
+| `The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.` | Inspect the printer and read the tracked job to reconcile the outcome. Never repeat an [uncertain](print.md#words-used-here) Start. |
+| `Stop was sent. Check the bed, then confirm it is clear.` | Inspect the bed after the job ends, then acknowledge it with a fresh Clear confirmation. |
+| `A started job was cancelled. Check the bed, then confirm it is clear.` | Inspect the bed, then acknowledge it before another Start. |
+| `The service restarted. Check the bed, then confirm it is clear.` | Read fresh status, inspect the bed, and acknowledge it again. |
+| `Stop requires another bed check. Check the bed, then confirm it is clear.` | Wait for Stop to finish, inspect the bed, and acknowledge it again. |
+| `Stop is pending. Read fresh status and acknowledge the bed again.` | Wait for Stop to finish, then read status and review a new Clear confirmation. |
+| `Check the bed, then confirm it is clear.` | Inspect the bed and approve a separate Clear confirmation. |
+| `The service restarted. Ask for a new confirmation.` | Request and review a fresh challenge; confirmations from before restart cannot be reused. |
+| `This job has no saved review. Prepare and review the job again.` | Prepare the job again and review it before confirming Start. |
+| `Cannot keep the job files. Check the private data folder.` | Check free space, permissions, and disk health. Read the job and queue before another action. |
+| `Too many saved jobs. Wait for jobs to expire.` | Wait for inactive jobs to expire before preparing another job. |
+| `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
+| `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under [Damaged private state](print.md#damaged-private-state); use Stop if needed. |
 | `No compatible idle printer with a cleared bed is available.` | The entry shows this reason in `queue proposals`. Wait for a matching printer to be idle, check its bed, and acknowledge it. Check the entry's `--target`, `--kind`, and `--profile` filters and that a printer has the same kind and presets. |
 | `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
-| `The proposal changed. Read fresh status and confirm again.` | Read `queue proposals` again, then dispatch again. |
+| `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |
 | `This entry is already reviewed for another printer. Remove it and queue the original job again.` | An entry stays bound to the printer you reviewed. `queue remove` it and `queue add` the file again. |
-| `Check that <name> has a clear bed, then acknowledge it in this run or through the server for <id>.` | Look at the bed, then dispatch with `--bed-clear`. |
+| `Bed clearance needs acknowledgement. Check the bed, then confirm it is clear.` | Look at the bed, then dispatch with `--bed-clear`. |
 | `<name> is not idle. Wait before acknowledging its bed.` | Wait until the printer is idle. |
 | `The printer changed. Read fresh status before acknowledging its bed.` | Read the printer's status and try again. |
-| `Printer readiness is unknown or the printer is busy. Read fresh status before starting.` | Check the printer; try again when it is idle. |
-| `The printer changed since you confirmed; confirm again.` | Review the new summary and confirm again. |
-| `Confirmation is invalid, used, or expired. Confirm again.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
+| `The printer is busy or its readiness is unknown. Check printer status before starting.` | Check the printer; try again when it is idle. |
+| `The printer changed since you confirmed. Ask for a new confirmation.` | Review the new summary and confirm again. |
+| `This confirmation is no longer available. Ask for a new confirmation.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
 | `This action needs confirmation in SolidCraft (or --yes on the command line).` | An API call lacked a confirmation. Request a challenge first. |
 | `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.` | See [When something fails](#5-when-something-fails). Read the `prepared` job, check the printer, then `queue remove`. |
 | `This job is already queued.` | Each prepared job can be queued once. |
 | `The queue is full. Remove entries first.` | The queue holds 5,000 entries. |
 | `Queue entry not found. List the queue again.` | Run `queue list` for current ids. |
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
+| `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
-| `Another server is using this data folder. Stop it first; remove serve.lock only after it has stopped.` | Stop the other server, or use another `--data-dir`. |
+| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
+| `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |
+| `Printer connection was refused. Check its port and enable the printer API.` | Check the configured port and turn on the printer API. |
+| `Printer reply timed out. Check connectivity and the printer API.` | Check power, network access, and the printer API before reading status again. |
+| `Printer returned invalid JSON. Check the API URL; an HTML login page is not a printer API.` | Set the printer API URL rather than a web login page. |
+| `Reply is missing required printer telemetry. Check the configured printer kind and API URL.` | Check that the configured kind and API URL match the printer. |
+| `Printer authentication failed. Check its configured credentials.` | Update the printer credentials in the private config. |
+| `Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.` | Install a current certificate trusted by this computer for the configured hostname. |
+| `Cannot connect to proxy. Check proxy availability and configuration.` | Check the configured proxy address and that the proxy is available. |
+| `Proxy requires authentication. Check proxy credentials.` | Update the proxy credentials in the private config. |
+| `Proxy refused the tunnel. Check proxy access rules.` | Ask the proxy administrator to allow the printer connection. |
+| `Proxy cannot reach the printer. Check printer availability.` | Check that the printer is reachable from the proxy. |
+| `Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname.` | Install a trusted proxy certificate for the configured proxy hostname. |
+| `Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.` | Free disk space and check data folder permissions, then review fresh status before confirming again. |
+| `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
+| `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
+| `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |

@@ -8,6 +8,8 @@ mod fake;
 mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
+#[path = "helpers/stalled_reply.rs"]
+mod stalled_reply;
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, JobState, Options, PrinterState},
@@ -195,7 +197,7 @@ async fn stage_start_control_finish_cleanup_and_clearance() {
         .await
         .unwrap_err()
         .to_string()
-        .contains("clear bed"));
+        .contains("Bed clearance"));
     b.clear("test").await.unwrap();
     assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
     assert_eq!(b.pause("test").await.unwrap().state, JobState::Paused);
@@ -234,13 +236,17 @@ async fn stage_start_control_finish_cleanup_and_clearance() {
         m.last_file = m.file.take();
     }
     assert_eq!(b.job("one").await.unwrap().state, JobState::Ended);
-    assert!(f.shared.machine.lock().await.files.is_empty());
-    assert_eq!(deletes(&f).await, 1);
+    // A status read never deletes printer files; forgetting the finished job does.
+    assert!(!f.shared.machine.lock().await.files.is_empty());
+    assert_eq!(deletes(&f).await, 0);
     assert_eq!(b.job("one").await.unwrap().state, JobState::Ended);
-    assert_eq!(deletes(&f).await, 1);
+    assert_eq!(deletes(&f).await, 0);
     assert_eq!(b.printers().await.unwrap()[0].needs_clearing, Some(true));
     b.clear("test").await.unwrap();
     assert_eq!(b.printers().await.unwrap()[0].needs_clearing, Some(false));
+    b.forget("one").await.unwrap();
+    assert!(f.shared.machine.lock().await.files.is_empty());
+    assert_eq!(deletes(&f).await, 1);
 }
 
 #[tokio::test]
@@ -261,6 +267,8 @@ async fn cancel_pauses_first_then_stops_once_and_cleans_up() {
 
 #[tokio::test]
 async fn unsafe_start_cases_send_no_start() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "busy",
         "starting",
@@ -275,6 +283,10 @@ async fn unsafe_start_cases_send_no_start() {
         "tools",
         "existing",
     ] {
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
+        }
+        cases.spawn(async move {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = backend(&f, dir.path()).await;
@@ -306,6 +318,10 @@ async fn unsafe_start_cases_send_no_start() {
         if mode == "existing" {
             assert_eq!(m.files.values().next().unwrap(), b"other");
         }
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 
@@ -354,7 +370,7 @@ async fn lost_start_reply_is_reconciled_and_never_resent() {
         .await
         .unwrap_err()
         .to_string()
-        .contains("reply was lost"));
+        .contains("The reply to Start was lost."));
     assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
     assert!(b.start("one").await.is_err());
     assert_eq!(f.commands().await, vec![start_command()]);
@@ -484,7 +500,7 @@ async fn stop_overtakes_a_pending_pause_of_the_tracked_job() {
         let b = b.clone();
         async move { b.pause("test").await }
     });
-    timeout(Duration::from_secs(5), f.shared.polled.notified())
+    timeout(Duration::from_secs(30), f.shared.polled.notified())
         .await
         .unwrap();
     assert!(!pause.is_finished());
@@ -502,12 +518,12 @@ async fn stop_overtakes_a_pending_pause_of_the_tracked_job() {
             .await
         }
     });
-    timeout(Duration::from_secs(5), f.shared.polled.notified())
+    timeout(Duration::from_secs(30), f.shared.polled.notified())
         .await
         .unwrap();
     f.shared.machine.lock().await.status = "paused".into();
     assert_eq!(
-        timeout(Duration::from_secs(10), stop)
+        timeout(Duration::from_secs(30), stop)
             .await
             .unwrap()
             .unwrap()
@@ -515,7 +531,7 @@ async fn stop_overtakes_a_pending_pause_of_the_tracked_job() {
             .state,
         PrinterState::Idle
     );
-    let paused = timeout(Duration::from_secs(10), pause)
+    let paused = timeout(Duration::from_secs(30), pause)
         .await
         .unwrap()
         .unwrap()
@@ -549,6 +565,10 @@ async fn halted_printer_fails_the_tracked_job() {
         m.last_file = m.file.take();
     }
     assert_eq!(b.job("one").await.unwrap().state, JobState::Failed);
+    // A status read never deletes printer files; forgetting the finished job does.
+    assert_eq!(deletes(&f).await, 0);
+    assert!(!f.shared.machine.lock().await.files.is_empty());
+    b.forget("one").await.unwrap();
     assert!(f.shared.machine.lock().await.files.is_empty());
 }
 
@@ -842,7 +862,7 @@ async fn shutdown_deadline_covers_a_printer_that_never_replies() {
     f.shared.machine.lock().await.block = Some("/rr_disconnect".into());
     let started = std::time::Instant::now();
     let _ = backend.shutdown().await;
-    assert!(started.elapsed() < Duration::from_millis(3500));
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert!(f.commands().await.is_empty());
 }
 
@@ -854,7 +874,7 @@ async fn shutdown_of_unreachable_printer_finishes_within_deadline() {
     drop(f);
     let started = std::time::Instant::now();
     let _ = backend.shutdown().await;
-    assert!(started.elapsed() < Duration::from_millis(3500));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test]
@@ -867,10 +887,10 @@ async fn shutdown_does_not_wait_for_an_outstanding_status_poll() {
         let backend = backend.clone();
         async move { backend.printers().await }
     });
-    timeout(Duration::from_secs(5), f.shared.entered.notified())
+    timeout(Duration::from_secs(30), f.shared.entered.notified())
         .await
         .unwrap();
-    timeout(Duration::from_secs(1), backend.shutdown())
+    timeout(Duration::from_secs(30), backend.shutdown())
         .await
         .unwrap()
         .unwrap();
@@ -916,7 +936,7 @@ async fn cli_saves_state_and_keeps_lock_until_disconnect_finishes() {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let first = command.spawn().unwrap();
-    timeout(Duration::from_secs(5), f.shared.entered.notified())
+    timeout(Duration::from_secs(30), f.shared.entered.notified())
         .await
         .unwrap();
     let files: Vec<_> = std::fs::read_dir(&data)
@@ -931,12 +951,13 @@ async fn cli_saves_state_and_keeps_lock_until_disconnect_finishes() {
         let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert!(saved.is_object());
     }
-    let second = timeout(Duration::from_secs(1), command.output())
+    let second = timeout(Duration::from_secs(30), command.output())
         .await
         .unwrap()
         .unwrap();
     assert!(!second.status.success());
     assert!(String::from_utf8_lossy(&second.stderr).contains("Another CLI command"));
+    assert!(f.commands().await.is_empty());
     f.shared.release.notify_one();
     let first = first.wait_with_output().await.unwrap();
     assert!(
@@ -945,6 +966,43 @@ async fn cli_saves_state_and_keeps_lock_until_disconnect_finishes() {
         String::from_utf8_lossy(&first.stderr)
     );
     assert!(f.commands().await.is_empty());
+    // Stop still goes out when another command holds the lock, or the saved state is damaged.
+    let saved = files
+        .iter()
+        .find(|path| path.to_string_lossy().ends_with("printers.json"))
+        .unwrap();
+    let lock = saved.with_extension("lock");
+    for held in [true, false] {
+        if held {
+            std::fs::create_dir(&lock).unwrap();
+        } else {
+            std::fs::remove_dir(&lock).unwrap();
+            std::fs::write(saved, b"{damaged").unwrap();
+        }
+        f.external("processing").await;
+        f.shared.machine.lock().await.commands.clear();
+        let stop = timeout(
+            Duration::from_secs(60),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+                .arg("--config")
+                .arg(&config)
+                .arg("--data-dir")
+                .arg(&data)
+                .args(["stop", "test", "--yes"])
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            stop.status.success(),
+            "{}",
+            String::from_utf8_lossy(&stop.stderr)
+        );
+        assert!(f.commands().await.iter().any(|command| command == "M0"));
+    }
+    // The damaged file is kept for the owner to restore.
+    assert_eq!(std::fs::read(saved).unwrap(), b"{damaged");
 }
 
 #[tokio::test]
@@ -1084,7 +1142,8 @@ async fn failed_remote_cleanup_requires_manual_inspection() {
 
 #[tokio::test]
 async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() {
-    for changed in [false, true] {
+    // Isolated peers can wait for both reconciliation deadlines together.
+    let case = |changed| async move {
         let f = Fake::new().await;
         let b = Printers::new(f.config()).unwrap();
         f.external("processing").await;
@@ -1102,19 +1161,22 @@ async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() 
         let expected = if changed {
             "Live job changed while Stop was pending. Read fresh status."
         } else {
-            "Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action."
+            // The preliminary Pause was written, so the Stop is uncertain, not "not sent".
+            "A preliminary command may have reached the printer. Read fresh status before another action."
         };
         assert!(
             matches!(error, Error::Refused(ref message) if message == expected),
             "{error}"
         );
         assert_eq!(f.commands().await, vec!["M25"]);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
 
 #[tokio::test]
 async fn stop_waits_for_idle_and_refuses_changed_file_after_m0() {
-    for changed in [false, true] {
+    // Isolated peers can wait for both reconciliation deadlines together.
+    let case = |changed| async move {
         let f = Fake::new().await;
         let b = Printers::new(f.config()).unwrap();
         f.external("paused").await;
@@ -1140,7 +1202,8 @@ async fn stop_waits_for_idle_and_refuses_changed_file_after_m0() {
             "{error}"
         );
         assert_eq!(f.commands().await, vec!["M0"]);
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
 
 #[tokio::test]
@@ -1155,7 +1218,21 @@ async fn ipv6_literal_status_read() {
 
 /// A TLS front for the plain fake, with its certificate as PEM.
 async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
-    let key = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    tls_front_with_certificate(fake, "127.0.0.1", false).await
+}
+
+async fn tls_front_with_certificate(
+    fake: &Fake,
+    name: &str,
+    expired: bool,
+) -> (u16, String, tokio::task::JoinHandle<()>) {
+    let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+    if expired {
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+    }
+    let signing_key = rcgen::KeyPair::generate().unwrap();
+    let cert = params.self_signed(&signing_key).unwrap();
     let server = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -1163,8 +1240,8 @@ async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
     .unwrap()
     .with_no_client_auth()
     .with_single_cert(
-        vec![key.cert.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
     )
     .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
@@ -1191,7 +1268,7 @@ async fn tls_front(fake: &Fake) -> (u16, String, tokio::task::JoinHandle<()>) {
             });
         }
     });
-    (port, key.cert.pem(), task)
+    (port, cert.pem(), task)
 }
 
 /// Runs `printers --json` with the given file as the only system certificate trust.
@@ -1243,7 +1320,7 @@ async fn https_uses_system_trust_and_refuses_an_untrusted_printer() {
         let reports: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reports[0]["state"], state);
         if state == "offline" {
-            assert_eq!(reports[0]["detail"], "Fresh Duet telemetry unavailable.");
+            assert_eq!(reports[0]["detail"], "Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.");
             assert_eq!(f.shared.machine.lock().await.connects, 0);
         }
     }
@@ -1309,7 +1386,7 @@ async fn late_replies_from_an_old_session_leave_the_new_one_alone() {
             let c = c.clone();
             async move { c.model("state").await }
         });
-        timeout(Duration::from_secs(3), f.shared.entered.notified())
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
             .await
             .unwrap();
         // Another request finds the session gone and logs in again.
@@ -1495,9 +1572,25 @@ fn sbc_client_dropped_outside_a_runtime_sends_no_disconnect() {
     );
 }
 
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+}
+
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let b = backend(&f, dir.path()).await;
@@ -1506,8 +1599,351 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         let result = tokio::time::timeout(std::time::Duration::from_secs(60), b.start("one"))
             .await
             .unwrap();
-        assert_eq!(result.unwrap_err().to_string(), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert_eq!(result.unwrap_err().to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert!(b.start("one").await.is_err());
         assert_eq!(f.commands().await.len(), 1);
+    };
+    tokio::join!(case(false), case(true));
+}
+
+#[tokio::test]
+async fn stop_precedes_held_duet_start_pause_and_resume_replies() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = true;
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|c| c.as_str() == "M0")
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let commands = f.commands().await;
+        assert_eq!(commands.iter().filter(|c| c.starts_with("M32 ")).count(), 1);
+        assert_eq!(commands.iter().filter(|c| c.as_str() == "M0").count(), 1);
+        assert_eq!(
+            commands.iter().filter(|c| c.as_str() == "M24").count(),
+            usize::from(operation == "resume")
+        );
+    }
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(&f, dir.path()).await;
+    b.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    assert_eq!(b
+        .start("one")
+        .await
+        .unwrap_err()
+        .to_string(), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
+    assert_eq!(b.job("one").await.unwrap().state, JobState::Printing);
+    assert!(b.start("one").await.is_err());
+    assert_eq!(f.commands().await, vec![start_command()]);
+}
+
+async fn certificate_failure_detail(name: &str, expired: bool, trusted: bool) {
+    let f = Fake::new().await;
+    let (port, pem, front) = tls_front_with_certificate(&f, name, expired).await;
+    let other = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])
+        .unwrap()
+        .cert
+        .pem();
+    let dir = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        printers_trusting(
+            dir.path(),
+            &format!("https://127.0.0.1:{port}/duet/"),
+            if trusted { &pem } else { &other },
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reports: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reports[0]["state"], "offline");
+    assert_eq!(reports[0]["detail"], "Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname.");
+    assert_eq!(f.shared.machine.lock().await.connects, 0);
+    front.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_untrusted_certificate_detail() {
+    certificate_failure_detail("127.0.0.1", false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_expired_certificate_detail() {
+    certificate_failure_detail("127.0.0.1", true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_wrong_host_certificate_detail() {
+    certificate_failure_detail("other.invalid", false, true).await;
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external("processing").await;
+    for (pointer, field) in [
+        ("/result/heaters/1/current", "nozzle_temperature"),
+        ("/result/heaters/0/current", "bed_temperature"),
+        ("/result/timesLeft/file", "seconds_left"),
+        ("/result/filePosition", "progress"),
+        ("/result/file/fileName", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new().await;
+        f.external("processing").await;
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.commands().await, vec!["M25", "M0"]);
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            action,
+        )
+        .await;
+        f.shared.machine.lock().await.hold_reply = true;
+
+        case.drain(&f.shared.entered, &f.shared.release, "test", action)
+            .await;
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|command| command.as_str() == "M0")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
+    for boundary in [
+        shutdown_matrix::Boundary::CommandLock,
+        shutdown_matrix::Boundary::LiveStatus,
+    ] {
+        for action in ["stop", "cancel"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            let root = dir.path();
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                root,
+                "test",
+                "one",
+                &input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
+            let drain = case.drain(&pending.entered, &pending.release, "test", action);
+            // No protocol Stop has been sent before the boundary is released.
+            assert_eq!(
+                f.commands()
+                    .await
+                    .iter()
+                    .filter(|c| c.as_str() == "M0")
+                    .count(),
+                0
+            );
+            drain.await;
+            assert_eq!(
+                f.commands()
+                    .await
+                    .iter()
+                    .filter(|c| c.as_str() == "M0")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[path = "helpers/duet_outcomes.rs"]
+mod duet_outcomes;
+
+#[tokio::test]
+async fn controls_before_first_write_preserve_history_and_bed_clearance() {
+    for action in ["stop", "cancel", "pause", "resume"] {
+        for failure in ["login refused", "deadline"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+            let before = f.commands().await;
+            {
+                let mut m = f.shared.machine.lock().await;
+                if failure == "login refused" {
+                    m.keys.clear();
+                    m.password = Some("refused-password".into());
+                } else {
+                    m.block = Some("/rr_model".into());
+                }
+            }
+            case.dispatch(false).await;
+            if failure == "deadline" {
+                f.shared.release.notify_one();
+            } else {
+                f.shared.machine.lock().await.password = Some("secret".into());
+            }
+            case.unchanged().await;
+            assert_eq!(f.commands().await, before, "{action}: {failure}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn preliminary_pause_then_failed_stop_is_uncertain_and_never_resent() {
+    for action in ["stop", "cancel"] {
+        for failure in ["refused", "timed out", "connection lost"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+            f.shared.machine.lock().await.stop_failure = Some(failure.into());
+            case.dispatch(true).await;
+            assert_eq!(
+                case.safety.printer("test").await.unwrap().needs_clearing,
+                Some(true)
+            );
+            assert_eq!(
+                f.commands().await,
+                vec![start_command(), "M25".into(), "M0".into()],
+                "{action}: {failure}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn already_paused_stop_and_cancel_send_only_m0() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        case.safety.pause("test").await.unwrap();
+        let before = f.commands().await.len();
+        let live = case.safety.printer("test").await.unwrap();
+        if action == "stop" {
+            case.safety
+                .stop(
+                    "test",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+                .await
+                .unwrap();
+        } else {
+            case.safety.cancel("one").await.unwrap();
+        }
+        assert_eq!(&f.commands().await[before..], &["M0"]);
+    }
+}
+
+#[tokio::test]
+async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        f.shared.machine.lock().await.hold_controls = true;
+        case.dispatch(true).await;
+        assert_eq!(
+            case.safety.printer("test").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
     }
 }

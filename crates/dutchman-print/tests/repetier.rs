@@ -225,7 +225,7 @@ async fn status_maps_only_documented_states() {
 
 #[tokio::test]
 async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
-    let f = Fake::new().await;
+    let mut f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let app = api(&f, dir.path()).await;
     f.shared.machine.lock().await.online = json!(3);
@@ -243,12 +243,12 @@ async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
         live["detail"],
         "Authentication failed. Check the Repetier-Server API key."
     );
-    drop(f);
+    f.stop().await;
     let live = printer(&app).await;
     assert_eq!(live["state"], "offline");
     assert_eq!(
         live["detail"],
-        "Fresh Repetier-Server telemetry unavailable."
+        "Printer connection was refused. Check its port and enable the printer API."
     );
     assert!(!live.to_string().contains(KEY));
 }
@@ -314,7 +314,7 @@ async fn upload_queue_and_start_once_then_cancel_and_clean_up() {
     assert_eq!(cancelled["state"], "cancelled");
     assert_eq!(f.actions().await[3], "stopJob");
     // The staged model and any queued copy are removed once the printer is idle.
-    assert_eq!(names(&f).await, (vec![], vec![]));
+    assert_eq!(names(&f).await, (vec![], vec![]), "{cancelled}");
     assert_eq!(job(&app).await["state"], "cancelled");
     assert_eq!(
         f.actions().await,
@@ -350,7 +350,7 @@ async fn key_goes_only_in_the_header_and_requests_name_the_slug() {
 }
 
 #[tokio::test]
-async fn finished_job_ends_and_its_staged_model_is_removed() {
+async fn finished_job_ends_and_its_staged_model_is_removed_when_it_is_forgotten() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
     let app = api(&f, dir.path()).await;
@@ -359,7 +359,8 @@ async fn finished_job_ends_and_its_staged_model_is_removed() {
     f.finish().await;
     // The REST interface does not say whether the job finished or was stopped.
     assert_eq!(job(&app).await["state"], "ended");
-    assert_eq!(names(&f).await, (vec![], vec![]));
+    // A status read never removes anything from the printer.
+    assert_eq!(names(&f).await, (vec![staged()], vec![]));
     let removals = f
         .actions()
         .await
@@ -379,6 +380,25 @@ async fn finished_job_ends_and_its_staged_model_is_removed() {
     assert_eq!(live["needs_clearing"], true);
     ok(&app, "clear", None).await;
     assert_eq!(printer(&app).await["needs_clearing"], false);
+
+    // Forgetting the finished job is what removes its staged model.
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let safety = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    safety
+        .prepare("one", &input(dir.path()), "test", Options::default())
+        .await
+        .unwrap();
+    safety.clear("test").await.unwrap();
+    safety.start("one").await.unwrap();
+    f.finish().await;
+    assert_eq!(
+        safety.job("one").await.unwrap().state,
+        dutchman_print::backend::JobState::Ended
+    );
+    assert_eq!(names(&f).await, (vec![staged()], vec![]));
+    safety.forget("one").await.unwrap();
+    assert_eq!(names(&f).await, (vec![], vec![]));
 }
 
 #[tokio::test]
@@ -390,7 +410,10 @@ async fn lost_start_reply_is_reconciled_and_never_resent() {
     f.shared.machine.lock().await.start_lost = true;
     let (code, body) = act(&app, "start", Some("one")).await;
     assert_eq!(code, StatusCode::CONFLICT);
-    assert!(error(&body).contains("reply was lost"), "{body}");
+    assert!(
+        error(&body).contains("The reply to Start was lost."),
+        "{body}"
+    );
     assert_eq!(job(&app).await["state"], "printing");
     let (code, _) = act(&app, "start", Some("one")).await;
     assert_eq!(code, StatusCode::CONFLICT);
@@ -472,7 +495,10 @@ async fn controls_act_only_on_the_tracked_job() {
         let (code, body) = act(&app, action, None).await;
         assert_eq!(code, StatusCode::CONFLICT, "{action}");
         if action == "stop" {
-            assert!(error(&body).contains("stopJob cannot name"), "{body}");
+            assert!(
+                error(&body).contains("Print can Stop only jobs it started on Repetier-Server"),
+                "{body}"
+            );
         }
     }
     // The backend refuses a Stop of the external job even with its exact identity.
@@ -481,7 +507,12 @@ async fn controls_act_only_on_the_tracked_job() {
         .stop("test", "11", "external", None)
         .await
         .unwrap_err();
-    assert!(error.to_string().contains("stopJob cannot name"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("Print can Stop only jobs it started on Repetier-Server"),
+        "{error}"
+    );
     assert!(f.commands().await.is_empty());
 
     let f = Fake::new().await;
@@ -539,6 +570,8 @@ async fn failed_and_uncertain_uploads_are_removed_without_queueing() {
 
 #[tokio::test]
 async fn unsafe_start_cases_upload_nothing() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "printing",
         "offline",
@@ -549,34 +582,42 @@ async fn unsafe_start_cases_upload_nothing() {
         "firmware",
         "input",
     ] {
-        let f = Fake::new().await;
-        let dir = tempfile::tempdir().unwrap();
-        let app = api(&f, dir.path()).await;
-        ok(&app, "clear", None).await;
-        {
-            let mut m = f.shared.machine.lock().await;
-            match mode {
-                "printing" => m.job = json!("other job"),
-                "offline" => m.online = json!(0),
-                "unknown" => m.online = json!(5),
-                "extruders" => m.config_extruders = 2,
-                "existing" => m.models.push(fake::Item {
-                    id: 5,
-                    name: staged(),
-                    bytes: b"other".to_vec(),
-                }),
-                "space" => m.no_space = true,
-                "firmware" => m.firmware = "Repetier".into(),
-                "input" => std::fs::write(dir.path().join("input.3mf"), b"changed").unwrap(),
-                _ => unreachable!(),
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
+        }
+        cases.spawn(async move {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let app = api(&f, dir.path()).await;
+            ok(&app, "clear", None).await;
+            {
+                let mut m = f.shared.machine.lock().await;
+                match mode {
+                    "printing" => m.job = json!("other job"),
+                    "offline" => m.online = json!(0),
+                    "unknown" => m.online = json!(5),
+                    "extruders" => m.config_extruders = 2,
+                    "existing" => m.models.push(fake::Item {
+                        id: 5,
+                        name: staged(),
+                        bytes: b"other".to_vec(),
+                    }),
+                    "space" => m.no_space = true,
+                    "firmware" => m.firmware = "Repetier".into(),
+                    "input" => std::fs::write(dir.path().join("input.3mf"), b"changed").unwrap(),
+                    _ => unreachable!(),
+                }
             }
-        }
-        let (code, body) = act(&app, "start", Some("one")).await;
-        assert_eq!(code, StatusCode::CONFLICT, "{mode}: {body}");
-        assert!(f.commands().await.is_empty(), "{mode}");
-        if mode == "existing" {
-            assert_eq!(f.shared.machine.lock().await.models[0].bytes, b"other");
-        }
+            let (code, body) = act(&app, "start", Some("one")).await;
+            assert_eq!(code, StatusCode::CONFLICT, "{mode}: {body}");
+            assert!(f.commands().await.is_empty(), "{mode}");
+            if mode == "existing" {
+                assert_eq!(f.shared.machine.lock().await.models[0].bytes, b"other");
+            }
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 
@@ -903,9 +944,25 @@ async fn lost_cancel_reply_is_reconciled_without_repeating_stop() {
     );
 }
 
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+}
+
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let f = Fake::new().await;
         let dir = tempfile::tempdir().unwrap();
         let app = api(&f, dir.path()).await;
@@ -918,11 +975,137 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
         .await
         .unwrap();
         assert_eq!(code, StatusCode::CONFLICT);
-        assert_eq!(error(&body), "Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.");
+        assert_eq!(error(&body), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
         assert_eq!(
             act(&app, "start", Some("one")).await.0,
             StatusCode::CONFLICT
         );
         assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
+    };
+    tokio::join!(case(false), case(true));
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = api(&f, dir.path()).await;
+    ok(&app, "clear", None).await;
+    f.shared.machine.lock().await.start_lost = true;
+    let (code, body) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(error(&body), "The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.");
+    assert_eq!(job(&app).await["state"], "printing");
+    let (code, _) = act(&app, "start", Some("one")).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(f.actions().await, vec!["upload", "copyModel", "startJob"]);
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external().await;
+    for (pointer, field) in [
+        ("/bench_1/extruder/0/tempRead", "nozzle_temperature"),
+        ("/bench_1/heatedBed/tempRead", "bed_temperature"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_preserve_external_stop_refusal() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new().await;
+        f.external().await;
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert!(f.actions().await.is_empty());
+        if matches!(file, Some("jobs.json" | "queue.json")) {
+            let detail = printer(&app).await["detail"].clone();
+            let detail = detail.as_str().unwrap();
+            assert!(
+                detail.ends_with("stop a print at the printer itself."),
+                "{detail}"
+            );
+        }
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_controls_drain_protocol_reply_at_shutdown() {
+    for action in ["cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = shutdown_matrix::Case::prepared(
+            raw,
+            dir.path(),
+            "test",
+            "one",
+            &input(dir.path()),
+            action,
+        )
+        .await;
+        f.shared.machine.lock().await.hold_stop_reply = true;
+        case.drain(&f.shared.entered, &f.shared.release, "test", action)
+            .await;
+        assert_eq!(
+            f.actions()
+                .await
+                .iter()
+                .filter(|c| c.as_str() == "stopJob")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
+    for boundary in [
+        shutdown_matrix::Boundary::CommandLock,
+        shutdown_matrix::Boundary::LiveStatus,
+    ] {
+        for action in ["cancel"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw,
+                dir.path(),
+                "test",
+                "one",
+                &input(dir.path()),
+                action,
+                boundary,
+            )
+            .await;
+            assert_eq!(
+                f.actions()
+                    .await
+                    .iter()
+                    .filter(|c| c.as_str() == "stopJob")
+                    .count(),
+                0
+            );
+            case.drain(&pending.entered, &pending.release, "test", action)
+                .await;
+            assert_eq!(
+                f.actions()
+                    .await
+                    .iter()
+                    .filter(|c| c.as_str() == "stopJob")
+                    .count(),
+                1
+            );
+        }
     }
 }

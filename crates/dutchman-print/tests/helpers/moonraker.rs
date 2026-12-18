@@ -1,6 +1,7 @@
 //! Synthetic Moonraker HTTP responses on a test-owned loopback socket.
+#![allow(dead_code)]
 #[path = "stalled_reply.rs"]
-mod stalled_reply;
+pub(crate) mod stalled_reply;
 use axum::{
     body::{Body, Bytes},
     extract::{Request, State},
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub reply: Option<(StatusCode, String)>,
     pub path_replies: std::collections::HashMap<String, Value>,
     pub state: String,
@@ -30,11 +32,13 @@ pub struct Machine {
     pub incomplete: bool,
     pub queued: bool,
     pub lost: bool,
+    pub lose_control_reply: bool,
     pub stall_start: Option<bool>,
     pub conflict: bool,
     pub missing: bool,
     pub partial: bool,
     pub slow: bool,
+    pub slow_after_status_reads: Option<usize>,
     pub oversized: bool,
     pub active: Option<bool>,
     pub progress: Value,
@@ -44,6 +48,10 @@ pub struct Machine {
     pub mcu_version: String,
     pub identity: String,
     pub block: Option<String>,
+    pub block_info_read: Option<usize>,
+    pub concurrent: bool,
+    pub hold_status: bool,
+    pub hold_reply: Option<String>,
     pub hold_start: bool,
     pub hold_controls: bool,
     pub stale_history: bool,
@@ -55,6 +63,8 @@ pub struct Machine {
     pub active_tool: String,
     pub websocket: bool,
     pub ws_connections: usize,
+    pub refuse_websockets: usize,
+    pub refused_websockets: usize,
     pub ws_closed: usize,
     pub subscriptions: Vec<Value>,
     pub hold_baseline: bool,
@@ -63,6 +73,8 @@ pub struct Machine {
 pub struct Shared {
     pub machine: Mutex<Machine>,
     pub entered: Notify,
+    pub status_entered: Notify,
+    pub status_release: Notify,
     pub release: Notify,
     pub polled: Notify,
     pub ws_messages: tokio::sync::broadcast::Sender<Value>,
@@ -98,8 +110,23 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     let query = parts.uri.query().unwrap_or_default();
     let body = axum::body::to_bytes(body, 201 << 20).await.unwrap();
     let mut m = shared.machine.lock().await;
+    if m.hold_status && path == "/printer/objects/query" {
+        m.hold_status = false;
+        drop(m);
+        shared.status_entered.notify_one();
+        shared.status_release.notified().await;
+        m = shared.machine.lock().await;
+    }
+
     m.records
         .push((parts.method.to_string(), path.clone(), body.clone()));
+    if m.concurrent && parts.method != axum::http::Method::GET {
+        drop(m);
+        // Hold the first reply while the other future is polled, with a bounded wait.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        m = shared.machine.lock().await;
+    }
+
     if let Some(reply) = m.path_replies.get(&path) {
         return axum::Json(json!({"result":reply})).into_response();
     }
@@ -109,15 +136,32 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     if m.auth || (m.require_key && parts.headers.get("x-api-key").is_none_or(|v| v != "secret")) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if m.slow && path == "/server/info" {
+    if path == "/server/info"
+        && (m.slow
+            || m.slow_after_status_reads.is_some_and(|allowed| {
+                m.records
+                    .iter()
+                    .filter(|(_, path, _)| path == "/server/info")
+                    .count()
+                    > allowed
+            }))
+    {
         drop(m);
-        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        std::future::pending::<()>().await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     }
     if m.oversized && path == "/server/info" {
         return "x".repeat((1 << 20) + 1).into_response();
     }
-    if m.block.as_deref() == Some(path.as_str()) {
+    let block_info = path == "/server/info"
+        && m.block_info_read
+            == Some(
+                m.records
+                    .iter()
+                    .filter(|(_, path, _)| path == "/server/info")
+                    .count(),
+            );
+    if block_info || m.block.as_deref() == Some(path.as_str()) {
         m.block = None;
         drop(m);
         shared.entered.notify_one();
@@ -272,6 +316,22 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         let update = status(&mut m, &shared);
         let _ = shared.ws_messages.send(json!({"jsonrpc":"2.0","method":"notify_status_update","params":[update["status"],eventtime]}));
     }
+    let lose_control_reply = m.lose_control_reply;
+    if m.hold_reply.as_deref() == Some(path.as_str()) {
+        m.hold_reply = None;
+        drop(m);
+        shared.entered.notify_one();
+        shared.release.notified().await;
+    }
+    if lose_control_reply
+        && parts.method == axum::http::Method::POST
+        && matches!(
+            path.as_str(),
+            "/printer/print/pause" | "/printer/print/resume" | "/printer/print/cancel"
+        )
+    {
+        return Response::new(Body::new(Broken));
+    }
     axum::Json(json!({"result":value})).into_response()
 }
 fn status(m: &mut Machine, shared: &Shared) -> Value {
@@ -298,12 +358,17 @@ fn status(m: &mut Machine, shared: &Shared) -> Value {
         for i in 1..m.toolheads {
             status[format!("extruder{i}")] = json!({"temperature":200.0 + i as f64});
         }
-        json!({"eventtime":1,"status":status})
+        crate::controls::optional(json!({"eventtime":1,"status":status}), &m.optional)
     }
 }
 async fn websocket(shared: Arc<Shared>, mut request: Request) -> Response {
     use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
     let mut m = shared.machine.lock().await;
+    if m.refuse_websockets > 0 {
+        m.refuse_websockets -= 1;
+        m.refused_websockets += 1;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     if !m.websocket {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -403,6 +468,7 @@ impl Fake {
                 id: None,
                 history_state: "in_progress".into(),
                 bytes: vec![],
+                optional: None,
                 records: vec![],
                 auth: false,
                 require_key: true,
@@ -410,11 +476,13 @@ impl Fake {
                 incomplete: false,
                 queued: false,
                 lost: false,
+                lose_control_reply: false,
                 stall_start: None,
                 conflict: false,
                 missing: false,
                 partial: false,
                 slow: false,
+                slow_after_status_reads: None,
                 oversized: false,
                 active: None,
                 progress: json!(0.25),
@@ -424,6 +492,10 @@ impl Fake {
                 mcu_version: "synthetic".into(),
                 identity: "synthetic".into(),
                 block: None,
+                block_info_read: None,
+                concurrent: false,
+                hold_status: false,
+                hold_reply: None,
                 hold_start: false,
                 hold_controls: false,
                 stale_history: false,
@@ -435,12 +507,16 @@ impl Fake {
                 active_tool: "extruder".into(),
                 websocket: false,
                 ws_connections: 0,
+                refuse_websockets: 0,
+                refused_websockets: 0,
                 ws_closed: 0,
                 subscriptions: vec![],
                 hold_baseline: false,
                 ws_eventtime: 1000.0,
             }),
             entered: Notify::new(),
+            status_entered: Notify::new(),
+            status_release: Notify::new(),
             release: Notify::new(),
             polled: Notify::new(),
             ws_messages: tokio::sync::broadcast::channel(32).0,
@@ -458,7 +534,8 @@ impl Fake {
         let mut c:dutchman_print::config::Config=toml::from_str("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\n[[printers]]\nkind='moonraker'\nid='test'\nname='Test printer'\nmodel='Test model'\nresume_commissioned=true\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'").unwrap();
         c.printers[0].url = Some(self.url.clone());
         c.printers[0].api_key = Some("secret".into());
-        c.slicer.as_mut().unwrap().path = Some(env!("CARGO_BIN_EXE_dutchman-fake-slicer").into());
+        c.slicer.as_mut().unwrap().path =
+            option_env!("CARGO_BIN_EXE_dutchman-fake-slicer").map(Into::into);
         c
     }
     pub async fn commands(&self) -> Vec<String> {

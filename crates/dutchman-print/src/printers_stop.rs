@@ -10,9 +10,19 @@ impl Printers {
         name: &str,
         job_path: Option<&str>,
     ) -> Result<Printer, Error> {
+        crate::stop_deadline::run(self.stop_live_bounded(printer, identity, name, job_path)).await
+    }
+
+    async fn stop_live_bounded(
+        &self,
+        printer: &str,
+        identity: &str,
+        name: &str,
+        job_path: Option<&str>,
+    ) -> Result<Printer, Error> {
         self.check_action(printer, "stop")?;
-        let mut guard = self.machine(printer).await?;
-        let live = self.printer(printer).await?;
+        let mut guard = self.stop_machine(printer).await?;
+        let live = self.read_printer(printer, false).await?;
         if live.job_id.as_deref() != Some(identity)
             || live.job_name.as_deref() != Some(name)
             || live.job_path.as_deref() != job_path
@@ -21,8 +31,8 @@ impl Printers {
                 PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
             )
         {
-            return Err(refuse(
-                "The live job changed. Read fresh status and confirm Stop again.",
+            return Err(Error::NotSent(
+                "The live job changed. Read fresh status and confirm Stop again.".into(),
             ));
         }
         let target = self
@@ -56,10 +66,15 @@ impl Printers {
             let result = self
                 .dispatch_control(&mut target, "cancel", &mut guard)
                 .await;
+            crate::stop_deadline::dispatched();
             self.publish(&mut target).await?;
             self.cleanup_staged(&mut target).await;
             self.publish(&mut target).await?;
-            result?;
+            // As with Cancel, a cancellation the printer confirmed is success even when
+            // the command's own reply was lost or late.
+            if target.job.state != JobState::Cancelled {
+                result?;
+            }
             return self.printer(printer).await;
         }
         if let Some(client) = self.bambu.get(printer) {
@@ -79,7 +94,7 @@ impl Printers {
             return self.printer(printer).await;
         }
         if self.repetier.contains_key(printer) {
-            return Err(refuse(crate::repetier::STOP));
+            return Err(not_sent(crate::repetier::STOP));
         }
         if let Some(client) = self.sdcp.get(printer) {
             client.stop(identity, name).await?;
@@ -92,11 +107,11 @@ impl Printers {
         let mut file_path = None;
         if let Some(client) = self.octoprint.get(printer) {
             // Encode each component: an external file may have folders or punctuation.
-            let (origin, _) = identity
-                .split_once('/')
-                .ok_or_else(|| refuse("Live file identity is missing. Read fresh status."))?;
+            let (origin, _) = identity.split_once('/').ok_or_else(|| {
+                Error::NotSent("Live file identity is missing. Read fresh status.".into())
+            })?;
             let path = job_path.ok_or_else(|| {
-                refuse("Live file path is missing. Read fresh status before Stop.")
+                Error::NotSent("Live file path is missing. Read fresh status before Stop.".into())
             })?;
             let encode = |part: &str| -> String {
                 part.bytes()
@@ -125,7 +140,9 @@ impl Printers {
                     PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
                 )
             {
-                return Err(refuse("The live job changed. Confirm Stop again."));
+                return Err(Error::NotSent(
+                    "The live job changed. Confirm Stop again.".into(),
+                ));
             }
             client
                 .command("/api/job", serde_json::json!({"command":"cancel"}))
@@ -136,13 +153,18 @@ impl Printers {
                 || fresh.printer.job_name.as_deref() != Some(name)
                 || fresh.history.get("status").and_then(Value::as_str) != Some("in_progress")
             {
-                return Err(refuse("The live job changed. Confirm Stop again."));
+                return Err(Error::NotSent(
+                    "The live job changed. Confirm Stop again.".into(),
+                ));
             }
             client.command("/printer/print/cancel").await?;
         } else {
             // PrusaLink addresses the execution itself; a replacement cannot be cancelled by this URL.
             if !identity.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(refuse("Live job identity is invalid. Read fresh status."));
+                return Err(Error::NotSent(
+                    "The running job could not be identified. Read fresh status before Stop."
+                        .into(),
+                ));
             }
             let (code, _) = self
                 .client(printer)?
@@ -231,7 +253,7 @@ impl Printers {
         let Some(staged) = target.staged.clone() else {
             return;
         };
-        let cleanup = async {
+        let cleanup = crate::stop_deadline::cleanup(async {
             let live = if let Ok(client) = self.client(&target.job.printer) {
                 client.snapshot().await?.printer
             } else {
@@ -296,7 +318,7 @@ impl Printers {
                     Err(Error::Unavailable)
                 }
             }
-        }
+        })
         .await;
         if cleanup.is_ok() {
             target.staged = None;

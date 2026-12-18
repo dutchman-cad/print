@@ -23,7 +23,8 @@ pub const IDLE: &str = "online, no job";
 pub const ACTIVE: &str = "online, job active";
 pub const PAUSE: &str = "Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server.";
 pub const RESUME: &str = "Repetier-Server reports no paused state, so a paused job cannot be verified. Resume the job in Repetier-Server.";
-pub const STOP: &str = "Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server.";
+pub const STOP: &str =
+    "Print can Stop only jobs it started on Repetier-Server. Stop other jobs in Repetier-Server.";
 use crate::proxy::Stream;
 
 pub struct Client {
@@ -218,7 +219,20 @@ impl Client {
         let operation = async {
             let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
-            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+            let socket = crate::proxy::connect(&self.config, &self.uri)
+                .await
+                .map_err(|error| {
+                    crate::printers::control_connect(
+                        if method != Method::GET {
+                            crate::printers::before_send(error)
+                        } else {
+                            error
+                        },
+                        !upload
+                            && method == Method::POST
+                            && (target.contains("?a=stopJob&") || target.contains("?a=startJob&")),
+                    )
+                })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;
@@ -226,7 +240,16 @@ impl Client {
                     tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket)
                         .await
-                        .map_err(|_| Error::Unavailable)?,
+                        .map_err(|error| {
+                            crate::status_detail::certificate(&error);
+                            crate::printers::control_connect(
+                                Error::Unavailable,
+                                !upload
+                                    && method == Method::POST
+                                    && (target.contains("?a=stopJob&")
+                                        || target.contains("?a=startJob&")),
+                            )
+                        })?,
                 )
             } else {
                 socket
@@ -246,7 +269,7 @@ impl Client {
                 let _ = connection.await;
             }));
             let mut request = Request::builder()
-                .method(method)
+                .method(method.clone())
                 .uri(format!(
                     "{}{}",
                     self.uri.path().trim_end_matches('/'),
@@ -268,6 +291,9 @@ impl Client {
             let request = request
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            if method == Method::POST {
+                crate::stop_deadline::sending()?;
+            }
             let response = sender
                 .send_request(request)
                 .await
@@ -297,7 +323,7 @@ impl Client {
         } else {
             tokio::time::timeout(STATUS_TIMEOUT, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
     /// The manual's error reply is `{"error":"..."}`; its text is never passed on.
@@ -305,7 +331,7 @@ impl Client {
         if code != StatusCode::OK {
             return Err(Error::Unavailable);
         }
-        let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)?;
+        let value: Value = crate::status_detail::json(bytes)?;
         if let Some(error) = value.get("error").and_then(Value::as_str) {
             return Err(if error.to_ascii_lowercase().contains("authoriz") {
                 Error::Authentication
@@ -440,11 +466,11 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let list = self.command("listPrinter", json!({}), false).await?;
-        let list = list.as_array().ok_or(Error::Unavailable)?;
+        let list = list.as_array().ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         if list.len() > MAX_ENTRIES {
             return Err(Error::Unavailable);
         }
@@ -471,7 +497,7 @@ impl Client {
             let states = self
                 .command("stateList", json!({"includeHistory":false}), false)
                 .await?;
-            let own = states.get(&self.slug).ok_or(Error::Unavailable)?;
+            let own = states.get(&self.slug).ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
             let reading = |v: Option<&Value>| {
                 v.and_then(|v| v.get("tempRead"))
                     .and_then(Value::as_f64)
@@ -585,6 +611,7 @@ impl Client {
                 .into(),
             ),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,
@@ -600,7 +627,7 @@ pub fn ready(live: &Snapshot) -> Result<(), Error> {
         || live.printer.detail.as_deref() != Some(IDLE)
         || live.job.is_some()
     {
-        return Err(refuse("Repetier-Server readiness is unknown or the printer is busy. Wait for fresh idle status before starting."));
+        return Err(refuse("The printer is busy or its readiness is unknown. Check printer status before starting."));
     }
     Ok(())
 }
@@ -641,6 +668,69 @@ fn mapped_state(entry: &Value) -> (PrinterState, String, Option<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = transport_client(address);
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .request(
+                Method::POST,
+                "/printer/api/bench?a=stopJob&data=%7B%7D",
+                Bytes::new(),
+                None,
+                false
+            )
+            .await
+            .is_ok());
+        server.await.unwrap();
+
+        assert!(matches!(
+            client
+                .request(Method::GET, "/status", Bytes::new(), None, false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .request(
+                    Method::POST,
+                    "/printer/api/bench?a=stopJob&data=%7B%7D",
+                    Bytes::new(),
+                    None,
+                    false
+                )
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(Method::GET, "/status", Bytes::new(), None, false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+    }
+
     fn transport_client(addr: std::net::SocketAddr) -> Client {
         let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='repetier'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
         let mut printer = config.printers.into_iter().next().unwrap();
@@ -648,6 +738,139 @@ mod tests {
         printer.api_key = Some(format!("synthetic-{}", std::process::id()));
         printer.slug = Some("bench".into());
         Client::new(printer).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancel_send_keeps_reply_past_budget_without_resending() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            crate::stop_deadline::run(async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                client.command("stopJob", serde_json::json!({}), true).await
+            })
+            .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!request.is_finished());
+        tokio::time::resume();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        request.await.unwrap().unwrap();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancel_connection_refused_before_write_is_not_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        drop(listener);
+        let result =
+            crate::stop_deadline::run(client.command("stopJob", serde_json::json!({}), true)).await;
+        assert!(matches!(result, Err(Error::NotSent(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn cancel_connection_lost_after_write_is_uncertain_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            crate::stop_deadline::run(client.command("stopJob", serde_json::json!({}), true)).await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let header = String::from_utf8(header).unwrap();
+        assert!(header.starts_with("POST /printer/api/bench?a=stopJob&"));
+        assert!(header.to_ascii_lowercase().contains("content-length: 0"));
+        drop(socket);
+        let result = tokio::time::timeout(Duration::from_secs(60), request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
+        tokio::time::pause();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_upload_reply_expires_and_closes_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            client
+                .request(
+                    Method::POST,
+                    "/synthetic-upload",
+                    Bytes::from_static(b"synthetic"),
+                    Some("application/octet-stream"),
+                    true,
+                )
+                .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let mut body = [0; 9];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"synthetic");
+        // Start virtual time only after real socket IO completes.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(matches!(request.await.unwrap(), Err(Error::Unavailable)));
+        tokio::time::resume();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -853,8 +1076,38 @@ mod state_mapping_coverage {
             (json!({"online":1,"active":false}), PrinterState::Error),
             (json!({"online":2,"active":true}), PrinterState::Error),
             (json!({}), PrinterState::Error),
+            (
+                json!({"online":1,"active":true,"job":""}),
+                PrinterState::Error,
+            ),
+            (
+                json!({"online":1,"active":true,"job":42}),
+                PrinterState::Error,
+            ),
+            (
+                json!({"online":"unknown","active":true}),
+                PrinterState::Error,
+            ),
         ] {
             assert_eq!(mapped_state(&reply).0, expected, "{reply}");
         }
+    }
+}
+
+#[cfg(test)]
+mod exact_limit_tests {
+    use super::*;
+    #[test]
+    fn entry_count_limit_and_one_past() {
+        let mut values = vec![serde_json::json!({"id":1,"name":"file"}); MAX_ENTRIES];
+        assert_eq!(
+            entries(&serde_json::json!({"data":values})).unwrap().len(),
+            MAX_ENTRIES
+        );
+        values.push(serde_json::json!({"id":1,"name":"file"}));
+        assert!(matches!(
+            entries(&serde_json::json!({"data":values})),
+            Err(Error::Unavailable)
+        ));
     }
 }

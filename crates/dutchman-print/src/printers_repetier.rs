@@ -66,7 +66,7 @@ impl Printers {
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?
             .clone();
-        let live = self.reconcile_repetier(target).await?;
+        let live = self.reconcile_repetier(target).await.map_err(before_send)?;
         let ours = live
             .job
             .as_deref()
@@ -110,6 +110,9 @@ impl Printers {
             let removed = client
                 .command("removeJob", serde_json::json!({"id":id}), true)
                 .await;
+            if let Err(Error::NotSent(message)) = &removed {
+                return Err(Error::NotSent(message.clone()));
+            }
             let after = self.reconcile_repetier(target).await?;
             self.publish(target).await?;
             if target.job.state == JobState::Cancelled {
@@ -131,7 +134,7 @@ impl Printers {
             target.job.seconds_left = None;
             return Ok(target.job.clone());
         }
-        Err(refuse(
+        Err(not_sent(
             "No matching live job or readiness is unknown. Read fresh status to reconcile the printer.",
         ))
     }
@@ -190,7 +193,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -209,7 +212,9 @@ impl Printers {
             return Err(refuse("Server, machine configuration, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         let filename = target.filename.clone();
         if live.jobs.iter().any(|j| named(&j.name, &filename))
@@ -295,7 +300,7 @@ impl Printers {
         if let Err(error) = reply {
             let _ = self.reconcile_repetier(target).await;
             return Err(if matches!(error, Error::Unavailable) {
-                refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")
+                refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")
             } else {
                 error
             });
@@ -325,7 +330,7 @@ impl Printers {
                 })
             })
             .ok_or_else(|| {
-                refuse("No matching tracked job. Read status to reconcile the printer.")
+                not_sent("No matching tracked job. Read status to reconcile the printer.")
             })?
             .clone();
         drop(jobs);
@@ -333,7 +338,7 @@ impl Printers {
             crate::repetier::ready(&live)?;
             if target.attempted || target.job.state != JobState::Ready {
                 return Err(refuse(
-                    "Start was already attempted. Read status; do not repeat Start.",
+                    "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                 ));
             }
             let bytes = file_bytes(&target.path).await?;
@@ -363,7 +368,7 @@ impl Printers {
                     .and_then(Value::as_u64)
                     .is_some_and(|id| live.jobs.iter().any(|j| j.id == id));
             if !running && !queued {
-                return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
             }
         }
         Ok(())

@@ -10,6 +10,9 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 const DEADLINE: Duration = Duration::from_secs(4);
+const SEND: Duration = Duration::from_secs(2);
+/// Longer than any one stalled write, so a queued command is not dropped behind it.
+const RECEIPT: Duration = Duration::from_secs(5);
 const ACK: Duration = Duration::from_secs(10);
 const OUTCOME: Duration = Duration::from_secs(25);
 const MAX_MESSAGE: usize = 1 << 20;
@@ -25,9 +28,11 @@ const LOST: &str =
 const STALE: &str = "Elegoo status is stale. Wait for fresh reports.";
 const OTHER_BOARD: &str =
     "The printer reports a different mainboard than mainboard_id. Check the configured host.";
-pub const MONITORING: &str = "Elegoo Centauri printers are monitoring only. There is no published control contract for them, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the printer's screen or Elegoo's software.";
-pub const RESIN_FILES: &str = "Print slices FDM G-code only, and resin printers need CTB or GOO files from a resin slicer. Send resin jobs from that slicer or the printer, then monitor or Stop them here.";
-pub const RESIN_PAUSE: &str = "Pause and resume act on a job this companion started, and Print never starts resin jobs. Pause or resume on the printer, or use Stop.";
+pub const MONITORING: &str =
+    "Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software.";
+pub const RESIN_FILES: &str = "Resin job preparation and Start are not supported yet. Send jobs from a resin slicer or the printer; monitor or Stop them here.";
+pub const RESIN_PAUSE: &str =
+    "Print can send only Stop to Elegoo resin printers. Pause or resume on the printer.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
@@ -310,6 +315,7 @@ pub fn report(config: &crate::config::Printer, status: &Value) -> Printer {
         state,
         detail: None,
         needs_clearing: None,
+        needs_clearing_reason: None,
         job_path: None,
         job_id: text(info.and_then(|i| i.get("TaskId"))),
         job_name: text(info.and_then(|i| i.get("Filename"))),
@@ -364,11 +370,14 @@ enum Inbound {
         cmd: u64,
         ack: Option<i64>,
     },
-    Lost,
+    Disconnected(u64),
 }
 struct Outgoing {
+    writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    budget: Option<crate::stop_deadline::Budget>,
     text: String,
     generation: u64,
+    stop_identity: Option<Value>,
     sent: oneshot::Sender<Result<(), Error>>,
 }
 struct Link {
@@ -404,6 +413,9 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+fn not_sent(message: &str) -> Error {
+    Error::NotSent(message.into())
 }
 fn refuse(message: &str) -> Error {
     Error::Refused(message.into())
@@ -545,6 +557,7 @@ impl Client {
             state: PrinterState::Offline,
             detail: Some(reason.into()),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,
@@ -586,15 +599,15 @@ impl Client {
         if controls(&self.config).contains(&"stop") {
             Ok(())
         } else {
-            Err(refuse(MONITORING))
+            Err(not_sent(MONITORING))
         }
     }
     /// Why preparation, Start, pause, resume, and cancel are unavailable.
     pub fn refusal(&self, action: &str) -> Error {
         match (self.profile, action) {
-            (Profile::Centauri, _) => refuse(MONITORING),
-            (Profile::Resin, "pause" | "resume") => refuse(RESIN_PAUSE),
-            (Profile::Resin, _) => refuse(RESIN_FILES),
+            (Profile::Centauri, _) => not_sent(MONITORING),
+            (Profile::Resin, "pause" | "resume") => not_sent(RESIN_PAUSE),
+            (Profile::Resin, _) => not_sent(RESIN_FILES),
         }
     }
 
@@ -612,12 +625,13 @@ impl Client {
                 PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
             )
         {
-            return Err(refuse("The live job changed. Confirm Stop again."));
+            return Err(Error::NotSent(
+                "The live job changed. Confirm Stop again.".into(),
+            ));
         }
-        let mainboard = t
-            .mainboard
-            .clone()
-            .ok_or_else(|| refuse("Printer identity is unknown. Read fresh status before Stop."))?;
+        let mainboard = t.mainboard.clone().ok_or_else(|| {
+            Error::NotSent("Printer identity is unknown. Read fresh status before Stop.".into())
+        })?;
         let mut rx = self.state.subscribe();
         self.command(STOP, "Stop", &mainboard, &t).await?;
         eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
@@ -675,14 +689,27 @@ impl Client {
         let text = envelope(self.profile, cmd, &request, mainboard, &t.brand).to_string();
         let mut replies = self.replies.subscribe();
         let (sent, done) = oneshot::channel();
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.commands
             .try_send(Outgoing {
+                writing: writing.clone(),
+                budget: crate::stop_deadline::current(),
                 text,
                 generation: t.generation,
+                stop_identity: (cmd == STOP).then(|| execution(t)),
                 sent,
             })
             .map_err(|_| Error::Unavailable)?;
-        done.await.map_err(|_| Error::Unavailable)??;
+        tokio::time::timeout(RECEIPT, done)
+            .await
+            .map_err(|_| {
+                if writing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    refuse("The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status.")
+                } else {
+                    not_sent("Elegoo connection unavailable before the command was sent. Read fresh status and confirm again.")
+                }
+            })?
+            .map_err(|_| Error::Unavailable)??;
         let lost = || {
             Error::Refused(format!(
                 "{label} reply was lost. It was sent once and will not be resent; read fresh status before another action."
@@ -697,7 +724,12 @@ impl Client {
                         cmd: code,
                         ack,
                     }) if id == request && board == mainboard && code == cmd => return Ok(ack),
-                    Ok(Inbound::Lost) | Err(broadcast::error::RecvError::Closed) => {
+                    Ok(Inbound::Disconnected(generation))
+                        if generation != self.state.borrow().generation =>
+                    {
+                        continue
+                    }
+                    Ok(Inbound::Disconnected(_)) | Err(broadcast::error::RecvError::Closed) => {
                         return Err(lost())
                     }
                     _ => {}
@@ -718,7 +750,15 @@ impl Client {
 }
 
 /// One connection at a time; after any reconnect, status stays unavailable until a new report.
-async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
+async fn run(link: Link, commands: mpsc::Receiver<Outgoing>) {
+    run_pending(link, commands, std::collections::VecDeque::new()).await;
+}
+
+async fn run_pending(
+    link: Link,
+    mut commands: mpsc::Receiver<Outgoing>,
+    mut pending: std::collections::VecDeque<Outgoing>,
+) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
@@ -730,10 +770,12 @@ async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
         )
         .await;
         if let Ok(Ok((socket, _))) = attempt {
-            if serve(&link, socket, &mut commands).await {
+            if serve_pending(&link, socket, &mut commands, &mut pending).await {
                 backoff = link.timing.backoff;
             }
-            let _ = link.replies.send(Inbound::Lost);
+            let _ = link
+                .replies
+                .send(Inbound::Disconnected(link.state.borrow().generation));
             // A reconnect withdraws clearance and freshness even between status reads.
             link.state.send_modify(|t| {
                 t.connected = false;
@@ -750,21 +792,79 @@ async fn run(link: Link, mut commands: mpsc::Receiver<Outgoing>) {
                 }
             });
         }
-        while let Ok(command) = commands.try_recv() {
-            let _ = command.sent.send(Err(refuse(
-                "The printer connection was lost before the command was sent. It was not sent; read fresh status.",
-            )));
-        }
-        tokio::time::sleep(backoff).await;
+        retain_unsent_stops(&mut commands, &mut pending);
+        // The original five-second receipt includes the failed connection's write.
+        // Retained Stops need the remaining time for connecting and fresh status,
+        // not exponential backoff. The previous socket has already been dropped.
+        // A short floor still keeps a refusing printer from being flooded.
+        tokio::time::sleep(if pending.is_empty() {
+            backoff
+        } else {
+            Duration::from_millis(100)
+        })
+        .await;
         backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
     }
+}
+
+fn retain_unsent_stops(
+    commands: &mut mpsc::Receiver<Outgoing>,
+    pending: &mut std::collections::VecDeque<Outgoing>,
+) {
+    while let Ok(command) = commands.try_recv() {
+        if command.stop_identity.is_some() && !command.sent.is_closed() && pending.len() < 4 {
+            pending.push_back(command);
+            continue;
+        }
+        let _ = command.sent.send(Err(not_sent(
+        "The printer connection was lost before the command was sent. It was not sent; read fresh status.",
+        )));
+    }
+    pending.retain(|command| !command.sent.is_closed());
 }
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+// A stalled poll or keepalive must not monopolize the one allowed connection.
+// On timeout the caller drops the socket; partially written frames are never retried.
+async fn send(socket: &mut Socket, message: Message) -> Result<(), Error> {
+    tokio::time::timeout(SEND, socket.send(message))
+        .await
+        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| Error::Unavailable)
+}
+
 /// Returns whether the connection delivered a status report.
-async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Outgoing>) -> bool {
+fn execution(t: &Telemetry) -> Value {
+    json!([
+        t.mainboard,
+        t.status
+            .as_ref()
+            .and_then(|s| s.pointer("/PrintInfo/TaskId")),
+        t.status
+            .as_ref()
+            .and_then(|s| s.pointer("/PrintInfo/Filename"))
+    ])
+}
+
+#[cfg(test)]
+async fn serve(link: &Link, socket: Socket, commands: &mut mpsc::Receiver<Outgoing>) -> bool {
+    serve_pending(
+        link,
+        socket,
+        commands,
+        &mut std::collections::VecDeque::new(),
+    )
+    .await
+}
+
+async fn serve_pending(
+    link: &Link,
+    mut socket: Socket,
+    commands: &mut mpsc::Receiver<Outgoing>,
+    pending: &mut std::collections::VecDeque<Outgoing>,
+) -> bool {
     let mut generation = 0;
     link.state.send_modify(|t| {
         t.generation = t.generation.wrapping_add(1);
@@ -792,21 +892,40 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return reported,
                 Some(Ok(_)) => heard = Instant::now(),
             },
-            Some(command) = commands.recv() => {
+            Some(command) = async {
+                if !pending.is_empty() {
+                    let fresh = link.state.borrow().received.is_some_and(|r| r.elapsed() < link.timing.fresh);
+                    if fresh {
+                        return pending.pop_front();
+                    }
+                }
+                commands.recv().await
+            } => {
+                // A caller that timed out must not leave a command for a later connection.
+                if command.sent.is_closed() {
+                    continue;
+                }
                 let current = {
                     let t = link.state.borrow();
                     t.connected
                         && t.generation == generation
-                        && command.generation == generation
+                        && (command.generation == generation
+                            || command.stop_identity.as_ref().is_some_and(|id| *id == execution(&t)))
                         && t.received.is_some_and(|r| r.elapsed() < link.timing.fresh)
                 };
                 if !current {
-                    let _ = command.sent.send(Err(refuse(
-                        "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.",
-                    )));
+                    let _ = command.sent.send(Err(Error::NotSent("The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.".into())));
                     continue;
                 }
-                if socket.send(Message::text(command.text)).await.is_err() {
+                if let Some(budget) = &command.budget {
+                    if let Err(error) = budget.sending() {
+                        let _ = command.sent.send(Err(error));
+                        continue;
+                    }
+                }
+                // Claim the write against a caller timing out on another runtime thread.
+                    if command.writing.swap(true, std::sync::atomic::Ordering::SeqCst) { continue; }
+                if send(&mut socket, Message::text(command.text)).await.is_err() {
                     let _ = command.sent.send(Err(refuse(
                         "The connection failed while sending the command. It may have reached the printer and will not be resent; read fresh status.",
                     )));
@@ -821,12 +940,12 @@ async fn serve(link: &Link, mut socket: Socket, commands: &mut mpsc::Receiver<Ou
                 };
                 let request = crate::new_job_id().unwrap_or_default();
                 let message = envelope(link.profile, STATUS, &request, &mainboard, &brand);
-                if socket.send(Message::text(message.to_string())).await.is_err() {
+                if send(&mut socket, Message::text(message.to_string())).await.is_err() {
                     return reported;
                 }
             }
             _ = keepalive.tick() => {
-                if socket.send(Message::text("ping")).await.is_err() {
+                if send(&mut socket, Message::text("ping")).await.is_err() {
                     return reported;
                 }
             }
@@ -1014,7 +1133,7 @@ mod state_mapping_coverage {
                     ("r", "board", 130, Some(7))
                 );
             }
-            Inbound::Lost => panic!("unexpected disconnect"),
+            Inbound::Disconnected(_) => panic!("unexpected disconnect"),
         }
         for (code, message) in [
             (1, "busy"),
@@ -1080,6 +1199,16 @@ mod state_mapping_coverage {
             assert_eq!(centauri(&json!({"PrintInfo":{"Status":code}})).0, expected);
         }
         assert_eq!(centauri(&json!({})).0, PrinterState::Error);
+        for value in [json!("unknown"), json!(""), json!(null), json!(true)] {
+            assert_eq!(
+                centauri(&json!({"PrintInfo":{"Status":value}})).0,
+                PrinterState::Error
+            );
+            assert_eq!(
+                resin(&json!({"CurrentStatus":[0],"PrintInfo":{"Status":value}})).0,
+                PrinterState::Error
+            );
+        }
     }
 }
 
@@ -1154,22 +1283,117 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                writing: Default::default(),
+                budget: crate::stop_deadline::current(),
                 text: "must not be sent".into(),
                 generation: 0,
+                stop_identity: None,
                 sent,
             })
             .await
             .unwrap();
         let worker = tokio::spawn(run(link, rx));
-        let result = tokio::time::timeout(Duration::from_secs(5), done)
+        let result = tokio::time::timeout(Duration::from_secs(30), done)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(result.unwrap_err().to_string(), "The printer connection was lost before the command was sent. It was not sent; read fresh status.");
+        assert!(
+            matches!(result, Err(Error::NotSent(message)) if message == "The printer connection was lost before the command was sent. It was not sent; read fresh status.")
+        );
         assert!(!c.state.borrow().connected);
         worker.abort();
         let _ = worker.await;
         rejecting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_connection_failures_are_not_sent_and_status_stays_offline() {
+        for failure in ["refused", "dns", "tls"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let url = match failure {
+                "dns" => "ws://[invalid]:1".to_owned(),
+                "tls" => format!("wss://{address}"),
+                _ => format!("ws://{address}"),
+            };
+            let rejecting = if failure == "tls" {
+                Some(tokio::spawn(async move {
+                    use tokio::io::AsyncReadExt;
+                    let (mut tcp, _) = listener.accept().await.unwrap();
+                    let mut bytes = [0; 4096];
+                    let _ = tcp.read(&mut bytes).await;
+                }))
+            } else {
+                drop(listener);
+                None
+            };
+            let c = client();
+            let rx = c.command_rx.lock().await.take().unwrap();
+            let link = Link {
+                url,
+                profile: Profile::Resin,
+                expected: None,
+                timing: Timing::default(),
+                state: c.state.clone(),
+                replies: c.replies.clone(),
+            };
+            let worker = tokio::spawn(run(link, rx));
+            let t = c.state.borrow().clone();
+            let result = c.command(STOP, "Stop", "board", &t).await;
+            assert!(
+                matches!(result, Err(Error::NotSent(_))),
+                "{failure}: {result:?}"
+            );
+            assert!(!c.state.borrow().connected);
+            worker.abort();
+            let _ = worker.await;
+            if let Some(task) = rejecting {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let c = client();
+        let rx = c.command_rx.lock().await.take().unwrap();
+        // RFC 6761 reserves .invalid. This is a valid URL that reaches DNS lookup.
+        let link = Link {
+            url: format!("ws://sdcp-printer.invalid:{port}"),
+            profile: Profile::Resin,
+            expected: None,
+            timing: Timing::default(),
+            state: c.state.clone(),
+            replies: c.replies.clone(),
+        };
+        *c.worker.lock().await = Some(tokio::spawn(run(link, rx)));
+        for action in ["stop", "pause", "resume"] {
+            let error = if action == "stop" {
+                let t = c.state.borrow().clone();
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    c.command(STOP, "Stop", "board", &t),
+                )
+                .await
+                .unwrap()
+                .unwrap_err()
+            } else {
+                c.refusal(action)
+            };
+            assert!(matches!(error, Error::NotSent(_)), "{action}: {error:?}");
+            let reply = crate::error_reply::CliError::from(error).document();
+            assert_eq!(reply.get("sent"), Some(&json!(false)), "{action}: {reply}");
+            assert_eq!(c.snapshot().await.state, PrinterState::Offline, "{action}");
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        c.shutdown().await;
     }
 
     #[tokio::test]
@@ -1253,6 +1477,665 @@ mod command_delivery_tests {
     }
 
     #[tokio::test]
+    async fn stop_reaches_socket_while_another_ack_is_pending() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (first_tx, first_rx) = oneshot::channel();
+            let (stop_tx, stop_rx) = oneshot::channel();
+            let (release, held) = oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                let mut first_tx = Some(first_tx);
+                while let Some(Ok(message)) = ws.next().await {
+                    if let Message::Text(text) = message {
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        match value.pointer("/Data/Cmd").and_then(Value::as_u64) {
+                            Some(131) => {
+                                first_tx.take().unwrap().send(()).unwrap();
+                            }
+                            Some(STOP) => {
+                                stop_tx.send(()).unwrap();
+                                let _ = held.await;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+            let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            let c = std::sync::Arc::new(client());
+            let link = Link {
+                url: String::new(),
+                profile: Profile::Resin,
+                expected: None,
+                timing: Timing::default(),
+                state: c.state.clone(),
+                replies: c.replies.clone(),
+            };
+            let mut rx = c.command_rx.lock().await.take().unwrap();
+            let mut updates = c.state.subscribe();
+            let serving = tokio::spawn(async move { serve(&link, socket, &mut rx).await });
+            while !updates.borrow_and_update().connected {
+                updates.changed().await.unwrap();
+            }
+            c.state.send_modify(|t| t.received = Some(Instant::now()));
+            let telemetry = c.state.borrow().clone();
+            let pending = tokio::spawn({
+                let c = c.clone();
+                let t = telemetry.clone();
+                async move { c.command(131, "Synthetic", "board", &t).await }
+            });
+            first_rx.await.unwrap();
+            let stop = tokio::spawn({
+                let c = c.clone();
+                async move { c.command(STOP, "Stop", "board", &telemetry).await }
+            });
+            stop_rx.await.unwrap();
+            assert!(
+                !pending.is_finished(),
+                "Stop must not wait for another acknowledgement"
+            );
+            pending.abort();
+            stop.abort();
+            serving.abort();
+            let _ = pending.await;
+            let _ = stop.await;
+            let _ = serving.await;
+            release.send(()).unwrap();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Writes until the socket takes no more. One large frame is not enough everywhere:
+    /// Windows accepts a whole write of any size while its send buffer has room.
+    async fn fill(socket: &mut Socket) {
+        loop {
+            let frame = Message::Binary(vec![0; 8 << 20].into());
+            match tokio::time::timeout(Duration::from_millis(500), socket.send(frame)).await {
+                Ok(sent) => sent.unwrap(),
+                Err(_) => return,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_websocket_write_has_a_deadline() {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (drain, held) = oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                // Do not drain until the write deadline has actually fired.
+                held.await.unwrap();
+                let mut bytes = Vec::new();
+                // The drain only unblocks the writer; how the connection then ends is not under test.
+                let _ = ws.get_mut().read_to_end(&mut bytes).await;
+            });
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            fill(&mut socket).await;
+            assert!(send(&mut socket, Message::text("ping")).await.is_err());
+            drop(socket);
+            drain.send(()).unwrap();
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    // Fill the loopback send buffer first. The following keepalive uses the production
+    // write deadline, without relying on OS buffer sizes.
+    async fn stop_behind_keepalive(expire: bool, changed: bool) {
+        use tokio::io::AsyncReadExt;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let report = json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":3}
+            }})
+            .to_string();
+            let peer_report = if changed { report.replace("task", "another-task") } else { report.clone() };
+            let (drain, held) = oneshot::channel();
+            let peer = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut first = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                held.await.unwrap();
+                // Drain the incomplete synthetic frame before accepting the replacement.
+                let mut bytes = Vec::new();
+                // The drain only unblocks the writer; how the connection then ends is not under test.
+                let _ = first.get_mut().read_to_end(&mut bytes).await;
+                drop(first);
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.send(Message::text(peer_report)).await.unwrap();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let mut stops = 0;
+                while let Ok(Some(Ok(frame))) = tokio::time::timeout_at(deadline, ws.next()).await {
+                    if let Message::Text(text) = frame {
+                        if text == "ping" {
+                            continue;
+                        }
+                        let value: Value = serde_json::from_str(&text).unwrap();
+                        if value.pointer("/Data/Cmd") == Some(&json!(STOP)) {
+                            stops += 1;
+                            ws.send(Message::text(
+                                json!({"Data":{
+                                    "MainboardID":"board","Cmd":STOP,
+                                    "RequestID":value.pointer("/Data/RequestID").unwrap(),
+                                    "Data":{"Ack":0}
+                                }})
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                    }
+                }
+                assert_eq!(stops, usize::from(!expire && !changed));
+                ws.close(None).await.unwrap();
+            });
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+                .await
+                .unwrap();
+            fill(&mut socket).await;
+            let c = std::sync::Arc::new(client());
+            let link = Link {
+                url: format!("ws://{address}"),
+                profile: Profile::Resin,
+                expected: None,
+                timing: Timing {
+                    backoff: Duration::from_millis(10),
+                    ..Timing::default()
+                },
+                state: c.state.clone(),
+                replies: c.replies.clone(),
+            };
+            c.state.send_modify(|t| {
+                t.connected = true;
+                t.generation = 1;
+            });
+            assert!(receive(&link, &report));
+            let t = c.state.borrow().clone();
+            let mut rx = c.command_rx.lock().await.take().unwrap();
+            let writing = tokio::spawn(async move {
+                assert!(send(&mut socket, Message::text("ping")).await.is_err());
+                drop(socket);
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!writing.is_finished(), "Keepalive must still be stalled");
+            let started = Instant::now();
+            let command = tokio::spawn({
+                let c = c.clone();
+                async move { c.command(STOP, "Stop", "board", &t).await }
+            });
+            writing.await.unwrap();
+            let mut command = Some(command);
+            if expire {
+                assert!(command.take().unwrap().await.unwrap().is_err());
+            }
+            let mut pending = std::collections::VecDeque::new();
+            retain_unsent_stops(&mut rx, &mut pending);
+            assert_eq!(pending.len(), usize::from(!expire));
+            drain.send(()).unwrap();
+            let _ = c.replies.send(Inbound::Disconnected(1));
+            let worker = tokio::spawn(run_pending(link, rx, pending));
+            if let Some(command) = command {
+                // Includes the stalled write and reconnect, not just the new socket send.
+                let result = tokio::time::timeout_at(started + RECEIPT, command)
+                    .await.unwrap().unwrap();
+                if changed {
+                    assert_eq!(result.unwrap_err().to_string(), "The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again.");
+                } else {
+                    result.unwrap();
+                }
+            }
+            peer.await.unwrap();
+            worker.abort();
+            let _ = worker.await;
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_queued_behind_stalled_keepalive_reaches_replacement_once() {
+        stop_behind_keepalive(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn expired_stop_behind_stalled_keepalive_never_reaches_replacement() {
+        stop_behind_keepalive(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn retained_stop_refuses_a_changed_execution() {
+        stop_behind_keepalive(false, true).await;
+    }
+
+    // Keep the paused runtime runnable while loopback I/O completes, advancing only
+    // explicitly so OS scheduling cannot consume the command's virtual deadline.
+    async fn retained_stop_deadline(drops: usize, expired: bool) {
+        retained_stop_after_reply(drops, expired, None).await;
+    }
+
+    async fn retained_stop_after_reply(drops: usize, expired: bool, returned: Option<bool>) {
+        retained_control_after_reply(drops, expired, returned, STOP, false).await;
+    }
+
+    async fn retained_control_after_reply(
+        drops: usize,
+        expired: bool,
+        returned: Option<bool>,
+        cmd: u64,
+        claimed: bool,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            for _ in 0..drops {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                drop(ws);
+            }
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let mut reported = false;
+            let mut stops = 0;
+            while let Some(Ok(message)) = ws.next().await {
+                if let Message::Text(text) = message {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    match value.pointer("/Data/Cmd").and_then(Value::as_u64) {
+                        Some(STATUS) => {
+                            ws.send(Message::text(
+                                json!({"MainboardID":"board","Status":{
+                                    "CurrentStatus":[1],"PrintInfo":{
+                                        "TaskId":"task","Filename":"job.ctb","Status":3
+                                    }
+                                }})
+                                .to_string(),
+                            ))
+                            .await
+                            .unwrap();
+                            reported = true;
+                        }
+                        Some(code) if code == cmd => {
+                            assert!(reported, "Stop requires a new status reply");
+                            stops += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(
+                stops,
+                usize::from(!expired && returned.is_none() && !claimed)
+            );
+        });
+        let c = client();
+        let link = Link {
+            url: format!("ws://{address}"),
+            profile: Profile::Resin,
+            expected: None,
+            timing: Timing::default(),
+            state: c.state.clone(),
+            replies: c.replies.clone(),
+        };
+        assert!(receive(
+            &link,
+            &json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{
+                    "TaskId":"task","Filename":"job.ctb","Status":3
+                }
+            }})
+            .to_string()
+        ));
+        let t = c.state.borrow().clone();
+        let mut rx = c.command_rx.lock().await.take().unwrap();
+        let (sent, done) = oneshot::channel();
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut budget = None;
+        if expired {
+            let result: Result<(), Error> = crate::stop_deadline::run(async {
+                budget = crate::stop_deadline::current();
+                std::future::pending().await
+            })
+            .await;
+            assert!(matches!(result, Err(Error::NotSent(_))));
+        }
+        let result: Result<(), Error> = crate::stop_deadline::run(async {
+            if !expired {
+                budget = crate::stop_deadline::current();
+            }
+            c.commands
+                .send(Outgoing {
+                    writing: writing.clone(),
+                    budget,
+                    text: envelope(Profile::Resin, cmd, "synthetic", "board", "").to_string(),
+                    generation: t.generation,
+                    stop_identity: Some(execution(&t)),
+                    sent,
+                })
+                .await
+                .unwrap();
+            if let Some(timed_out) = returned {
+                let error = if timed_out {
+                    tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+                        .await
+                        .unwrap_err();
+                    Error::Unavailable
+                } else {
+                    Error::Refused("Synthetic dispatch refusal.".into())
+                };
+                crate::stop_deadline::dispatched();
+                Err(error)
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        assert_eq!(result.is_err(), returned.is_some());
+        if claimed {
+            assert!(!writing.swap(true, std::sync::atomic::Ordering::SeqCst));
+        }
+        let started = Instant::now();
+        let receipt =
+            tokio::spawn(async move { tokio::time::timeout_at(started + RECEIPT, done).await });
+        // Model the time already spent behind a stalled write before socket loss.
+        tokio::time::advance(SEND).await;
+        let mut pending = std::collections::VecDeque::new();
+        retain_unsent_stops(&mut rx, &mut pending);
+        let worker = tokio::spawn(run_pending(link, rx, pending));
+        for _ in 0..250 {
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            if receipt.is_finished() {
+                break;
+            }
+            tokio::time::advance(Duration::from_millis(10)).await;
+        }
+        assert!(
+            receipt.is_finished(),
+            "Stop must fit inside its original receipt"
+        );
+        let result = receipt.await.unwrap().unwrap();
+        if claimed {
+            assert!(result.is_err());
+        } else if expired || returned.is_some() {
+            assert_eq!(
+                result.unwrap().unwrap_err().to_string(),
+                "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+            );
+        } else {
+            result.unwrap().unwrap();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "Backoff must not delay Stop"
+        );
+        worker.abort();
+        let _ = worker.await;
+        peer.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_claim_before_reconnect_sends_nothing_with_live_receipt() {
+        for cmd in [STOP] {
+            retained_control_after_reply(1, false, None, cmd, true).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_after_refused_dispatch_never_sends() {
+        retained_stop_after_reply(1, false, Some(false)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_after_timed_out_dispatch_never_sends() {
+        retained_stop_after_reply(1, false, Some(true)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_skips_first_reconnect_backoff() {
+        retained_stop_deadline(1, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_skips_third_reconnect_backoff() {
+        retained_stop_deadline(3, false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_sent_before_sdcp_deadline_keeps_reply_and_outcome() {
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = client();
+        c.config.port = Some(listener.local_addr().unwrap().port());
+        let c = std::sync::Arc::new(c);
+        let (entered, received) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::text(json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":3}
+            }}).to_string())).await.unwrap();
+            while let Some(Ok(frame)) = ws.next().await {
+                if let Message::Text(text) = frame {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if value.pointer("/Data/Cmd") == Some(&json!(STOP)) {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        ws.send(Message::text(json!({"Data":{
+                            "MainboardID":"board","Cmd":STOP,
+                            "RequestID":value.pointer("/Data/RequestID").unwrap(),"Data":{"Ack":0}
+                        }}).to_string())).await.unwrap();
+                        ws.send(Message::text(json!({"MainboardID":"board","Status":{
+                            "CurrentStatus":[0],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":8}
+                        }}).to_string())).await.unwrap();
+                        // Drain until shutdown; a second Stop is a test failure.
+                        while let Some(Ok(frame)) = ws.next().await {
+                            if let Message::Text(text) = frame {
+                                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                    assert_ne!(value.pointer("/Data/Cmd"), Some(&json!(STOP)));
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            panic!("Stop did not reach the synthetic socket");
+        });
+        c.begin().await;
+        for _ in 0..100_000 {
+            if c.state.borrow().status.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(c.state.borrow().status.is_some());
+        let stop = tokio::spawn({
+            let c = c.clone();
+            async move {
+                crate::stop_deadline::run(async {
+                    tokio::time::sleep(Duration::from_millis(3999)).await;
+                    c.stop("task", "job.ctb").await
+                })
+                .await
+            }
+        });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(3999)).await;
+        received.await.unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!stop.is_finished());
+        release.send(()).unwrap();
+        for _ in 0..100_000 {
+            if stop.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(stop.is_finished());
+        stop.await.unwrap().unwrap();
+        c.shutdown().await;
+        peer.await.unwrap();
+        clock.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_sender_claim_before_deadline_is_uncertain() {
+        for cmd in [STOP] {
+            sender_claim_before_deadline_is_uncertain(cmd).await;
+        }
+    }
+
+    async fn sender_claim_before_deadline_is_uncertain(cmd: u64) {
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = client();
+        c.config.port = Some(listener.local_addr().unwrap().port());
+        let c = std::sync::Arc::new(c);
+        let (entered, received) = oneshot::channel();
+        let (release, held) = oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            ws.send(Message::text(json!({"MainboardID":"board","Status":{
+                "CurrentStatus":[1],"PrintInfo":{"TaskId":"task","Filename":"job.ctb","Status":3}
+            }}).to_string())).await.unwrap();
+            while let Some(Ok(frame)) = ws.next().await {
+                if let Message::Text(text) = frame {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if value.pointer("/Data/Cmd") == Some(&json!(cmd)) {
+                        entered.send(()).unwrap();
+                        held.await.unwrap();
+                        // Drain until shutdown; a second Stop is a test failure.
+                        while let Some(Ok(frame)) = ws.next().await {
+                            if let Message::Text(text) = frame {
+                                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                    assert_ne!(value.pointer("/Data/Cmd"), Some(&json!(cmd)));
+                                }
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            panic!("Stop did not reach the synthetic socket");
+        });
+        c.begin().await;
+        for _ in 0..100_000 {
+            if c.state.borrow().status.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(c.state.borrow().status.is_some());
+        let stop = tokio::spawn({
+            let c = c.clone();
+            async move {
+                crate::stop_deadline::run(async {
+                    tokio::time::sleep(Duration::from_millis(3999)).await;
+                    let telemetry = c.state.borrow().clone();
+                    c.command(cmd, "Control", "board", &telemetry).await
+                })
+                .await
+            }
+        });
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(3999)).await;
+        received.await.unwrap();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!stop.is_finished());
+        release.send(()).unwrap();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        for _ in 0..100_000 {
+            if stop.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(stop.is_finished());
+        assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+        c.shutdown().await;
+        peer.await.unwrap();
+        clock.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_budget_expires_during_sdcp_identity_read_without_connecting() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut c = client();
+        c.config.host = Some("127.0.0.1".into());
+        c.config.port = Some(listener.local_addr().unwrap().port());
+        let held = c.worker.lock().await;
+        let result = crate::stop_deadline::run(c.stop("task", "job.ctb")).await;
+        assert!(
+            matches!(result, Err(Error::NotSent(ref message)) if message ==
+            "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), listener.accept())
+                .await
+                .is_err()
+        );
+        drop(held);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retained_stop_budget_expired_before_reconnect_sends_nothing() {
+        retained_stop_deadline(1, true).await;
+    }
+
+    #[tokio::test]
+    async fn queued_command_expires_without_a_send_receipt() {
+        let c = client();
+        let mut rx = c.command_rx.lock().await.take().unwrap();
+        let telemetry = c.state.borrow().clone();
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            c.command(STOP, "Stop", "synthetic-board", &telemetry),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        let outgoing = rx.recv().await.unwrap();
+        assert!(
+            outgoing.sent.is_closed(),
+            "Expired commands must not be sent later"
+        );
+    }
+
+    #[tokio::test]
     async fn websocket_refuses_old_generation_without_sending_command() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1285,8 +2168,11 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                writing: Default::default(),
+                budget: crate::stop_deadline::current(),
                 text: "must not be sent".into(),
                 generation: u64::MAX,
+                stop_identity: None,
                 sent,
             })
             .await
@@ -1297,8 +2183,11 @@ mod command_delivery_tests {
         let (sent, done) = oneshot::channel();
         c.commands
             .send(Outgoing {
+                writing: Default::default(),
+                budget: crate::stop_deadline::current(),
                 text: "also must not be sent".into(),
                 generation: u64::MAX,
+                stop_identity: None,
                 sent,
             })
             .await

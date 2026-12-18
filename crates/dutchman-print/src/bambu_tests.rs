@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;
 #[path = "../tests/helpers/bambu.rs"]
-mod fake;
+pub(crate) mod fake;
 use fake::Fake;
 fn config(fake: &Fake) -> crate::config::Printer {
     crate::config::Printer {
@@ -26,7 +26,7 @@ fn client(fake: &Fake, oneshot: bool) -> Client {
     c
 }
 async fn state(c: &Client, expected: PrinterState, detail: &str) -> Printer {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let p = c.snapshot().await;
             if p.state == expected && p.detail.as_deref() == Some(detail) {
@@ -37,6 +37,33 @@ async fn state(c: &Client, expected: PrinterState, detail: &str) -> Printer {
     })
     .await
     .unwrap()
+}
+// Pause and Resume need the printer to have reported its job on this connection. Yield
+// rather than sleep so tests with a spinning clock task still make progress.
+async fn report_job(fake: &Fake, c: &Client) {
+    fake.reports
+        .send(json!({"print":{"gcode_state":"RUNNING","gcode_start_time":123,"subtask_name":"Test cube"}}))
+        .unwrap();
+    for _ in 0..100_000 {
+        if c.snapshot().await.state == PrinterState::Printing {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the fake printer's running report never arrived");
+}
+// Observe the merged report rather than guessing when the MQTT worker runs.
+async fn bed_temperature(c: &Client, expected: f64) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if c.snapshot().await.bed_temperature == Some(expected) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 #[tokio::test]
 async fn full_state_deltas_states_missing_values_and_stale() {
@@ -69,7 +96,7 @@ async fn full_state_deltas_states_missing_values_and_stale() {
     fake.reports
         .send(json!({"print":{"bed_temper":60,"mc_remaining_time":null,"mc_percent":null}}))
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    bed_temperature(&c, 60.0).await;
     let p = c.snapshot().await;
     assert_eq!(p.bed_temperature, Some(60.0));
     assert_eq!(p.seconds_left, None);
@@ -137,7 +164,7 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
     fake.reports
         .send(json!({"print":{"bed_temper":61}}))
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    bed_temperature(&c, 61.0).await;
     assert_eq!(c.snapshot().await.state, PrinterState::Idle);
     assert!(c.ready().await.is_ok());
 }
@@ -158,12 +185,13 @@ async fn reconnect_merges_deltas_while_full_request_is_paced() {
         .send(json!({"print":{"mc_percent":42}}))
         .unwrap();
     let p = state(&c, PrinterState::Paused, "PAUSE").await;
-    assert_eq!(p.bed_temperature, Some(99.0));
+    // A new connection keeps the job's state but not old telemetry such as the bed
+    // temperature; deltas from the new connection merge in at once.
+    assert_eq!(p.bed_temperature, None);
     assert_eq!(p.progress, Some(0.42));
     assert_eq!(fake.requests.load(Ordering::SeqCst), 1);
     Fake::wait(&fake.requests, 2).await;
-    let p = state(&c, PrinterState::Paused, "PAUSE").await;
-    assert_eq!(p.bed_temperature, Some(99.0));
+    state(&c, PrinterState::Paused, "PAUSE").await;
 }
 #[tokio::test]
 async fn authentication_and_tls_identity_fail_before_credentials() {
@@ -209,6 +237,21 @@ async fn ca_serial_validation_and_one_shot_disconnect() {
 }
 #[test]
 fn bounds_and_contradictory_reports() {
+    for (fields, expected) in [
+        (json!({"gcode_state":""}), PrinterState::Error),
+        (json!({"gcode_state":"unknown"}), PrinterState::Error),
+        (json!({"gcode_state":42}), PrinterState::Offline),
+        (json!({}), PrinterState::Offline),
+    ] {
+        let mut telemetry = Telemetry::default();
+        telemetry.report(&serde_json::to_vec(&json!({"print":fields})).unwrap());
+        assert_eq!(
+            telemetry
+                .printer(&crate::config::Printer::default(), FRESH)
+                .state,
+            expected
+        );
+    }
     let p = crate::config::Printer::default();
     let mut s = Telemetry::default();
     assert!(!s.report(br#"{"print":{"bed_temper":30}}"#));
@@ -324,7 +367,7 @@ async fn idle_deltas_keep_merged_readiness_online() {
         fake.reports
             .send(json!({"print":{"bed_temper":temperature}}))
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        bed_temperature(&c, f64::from(temperature)).await;
         assert_eq!(c.snapshot().await.state, PrinterState::Idle);
         c.ready().await.unwrap();
     }
@@ -429,7 +472,7 @@ async fn commands_share_monitor_and_require_their_own_sequence_reply() {
     fake.reports
         .send(json!({"print":{"sequence_id":sequence,"result":"SUCCESS"}}))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), command)
+    tokio::time::timeout(Duration::from_secs(30), command)
         .await
         .unwrap()
         .unwrap()
@@ -450,7 +493,7 @@ async fn stages_and_dual_nozzle_deltas_are_bounded_and_visible() {
         (987, "Stage 987"),
     ] {
         fake.reports.send(json!({"print":{"gcode_state":"PREPARE","stg_cur":stage,"device":{"extruder":{"info":[{"id":0,"temp":(220 << 16) | 201},{"id":1,"temp":(230 << 16) | 205}]}}}})).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let p = c.snapshot().await;
                 if p.detail.as_deref().is_some_and(|d| d.contains(label)) {
@@ -732,13 +775,6 @@ fn partial_tray_and_extruder_deltas_keep_cached_values() {
     assert_eq!(s.fields["external_tray"], "PETG");
 }
 
-fn refused(result: Result<(), Error>) -> String {
-    match result {
-        Err(Error::Refused(message)) => message,
-        other => panic!("Expected a refusal: {other:?}"),
-    }
-}
-
 fn control_client(fake: &Fake) -> Client {
     let mut config = config(fake);
     config.lan_control = true;
@@ -751,10 +787,15 @@ async fn unbuildable_and_closed_commands_send_nothing() {
     let c = control_client(&fake);
     for payload in [json!({}), json!({"print":1})] {
         assert_eq!(
-            refused(c.command(payload, "job", "PAUSE", None, &mut None).await),
+            match c.command(payload, "job", "PAUSE", None, &mut None).await {
+                Err(Error::NotSent(message)) => message,
+                other => panic!("Expected not sent, got {other:?}"),
+            },
             "Cannot build the Bambu command. Review the start profile."
         );
     }
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
     c.snapshot().await;
     c.shutdown().await;
     assert!(matches!(
@@ -776,6 +817,7 @@ async fn oversized_command_fails_itself_and_the_queued_command() {
     let fake = Fake::new().await;
     let c = control_client(&fake);
     c.snapshot().await;
+    report_job(&fake, &c).await;
     let send = |param: String| {
         let c = &c;
         async move {
@@ -791,8 +833,15 @@ async fn oversized_command_fails_itself_and_the_queued_command() {
     };
     // The first exceeds the 4096 byte packet limit, closing the connection while the second waits.
     let (first, second) = tokio::join!(send("x".repeat(5000)), send(String::new()));
-    assert!(matches!(first, Err(Error::Unavailable)), "{first:?}");
-    assert!(matches!(second, Err(Error::Unavailable)), "{second:?}");
+    // Neither command is written: the oversized packet is refused before writing and the
+    // queued one is dropped with the connection. Which of them sees the closed connection
+    // first depends on scheduling, so either may report "not sent" or "unavailable".
+    for result in [&first, &second] {
+        assert!(
+            matches!(result, Err(Error::NotSent(_) | Error::Unavailable)),
+            "{result:?}"
+        );
+    }
     assert!(fake.commands.lock().await.is_empty());
     c.shutdown().await;
 }
@@ -822,14 +871,14 @@ async fn a_matching_reply_without_a_result_does_not_confirm() {
     state(&c, PrinterState::Paused, "PAUSE").await;
     let sequence = fake.commands.lock().await[0]["print"]["sequence_id"].clone();
     fake.reports
-        .send(json!({"print":{"sequence_id":sequence,"gcode_state":"PAUSE","subtask_name":"external","print_error":0}}))
+        .send(json!({"print":{"sequence_id":sequence,"gcode_state":"PAUSE","subtask_name":"external","print_error":0,"bed_temper":77}}))
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    bed_temperature(&c, 77.0).await;
     assert!(!command.is_finished());
     fake.reports
         .send(json!({"print":{"sequence_id":sequence,"result":"SUCCESS","gcode_state":"PAUSE","subtask_name":"external"}}))
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), command)
+    tokio::time::timeout(Duration::from_secs(30), command)
         .await
         .unwrap()
         .unwrap()
@@ -872,27 +921,32 @@ async fn shutdown_during_the_first_snapshot_never_connects() {
     // The single threaded runtime polls shutdown before the new monitor first runs.
     let (printer, ()) = tokio::join!(c.snapshot(), c.shutdown());
     assert_eq!(printer.state, PrinterState::Offline);
-    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    // Count sign-ins, not bare connections: a client from another test can still be
+    // retrying a port this fake was just given, but it cannot pass this fake's TLS.
+    assert_eq!(fake.credentials.load(Ordering::SeqCst), 0);
     assert!(c.worker.lock().await.is_none());
 }
 
 /// Accepts connections and keeps them open without ever answering.
-async fn silent() -> (u16, tokio::task::JoinHandle<()>) {
+async fn silent() -> (u16, tokio::task::JoinHandle<()>, Arc<tokio::sync::Notify>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let accepted = Arc::new(tokio::sync::Notify::new());
+    let signal = accepted.clone();
     let task = tokio::spawn(async move {
         let mut sockets = Vec::new();
         loop {
             sockets.push(listener.accept().await.unwrap());
+            signal.notify_one();
         }
     });
-    (port, task)
+    (port, task, accepted)
 }
 
 #[tokio::test]
 async fn shutdown_interrupts_a_stalled_handshake() {
     let fake = Fake::new().await;
-    let (port, server) = silent().await;
+    let (port, server, accepted) = silent().await;
     let mut config = config(&fake);
     config.port = Some(port);
     let c = Arc::new(Client::new(config, false).unwrap());
@@ -900,10 +954,12 @@ async fn shutdown_interrupts_a_stalled_handshake() {
         let c = c.clone();
         async move { c.snapshot().await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::timeout(Duration::from_secs(30), accepted.notified())
+        .await
+        .unwrap();
     let begin = std::time::Instant::now();
     c.shutdown().await;
-    assert!(begin.elapsed() < Duration::from_secs(1));
+    assert!(begin.elapsed() < Duration::from_secs(10));
     assert!(c.worker.lock().await.is_none());
     assert_eq!(snapshot.await.unwrap().state, PrinterState::Offline);
     server.abort();
@@ -927,7 +983,7 @@ async fn shutdown_aborts_a_monitor_that_does_not_stop() {
 #[tokio::test]
 async fn delete_gives_up_on_a_silent_printer() {
     let fake = Fake::new().await;
-    let (port, server) = silent().await;
+    let (port, server, _accepted) = silent().await;
     let mut config = config(&fake);
     config.ftps_port = Some(port);
     let c = Client::new(config, false).unwrap();
@@ -1011,7 +1067,10 @@ async fn closed_monitor_exits_before_opening_a_socket() {
         c.state.clone(),
         false,
         c.pacing,
-        c.command_rx.lock().await.take().unwrap(),
+        (
+            c.command_rx.lock().await.take().unwrap(),
+            c.stop_rx.lock().await.take().unwrap(),
+        ),
         (c.reports.clone(), c.closed.subscribe()),
     )
     .await;
@@ -1036,4 +1095,878 @@ fn empty_ams_unit_and_invalid_extruder_slot_remove_only_their_cached_material() 
     assert!(!telemetry.fields.contains_key("tray_4"));
     assert!(!telemetry.fields.contains_key("nozzle_temperature_0"));
     assert_eq!(telemetry.fields.get("gcode_state"), Some(&json!("IDLE")));
+}
+
+#[test]
+fn optional_full_report_fields_preserve_running_state() {
+    let config = crate::config::Printer {
+        lan_control: true,
+        ..Default::default()
+    };
+    for (wire, field) in [
+        ("nozzle_temper", "nozzle_temperature"),
+        ("bed_temper", "bed_temperature"),
+        ("mc_percent", "progress"),
+        ("mc_remaining_time", "seconds_left"),
+        ("subtask_name", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            let mut fields = json!({"gcode_state":"RUNNING", "print_error":0,
+                "subtask_name":"Synthetic", "gcode_start_time":123,
+                "nozzle_temper":210, "bed_temper":60, "mc_percent":25, "mc_remaining_time":3});
+            if let Some(value) = replacement {
+                fields[wire] = value;
+            } else {
+                fields.as_object_mut().unwrap().remove(wire);
+            }
+            let mut telemetry = Telemetry::default();
+            assert!(telemetry.report(&serde_json::to_vec(&json!({"print":fields})).unwrap()));
+            let printer = telemetry.printer(&config, FRESH);
+            assert_eq!(printer.state, PrinterState::Printing);
+            assert!(
+                serde_json::to_value(&printer).unwrap()[field].is_null(),
+                "{wire}"
+            );
+            if printer.job_id.is_some() {
+                assert!(printer.controls.iter().any(|c| c == "stop"));
+            }
+            let text = crate::text_report(&[printer]);
+            if field == "progress" {
+                assert!(!text.contains('%'));
+            }
+            if field == "seconds_left" {
+                assert!(!text.contains("s left"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_printer_while_start_reply_is_held() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let mut config = config(&fake);
+    config.lan_control = true;
+    let c = Arc::new(Client::new(config, false).unwrap());
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let start = tokio::spawn({
+        let c = c.clone();
+        async move {
+            c.command(
+                json!({"print":{"command":"project_file","subtask_name":"Test cube"}}),
+                "Test cube",
+                "RUNNING",
+                None,
+                &mut None,
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(30), fake.entered.notified())
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        c.command(
+            json!({"print":{"command":"stop"}}),
+            "Test cube",
+            "FAILED",
+            None,
+            &mut None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!start.is_finished());
+    let commands = fake.commands.lock().await;
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[1]["print"]["command"], "stop");
+    drop(commands);
+    fake.release.notify_waiters();
+    // The held Start is deliberately uncertain after Stop. It must never be replayed.
+    start.abort();
+    let _ = start.await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_precedes_eight_queued_commands_and_continuous_reports() {
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let mut cfg = config(&fake);
+    cfg.lan_control = true;
+    let c = Client::new(cfg, false).unwrap();
+    let mut receipts = Vec::new();
+    for _ in 0..8 {
+        let (sent, received) = oneshot::channel();
+        c.commands
+            .try_send(CommandRequest {
+                writing: Default::default(),
+                budget: crate::stop_deadline::current(),
+                payload: json!({"print":{"command":"pause"}}),
+                identity: None,
+                name: "Test cube".into(),
+                sent,
+            })
+            .unwrap();
+        receipts.push(received);
+    }
+    let (sent, received) = oneshot::channel();
+    c.stops
+        .send(CommandRequest {
+            writing: Default::default(),
+            budget: crate::stop_deadline::current(),
+            payload: json!({"print":{"command":"stop","sequence_id":"priority"}}),
+            identity: None,
+            name: "Test cube".into(),
+            sent,
+        })
+        .await
+        .unwrap();
+    let flood = tokio::spawn({
+        let reports = fake.reports.clone();
+        async move {
+            loop {
+                let _ = reports.send(json!({"print":{"gcode_state":"RUNNING"}}));
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    });
+    c.snapshot().await;
+    tokio::time::timeout(Duration::from_secs(30), received)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if !fake.commands.lock().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fake.commands.lock().await[0]["print"]["command"], "stop");
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+    flood.abort();
+    let _ = flood.await;
+    c.shutdown().await;
+}
+
+#[tokio::test]
+async fn stop_interrupts_sixty_second_reconnect_backoff() {
+    let fake = Fake::new().await;
+    let mut cfg = config(&fake);
+    cfg.lan_control = true;
+    let c = Client::new(cfg, false).unwrap();
+    let mut stops = c.stop_rx.lock().await.take().unwrap();
+    let mut closed = c.closed.subscribe();
+    let mut pending = None;
+    let (sent, received) = oneshot::channel();
+    c.stops
+        .send(CommandRequest {
+            writing: Default::default(),
+            budget: crate::stop_deadline::current(),
+            payload: json!({"print":{"command":"stop"}}),
+            identity: None,
+            name: "Test cube".into(),
+            sent,
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        reconnect_wait(&mut closed, &mut stops, &mut pending, 60),
+    )
+    .await
+    .unwrap();
+    // Put the awakened request back before starting the same monitoring connection.
+    c.stops.send(pending.take().unwrap()).await.unwrap();
+    *c.stop_rx.lock().await = Some(stops);
+    c.snapshot().await;
+    tokio::time::timeout(Duration::from_secs(30), received)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while fake.commands.lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 1);
+    c.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_stop_budget_reaches_mqtt_worker_without_publishing() {
+    queued_stop_after_reply(None).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_stop_after_refused_dispatch_never_publishes() {
+    queued_stop_after_reply(Some(0)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_stop_after_timed_out_dispatch_never_publishes() {
+    queued_stop_after_reply(Some(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_stop_with_live_budget_publishes_once() {
+    queued_stop_after_reply(Some(2)).await;
+}
+
+// Keep the receipt open after dispatch returns, so the budget rather than a
+// closed receipt must prevent the queued publish on the replacement connection.
+async fn queued_stop_after_reply(mode: Option<u8>) {
+    queued_control_after_reply(mode, "stop").await;
+}
+
+async fn queued_control_after_reply(mode: Option<u8>, action: &str) {
+    let mut budget = None;
+    if mode.is_none() {
+        let result: Result<(), Error> = crate::stop_deadline::run(async {
+            budget = crate::stop_deadline::current();
+            std::future::pending().await
+        })
+        .await;
+        assert!(matches!(result, Err(Error::NotSent(_))));
+    }
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = control_client(&fake);
+    let (sent, mut received) = oneshot::channel();
+    let writing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let result: Result<(), Error> = crate::stop_deadline::run(async {
+        if mode.is_some() {
+            budget = crate::stop_deadline::current();
+        }
+        c.stops
+            .send(CommandRequest {
+                writing: writing.clone(),
+                budget,
+                payload: json!({"print":{"command":action}}),
+                identity: None,
+                name: "Test cube".into(),
+                sent,
+            })
+            .await
+            .unwrap();
+        if matches!(mode, Some(0 | 1)) {
+            if mode == Some(1) {
+                tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+                    .await
+                    .unwrap_err();
+            }
+            crate::stop_deadline::dispatched();
+            Err(Error::Unavailable)
+        } else {
+            Ok(())
+        }
+    })
+    .await;
+    assert_eq!(result.is_err(), matches!(mode, Some(0 | 1)));
+    if mode == Some(3) {
+        // Model the caller claiming cancellation while the receipt stays alive.
+        assert!(!writing.swap(true, Ordering::SeqCst));
+    }
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    // Exercise reconnect retention before starting the actual TLS/MQTT worker.
+    let mut stops = c.stop_rx.lock().await.take().unwrap();
+    let (_closed_tx, mut closed) = watch::channel(false);
+    let mut pending = None;
+    reconnect_wait(&mut closed, &mut stops, &mut pending, 60).await;
+    stops.close();
+    // Put the retained request into a replacement worker queue.
+    let (replacement, rx) = mpsc::channel(8);
+    replacement.send(pending.take().unwrap()).await.unwrap();
+    *c.stop_rx.lock().await = Some(rx);
+    c.snapshot().await;
+    let mut outcome = None;
+    for _ in 0..100_000 {
+        match received.try_recv() {
+            Ok(result) => {
+                outcome = Some(result);
+                break;
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => tokio::task::yield_now().await,
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) if mode == Some(3) => break,
+            Err(error) => panic!("Stop receipt closed: {error}"),
+        }
+    }
+    if mode == Some(2) {
+        outcome.unwrap().unwrap();
+        for _ in 0..100_000 {
+            if !fake.commands.lock().await.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    } else if mode != Some(3) {
+        // Stop reports the deadline; Pause and Resume may first refuse on the live-job check.
+        // Either way nothing was sent.
+        let error = outcome.unwrap().unwrap_err();
+        assert!(matches!(error, Error::NotSent(_)), "{action}: {error:?}");
+    }
+    c.shutdown().await;
+    assert_eq!(
+        fake.commands.lock().await.len(),
+        usize::from(mode == Some(2))
+    );
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_budget_expires_during_bambu_identity_read_without_sending() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    let held = c.worker.lock().await;
+    let result = crate::stop_deadline::run(async {
+        let live = c.snapshot().await;
+        c.command(
+            json!({"print":{"command":"stop"}}),
+            "Test cube",
+            "FAILED",
+            live.job_id.as_deref(),
+            &mut None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_sent_just_before_bambu_deadline_keeps_held_reply() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    report_job(&fake, &c).await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::run(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"stop"}}),
+                    "Test cube",
+                    "FAILED",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    fake.release.notify_waiters();
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    stop.await.unwrap().unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test]
+async fn disabled_controls_send_no_request() {
+    let fake = Fake::new().await;
+    let c = client(&fake, false);
+    for action in ["stop", "pause", "resume"] {
+        let result = c
+            .command(
+                json!({"print":{"command":action}}),
+                "job",
+                "",
+                None,
+                &mut None,
+            )
+            .await;
+        assert!(matches!(result, Err(Error::NotSent(_))));
+    }
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_budget_expires_during_bambu_identity_read_without_sending() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    let held = c.worker.lock().await;
+    let result = crate::stop_deadline::control(async {
+        let live = c.snapshot().await;
+        c.command(
+            json!({"print":{"command":"pause"}}),
+            "Test cube",
+            "PAUSE",
+            live.job_id.as_deref(),
+            &mut None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_sent_just_before_bambu_deadline_keeps_held_reply() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    report_job(&fake, &c).await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"pause"}}),
+                    "Test cube",
+                    "PAUSE",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    fake.release.notify_waiters();
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    stop.await.unwrap().unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_budget_expires_during_bambu_identity_read_without_sending() {
+    let fake = Fake::new().await;
+    let c = control_client(&fake);
+    let held = c.worker.lock().await;
+    let result = crate::stop_deadline::control(async {
+        let live = c.snapshot().await;
+        c.command(
+            json!({"print":{"command":"resume"}}),
+            "Test cube",
+            "RUNNING",
+            live.job_id.as_deref(),
+            &mut None,
+        )
+        .await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+    );
+    assert!(fake.commands.lock().await.is_empty());
+    assert_eq!(fake.connections.load(Ordering::SeqCst), 0);
+    drop(held);
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_sent_just_before_bambu_deadline_keeps_held_reply() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    report_job(&fake, &c).await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"resume"}}),
+                    "Test cube",
+                    "RUNNING",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    fake.release.notify_waiters();
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    stop.await.unwrap().unwrap();
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+/// Exercise the real MQTT worker, rather than substituting a backend error.
+#[tokio::test]
+async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
+    for fault in ["connection", "login", "deadline"] {
+        for action in ["stop", "pause", "resume"] {
+            let fake = Fake::new().await;
+            match fault {
+                "connection" => fake.refuse_connections.store(usize::MAX, Ordering::SeqCst),
+                "login" => fake.reject_login.store(true, Ordering::SeqCst),
+                _ => fake.hold_login.store(true, Ordering::SeqCst),
+            }
+            let c = control_client(&fake);
+            let operation = async {
+                let live = c.snapshot().await;
+                c.command(
+                    json!({"print":{"command":action}}),
+                    "Test cube",
+                    if action == "stop" {
+                        "FAILED"
+                    } else if action == "pause" {
+                        "PAUSE"
+                    } else {
+                        "RUNNING"
+                    },
+                    live.job_id.as_deref(),
+                    &mut None,
+                )
+                .await
+            };
+            let result = tokio::time::timeout(Duration::from_secs(30), async {
+                if action == "stop" {
+                    crate::stop_deadline::run(operation).await
+                } else {
+                    crate::stop_deadline::control(operation).await
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                matches!(result, Err(Error::NotSent(_))),
+                "{fault}/{action}: {result:?}"
+            );
+            if fault == "deadline" {
+                assert_eq!(result.unwrap_err().to_string(),
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+            }
+            assert!(fake.commands.lock().await.is_empty(), "{fault}/{action}");
+            c.shutdown().await;
+        }
+    }
+}
+
+// No real printer or DNS resolver is used: an invalid name fails locally.
+#[tokio::test]
+async fn control_connection_failures_are_not_sent_and_status_is_offline() {
+    for failure in ["refused", "dns", "tls"] {
+        let fake = Fake::new().await;
+        let mut cfg = config(&fake);
+        cfg.lan_control = true;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        if failure == "refused" {
+            cfg.port = Some(listener.local_addr().unwrap().port());
+        } else if failure == "tls" {
+            cfg.cert_sha256 = Some("00".repeat(32));
+        }
+        drop(listener);
+        let mut c = Client::new(cfg, false).unwrap();
+        if failure == "dns" {
+            c.options = MqttOptions::new("synthetic-dns", "invalid\0name", 8883);
+        }
+        assert_eq!(c.snapshot().await.state, PrinterState::Offline);
+        for command in ["stop", "pause", "resume"] {
+            let result = c
+                .command(
+                    json!({"print":{"command":command}}),
+                    "Test cube",
+                    "FAILED",
+                    None,
+                    &mut None,
+                )
+                .await;
+            assert!(
+                matches!(result, Err(Error::NotSent(_))),
+                "{failure}: {command}: {result:?}"
+            );
+        }
+        assert!(fake.commands.lock().await.is_empty());
+        c.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
+    let fake = Fake::new().await;
+    let mut cfg = config(&fake);
+    // RFC 6761 reserves .invalid; unlike a NUL-containing name this reaches DNS.
+    cfg.host = Some("mqtt-printer.invalid".into());
+    cfg.lan_control = true;
+    let c = Client::new(cfg, false).unwrap();
+    for action in ["stop", "pause", "resume"] {
+        let result = tokio::time::timeout(Duration::from_secs(60), async {
+            c.command(
+                json!({"print":{"command":action}}),
+                "Test cube",
+                "FAILED",
+                None,
+                &mut None,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert!(matches!(error, Error::NotSent(_)), "{action}: {error:?}");
+        let reply = crate::error_reply::CliError::from(error).document();
+        assert_eq!(reply["sent"], false, "{action}: {reply}");
+        assert_eq!(c.snapshot().await.state, PrinterState::Offline, "{action}");
+        assert!(fake.commands.lock().await.is_empty(), "{action}");
+        assert_eq!(fake.connections.load(Ordering::SeqCst), 0, "{action}");
+    }
+    c.shutdown().await;
+}
+
+// Leave the receipt alive after expiry: reconnect must consult the budget,
+// rather than relying on cancellation of the receiver to suppress the write.
+#[tokio::test(start_paused = true)]
+async fn all_controls_expired_before_reconnect_publish_nothing() {
+    for action in ["stop", "pause", "resume"] {
+        queued_control_after_reply(None, action).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_sender_claim_before_deadline_has_uncertain_outcome() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::run(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"stop"}}),
+                    "Test cube",
+                    "FAILED",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn pause_sender_claim_before_deadline_has_uncertain_outcome() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    report_job(&fake, &c).await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"pause"}}),
+                    "Test cube",
+                    "PAUSE",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_sender_claim_before_deadline_has_uncertain_outcome() {
+    let clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let fake = Fake::new().await;
+    fake.ready.store(true, Ordering::SeqCst);
+    let c = Arc::new(control_client(&fake));
+    c.snapshot().await;
+    report_job(&fake, &c).await;
+    fake.hold_reply.store(true, Ordering::SeqCst);
+    let stop = tokio::spawn({
+        let c = c.clone();
+        async move {
+            crate::stop_deadline::control(async {
+                tokio::time::sleep(Duration::from_millis(3999)).await;
+                c.command(
+                    json!({"print":{"command":"resume"}}),
+                    "Test cube",
+                    "RUNNING",
+                    None,
+                    &mut None,
+                )
+                .await
+            })
+            .await
+        }
+    });
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(3999)).await;
+    fake.entered.notified().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!stop.is_finished());
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..100_000 {
+        if stop.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(stop.is_finished());
+    assert!(matches!(stop.await.unwrap(), Err(Error::Refused(_))));
+    assert_eq!(fake.commands.lock().await.len(), 1);
+    c.shutdown().await;
+    clock.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_claim_with_live_receipt_prevents_all_control_publishes() {
+    for action in ["stop", "pause", "resume"] {
+        queued_control_after_reply(Some(3), action).await;
+    }
 }

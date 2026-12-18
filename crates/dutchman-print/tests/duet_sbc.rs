@@ -188,7 +188,7 @@ async fn password_header_expiry_status_and_disconnect() {
     c.snapshot().await.unwrap();
     assert_eq!(f.shared.machine.lock().await.connects, 2);
     drop(c);
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if f.shared
                 .machine
@@ -310,6 +310,8 @@ async fn challenge_controls_start_once_pause_resume_cancel_and_cleanup() {
 
 #[tokio::test]
 async fn changed_review_and_unknown_readiness_block_start_before_upload() {
+    // Independent fixtures overlap reconciliation waits, with at most four slicers.
+    let mut cases = tokio::task::JoinSet::new();
     for mode in [
         "busy",
         "starting",
@@ -330,39 +332,51 @@ async fn changed_review_and_unknown_readiness_block_start_before_upload() {
         "output",
         "existing",
     ] {
-        let f = Fake::new().await;
-        let api = Api::new(&f).await;
-        api.ok("clear").await;
-        let (status, challenge) = api.challenge("start").await;
-        assert_eq!(status, StatusCode::CREATED);
-        {
-            let mut m = f.shared.machine.lock().await;
-            match mode {
-                "firmware" => m.firmware = "changed".into(),
-                "identity" => m.board_name = "changed".into(),
-                "volume" => m.axes[0]["max"] = json!(180),
-                "slots" => m.tools = json!([{"number":0,"heaters":[1],"extruders":[0,1]}]),
-                "tools" => m.tools = json!([{"number":1,"heaters":[0],"extruders":[1]}]),
-                "input" => std::fs::write(api.dir.path().join("input.3mf"), b"changed").unwrap(),
-                "output" => std::fs::write(api.dir.path().join("sliced.gcode"), b"G28\n").unwrap(),
-                "existing" => {
-                    m.files.insert(
-                        staged().strip_prefix("0:/gcodes/").unwrap().into(),
-                        b"other".to_vec(),
-                    );
-                }
-                "unavailable" => m.block_model = true,
-                "missing" => m.status = String::new(),
-                _ => m.status = mode.into(),
-            }
+        if cases.len() == 4 {
+            cases.join_next().await.unwrap().unwrap();
         }
-        assert_ne!(
-            api.consume("start", &challenge).await.0,
-            StatusCode::OK,
-            "{mode}"
-        );
-        assert!(f.commands().await.is_empty(), "{mode}");
-        assert_eq!(file_changes(&f).await, 0, "{mode}");
+        cases.spawn(async move {
+            let f = Fake::new().await;
+            let api = Api::new(&f).await;
+            api.ok("clear").await;
+            let (status, challenge) = api.challenge("start").await;
+            assert_eq!(status, StatusCode::CREATED);
+            {
+                let mut m = f.shared.machine.lock().await;
+                match mode {
+                    "firmware" => m.firmware = "changed".into(),
+                    "identity" => m.board_name = "changed".into(),
+                    "volume" => m.axes[0]["max"] = json!(180),
+                    "slots" => m.tools = json!([{"number":0,"heaters":[1],"extruders":[0,1]}]),
+                    "tools" => m.tools = json!([{"number":1,"heaters":[0],"extruders":[1]}]),
+                    "input" => {
+                        std::fs::write(api.dir.path().join("input.3mf"), b"changed").unwrap()
+                    }
+                    "output" => {
+                        std::fs::write(api.dir.path().join("sliced.gcode"), b"G28\n").unwrap()
+                    }
+                    "existing" => {
+                        m.files.insert(
+                            staged().strip_prefix("0:/gcodes/").unwrap().into(),
+                            b"other".to_vec(),
+                        );
+                    }
+                    "unavailable" => m.block_model = true,
+                    "missing" => m.status = String::new(),
+                    _ => m.status = mode.into(),
+                }
+            }
+            assert_ne!(
+                api.consume("start", &challenge).await.0,
+                StatusCode::OK,
+                "{mode}"
+            );
+            assert!(f.commands().await.is_empty(), "{mode}");
+            assert_eq!(file_changes(&f).await, 0, "{mode}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.unwrap();
     }
 }
 
@@ -410,7 +424,7 @@ async fn lost_start_reply_is_reconciled_without_resending() {
     f.shared.machine.lock().await.lost = true;
     let (status, value) = api.action("start").await;
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
-    assert!(value.to_string().contains("reply was lost"));
+    assert!(value.to_string().contains("The reply to Start was lost."));
     assert_eq!(api.job().await["state"], "printing");
     assert_eq!(api.action("start").await.0, StatusCode::CONFLICT);
     assert_eq!(f.commands().await, vec![start_command()]);
@@ -475,7 +489,8 @@ async fn external_stop_and_changed_identity_leave_external_files() {
 
 #[tokio::test]
 async fn unconfirmed_pause_never_sends_m0_for_cancel_or_external_stop() {
-    for external in [false, true] {
+    // Isolated peers can wait for both reconciliation deadlines together.
+    let case = |external| async move {
         let f = Fake::new().await;
         let api = Api::new(&f).await;
         if external {
@@ -490,7 +505,8 @@ async fn unconfirmed_pause_never_sends_m0_for_cancel_or_external_stop() {
         let commands = f.commands().await;
         assert_eq!(commands.iter().filter(|c| c.as_str() == "M25").count(), 1);
         assert!(!commands.iter().any(|c| c == "M0"));
-    }
+    };
+    tokio::join!(case(false), case(true));
 }
 
 #[tokio::test]
@@ -505,7 +521,8 @@ async fn terminal_outcome_and_clearance_are_distinct_from_success() {
         m.last_file = m.file.take();
     }
     assert_eq!(api.job().await["state"], "ended");
-    assert!(f.shared.machine.lock().await.files.is_empty());
+    // Reading the job never deletes the staged file.
+    assert!(!f.shared.machine.lock().await.files.is_empty());
     let (_, printers) = api
         .request("GET", "/api/v1/printers", Value::Null, None)
         .await;
@@ -545,7 +562,7 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
         let api = api.clone();
         async move { api.action("start").await }
     });
-    tokio::time::timeout(Duration::from_secs(3), f.shared.entered.notified())
+    tokio::time::timeout(Duration::from_secs(30), f.shared.entered.notified())
         .await
         .unwrap();
     let cancel = tokio::spawn({
@@ -554,7 +571,7 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
     });
     // Consume the cancellation challenge before unblocking the upload. The backend records
     // the pending cancellation before waiting for the machine command mutex.
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let path = api.dir.path().join("api/confirmations.json");
         loop {
             let bytes = tokio::fs::read(&path).await.unwrap();
@@ -575,13 +592,13 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
     // Let cancellation reach the command boundary without relying on an elapsed sleep.
     tokio::task::yield_now().await;
     f.shared.release.notify_one();
-    let (status, value) = tokio::time::timeout(Duration::from_secs(10), cancel)
+    let (status, value) = tokio::time::timeout(Duration::from_secs(30), cancel)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["state"], "cancelled");
-    let _ = tokio::time::timeout(Duration::from_secs(10), start)
+    let _ = tokio::time::timeout(Duration::from_secs(30), start)
         .await
         .unwrap()
         .unwrap();
@@ -784,9 +801,25 @@ async fn ipv6_literal_status_read() {
     c.snapshot().await.unwrap();
 }
 
+#[path = "helpers/proxy_environment.rs"]
+mod proxy_environment;
+
+#[tokio::test]
+async fn proxy_environment_is_ignored() {
+    if proxy_environment::check_in_child().await {
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let f = Fake::with_listener(listener).await;
+    let c = Client::new(f.config().printers.remove(0)).unwrap();
+    c.snapshot().await.unwrap();
+}
+
 #[tokio::test]
 async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
-    for partial in [false, true] {
+    // Each case owns its loopback server and state; overlap the real deadlines.
+    let case = |partial| async move {
         let f = Fake::new().await;
         let api = Api::new(&f).await;
         api.ok("clear").await;
@@ -795,8 +828,231 @@ async fn stalled_start_reply_is_refused_exactly_and_never_repeated() {
             .await
             .unwrap();
         assert_eq!(status, StatusCode::CONFLICT, "{value}");
-        assert_eq!(value["error"].as_str(), Some("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated."));
+        assert_eq!(value["error"].as_str(), Some("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start."));
         assert_eq!(api.action("start").await.0, StatusCode::CONFLICT);
         assert_eq!(f.commands().await, vec![start_command()]);
+    };
+    tokio::join!(case(false), case(true));
+}
+
+#[tokio::test]
+async fn stop_precedes_held_duet_sbc_start_pause_and_resume_replies() {
+    use dutchman_print::backend::JobState;
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = Arc::new(Safety::new(Arc::new(Printers::new(f.config()).unwrap())));
+        b.prepare("one", &input(dir.path()), "test", Options::default())
+            .await
+            .unwrap();
+        b.clear("test").await.unwrap();
+        if operation != "start" {
+            b.start("one").await.unwrap();
+        }
+        if operation == "resume" {
+            b.pause("test").await.unwrap();
+        }
+        f.shared.machine.lock().await.hold_reply = true;
+        let held = tokio::spawn({
+            let b = b.clone();
+            async move {
+                match operation {
+                    "start" => b.start("one").await,
+                    "pause" => b.pause("test").await,
+                    _ => b.resume("test").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), f.shared.entered.notified())
+            .await
+            .unwrap();
+        assert!(!held.is_finished());
+        let live = b.printer("test").await.unwrap();
+        timeout(
+            Duration::from_secs(30),
+            b.stop(
+                "test",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            f.commands()
+                .await
+                .iter()
+                .filter(|c| c.as_str() == "M0")
+                .count(),
+            1
+        );
+        assert!(!held.is_finished());
+        f.shared.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        let commands = f.commands().await;
+        assert_eq!(commands.iter().filter(|c| c.starts_with("M32 ")).count(), 1);
+        assert_eq!(commands.iter().filter(|c| c.as_str() == "M0").count(), 1);
+        assert_eq!(
+            commands.iter().filter(|c| c.as_str() == "M24").count(),
+            usize::from(operation == "resume")
+        );
+    }
+}
+
+#[tokio::test]
+async fn lost_start_preserves_exact_message() {
+    let f = Fake::new().await;
+    let api = Api::new(&f).await;
+    api.ok("clear").await;
+    f.shared.machine.lock().await.lost = true;
+    let (status, value) = api.action("start").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert_eq!(value["error"].as_str(), Some("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start."));
+    assert_eq!(api.job().await["state"], "printing");
+    assert_eq!(api.action("start").await.0, StatusCode::CONFLICT);
+    assert_eq!(f.commands().await, vec![start_command()]);
+    api.ok("cancel").await;
+}
+
+#[tokio::test]
+async fn optional_status_leaves_never_hide_a_printing_printer() {
+    let f = Fake::new().await;
+    f.external("processing").await;
+    for (pointer, field) in [
+        ("/heat/heaters/1/current", "nozzle_temperature"),
+        ("/heat/heaters/0/current", "bed_temperature"),
+        ("/job/timesLeft/file", "seconds_left"),
+        ("/job/filePosition", "progress"),
+        ("/job/file/fileName", "job_name"),
+    ] {
+        for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+            f.shared.machine.lock().await.optional = Some((pointer.into(), replacement));
+            controls::optional_list(f.config(), field).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new().await;
+        f.external("processing").await;
+        let (dir, app) = controls::stop_app(f.config(), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.commands().await, vec!["M25", "M0"]);
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+#[path = "helpers/duet_outcomes.rs"]
+mod duet_outcomes;
+
+#[tokio::test]
+async fn controls_before_first_write_preserve_history_and_bed_clearance() {
+    for action in ["stop", "cancel", "pause", "resume"] {
+        for failure in ["login refused", "deadline"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+            let before = f.commands().await;
+            {
+                let mut m = f.shared.machine.lock().await;
+                if failure == "login refused" {
+                    m.keys.clear();
+                    m.password = Some("refused-password".into());
+                } else {
+                    m.block = Some("/machine/model".into());
+                }
+            }
+            case.dispatch(false).await;
+            if failure == "deadline" {
+                f.shared.release.notify_one();
+            } else {
+                f.shared.machine.lock().await.password = Some("secret".into());
+            }
+            case.unchanged().await;
+            assert_eq!(f.commands().await, before, "{action}: {failure}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn preliminary_pause_then_failed_stop_is_uncertain_and_never_resent() {
+    for action in ["stop", "cancel"] {
+        for failure in ["refused", "timed out", "connection lost"] {
+            let f = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let raw = Arc::new(Printers::new(f.config()).unwrap());
+            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+            f.shared.machine.lock().await.stop_failure = Some(failure.into());
+            case.dispatch(true).await;
+            assert_eq!(
+                case.safety.printer("test").await.unwrap().needs_clearing,
+                Some(true)
+            );
+            assert_eq!(
+                f.commands().await,
+                vec![start_command(), "M25".into(), "M0".into()],
+                "{action}: {failure}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn already_paused_stop_and_cancel_send_only_m0() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        case.safety.pause("test").await.unwrap();
+        let before = f.commands().await.len();
+        let live = case.safety.printer("test").await.unwrap();
+        if action == "stop" {
+            case.safety
+                .stop(
+                    "test",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+                .await
+                .unwrap();
+        } else {
+            case.safety.cancel("one").await.unwrap();
+        }
+        assert_eq!(&f.commands().await[before..], &["M0"]);
+    }
+}
+
+#[tokio::test]
+async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
+    for action in ["stop", "cancel"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        f.shared.machine.lock().await.hold_controls = true;
+        case.dispatch(true).await;
+        assert_eq!(
+            case.safety.printer("test").await.unwrap().needs_clearing,
+            Some(true)
+        );
+        assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
     }
 }

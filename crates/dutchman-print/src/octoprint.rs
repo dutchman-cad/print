@@ -125,7 +125,18 @@ impl Client {
         let operation = async {
             let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
             let https = self.uri.scheme_str() == Some("https");
-            let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+            let socket = crate::proxy::connect(&self.config, &self.uri)
+                .await
+                .map_err(|error| {
+                    crate::printers::control_connect(
+                        if method != Method::GET {
+                            crate::printers::before_send(error)
+                        } else {
+                            error
+                        },
+                        !upload && method == Method::POST && path == "/api/job",
+                    )
+                })?;
             let stream: Box<dyn Stream> = if https {
                 let name = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(|_| Error::Unavailable)?;
@@ -133,7 +144,13 @@ impl Client {
                     tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket)
                         .await
-                        .map_err(|_| Error::Unavailable)?,
+                        .map_err(|error| {
+                            crate::status_detail::certificate(&error);
+                            crate::printers::control_connect(
+                                Error::Unavailable,
+                                !upload && method == Method::POST && path == "/api/job",
+                            )
+                        })?,
                 )
             } else {
                 socket
@@ -168,6 +185,10 @@ impl Client {
                 .header("Content-Length", body.len())
                 .body(Full::new(body))
                 .map_err(|_| Error::Unavailable)?;
+            // The command path, not the full URI, so a prefixed printer URL is still bounded.
+            if request.method() == Method::POST && path == "/api/job" {
+                crate::stop_deadline::sending()?;
+            }
             let response = sender
                 .send_request(request)
                 .await
@@ -191,7 +212,7 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|_| crate::status_detail::timed_out())?
         }
     }
     pub async fn json(&self, path: &str) -> Result<Value, Error> {
@@ -202,7 +223,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?)
+            .private_reply(crate::status_detail::json(&bytes)?)
     }
     pub async fn command(&self, path: &str, value: Value) -> Result<(), Error> {
         let body = serde_json::to_vec(&value).map_err(|_| Error::Unavailable)?;
@@ -344,19 +365,19 @@ impl Client {
             Ok(snapshot)
         })
         .await
-        .map_err(|_| Error::Unavailable)?
+        .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let connection = self.json("/api/connection").await?;
-        let job = self.json("/api/job").await?;
         let connection_state = connection
             .pointer("/current/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
+        let job = self.json("/api/job").await?;
         let job_state = job
             .get("state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let mut printer = self.offline(&Error::Unavailable);
         printer.detail = Some(
             state_text(connection_state)
@@ -472,6 +493,7 @@ impl Client {
                 .into(),
             ),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,
@@ -690,6 +712,86 @@ pub fn fuzz_parse(data: &[u8]) {
 
 #[cfg(test)]
 mod state_mapping_coverage {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            api_key: Some("synthetic-key".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .request(
+                Method::POST,
+                "/api/job",
+                Bytes::new(),
+                "application/json",
+                false
+            )
+            .await
+            .is_ok());
+        server.await.unwrap();
+
+        assert!(matches!(
+            client
+                .request(
+                    Method::GET,
+                    "/status",
+                    Bytes::new(),
+                    "application/json",
+                    false
+                )
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .request(
+                    Method::POST,
+                    "/api/job",
+                    Bytes::new(),
+                    "application/json",
+                    false
+                )
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(
+                    Method::GET,
+                    "/status",
+                    Bytes::new(),
+                    "application/json",
+                    false
+                )
+                .await,
+            Err(Error::Unavailable)
+        ));
+    }
+
     fn transport_client(addr: std::net::SocketAddr) -> Client {
         let config: crate::config::Config = toml::from_str("[backend]\nkind='printers'\n[[printers]]\nkind='octoprint'\nid='test'\nname='Test'\nmodel='Test'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\n").unwrap();
         let mut printer = config.printers.into_iter().next().unwrap();
@@ -709,6 +811,52 @@ mod state_mapping_coverage {
                 Err(Error::Unavailable)
             ));
         }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn silent_upload_reply_expires_and_closes_without_retry() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = transport_client(listener.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            client
+                .request(
+                    Method::POST,
+                    "/synthetic-upload",
+                    Bytes::from_static(b"synthetic"),
+                    "application/octet-stream",
+                    true,
+                )
+                .await
+        });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 8192);
+        }
+        let mut body = [0; 9];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"synthetic");
+        // Start virtual time only after real socket IO completes.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        assert!(matches!(request.await.unwrap(), Err(Error::Unavailable)));
+        tokio::time::resume();
+        let mut remaining = Vec::new();
+        tokio::time::timeout(Duration::from_secs(15), socket.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(remaining.is_empty());
         assert!(
             tokio::time::timeout(Duration::from_millis(100), listener.accept())
                 .await
@@ -854,6 +1002,7 @@ mod state_mapping_coverage {
             ("Transferring file to SD", PrinterState::Busy),
             ("Transferring file to printer", PrinterState::Busy),
             ("unknown", PrinterState::Offline),
+            ("", PrinterState::Offline),
         ] {
             assert_eq!(summary(None, text), expected, "{text}");
         }
@@ -877,6 +1026,79 @@ mod state_mapping_coverage {
             let mut reply = base.clone();
             reply.as_object_mut().unwrap().remove(key);
             assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+            for invalid in [json!(""), json!("unknown"), json!(42), json!(null)] {
+                let mut reply = base.clone();
+                reply[key] = invalid;
+                assert_eq!(summary(Some(&reply), "Operational"), PrinterState::Error);
+            }
         }
+        for invalid in [json!({}), json!(42), json!("")] {
+            assert_eq!(summary(Some(&invalid), ""), PrinterState::Error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn prefixed_url_cancel_held_past_deadline_is_not_reported_unsent() {
+        use tokio::io::AsyncReadExt;
+        // Keep the runtime busy so paused time moves only when the test advances it.
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, mut request_line) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = vec![0; 4096];
+            let read = socket.read(&mut bytes).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes[..read]).into_owned();
+            seen.send(text.lines().next().unwrap_or_default().to_owned())
+                .unwrap();
+            // Hold the reply: the command reached the printer.
+            std::future::pending::<()>().await;
+        });
+        let client = Client::new(crate::config::Printer {
+            id: "test".into(),
+            name: "Test".into(),
+            model: "Test".into(),
+            kind: Some("octoprint".into()),
+            url: Some(format!("http://{address}/octoprint")),
+            api_key: Some("synthetic".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let operation = tokio::spawn(async move {
+            crate::stop_deadline::run(async {
+                client
+                    .request(
+                        Method::POST,
+                        "/api/job",
+                        Bytes::from_static(br#"{"command":"cancel"}"#),
+                        "application/json",
+                        false,
+                    )
+                    .await
+            })
+            .await
+        });
+        assert_eq!(
+            request_line.recv().await.unwrap(),
+            "POST /octoprint/api/job HTTP/1.1"
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let result = operation.await.unwrap();
+        assert!(
+            !matches!(result, Err(Error::NotSent(_))),
+            "a sent cancel was reported unsent: {result:?}"
+        );
+        server.abort();
+        clock.abort();
     }
 }

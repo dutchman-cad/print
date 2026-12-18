@@ -56,8 +56,9 @@ pub struct Printers {
     jobs: Mutex<BTreeMap<String, Prepared>>,
     store: Option<PathBuf>,
     machines: BTreeMap<String, Arc<Mutex<()>>>,
+    stop_commands: BTreeMap<String, Arc<Mutex<()>>>,
     // Non-cancel operations remain ordered through their outcome waits. Stop bypasses
-    // this gate and takes only the command mutex, which polls release.
+    // this gate. Printer Stop has its own command mutex so held replies cannot block it.
     transitions: BTreeMap<String, Mutex<()>>,
 }
 /// The same configuration support used by reports and action guards.
@@ -69,6 +70,45 @@ pub(crate) fn configured_controls(printer: &crate::config::Printer) -> Vec<&'sta
         Some("repetier") => crate::repetier::controls(),
         Some("moonraker" | "snapmaker-u1") => crate::moonraker::controls(printer),
         _ => crate::backend::ALL_CONTROLS.to_vec(),
+    }
+}
+fn not_sent(message: &str) -> Error {
+    Error::NotSent(message.into())
+}
+// Only use at a read-only preflight boundary, never after dispatch.
+pub(crate) fn before_send(error: Error) -> Error {
+    match error {
+        Error::Refused(message) => Error::NotSent(message),
+        // A refused login comes before any control request is written.
+        Error::Authentication => Error::NotSent(
+            "Printer authentication failed. Nothing was sent; check its configured credentials."
+                .into(),
+        ),
+        other => other,
+    }
+}
+// For a read that precedes any control request: a failed read means nothing was sent.
+pub(crate) fn unsent_read(error: Error) -> Error {
+    match error {
+        Error::Unavailable => Error::NotSent(
+            "Cannot read the printer. Nothing was sent; read fresh status and confirm again."
+                .into(),
+        ),
+        Error::Authentication => before_send(Error::Authentication),
+        other => other,
+    }
+}
+// Use only while opening the control request, before its HTTP bytes are written.
+pub(crate) fn control_connect(error: Error, control: bool) -> Error {
+    if !control {
+        return error;
+    }
+    match error {
+        Error::Unavailable => Error::NotSent(
+            "Cannot connect to the printer. Nothing was sent; read fresh status and confirm again."
+                .into(),
+        ),
+        other => before_send(other),
     }
 }
 fn refuse(message: &str) -> Error {
@@ -178,6 +218,11 @@ impl Printers {
             .iter()
             .map(|p| (p.id.clone(), Arc::new(Mutex::new(()))))
             .collect();
+        let stop_commands = config
+            .printers
+            .iter()
+            .map(|p| (p.id.clone(), Arc::new(Mutex::new(()))))
+            .collect();
         let transitions = config
             .printers
             .iter()
@@ -185,6 +230,7 @@ impl Printers {
             .collect();
         Ok(Self {
             machines,
+            stop_commands,
             transitions,
             configs: config.printers,
             clients,
@@ -227,6 +273,11 @@ impl Printers {
             .map_err(|_| "Cannot save printer jobs.".into())
     }
     async fn checkpoint(&self, jobs: &BTreeMap<String, Prepared>) -> Result<(), Error> {
+        #[cfg(test)]
+        if let Ok((delay, entered)) = TEST_PUBLISH_DELAY.try_with(Clone::clone) {
+            entered.notify_one();
+            tokio::time::sleep(delay).await;
+        }
         if let Some(path) = &self.store {
             let bytes = serde_json::to_vec(jobs).map_err(|_| Error::Unavailable)?;
             crate::safety::write_state(path, &bytes)
@@ -244,6 +295,49 @@ impl Printers {
                 .lock_owned()
                 .await,
         ))
+    }
+    async fn stop_machine(&self, printer: &str) -> Result<MachineGuard, Error> {
+        Ok(Some(
+            self.stop_commands
+                .get(printer)
+                .ok_or(Error::NotFound)?
+                .clone()
+                .lock_owned()
+                .await,
+        ))
+    }
+    /// Waits until a cancellation can act, and returns the lock it must hold. A live job is
+    /// cancelled even while a command reply is held. Before that, nothing can be cancelled on
+    /// the printer, so the request waits for the upload or Start to end instead of being refused.
+    async fn cancel_turn(
+        &self,
+        id: &str,
+        printer: &str,
+    ) -> Result<(MachineGuard, Prepared), Error> {
+        let machine = self.machines.get(printer).ok_or(Error::NotFound)?;
+        loop {
+            let stop = self.stop_machine(printer).await?;
+            // Try the lock before reading the record: once it is free, no Start is in flight.
+            let free = machine.clone().try_lock_owned().ok();
+            let mut target = self.tracked(id).await?;
+            if target.job.state != JobState::Ready {
+                return Ok((stop, target));
+            }
+            if let Some(free) = free {
+                // An unattempted job must stay unstarted until its cancellation is saved.
+                let guard = if target.attempted { stop } else { Some(free) };
+                return Ok((guard, target));
+            }
+            // A waiting cancellation must not hold back Stop for another live job.
+            drop(stop);
+            if target.attempted {
+                // An unreachable printer is reported by the cancellation itself.
+                let _ = self.reconcile_job(&mut target).await;
+            }
+            if target.job.state == JobState::Ready {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
     }
     async fn tracked(&self, id: &str) -> Result<Prepared, Error> {
         self.jobs
@@ -310,8 +404,8 @@ impl Printers {
                 || current.remote != target.remote
                 || current.cancelling != target.cancelling))
         {
-            return Err(refuse(
-                "The tracked job changed. Read fresh status before another action.",
+            return Err(Error::NotSent(
+                "The tracked job changed. Read fresh status before another action.".into(),
             ));
         }
         Ok(())
@@ -360,16 +454,7 @@ impl Printers {
             self.reconcile(target).await?;
         }
         self.publish(target).await?;
-        if !matches!(
-            target.job.state,
-            JobState::Ready | JobState::Printing | JobState::Paused
-        ) && target.staged.is_some()
-        {
-            let _guard = self.machine(&target.job.printer).await?;
-            *target = self.tracked(&target.job.id).await?;
-            self.cleanup_staged(target).await;
-            self.publish(target).await?;
-        }
+        // Reads only reconcile local records. Remote cleanup belongs to explicit actions.
         Ok(())
     }
     pub async fn reconcile_all(&self) -> Result<(), String> {
@@ -507,7 +592,7 @@ impl Printers {
                     ("pause", Some("RUNNING")) | ("resume", Some("PAUSE"))
                 ))
         {
-            return Err(refuse(
+            return Err(not_sent(
                 "No matching live job for this command. Read status to reconcile the printer.",
             ));
         }
@@ -606,7 +691,7 @@ impl Printers {
         let mut guard = self.machine(printer).await?;
         let prusalink = self.client(printer).ok();
         let live_job = if let Some(client) = prusalink {
-            client.snapshot().await?.printer.job_id
+            client.snapshot().await.map_err(before_send)?.printer.job_id
         } else {
             None
         };
@@ -623,9 +708,10 @@ impl Printers {
             })
             .cloned()
             .ok_or_else(|| {
-                refuse("No matching tracked job. Read status to reconcile the printer.")
+                not_sent("No matching tracked job. Read status to reconcile the printer.")
             })?;
         let result = self.dispatch_control(&mut target, action, &mut guard).await;
+        crate::stop_deadline::dispatched();
         self.publish(&mut target).await?;
         if target.job.state == JobState::Cancelled {
             Ok(target.job)
@@ -663,12 +749,12 @@ impl Printers {
         action: &str,
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
-        let snapshot = self.reconcile(target).await?;
+        let snapshot = self.reconcile(target).await.map_err(before_send)?;
         let id = snapshot
             .printer
             .job_id
             .as_deref()
-            .ok_or_else(|| refuse("No live job is reported. Read status to reconcile it."))?;
+            .ok_or_else(|| not_sent("No live job is reported. Read status to reconcile it."))?;
         if target.remote.as_deref() != Some(id)
             || snapshot
                 .job
@@ -680,8 +766,9 @@ impl Printers {
                 .and_then(Value::as_str)
                 != Some(target.filename.as_str())
         {
-            return Err(refuse(
-                "The live job differs from the reviewed job. No command was sent.",
+            return Err(Error::NotSent(
+                "The live job differs from the reviewed job. Read fresh status and confirm again."
+                    .into(),
             ));
         }
         let expected = match action {
@@ -692,7 +779,7 @@ impl Printers {
         if snapshot.printer.detail.as_deref() != Some(expected)
             || !matches!(expected, "PRINTING" | "PAUSED" | "ATTENTION" | "BUSY")
         {
-            return Err(refuse("Printer readiness is unknown or this transition is unavailable. Read fresh status."));
+            return Err(not_sent("Printer readiness is unknown or this transition is unavailable. Read fresh status."));
         }
         let path = if action == "cancel" {
             format!("/api/v1/job/{id}")
@@ -723,6 +810,75 @@ impl Printers {
     }
 }
 impl Printers {
+    /// Reads a printer's status. With `save`, PrusaLink observations of tracked jobs are
+    /// saved; Stop reads without saving so a slow disk never spends its send budget.
+    async fn read_printer(&self, id: &str, save: bool) -> Result<Printer, Error> {
+        {
+            if let Some(bambu) = self.bambu.get(id) {
+                return Ok(bambu.snapshot().await);
+            }
+            if let Some(client) = self.sdcp.get(id) {
+                return Ok(client.snapshot().await);
+            }
+            if let Some(client) = self.snapmaker.get(id) {
+                return Ok(client.snapshot().await);
+            }
+            if let Some(client) = self.moonraker.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            if let Some(client) = self.duet.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            if let Some(client) = self.repetier.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            if let Some(client) = self.octoprint.get(id) {
+                return Ok(crate::status_detail::read(
+                    client.snapshot(),
+                    |s| s.printer,
+                    |e| client.offline(e),
+                )
+                .await);
+            }
+            let client = self.client(id)?;
+            let targets: Vec<_> = self
+                .jobs
+                .lock()
+                .await
+                .values()
+                .filter(|p| p.job.printer == id)
+                .cloned()
+                .collect();
+            let live =
+                crate::status_detail::read(client.snapshot(), |s| s.printer, |e| client.offline(e))
+                    .await;
+            for mut target in targets.into_iter().filter(|_| save) {
+                self.observe_prusalink(&mut target, &live);
+                // A forgotten job does not make a printer status read fail.
+                if let Err(error) = self.publish(&mut target).await {
+                    if !matches!(error, Error::NotFound) {
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(live)
+        }
+    }
     async fn wait_prusalink(&self, target: &mut Prepared, action: &str) -> Result<(), Error> {
         use std::time::Duration;
         use tokio::time::{sleep, timeout_at, Instant};
@@ -848,7 +1004,10 @@ impl Printers {
             .octoprint
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?;
-        let live = self.reconcile_octoprint(target).await?;
+        let live = self
+            .reconcile_octoprint(target)
+            .await
+            .map_err(before_send)?;
         if !live.control_ready
             || !target.attempted
             || target.remote.is_none()
@@ -886,7 +1045,7 @@ impl Printers {
                 )
             )
         {
-            return Err(refuse("No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer."));
+            return Err(not_sent("No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer."));
         }
         let payload = if action == "cancel" {
             serde_json::json!({"command":"cancel"})
@@ -977,7 +1136,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -995,7 +1154,9 @@ impl Printers {
             return Err(refuse("OctoPrint connection, version, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         // Use a new remote name per preparation; refuse collisions rather than overwrite.
         let filename = target.filename.clone();
@@ -1027,7 +1188,7 @@ impl Printers {
                     .and_then(Value::as_str)
                     .is_some_and(|p| p != filename)
             {
-                return Err(refuse("Uploaded file validation failed. Inspect the stored name, origin, type, and size before starting."));
+                return Err(refuse("The uploaded file differs from the reviewed file. Check its stored name, location, type, and size."));
             }
             Ok::<_, Error>(uploaded)
         }
@@ -1080,7 +1241,7 @@ impl Printers {
             let _ = self.reconcile_octoprint(target).await;
         }
         match reply {
-            Err(Error::Unavailable) => return Err(refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")),
+            Err(Error::Unavailable) => return Err(refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")),
             other => other?,
         }
         self.poll_boundary(target, guard).await?;
@@ -1157,7 +1318,10 @@ impl Printers {
             .moonraker
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?;
-        let live = self.reconcile_moonraker(target).await?;
+        let live = self
+            .reconcile_moonraker(target)
+            .await
+            .map_err(before_send)?;
         if !target.attempted
             || !matches!(target.job.state, JobState::Printing | JobState::Paused)
             || target.remote.is_none()
@@ -1187,16 +1351,16 @@ impl Printers {
                 )
             )
         {
-            return Err(refuse("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
+            return Err(not_sent("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
         }
         if action == "resume" {
             self.check_action(&target.job.printer, action)?;
-            if client.review(&live).await? != target.info {
-                return Err(refuse("Machine configuration or resume macros changed. Review the printer before resuming."));
+            if client.review(&live).await.map_err(before_send)? != target.info {
+                return Err(not_sent("Machine configuration or resume macros changed. Review the printer before resuming."));
             }
         }
         if live.objects.get("pause_resume").is_none() {
-            return Err(refuse("Printer control capability is missing. Review the installed pause and cancel macros."));
+            return Err(not_sent("Printer control capability is missing. Review the installed pause and cancel macros."));
         }
         self.validate_control(target).await?;
         if let Err(error) = client.command(&format!("/printer/print/{action}")).await {
@@ -1269,7 +1433,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -1287,7 +1451,9 @@ impl Printers {
             return Err(refuse("Machine identity, firmware, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         let filename = target.filename.clone();
         let (code, _) = client
@@ -1345,7 +1511,7 @@ impl Printers {
         if let Err(error) = reply {
             let _ = self.reconcile_moonraker(target).await;
             return Err(if matches!(error, Error::Unavailable) {
-                refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")
+                refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")
             } else {
                 error
             });
@@ -1419,7 +1585,7 @@ impl Printers {
             return Ok(target.job.clone());
         }
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status and reconcile the intended file and job; do not repeat Start."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         let client = self.client(&target.job.printer)?;
         if self.profiles(&target.job.printer)? != target.profiles {
@@ -1430,7 +1596,7 @@ impl Printers {
         let bytes = file_bytes(&target.path).await?;
         if hash(&bytes) != target.digest {
             return Err(refuse(
-                "Prepared G-code changed. Prepare and review the job again.",
+                "Prepared file changed. Prepare and review the job again.",
             ));
         }
         check_nozzle(&bytes, &current_info)?;
@@ -1462,7 +1628,7 @@ impl Printers {
                     != Some(target.filename.as_str())
             {
                 return Err(refuse(
-                    "Uploaded file validation failed. Prepare and review again.",
+                    "The uploaded file differs from the reviewed file. Prepare and review the job again.",
                 ));
             }
             Ok(())
@@ -1495,7 +1661,8 @@ impl Printers {
         let (code, _) = match reply {
                 Ok(value) => value,
                 Err(Error::Authentication) => return Err(Error::Authentication),
-                Err(_) => return Err(refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")),
+                Err(error @ Error::NotSent(_)) => return Err(error),
+                Err(_) => return Err(refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")),
             };
         if code != StatusCode::NO_CONTENT {
             let _ = client.json("/api/v1/storage").await;
@@ -1553,6 +1720,9 @@ impl Backend for Printers {
             .unwrap_or_default()
     }
     fn check_action(&self, printer: &str, action: &str) -> Result<(), Error> {
+        fn not_sent(message: &str) -> Error {
+            Error::NotSent(message.into())
+        }
         if !self.configs.iter().any(|p| p.id == printer) {
             return Err(Error::NotFound);
         }
@@ -1569,17 +1739,17 @@ impl Backend for Printers {
             return Err(client.refusal());
         }
         if self.moonraker.contains_key(printer) && action == "resume" {
-            return Err(refuse(crate::moonraker::RESUME));
+            return Err(not_sent(crate::moonraker::RESUME));
         }
         if self.repetier.contains_key(printer) {
-            return Err(refuse(match action {
+            return Err(not_sent(match action {
                 "pause" => crate::repetier::PAUSE,
                 "resume" => crate::repetier::RESUME,
                 "stop" => crate::repetier::STOP,
                 _ => "This printer does not support this action. Choose a supported control.",
             }));
         }
-        Err(refuse(
+        Err(not_sent(
             "This printer does not support this action. Choose a supported control.",
         ))
     }
@@ -1638,7 +1808,7 @@ impl Backend for Printers {
         printer: &'a str,
         job: Option<&'a str>,
     ) -> Reply<'a, ()> {
-        Box::pin(async move {
+        let review = async move {
             self.check_action(printer, action)?;
             if matches!(action, "clear" | "stop") {
                 return Ok(());
@@ -1656,7 +1826,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1664,7 +1834,7 @@ impl Backend for Printers {
                     client.ready().await?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1677,8 +1847,8 @@ impl Backend for Printers {
                 } else if target.attempted
                     && (target.remote.is_none() || target.remote != live.job_id)
                 {
-                    return Err(refuse(
-                        "The live job differs from the reviewed job. No command was sent.",
+                    return Err(Error::NotSent(
+                        "The live job differs from the reviewed job. Read fresh status and confirm again.".into(),
                     ));
                 }
                 return Ok(());
@@ -1696,7 +1866,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1704,7 +1874,7 @@ impl Backend for Printers {
                     crate::moonraker::ready(&live)?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1724,10 +1894,10 @@ impl Backend for Printers {
                         || live.printer.job_name.as_deref() != Some(target.filename.as_str())
                         || !matches!(live.printer.detail.as_deref(), Some("printing" | "paused"))
                     {
-                        return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                        return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                     }
                     if action == "resume" && client.review(&live).await? != target.info {
-                        return Err(refuse("Review the printer configuration and commission resume before resuming."));
+                        return Err(not_sent("Review the printer configuration and commission resume before resuming."));
                     }
                 }
                 return Ok(());
@@ -1743,7 +1913,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1751,7 +1921,7 @@ impl Backend for Printers {
                     crate::duet::ready(&live)?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1773,7 +1943,7 @@ impl Backend for Printers {
                             Some("processing" | "paused" | "pausing")
                         ))
                 {
-                    return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                    return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                 }
                 return Ok(());
             }
@@ -1793,7 +1963,7 @@ impl Backend for Printers {
                         })
                     })
                     .ok_or_else(|| {
-                        refuse("No matching tracked job. Read status to reconcile the printer.")
+                        not_sent("No matching tracked job. Read status to reconcile the printer.")
                     })?
                     .clone();
                 drop(jobs);
@@ -1801,7 +1971,7 @@ impl Backend for Printers {
                     crate::octoprint::ready(&live)?;
                     if target.attempted || target.job.state != JobState::Ready {
                         return Err(refuse(
-                            "Start was already attempted. Read status; do not repeat Start.",
+                            "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
@@ -1825,7 +1995,7 @@ impl Backend for Printers {
                             .and_then(Value::as_str)
                             .is_some_and(|p| p != target.filename))
                 {
-                    return Err(refuse("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
+                    return Err(not_sent("The live job differs from the reviewed job or readiness is unknown. Read fresh status."));
                 }
                 return Ok(());
             }
@@ -1841,7 +2011,7 @@ impl Backend for Printers {
                 })
             }
             .ok_or_else(|| {
-                refuse("No matching tracked job. Read status to reconcile the printer.")
+                not_sent("No matching tracked job. Read status to reconcile the printer.")
             })?
             .clone();
             drop(jobs);
@@ -1849,7 +2019,7 @@ impl Backend for Printers {
                 ready(&snapshot)?;
                 if target.attempted || target.job.state != JobState::Ready {
                     return Err(refuse(
-                        "Start was already attempted. Read status; do not repeat Start.",
+                        "Start was already attempted. Check printer status to see whether the job started; do not repeat Start.",
                     ));
                 }
                 let bytes = file_bytes(&target.path).await?;
@@ -1876,73 +2046,24 @@ impl Backend for Printers {
                     || target.remote != snapshot.printer.job_id
                     || filename != Some(target.filename.as_str())
                 {
-                    return Err(refuse(
-                        "The live job differs from the reviewed job. No command was sent.",
+                    return Err(Error::NotSent(
+                        "The live job differs from the reviewed job. Read fresh status and confirm again.".into(),
                     ));
                 }
             }
             Ok(())
+        };
+        Box::pin(async move {
+            let result = review.await;
+            if matches!(action, "stop" | "cancel" | "pause" | "resume") {
+                result.map_err(before_send)
+            } else {
+                result
+            }
         })
     }
     fn printer<'a>(&'a self, id: &'a str) -> Reply<'a, Printer> {
-        Box::pin(async move {
-            if let Some(bambu) = self.bambu.get(id) {
-                return Ok(bambu.snapshot().await);
-            }
-            if let Some(client) = self.sdcp.get(id) {
-                return Ok(client.snapshot().await);
-            }
-            if let Some(client) = self.snapmaker.get(id) {
-                return Ok(client.snapshot().await);
-            }
-            if let Some(client) = self.moonraker.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
-            }
-            if let Some(client) = self.duet.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
-            }
-            if let Some(client) = self.repetier.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
-            }
-            if let Some(client) = self.octoprint.get(id) {
-                return Ok(match client.snapshot().await {
-                    Ok(snapshot) => snapshot.printer,
-                    Err(error) => client.offline(&error),
-                });
-            }
-            let client = self.client(id)?;
-            let targets: Vec<_> = self
-                .jobs
-                .lock()
-                .await
-                .values()
-                .filter(|p| p.job.printer == id)
-                .cloned()
-                .collect();
-            let live = match client.snapshot().await {
-                Ok(snapshot) => snapshot.printer,
-                Err(e) => client.offline(&e),
-            };
-            for mut target in targets {
-                self.observe_prusalink(&mut target, &live);
-                // A forgotten job does not make a printer status read fail.
-                if let Err(error) = self.publish(&mut target).await {
-                    if !matches!(error, Error::NotFound) {
-                        return Err(error);
-                    }
-                }
-            }
-            Ok(live)
-        })
+        Box::pin(async move { self.read_printer(id, true).await })
     }
     fn restore_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
         Box::pin(async move {
@@ -2010,30 +2131,36 @@ impl Backend for Printers {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.duet.get(&config.id).cloned() {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.repetier.get(&config.id).cloned() {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.bambu.get(&config.id).cloned() {
@@ -2046,20 +2173,24 @@ impl Backend for Printers {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 } else if let Some(client) = self.clients.get(index).and_then(Clone::clone) {
                     tasks.spawn(async move {
                         (
                             index,
-                            match client.snapshot().await {
-                                Ok(s) => s.printer,
-                                Err(e) => client.offline(&e),
-                            },
+                            crate::status_detail::read(
+                                client.snapshot(),
+                                |s| s.printer,
+                                |e| client.offline(e),
+                            )
+                            .await,
                         )
                     });
                 }
@@ -2302,35 +2433,16 @@ impl Backend for Printers {
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
-            let printer = self.tracked(id).await?.job.printer;
-            let mut guard = self.machine(&printer).await?;
-            let mut target = self.tracked(id).await?;
-            self.check_action(&printer, "cancel")?;
-            if target.job.state == JobState::Cancelled {
-                return Ok(target.job);
-            }
-            let result = if !target.attempted && target.job.state == JobState::Ready {
-                target.job.state = JobState::Cancelled;
-                Ok(target.job.clone())
+            let target = self.tracked(id).await?;
+            if target.attempted && matches!(target.job.state, JobState::Printing | JobState::Paused)
+            {
+                crate::stop_deadline::run(self.cancel_bounded(id)).await
             } else {
-                self.dispatch_control(&mut target, "cancel", &mut guard)
-                    .await
-            };
-            self.publish(&mut target).await?;
-            if guard.is_none() {
-                guard = self.machine(&printer).await?;
-                target = self.tracked(id).await?;
-            }
-            self.cleanup_staged(&mut target).await;
-            self.publish(&mut target).await?;
-            drop(guard);
-            if target.job.state == JobState::Cancelled {
-                Ok(target.job)
-            } else {
-                result.map(|_| target.job)
+                self.cancel_bounded(id).await
             }
         })
     }
+
     fn stop<'a>(
         &'a self,
         printer: &'a str,
@@ -2343,13 +2455,13 @@ impl Backend for Printers {
     fn pause<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             self.check_action(printer, "pause")?;
-            self.control(printer, "pause", JobState::Printing).await
+            crate::stop_deadline::control(self.control(printer, "pause", JobState::Printing)).await
         })
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             self.check_action(printer, "resume")?;
-            self.control(printer, "resume", JobState::Paused).await
+            crate::stop_deadline::control(self.control(printer, "resume", JobState::Paused)).await
         })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
@@ -2545,6 +2657,83 @@ mod bed_rule_tests {
         }
     }
 
+    /// Read the rendered table rows, so changing support requires updating the guide.
+    #[test]
+    fn stop_table_matches_every_configured_kind() {
+        let guide = include_str!("../../../docs/print.md");
+        let section = guide.split("## Stop: read this first").nth(1).unwrap();
+        let section = section.split("\n## ").next().unwrap();
+        // Only the Stop table: it starts at its header and ends at the first non-table line.
+        let table: Vec<_> = section
+            .lines()
+            .skip_while(|line| !line.starts_with("| Printer kind |"))
+            .take_while(|line| line.starts_with('|'))
+            .filter(|line| line.starts_with("| ["))
+            .map(|line| {
+                let mut cells = line.split('|').skip(1);
+                (cells.next().unwrap().trim(), cells.next().unwrap().trim())
+            })
+            .collect();
+        let mut covered = std::collections::BTreeSet::new();
+        for kind in PRINTER_KINDS {
+            for lan_control in [false, true] {
+                for resume_commissioned in [false, true] {
+                    for profile in [None, Some("resin"), Some("centauri")] {
+                        let label = match *kind {
+                            "prusalink" => "[PrusaLink]",
+                            "octoprint" => "[OctoPrint]",
+                            "moonraker" => "[Moonraker]",
+                            "snapmaker-u1" => "[Snapmaker U1]",
+                            "duet" | "duet-sbc" => "[Duet]",
+                            "bambu" => "[Bambu]",
+                            "repetier" => "[Repetier-Server]",
+                            "snapmaker-2" | "snapmaker-j1" => "[Snapmaker 2.0, J1 and Artisan]",
+                            "elegoo-sdcp" if profile == Some("resin") => "[Elegoo resin]",
+                            "elegoo-sdcp" => "[Elegoo Centauri]",
+                            _ => panic!("Add {kind} to the Stop table and its coverage"),
+                        };
+                        let rows: Vec<_> = table
+                            .iter()
+                            .filter(|(heading, _)| {
+                                heading.contains(label)
+                                    && (*kind != "bambu"
+                                        || heading.contains("control disabled") != lan_control)
+                            })
+                            .collect();
+                        assert_eq!(rows.len(), 1, "Missing or duplicate Stop row for {kind}");
+                        let (heading, description) = rows.first().unwrap();
+                        covered.insert(*heading);
+                        let printer = Printer {
+                            kind: Some((*kind).into()),
+                            lan_control,
+                            resume_commissioned,
+                            profile: profile.map(Into::into),
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            configured_controls(&printer).contains(&"stop"),
+                            !description.starts_with("Refuses printer Stop"),
+                            "{kind}, lan_control={lan_control}, profile={profile:?}: {description}"
+                        );
+                    }
+                }
+            }
+        }
+        // Simulation uses the Backend trait's default controls, independently of printer kinds.
+        use crate::backend::Backend;
+        let simulated = crate::simulated::coverage_tests::backend();
+        let (heading, description) = table
+            .iter()
+            .find(|(heading, _)| heading.contains("[Simulated]"))
+            .unwrap();
+        assert_eq!(
+            simulated.controls("demo").contains(&"stop"),
+            !description.starts_with("Refuses printer Stop")
+        );
+        covered.insert(*heading);
+        assert_eq!(covered.len(), table.len(), "Every Stop row needs coverage");
+    }
+
     #[test]
     fn an_unlisted_kind_is_refused_naming_the_listed_ones() {
         let text = "[backend]\nkind = \"printers\"\n\n[[printers]]\nkind = \"plotter\"\nid = \"p\"\nname = \"P\"\nmodel = \"P\"\n";
@@ -2559,3 +2748,88 @@ mod bed_rule_tests {
 #[cfg(test)]
 #[path = "printers_branch_tests.rs"]
 mod branch_tests;
+
+#[cfg(test)]
+mod saved_shape_tests {
+    use super::Prepared;
+
+    #[test]
+    fn saved_jobs_keep_identity_and_attempted_state() {
+        // Written by hand, not by Prepared's serializer, which would hide a newly
+        // required field. Keep this as it is: people have files in this shape.
+        let bytes = br#"{
+            "11111111111111111111111111111111": {
+                "job":{"id":"11111111111111111111111111111111","printer":"demo",
+                    "name":"Waiting","state":"ready","estimate":{},
+                    "progress":null,"seconds_left":null},
+                "path":"synthetic.gcode","digest":"synthetic-digest","info":{},
+                "remote":null,"attempted":false,"filename":"synthetic.gcode",
+                "staged":null,"profiles":{},"history":{},"cancelling":false
+            },
+            "22222222222222222222222222222222": {
+                "job":{"id":"22222222222222222222222222222222","printer":"demo",
+                    "name":"Printing","state":"printing","estimate":{},
+                    "progress":0.25,"seconds_left":90},
+                "path":"synthetic.gcode","digest":"synthetic-digest","info":{},
+                "remote":"synthetic.gcode","attempted":true,"filename":"synthetic.gcode",
+                "staged":null,"profiles":{},"history":{},"cancelling":false
+            }
+        }"#;
+        let jobs: std::collections::BTreeMap<String, Prepared> =
+            serde_json::from_slice(bytes).unwrap();
+        assert_eq!(jobs.len(), 2);
+        for (id, prepared) in &jobs {
+            assert_eq!(id, &prepared.job.id);
+            assert_eq!(
+                prepared.attempted,
+                prepared.job.state == crate::backend::JobState::Printing
+            );
+        }
+        let rewritten = serde_json::to_value(&jobs).unwrap();
+        assert_eq!(
+            rewritten,
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()
+        );
+    }
+}
+
+impl Printers {
+    async fn cancel_bounded(&self, id: &str) -> Result<Job, Error> {
+        let printer = self.tracked(id).await?.job.printer;
+        self.check_action(&printer, "cancel")?;
+        let (mut guard, mut target) = self.cancel_turn(id, &printer).await?;
+        if target.job.state == JobState::Cancelled {
+            return Ok(target.job);
+        }
+        let result = if !target.attempted && target.job.state == JobState::Ready {
+            target.job.state = JobState::Cancelled;
+            Ok(target.job.clone())
+        } else {
+            let dispatch = self.dispatch_control(&mut target, "cancel", &mut guard);
+            if crate::stop_deadline::current().is_some() {
+                dispatch.await
+            } else {
+                crate::stop_deadline::run(dispatch).await
+            }
+        };
+        crate::stop_deadline::dispatched();
+        self.publish(&mut target).await?;
+        if guard.is_none() {
+            guard = self.stop_machine(&printer).await?;
+            target = self.tracked(id).await?;
+        }
+        self.cleanup_staged(&mut target).await;
+        self.publish(&mut target).await?;
+        drop(guard);
+        if target.job.state == JobState::Cancelled {
+            Ok(target.job)
+        } else {
+            result.map(|_| target.job)
+        }
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_PUBLISH_DELAY: (std::time::Duration, Arc<tokio::sync::Notify>);
+}

@@ -26,6 +26,7 @@ pub mod config;
 pub mod confirmation;
 pub mod duet;
 pub mod elegoo_sdcp;
+pub mod error_reply;
 pub mod history;
 mod history_pending;
 pub mod init;
@@ -37,13 +38,16 @@ mod proxy;
 pub mod prusalink;
 pub mod repetier;
 pub mod safety;
+#[doc(hidden)]
+pub mod save_health;
 mod server;
 pub mod simulated;
 pub mod slicer;
 pub mod snapmaker;
+mod status_detail;
 pub mod upload;
 
-pub use server::{router, ServerConfig, StorageConfig};
+pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};
 
 use backend::Printer;
 
@@ -83,15 +87,70 @@ pub fn job_dir(data_dir: &std::path::Path, id: &str) -> Result<std::path::PathBu
     Ok(data_dir.join(id))
 }
 
+/// One line of text for a terminal. Names and messages can come from files and printers, so
+/// control characters, which could move the cursor or fake a line, become spaces.
+pub fn terminal_line(value: &str) -> String {
+    bounded_terminal(value, false)
+}
+
+/// Like [`terminal_line`], but keeps line breaks.
+pub fn terminal_text(value: &str) -> String {
+    bounded_terminal(value, true)
+}
+
+// Reserve room for command prefixes and the final newline, as JSON errors reserve
+// room for their envelope. Never split a UTF-8 character.
+fn bounded_terminal(value: &str, multiline: bool) -> String {
+    let mut text = String::new();
+    for ch in value.chars() {
+        let ch = if ch.is_control() && !(multiline && ch == '\n') {
+            ' '
+        } else {
+            ch
+        };
+        if text.len() + ch.len_utf8() > error_reply::MAX_BYTES - 64 {
+            break;
+        }
+        text.push(ch);
+    }
+    text
+}
+
+/// Compact JSON keeps DEL and the C1 controls as they are; escape those too.
+pub fn terminal_json(json: &str) -> String {
+    let mut text = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_control() {
+            text.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
 pub fn text_report(reports: &[Printer]) -> String {
     let mut text = String::new();
     for report in reports {
-        text.push_str(&format!("{}: {}", report.name, report.state));
+        text.push_str(&format!(
+            "{}: {}",
+            terminal_line(&report.name),
+            report.state
+        ));
         if let Some(progress) = report.progress {
             text.push_str(&format!(", {:.1}%", progress * 100.0));
         }
         if let Some(seconds) = report.seconds_left {
             text.push_str(&format!(", {seconds}s left"));
+        }
+        if report.needs_clearing == Some(true) {
+            text.push_str(", Bed check needed: ");
+            text.push_str(&terminal_line(
+                report
+                    .needs_clearing_reason
+                    .as_deref()
+                    .unwrap_or("Check the bed, then confirm it is clear."),
+            ));
         }
         text.push('\n');
     }
@@ -171,6 +230,38 @@ pub fn fuzz_proxy(data: &[u8]) {
 }
 
 #[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn long_terminal_status_fields_keep_a_utf8_prefix() {
+        let hostile = format!("state\u{1b}\r\né{}", "é".repeat(40_000));
+        let line = terminal_line(&hostile);
+        assert!(line.len() <= crate::error_reply::MAX_BYTES - 64);
+        assert!(line.len() > 60_000);
+        assert!(line.chars().all(|ch| !ch.is_control()));
+        assert!(line.starts_with("state   é"));
+        assert_eq!(terminal_line("Ready"), "Ready");
+        assert_eq!(terminal_text("Ready\nNext step"), "Ready\nNext step");
+    }
+
+    #[test]
+    fn printed_text_cannot_control_the_terminal() {
+        let hostile = "Part\u{1b}[31m\r\nforged\t\u{7f}\u{9b}2J";
+        assert_eq!(terminal_line(hostile), "Part [31m  forged   2J");
+        assert_eq!(terminal_text(hostile), "Part [31m \nforged   2J");
+        let json = terminal_json(&serde_json::to_string(hostile).unwrap());
+        assert!(!json.contains(char::is_control), "{json:?}");
+        assert_eq!(serde_json::from_str::<String>(&json).unwrap(), hostile);
+        let printer: Printer = serde_json::from_value(serde_json::json!({
+            "id": "demo", "name": hostile, "model": "Synthetic", "state": "idle", "controls": []
+        }))
+        .unwrap();
+        assert_eq!(text_report(&[printer]), "Part [31m  forged   2J: idle\n");
+    }
+}
+
+#[cfg(test)]
 mod tls_tests {
     use rustls::NamedGroup;
 
@@ -195,6 +286,20 @@ mod tls_tests {
 #[cfg(test)]
 mod expiry_coverage_tests {
     use super::*;
+    #[test]
+    fn bed_check_text_has_a_fallback_and_sanitizes_reasons() {
+        let mut printer = backend::coverage_tests::printer();
+        printer.needs_clearing = Some(true);
+        assert!(text_report(&[printer.clone()])
+            .contains("Bed check needed: Check the bed, then confirm it is clear."));
+        printer.needs_clearing_reason = Some("Stop\nCheck\u{1b}[2J".into());
+        let text = text_report(&[printer.clone()]);
+        assert!(text.contains("Bed check needed: Stop Check [2J"));
+        assert_eq!(text.lines().count(), 1);
+        printer.needs_clearing = Some(false);
+        assert!(!text_report(&[printer]).contains("Bed check needed"));
+    }
+
     #[test]
     fn report_includes_progress_and_time() {
         assert_eq!(
@@ -259,3 +364,42 @@ mod ipv6_tests {
         assert_eq!(super::http_host(&uri), Some("printer.example"));
     }
 }
+
+#[cfg(test)]
+mod damaged_state_tests;
+
+pub mod service;
+
+#[cfg(test)]
+mod api_field_docs;
+
+mod stop_deadline;
+
+#[cfg(test)]
+extern crate self as dutchman_print;
+// tests/helpers/moonraker.rs, loaded into unit tests, calls `crate::controls::optional`
+// as it does in the integration tests.
+#[cfg(test)]
+mod controls {
+    use serde_json::Value;
+    /// Mutate exactly one optional leaf in an otherwise valid synthetic response.
+    pub fn optional(mut value: Value, change: &Option<(String, Option<Value>)>) -> Value {
+        let Some((pointer, replacement)) = change else {
+            return value;
+        };
+        let Some((parent, key)) = pointer.rsplit_once('/') else {
+            return value;
+        };
+        if let Some(object) = value.pointer_mut(parent).and_then(Value::as_object_mut) {
+            if let Some(replacement) = replacement {
+                object.insert(key.into(), replacement.clone());
+            } else {
+                object.remove(key);
+            }
+        }
+        value
+    }
+}
+
+#[doc(hidden)]
+pub use server::fuzz_error_reply;

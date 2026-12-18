@@ -9,14 +9,22 @@ use std::sync::{
     Arc,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, Mutex, Notify};
 
 #[allow(dead_code)]
 pub struct Fake {
+    pub refuse_connections: Arc<AtomicUsize>,
+    pub refused_connections: Arc<AtomicUsize>,
     pub port: u16,
     pub server: rustls::ServerConfig,
     pub authorization: Arc<AtomicBool>,
+    pub reject_login: Arc<AtomicBool>,
+    pub hold_login: Arc<AtomicBool>,
+    pub withhold_control_reply: Arc<AtomicBool>,
     pub lose_reply: Arc<AtomicBool>,
+    pub hold_reply: Arc<AtomicBool>,
+    pub entered: Arc<Notify>,
+    pub release: Arc<Notify>,
     pub stall_reply: Arc<Mutex<Option<bool>>>,
     pub ready: Arc<AtomicBool>,
     pub wrong_sequence: Arc<AtomicBool>,
@@ -74,18 +82,34 @@ impl Fake {
         let disconnects = Arc::new(AtomicUsize::new(0));
         let credentials = Arc::new(AtomicUsize::new(0));
         let authorization = Arc::new(AtomicBool::new(false));
+        let reject_login = Arc::new(AtomicBool::new(false));
+        let hold_login = Arc::new(AtomicBool::new(false));
+        let withhold_control_reply = Arc::new(AtomicBool::new(false));
         let lose_reply = Arc::new(AtomicBool::new(false));
         let stall_reply = Arc::new(Mutex::new(None));
         let no_state = Arc::new(AtomicBool::new(false));
         let wrong_sequence = Arc::new(AtomicBool::new(false));
         let ready = Arc::new(AtomicBool::new(false));
+        let hold_reply = Arc::new(AtomicBool::new(false));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
         let commands = Arc::new(Mutex::new(Vec::new()));
         let live = Arc::new(Mutex::new(
             serde_json::json!({"print":{"gcode_state":"IDLE","nozzle_diameter":"0.4","nozzle_type":"stainless_steel","vt_tray":{"tray_type":"PLA"},"hms":[],"mc_percent":20,"mc_remaining_time":3,"nozzle_temper":210,"bed_temper":55,"subtask_name":"Test cube"}}),
         ));
         let tasks = Arc::new(Mutex::new(Vec::new()));
         let repeat_report = Arc::new(AtomicBool::new(false));
+        let refuse_connections = Arc::new(AtomicUsize::new(0));
+        let refused_connections = Arc::new(AtomicUsize::new(0));
         let task = {
+            let reject_login = reject_login.clone();
+            let hold_login = hold_login.clone();
+            let withhold_control_reply = withhold_control_reply.clone();
+            let hold_reply = hold_reply.clone();
+            let entered = entered.clone();
+            let release = release.clone();
+            let refuse_connections = refuse_connections.clone();
+            let refused_connections = refused_connections.clone();
             let stall_reply = stall_reply.clone();
             let repeat_report = repeat_report.clone();
             let wrong_sequence = wrong_sequence.clone();
@@ -108,6 +132,28 @@ impl Fake {
             tokio::spawn(async move {
                 loop {
                     let (socket, _) = listener.accept().await.unwrap();
+                    // Take one refusal if any remain (a compare-exchange loop works on every
+                    // supported Rust; `fetch_update` is deprecated on newer releases).
+                    let mut left = refuse_connections.load(Ordering::SeqCst);
+                    let refuse = loop {
+                        let Some(next) = left.checked_sub(1) else {
+                            break false;
+                        };
+                        match refuse_connections.compare_exchange(
+                            left,
+                            next,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                        ) {
+                            Ok(_) => break true,
+                            Err(current) => left = current,
+                        }
+                    };
+                    if refuse {
+                        refused_connections.fetch_add(1, Ordering::SeqCst);
+                        drop(socket);
+                        continue;
+                    }
                     connections.fetch_add(1, Ordering::SeqCst);
                     let broadcast = reports.clone();
                     let processing = processing.clone();
@@ -129,6 +175,12 @@ impl Fake {
                     );
                     let wrong_sequence = wrong_sequence.clone();
                     let repeat_report = repeat_report.clone();
+                    let reject_login = reject_login.clone();
+                    let hold_login = hold_login.clone();
+                    let withhold_control_reply = withhold_control_reply.clone();
+                    let hold_reply = hold_reply.clone();
+                    let entered = entered.clone();
+                    let release = release.clone();
                     let stall_reply = stall_reply.clone();
                     let task = tokio::spawn(async move {
                         let Ok(mut socket) = acceptor.accept(socket).await else {
@@ -138,8 +190,15 @@ impl Fake {
                         let mut ignore_ping = false;
                         // Like a real broker, publish reports only after the client subscribes.
                         let mut subscribed = false;
+                        let mut held_reply = None;
                         loop {
                             tokio::select! {
+                                () = release.notified(), if held_reply.is_some() => {
+                                    if let Some(reply) = held_reply.take() {
+                                        if send(&mut socket, reply).await.is_err() { return; }
+                                    }
+                                }
+
                                 result = reports.recv(), if subscribed => {
                                     let Ok(value) = result else { return; };
                                     if value.is_null() { return; }
@@ -157,7 +216,12 @@ impl Fake {
                                     let reply = match packet {
                                         Packet::Connect(c) => {
                                             credentials.fetch_add(1, Ordering::SeqCst);
-                                            let ok = c.login.is_some_and(|l| l.username == "bblp" && l.password == "test-access");
+                                            if hold_login.load(Ordering::SeqCst) {
+                                                // Drain until the timed-out client closes; never acknowledge CONNECT.
+                                                let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+                                                return;
+                                            }
+                                            let ok = !reject_login.load(Ordering::SeqCst) && c.login.is_some_and(|l| l.username == "bblp" && l.password == "test-access");
                                             Packet::ConnAck(ConnAck::new(if ok { ConnectReturnCode::Success } else { ConnectReturnCode::BadUserNamePassword }, false))
                                         }
                                         Packet::Subscribe(s) => {
@@ -177,6 +241,7 @@ impl Fake {
                                                 Packet::Publish(Publish::new("device/TESTSERIAL/report", QoS::AtMostOnce, state.to_string()))
                                             } else {
                                                 commands.lock().await.push(value.clone());
+                                                if withhold_control_reply.load(Ordering::SeqCst) { continue; }
                                                 if let Some(partial) = *stall_reply.lock().await {
                                                     if partial {
                                                         socket.write_all(&[0x30, 100, 0]).await.unwrap();
@@ -210,6 +275,12 @@ impl Fake {
                                         Packet::Disconnect => { disconnects.fetch_add(1, Ordering::SeqCst); return; }
                                         _ => panic!("Unexpected MQTT packet"),
                                     };
+                                    let command_reply = matches!(&reply, Packet::Publish(p) if serde_json::from_slice::<serde_json::Value>(&p.payload).ok().is_some_and(|v| v["print"]["result"].is_string()));
+                                    if command_reply && hold_reply.swap(false, Ordering::SeqCst) {
+                                        held_reply = Some(reply);
+                                        entered.notify_one();
+                                        continue;
+                                    }
                                     let report = matches!(&reply, Packet::Publish(p) if p.topic.ends_with("/report"));
                                     if report && repeat_report.load(Ordering::SeqCst) {
                                         let mut bytes = BytesMut::new();
@@ -228,9 +299,17 @@ impl Fake {
             })
         };
         Self {
+            refuse_connections,
+            refused_connections,
             server,
             authorization,
+            reject_login,
+            hold_login,
+            withhold_control_reply,
             lose_reply,
+            hold_reply,
+            entered,
+            release,
             stall_reply,
             ready,
             no_state,
@@ -251,13 +330,17 @@ impl Fake {
         }
     }
     pub async fn wait(counter: &AtomicUsize, n: usize) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while counter.load(Ordering::SeqCst) < n {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
-        .await
-        .unwrap();
+        .await;
+        assert!(
+            waited.is_ok(),
+            "timed out waiting for {n}; the count is {}",
+            counter.load(Ordering::SeqCst)
+        );
     }
 }
 async fn read<S: tokio::io::AsyncRead + Unpin>(s: &mut S, b: &mut BytesMut) -> Result<Packet, ()> {

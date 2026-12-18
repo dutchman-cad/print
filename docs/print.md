@@ -1,5 +1,7 @@
 # Dutchman Print
 
+See the [JSON report reference](json.md) for printer, job, history, confirmation,
+and queue field tables.
 Running several printers? Start with the [print farm guide](farm.md).
 
 Dutchman Print is a local print companion for SolidCraft and a standalone command line.
@@ -25,6 +27,78 @@ HTTP backends report an unavailable read (shown as `offline` by the printer list
 monitoring backends return `offline` with a detail when no fresh telemetry arrives.
 Background reconnects do not extend the status read deadline.
 
+## Words used here
+
+- **Not sent** means the service knows none of this action's command reached the printer, even if login or status requests did.
+- **Nothing was sent** means the same as not sent, including no preliminary Duet pause for Stop, and does not mean the printer is idle or stopped.
+- **Uncertain** means a command may have reached the printer but its outcome is not established, so read fresh status; Print never resends it.
+- **Unresolved** means the available status or history cannot yet establish the execution's outcome, including after restart.
+- **Refused** means a request was rejected; only an explicit not-sent result establishes that no command was sent.
+- **Confirmed** means the person approved a reviewed request when describing confirmation, or the printer reported the matching result when describing an outcome such as confirmed Stop.
+- **Attempted** means an action reached the point recorded before sending, not proof of delivery or success; an explicit not-sent result can clear a queue attempt mark.
+- **Reconcile** means compare the tracked job with fresh printer status and available history to establish what happened, without resending the command.
+
+## Stop: read this first
+
+Run `dutchman-print --config config.toml stop <printer>` to review and confirm
+stopping the live job, including work started at the printer or by another program.
+`--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
+acknowledgement. It is available for printing, paused or attention states where the
+printer's `controls` includes `stop`.
+
+| Printer kind | What Stop does; detailed checks |
+|---|---|
+| [PrusaLink](#prusalink) | Cancels the live job ID. |
+| [OctoPrint](#octoprint) | Cancels the matching origin/file path; another execution of the same file cannot be distinguished. |
+| [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Cancels the matching history execution and filename. |
+| [Bambu](#bambu-lab-lan-control-experimental) | With `lan_control = true`, stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
+| [Bambu](#bambu-lab-lan-control-experimental), control disabled | Refuses printer Stop while `lan_control = false`, the default. Use the printer's own controls. |
+| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first and confirms the pause, then sends `M0` for the matching file. An already paused job gets only `M0`. |
+| [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. See the linked section for reconnect checks. |
+| [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuses printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
+| PrusaLink, reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |
+| Bambu and Elegoo resin, connection failure | A connection refusal, DNS failure or TLS failure before sending reports not sent; status remains offline. |
+| Bambu and Elegoo resin, send budget expires first | Reports not sent and sends nothing later, including after reconnect, even while the reply receiver remains alive. |
+| Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
+| [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
+
+Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
+A timeout sends nothing.
+After confirmation, Stop, Cancel of a running job, Pause and Resume each have four seconds to begin sending.
+That includes command-lock waits, readiness checks and identity checks.
+The deadline limits when sending can begin; it does not guarantee delivery.
+Commands are never resent automatically.
+After sending, Print waits up to 25 seconds for the printer to report that the job stopped.
+
+Stop takes priority over pending commands, uploads and saves.
+Damaged history or unavailable private storage does not block it.
+While Stop is pending, that printer cannot Start or accept a bed acknowledgement.
+
+| Result | What it means | What to do next |
+|---|---|---|
+| Explicit “nothing was sent” | This attempt sent no command. It is not recorded as stopped and adds no bed check. | Read fresh status and confirm again. Existing bed-check requirements still apply. If Stop still cannot go out, use the printer's own control. |
+| [Uncertain](#words-used-here) outcome, including a failed status read after sending | The command may have reached the printer. A Duet preliminary pause also makes a later Stop failure uncertain. | Inspect the printer and read fresh status. Never assume it stopped or repeat an uncertain command automatically. |
+| Confirmed Stop | The printer reported that the matching job stopped. | Inspect the bed and freshly acknowledge it before starting again. |
+
+After an uncertain Stop, inspect the bed and freshly acknowledge it before starting again.
+An API error includes `"sent": false` only when the backend reports that nothing was sent.
+An absent field leaves sending unknown.
+See [queue bed checks](farm.md#stopping) and [staged file cleanup](#stop-a-printer-and-clean-staged-files).
+
+A deadline refusal says:
+“Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.”
+Read fresh status and confirm again; use the printer's own control if Stop still cannot go out.
+Other refusals can mean unsupported control, missing or changed live identity, or unavailable status.
+On PrusaLink, OctoPrint, Moonraker, Duet, Repetier, Bambu and Elegoo SDCP, failing to connect for the command itself
+also says nothing was sent, unless part of the same action already went out.
+See [timing and refusal details](print-api.md#printer-stop-and-staged-file-cleanup) for confirmation limits, backend checks and cleanup.
+
+If Start reports “The reply to Start was lost”, inspect the printer and read the tracked job to establish what happened.
+Never repeat an uncertain Start.
+See [Controls and bed clearance](print-api.md#controls) for a Start explicitly refused before sending.
+Stopping the service does not stop a print.
+See [service shutdown](#service-shutdown) for requests already in flight.
+
 ## Config
 
 HTTP printer addresses accept IPv6 literals, for example `url = "http://[fd00::12]:8080"`; Snapmaker HTTP uses an unbracketed `host = "fd00::12"` and a separate `port`.
@@ -33,7 +107,9 @@ Choose a file with `--config FILE` or `DUTCHMAN_PRINT_CONFIG`; the option takes 
 Print reads only that file. Create it with private permissions (`chmod 600` on Unix).
 Group and other permissions are refused before reading, even for the simulator. Backend
 credentials belong in private config, never in logs or responses. Parser errors do not echo
-config contents.
+config contents. File-open errors identify the selected config file; permission errors
+omit local paths. Unsupported backend and slicer kinds are named so you can correct
+them. Simulator fault values are not repeated.
 
 ```toml
 [backend]
@@ -47,7 +123,7 @@ model = "Example printer"
 
 To write this file for one printer, run `dutchman-print init` (see [Commands](#commands)).
 Repeat `[[printers]]` to add printers. Leave it out for an empty fleet. Unknown backend kinds
-produce an error naming the kind. With `kind = "printers"`, each printer's `kind` must be one
+are refused with a list of supported kinds. With `kind = "printers"`, each printer's `kind` must be one
 of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapmaker-j1`,
 `duet`, `duet-sbc`, `repetier`, `bambu` or `elegoo-sdcp`; any other kind is refused with that
 list. Every printer that can start a job also asks for the bed check.
@@ -67,6 +143,22 @@ Without `--config`, the config path is:
 | Linux | `$XDG_CONFIG_HOME/dutchman-print/config.toml` when XDG_CONFIG_HOME is absolute, otherwise `~/.config/dutchman-print/config.toml` |
 | macOS | `~/Library/Application Support/dutchman-print/config.toml` |
 | Windows | `%APPDATA%\dutchman-print\config.toml` |
+
+Config mistakes are refused before printer connections are created. Diagnostics name
+the printer ID (or its numbered entry when the ID is absent or malformed), the field,
+and a correction. Fix the first reported mistake and run the command again to find the
+next one. Field type and unknown-setting errors never quote configured values.
+Configured private values of at least six characters reused in diagnostic labels
+are redacted. Shorter nonempty private values are redacted only as whole tokens;
+letters, digits, and underscores keep adjacent text in the same token, preserving
+setting names and ordinary words.
+For Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers, the connection
+port must be an integer from 1 to 65535; Bambu also checks its FTPS port. HTTP
+printers use the port in `url` and ignore separate `port` and `ftps_port` settings.
+Host settings for Bambu, Elegoo SDCP, and monitoring-only Snapmaker printers take
+a hostname or IP address, without a URL or port. Missing `kind` settings
+and malformed `start_profile` tables receive printer-specific correction advice. Bambu `ca_file` problems are reported when Print sets up that
+printer's connection.
 
 ## Slicer
 
@@ -102,7 +194,7 @@ settings and slicer defaults in effect. Profile names must contain 1–256 bytes
 plain text without control characters and cannot start with `-`. This applies to config,
 CLI flags, and both API upload forms; refusal says "Profile names can't start with '-'. Choose a name without a leading hyphen."
 Job names are metadata only; uploaded files and slicer outputs use companion-built paths.
-Unknown slicer kinds produce an error naming the kind.
+Unknown slicer kinds are refused with a list of supported kinds.
 Configure slicers with `[slicers.<name>]` tables, each containing `kind`, optional `path`,
 optional `datadir`, optional Cura `definition` and `settings`, and `timeout_seconds`. Set each printer's `slicer = "<name>"` to choose
 one. Without a name, Dutchman selects the only slicer of the required kind: PrusaLink needs
@@ -132,6 +224,8 @@ For other locations, including AppImages, set `slicer.path` to the executable fi
 A missing executable error tells you to set that field. Relative paths use the companion's
 working folder. `datadir` selects the slicer's data folder; otherwise the slicer uses its
 normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
+When the time runs out, or you press Ctrl-C while `print` is slicing, Linux and macOS also
+end the programs a wrapper script started. Windows ends only the program in `slicer.path`.
 
 For CuraEngine, configure the public command line directly (or a local wrapper):
 
@@ -149,7 +243,8 @@ in the private job folder. Files are loaded in order; later settings override ea
 ones. Paths resolve from Dutchman's working folder and must name existing files.
 At most 32 settings files are accepted. Do not set `datadir` or printer/print/filament
 profile names for Cura. Install any inherited definitions required by your files.
-Without `path`, Dutchman searches for `CuraEngine` on PATH.
+Without `path`, Dutchman searches for `CuraEngine` on PATH. It does not look inside the Cura
+app on macOS; set `path` to use that engine.
 The engine or wrapper must accept the submitted 3MF model through `-l`; engine
 builds that cannot load 3MF need a wrapper that converts it before invoking the engine.
 PrusaLink and Bambu retain their required slicer kinds.
@@ -172,7 +267,8 @@ settings files. Orca CLI settings files need inherited values resolved. Dutchman
 catalog, and writes merged settings into the private job folder. Child values override
 parent values. Chains are limited to 32 presets; cycles, missing parents, ambiguous
 parents and merged settings above 1 MiB produce an error. The 64 MiB read limit includes
-inheritance reads.
+inheritance reads. Profile lookup failures ask you to check names, inheritance and
+`slicer.datadir` without printing profile values or searched local directories.
 
 Backends choose plain text G-code or a 3MF containing `Metadata/plate_1.gcode`.
 PrusaSlicer runs with binary G-code off. Its G-code can be packaged with the input 3MF;
@@ -184,7 +280,10 @@ in g, and layer count when present. Unavailable values remain absent in JSON and
 as `unavailable` on the command line. A plate PNG or G-code PNG thumbnail is kept for the
 preview route. Only the first and last 256 KiB of G-code are inspected for comments and
 thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
-5,000 entries. Large thumbnails outside those comment regions are omitted.
+5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
+corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
+plate preview path is inspected; malformed G-code thumbnails do not hide later valid
+thumbnails. PNG recognition checks the signature without decoding pixels.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
@@ -200,6 +299,9 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 Use `--help` on the executable or any subcommand to see its commands and options.
 The `help` command also shows help, for example `dutchman-print help queue add`.
 Use `--version` on the executable to print its version.
+
+Control refusals explain the next step. Unsupported controls direct you to the printer
+or vendor software; read fresh status and confirm again when the running job changes.
 
 ```sh
 dutchman-print init
@@ -270,6 +372,56 @@ written as monitoring only, without a slicer.
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
+JSON output has exactly one document on stdout, including failures. This applies to
+`printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
+and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
+subcommand. Successful responses retain their command-specific fields. Failures return
+a JSON object with a required `error` string and optional `sent` boolean, whose only
+value is `false`; diagnostics, usage, progress, and confirmation hints go to stderr.
+Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
+to the printer. A Cancel that was [not sent](#words-used-here) leaves no cancellation mark of its own;
+later status reads do not send Cancel because of that refusal, and a fresh confirmed
+Start or Cancel remains available. Concurrent Cancels retain their own marks.
+After a service restart following a not-sent Start, Stop, Cancel, Pause, or Resume,
+reviewed jobs require a fresh bed-clear acknowledgement, even if the refusal
+preserved it in memory. Restart does not retry the refused control or create a
+cancellation mark. History recovery uses the last durable pending snapshot.
+For example, an unsupported Stop returns:
+
+```json
+{"error":"Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban.","sent":false}
+```
+
+Other errors omit `sent`; its absence makes no delivery guarantee. For example, an
+[uncertain](#words-used-here) command reply (also forwarded by the queue CLI) returns:
+
+```json
+{"error":"Duet returned an unconfirmed command reply. Read fresh status to reconcile the job; the command will not be repeated."}
+```
+
+Error documents are capped at 64 KiB (65,536 bytes), including JSON escaping.
+Oversized messages keep a UTF-8 prefix, with 64 bytes reserved for object formatting
+and the delivery marker; truncation preserves `sent: false`. There is no truncation
+field. Invalid arguments return `{"error":"Invalid command arguments. Read stderr for usage."}`
+without `sent`.
+Exit status is 0 on success, 1 on a runtime error or refusal, and 2 on invalid arguments.
+For `stop`, `cancel`, `pause`, `resume`, and Start (`print --bed-clear --yes`):
+
+| Result | Exit status |
+|---|---|
+| Success | 0 |
+| Nothing sent (`"sent": false`) | 1 |
+| Uncertain outcome | 1 |
+
+Scripts distinguish the two failures by the JSON `sent` field: only `"sent": false`
+establishes that nothing was sent. An omitted field does not establish delivery;
+read fresh status to reconcile an uncertain outcome, and never automatically repeat Start.
+
+Declining an interactive confirmation returns JSON `null` and status 0 without acting;
+`print` returns the prepared job instead. If saving fails after the command acted, stdout
+has the command's result, stderr has the error, and the exit status is 1.
+Help and version requests print plain text and exit 0, even alongside `--json`.
+
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
@@ -318,6 +470,7 @@ fail_after_seconds = 30
 | `fault = "error"` or `"attention"` | Status reports that state with a detail. Start is refused, as real printers in those states refuse it. |
 | `external_job = "name"` | Status reports `printing` a job Print did not start, under that name. Start is refused as busy and a queue skips the printer. Stop works after its normal confirmation and leaves the printer idle; pause and resume are refused. |
 | `fail_after_seconds = N` | A job Print started ends as `failed` after N seconds of simulated printing (1 to 31536000) instead of `done`, and history records the outcome `failed`. A value at or above the job's estimate has no effect. |
+| `pause_uncertain = true` | Pause of a job Print started fails with an [uncertain](#words-used-here) outcome (no `sent: false`). Fresh status still reports printing. Stop and Cancel remain available with their normal confirmation. |
 | `bed_sensor = true` | The printer reports a clear bed whenever it is idle and healthy, so `needs_clearing` is false and no bed acknowledgement is needed, like a printer with a bed sensor. |
 
 Use at most one of `offline`, `fault`, and `external_job` per printer. Unknown values are
@@ -325,16 +478,69 @@ refused when the config loads, and these keys are refused with any other backend
 change only what the printer reports: confirmations, controls, the bed check, and the rule
 that an uncertain start is never retried apply as usual.
 
+To try the three control outcomes, use `external_job = "Part"` and request pause:
+Print refuses it with “Nothing was sent to the printer.” On that same printer, confirm
+Stop to see a successful stop and idle status. For uncertainty, set
+`pause_uncertain = true` on a healthy simulated printer, start a job normally, then
+request pause. Read fresh status after the error; do not infer that nothing was sent.
+You can still confirm Stop. These scenarios never contact hardware.
+
 CLI simulation state is saved in the private data folder, separately for each config path,
 so later commands can read and control it. Jobs older than one hour are removed on the
 next command. One CLI command at a time may change that state.
-If a command is killed while holding a `.lock` folder, remove that folder once it has stopped.
+With real printers, `stop` goes out even while another command is running or when the data
+folder cannot be used; it then adds no history record of its own.
+
+### Saved service state
+
 The service persists its separate job state in its private data folder. Only one server may
-use a data folder at once; after a killed process, remove `serve.lock` only once it has stopped. Tracked jobs are
+use a data folder at once. Operating-system locks release when the holding process exits, including after a crash.
+Leave `serve.lock` and CLI `.lock` files in place; removing a live lock file can allow
+two processes to use the same state. Tracked jobs are
 reloaded and reconciled from live status before control after a restart.
-If `queue.json`, `safety.json`, `history-pending.json` or `history.jsonl` cannot be read, the
-error names the file. Stop Print, check the folder's permissions and free space, then restore
-that file from a backup of the data folder.
+For unreadable or damaged saved files, see [Damaged private state](#damaged-private-state).
+History failures are handled separately as described in [Print history](#print-history).
+
+Every five minutes, the service checks for expired jobs. It saves state only when
+expiry changes it or an earlier save failed or ran out of time. Printer polling alone does not save
+`jobs.json`, `saved.json` or `safety.json`. Machine actions retain their immediate
+saves; Stop and Cancel still reach the printer before saving their result,
+even while Start is waiting for its safety state to be saved. Pending history writes do not
+delay sending Stop or Cancel. A Stop or Cancel during that save prevents
+the pending Start from being sent.
+
+| Data-folder file (patterns relative to the data folder) | Write trigger | Steady idle / printing / offline writes |
+| --- | --- | --- |
+| `jobs.json` | Preparation, job actions, forgetting expired jobs; see [Save limits](#save-limits) | None from the timer without expiry; actions save immediately |
+| `saved.json` | Saved job metadata and action checkpoints, expiry | None without a checkpoint requiring changes or a failed-save retry |
+| `queue.json` | Queue add, edit, removal, preparation and dispatch results | None without queue operations |
+| `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
+| `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
+| `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
+| `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
+| `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
+| `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
+| `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
+| `simulation-*.json`, `simulation-*.printers.json` | CLI simulated or real-printer job snapshot, keyed by config path; commands save results and expiry | No background CLI timer; even a read command can reconcile history and save state |
+| `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
+| `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
+| `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `*/input.3mf`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
+| `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
+| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; repeated failures may produce diagnostics on each poll, and an external log collector may store them |
+
+The table includes CLI files and temporary files that may disappear before a directory listing.
+`*` denotes a generated name or archive entry; external slicers may also create their own
+scratch files inside the job folder. Explicit CLI output destinations (such as `init`
+configuration and `check --out` reports) are user-selected paths, not automatic
+data-folder state. Logs go to standard error, not a data-folder file.
+
+Printing progress and an offline printer do not by themselves cause periodic state
+saves. Finished jobs can add history records. Expiry skips printing, paused and
+queued jobs. Preparing a job or acting on one can also save related state even
+when that state has not changed.
 
 ### Private job paths
 
@@ -343,6 +549,105 @@ A queue addition with a malformed job id is refused. Restored queue ids, source 
 job ids, and saved-job keys are checked before use; malformed state must be repaired or
 removed before the service can load it. Job folders stay below the configured data folder.
 Preview reads use the job folder's `preview.png`, never a path supplied in stored metadata.
+
+### Damaged private state
+
+A truncated, empty or wrongly typed `jobs.json`, `saved.json`, `queue.json`, `safety.json`
+or `confirmations.json` is refused with the file's name and left unchanged. Stop Print, check
+the folder's permissions and free space, then restore a valid backup of that file instead of
+deleting it, so used confirmations stay used. Fields written by a newer version are ignored. Bed clearance must be acknowledged again after every restart.
+
+Stop keeps working while one of these files cannot be read, because it identifies the print
+from the printer itself. The printer list then names the file to repair and offers only
+Stop. Stopping this way changes none of the saved files and adds no history record.
+If the disk does not answer at all, Stop waits about a second for each of its requests and
+then goes ahead. Cancel uses the same bounded startup wait and can cancel a tracked job
+whose record has already loaded, with fresh confirmation and matching live identity.
+If its record is unavailable, Cancel refuses; use a freshly confirmed Stop for the live
+print instead. Cancel through this fallback also leaves saved files unchanged.
+Once the files can be read again, the service loads them by itself.
+Where Print can stop only jobs it started itself, as with Repetier-Server, it offers no
+Stop until the file is repaired: stop the print in Repetier-Server or at the printer.
+
+#### Save limits
+
+If a state save fails or times out, `GET /healthz` and each printer's API status show
+`last_save_failed_at`, a nonnegative 64-bit integer giving the most recent failure time
+in Unix seconds. The field is omitted before any save failure. Check the private data folder's
+free space and write access. The field goes away after the next save succeeds or the service
+restarts. It does not change what the printers can do. Run
+`dutchman-print status --server http://127.0.0.1:8730` to read this diagnostic without
+opening printer connections. Text output says "The service could not save its state at
+<local time>. Check the private data folder's free space and write access." Use `--json`
+to retain `last_save_failed_at` in Unix seconds. If the local time zone cannot be determined,
+the displayed time uses UTC. `status JOB_ID` keeps its JSON job report and adds the same
+field when a save failed during that command. Without `--json`, its state label uses
+“[unresolved](#words-used-here)” for `ended`, matching text history; `--json` retains the `ended` code.
+
+For a failure at Unix second 1700000000, text output includes this line when the local
+time zone is UTC (the timestamp uses your local offset otherwise):
+
+```console
+$ dutchman-print status --server http://127.0.0.1:8730
+The service could not save its state at 2023-11-14T22:13:20Z. Check the private data folder's free space and write access.
+```
+
+Each private state read or save has a three-second limit; a request that saves several
+files can take longer. Stop and Cancel still go out when the disk is full, read-only
+or stops answering, subject to their usual confirmation and live-identity checks.
+Their confirmation saves wait at most a quarter of a second each; saving the result
+after the printer answers waits at most three seconds in total. If that result cannot
+be saved, the service replies "Stop was sent. Cannot keep the job files. Check the
+private data folder and the printer's status." (or "Cancel was sent." for Cancel).
+If the printer action itself fails, that error takes precedence. A confirmation still
+works only once.
+
+Start, including queue dispatch, needs a successful checkpoint before sending.
+A failed safety or confirmation save refuses it with "Print could not save its state,
+so nothing was sent to the printer. Check the private data folder and its free space."
+Bed-clear acknowledgement also requires these saves; a timeout returns an error,
+not a successful acknowledgement. Read fresh status and acknowledge the bed again
+after repairing storage.
+
+Service queue additions, removals and reordering are rolled back if their save fails.
+These failures, queue dispatch checkpoints and the service's job-file checkpoints
+report "Cannot keep the job files. Check the private data folder." If Start already
+went out before a later save failed, the reply instead begins "Start was sent."
+and asks you to check the printer's status as well. Read the tracked job and queue
+to reconcile the outcome; never retry Start automatically.
+
+Check the private data folder's free space, write permissions and disk health or
+mount availability. A stalled write may leave a `.new` scratch file listed in the
+table above; it is not proof that the corresponding state was saved. Preserve the
+state files and restore valid backups if damaged, as described above. Check the
+printer's live status before deciding what to do next.
+
+| Message | What to do |
+|---|---|
+| `Cannot keep the job files. Check the private data folder.` | Check free space, permissions, and disk health. Read the job and queue before another action. |
+| `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer and tracked job before another action, then repair storage. Never repeat Start automatically. |
+| `Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.` | Repair storage, then read fresh status and review a new confirmation. |
+| `Too many saved jobs. Wait for jobs to expire.` | Wait for inactive jobs to expire before preparing another job. |
+| `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
+| `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under damaged private state; use Stop if needed. |
+
+### Why a printer is offline
+
+Offline HTTP printer status includes a redacted cause when available: connection refused,
+hostname lookup failed, reply timed out, invalid JSON, missing required telemetry, or an HTTPS
+certificate verification failure. An untrusted, expired, or wrong-host certificate reports:
+"Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname."
+Install a certificate trusted by the system, renew an expired certificate, or correct the
+configured hostname to match the certificate. Certificate checking stays enabled.
+Check the configured API URL, printer kind and connectivity as directed by the detail.
+These diagnostics apply to OctoPrint, Moonraker, PrusaLink, Repetier-Server and Duet;
+machine command errors and [uncertain](#words-used-here) Start handling remain unchanged.
+
+Offline HTTP printer `detail` also identifies proxy connection failure, timeout,
+authentication, tunnel refusal and inability to reach the printer using the fixed
+proxy diagnostic sentences. This applies to PrusaLink, OctoPrint, Moonraker, Duet
+and Repetier-Server. These messages contain no proxy address or login; command
+errors are unchanged.
 
 ## Print history
 
@@ -356,12 +661,25 @@ dutchman-print --data-dir private-jobs history --printer workbench --outcome don
 ```
 
 `history` lists newest records first, with a default limit of 100 (1–10,000 allowed).
-Omit `--json` for one readable line per record. `--printer`, `--outcome`, and `--since`
+Omit `--json` for one readable line per record. Text labels `ended` as “[unresolved](#words-used-here)”
+and `unresolved_after_restart` as “unresolved after restart”. `--printer`, `--outcome`, and `--since`
 combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC offset.
+`--outcome unresolved` matches `ended`; `--outcome "unresolved after restart"`
+matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
-`ended` (the printer could not establish how it ended), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records.
+`ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
+
+JSON and CSV keep the codes `ended` and `unresolved_after_restart`; the
+`--outcome` filter accepts either the code or the word.
+
+For example, plain-text `history` output for two unresolved records is:
+
+```text
+2026-10-03T01:00:00Z bench unresolved after restart Bracket
+2026-10-02T01:00:00Z bench unresolved Gear
+```
 
 ### Summary and CSV
 
@@ -372,19 +690,20 @@ dutchman-print --data-dir private-jobs history --csv --since 2026-10-01T00:00:00
 ```
 
 `history --summary` reports, per printer and in total, the number of finished jobs by
-outcome (`done`, `failed`, `cancelled`, `stopped`, `ended`, `unresolved_after_restart`),
+outcome (`done`, `failed`, `cancelled`, `stopped`, `unresolved`, `unresolved after restart`),
 the success rate, total and average print time, and the time of the last finished job.
 It covers every retained record that matches `--printer` and `--since`; `--outcome` and
 `--limit` are refused. Success rate is `done` divided by jobs that ran (jobs with a
-start time; a job cancelled before Start never ran), and is `-` when nothing ran.
+Start-attempt time; an attempt does not prove delivery or success), and is `-` when nothing ran.
 Print time sums `duration_seconds` over the jobs that have one; the average divides by
 that same count. Bed-clear acknowledgements are counted in their own `bed_clears` column
-and are not jobs. The default output is a table, `--json` prints the same figures as JSON:
+and are not jobs. The default output is a table; `--json` prints the same figures with
+the unchanged keys `ended` and `unresolved_after_restart`:
 
 ```text
-PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  ENDED  UNRESOLVED  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
-bench    3     2     1       0          0        0      0           66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
-TOTAL    3     2     1       0          0        0      0           66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
+bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
 ```
 
 `history --csv` writes the records matching the usual filters (`--limit` still defaults to
@@ -392,7 +711,8 @@ TOTAL    3     2     1       0          0        0      0           66.7%    0h0
 `job_id`, `job_name`, `file_name`, `file_size`, `source`, `outcome`, `started_at`,
 `ended_at`, `duration_seconds`, `estimate`. Fields containing commas, quotes or line breaks
 are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps are as
-stored, and `estimate` holds its JSON text. `--csv` cannot be combined with `--json` or
+stored, and `estimate` holds its JSON text. CSV and JSON retain the outcome codes:
+`ended` means [unresolved](#words-used-here) and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
 `--summary`. Without an output flag, history uses readable text.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
@@ -413,14 +733,16 @@ URL-shaped labels are redacted. Bed-clear records contain printer identity, `bed
 and the acknowledgement time; job fields are null. No operator identity is collected.
 History never restores bed clearance after a restart. History is best effort: a write
 problem is logged and never blocks, delays, or changes a print action or status read.
-Action-side writes run in a bounded background queue; an overloaded queue is logged
-without changing the machine result. The history command and API
+Action-side writes use 64 background permits. Rejected work is retained for the next
+history poll in a retry buffer capped at 5,000 tasks; beyond that cap history remains
+best effort. Pending job records also remain available to polling. The retry buffer
+is in memory only; restart recovery uses the last durable pending snapshot. The history command and API
 route still report storage errors, so repair storage if the journal cannot be read.
 
 Pending job metadata uses its own mutex and a separate `history-pending.json` file in the
 service's private data folder. CLI state uses a matching `*.history-pending.json` file,
 so CLI and service records do not overwrite each other's pending metadata. A background
-writer receives serialized snapshots and performs disk I/O after data locks are released;
+writer coalesces serialized snapshots, keeping the newest when busy, and performs disk I/O after data locks are released;
 it never holds the machine safety mutex. Stop reaches the backend before any bookkeeping,
 even when a history write is stalled. A failed Stop still withdraws bed clearance.
 
@@ -428,6 +750,8 @@ Startup reloads the pending file and migrates a legacy `history` map from older 
 state. The legacy payload remains recoverable until the new file is synced, then the next
 safety checkpoint omits it. An existing pending file is authoritative, including an empty
 one, so old safety snapshots cannot resurrect finished jobs.
+A damaged pending file is copied to `history-pending.damaged.json` when possible, and the
+service starts without it. A failed copy is logged. Neither blocks printer actions.
 
 The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
@@ -444,8 +768,10 @@ Back up the data folder if longer retention is needed.
 dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir private-jobs
 ```
 
-On Ctrl-C or SIGTERM, `serve` closes printer connections within three seconds without
-sending machine actions; CLI commands also close their connections after saving state.
+On Ctrl-C or SIGTERM, `serve` follows [Service shutdown](#service-shutdown): allow
+up to six seconds to exit and configure any service manager to wait at least ten seconds
+before forcibly killing it.
+CLI commands also close their connections after saving state.
 
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
@@ -453,7 +779,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 
 | Route | Result |
 |---|---|
-| `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness only |
+| `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
 | `POST /api/v1/jobs` | Raw 3MF or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
@@ -473,9 +799,12 @@ SolidCraft’s host sends this form. Multipart uploads remain available for curl
 The multipart form takes exactly one `file` with a `.3mf` name and a `printer` ID. Optional fields
 are `printer_profile`, `print_profile`, `filament_profile`, and `name`. Each text field is
 nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused. Without
-`name`, the uploaded filename is used. A 3MF must be a zip with a `3D/*.model` part. The
+`name`, a sanitized uploaded filename is used as metadata. Long names are shortened
+while preserving the `.3mf` ending; the stored input uses a companion-built path.
+An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
-The simulator supplies previews only when slicing produces one.
+An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
+failure returns HTTP 500. The simulator supplies previews only when slicing produces one.
 
 Printer objects have `id`, `name`, `model`, required `controls`, and `state`: `idle`, `printing`, `paused`,
 `attention`, `busy`, `error`, or `offline`. While printing or paused they may include `job_id`, `job_name`, `progress`
@@ -503,9 +832,20 @@ incompatible actions with 409. Success is 201 with `id`, `action`, `printer`, nu
 nullable vendor `detail`, `job_id`, `job_name`, `progress` (fraction rounded down to a whole
 percent), and `needs_clearing`.
 
+| Message | What to do |
+|---|---|
+| `The service restarted. Ask for a new confirmation.` | Request and review a fresh challenge; confirmations from before restart cannot be reused. |
+| `The printer changed since you confirmed. Ask for a new confirmation.` | Read fresh status, review the new summary, and confirm again. |
+| `This confirmation is no longer available. Ask for a new confirmation.` | Request a fresh challenge; each confirmation expires and works only once. |
+| `This job has no saved review. Prepare and review the job again.` | Prepare the job again and review it before confirming Start. |
+
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
 The challenge expires after 60 seconds (`--confirmation-seconds`, 1–600).
+Lifetimes and confirmation-header replay retention use elapsed time, so wall-clock
+adjustments do not shorten or extend them. `expires_at` remains a Unix-time display
+hint. After a service restart, obtain a fresh challenge; saved challenges cannot
+be used again.
 For SolidCraft, the plugin's read step fetches this challenge and returns its summary for
 the host's own confirmation dialog. Only after the person approves that dialog does the
 host attach a fresh `Plugin-Confirmation` header to the physical action step. That step
@@ -515,12 +855,20 @@ body. Send the id once. Clear and Start require separate challenges and separate
 Every machine route still requires exactly one `Plugin-Confirmation` header containing
 64 lowercase hexadecimal characters. Missing, malformed, or duplicate headers and missing
 challenge ids return 403. A challenge must be unused, unexpired, and match the action,
-printer, job, and reviewed input digest. Current state, vendor detail, job identity, whole
-percent progress, bed clearance, and tracked job state must still match the observation.
+printer, job, and reviewed input digest. For Start and Clear, current state, vendor
+detail, job identity, whole percent progress, and bed clearance must still match the
+observation. The tracked job state must still match for job actions.
+For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
+live job identity, name, and optional file path must still match.
+Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
+and queue dispatch report `sent: false` in API and command line JSON errors: nothing
+was sent to the printer. Request and review a new confirmation.
+An unused challenge from before a service restart returns 409 with
+`The service restarted. Ask for a new confirmation.`
 A changed observation returns 409 with
-"The printer changed since you confirmed; confirm again." Invalid, expired, or consumed
+"The printer changed since you confirmed. Ask for a new confirmation." Invalid, expired, or consumed
 challenges and reused header values also return 409. Obtain a new challenge and confirmation;
-never automatically repeat Start after an uncertain result.
+never automatically repeat Start after an [uncertain](#words-used-here) result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
 hashes of seen header values for at least ten minutes, across callers and restarts. Both
@@ -531,10 +879,38 @@ and `--yes` create and consume the same observation-bound challenges internally.
 Only one Start per printer runs at a time, rechecking fresh status after waiting; Stop never waits for it.
 Printer commands are serialized separately for each printer. Uploads and command outcome
 waits on one printer do not block another printer's status, confirmation review, or Stop.
-Stop can also overtake its own printer's pending Start, pause, or resume outcome wait;
+Stop uses a separate command lock and can overtake its own printer's pending Start,
+pause, or resume reply as well as its outcome wait;
 the earlier request reconciles to the confirmed cancellation without resending a command.
+A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
+
+## Service shutdown
+
+Stopping the service accepts no new requests and gives those already being answered, such as
+a Stop or Cancel, up to five seconds to finish before it disconnects from the printers, all
+within six seconds. A Stop confirmed just before shutdown still has its full four seconds. Shutdown itself sends no pause, cancel or
+Start. A Start already sent can still have reached the printer; the next start of the service
+reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
+history writes have only the time remaining within those six seconds; a history
+problem never blocks shutdown. Check history after restarting if a write could not finish.
+
+When installing `serve` under a service manager or container runtime, give it at least
+**ten seconds** after the graceful stop signal before a forced kill. Keep any longer
+existing timeout. The repository does not ship service units, container definitions, or
+Windows service wrappers; apply these settings to your own deployment:
+
+| Deployment | Stop settings |
+|---|---|
+| systemd | In `[Service]`, set `TimeoutStopSec=10s` (or longer) and `KillSignal=SIGTERM`. Remove any `ExecStop` command that forcibly kills the process before that timeout. |
+| launchd | Set `<key>ExitTimeOut</key><integer>10</integer>` (or longer) in the plist; let launchd send SIGTERM before its forced kill. |
+| Docker / Compose | Use `STOPSIGNAL SIGTERM` in a Dockerfile and `docker stop --time 10` (or longer); in Compose set `stop_signal: SIGTERM` and `stop_grace_period: 10s` (or longer). Run `serve` as the container's main process, or use an entrypoint that forwards SIGTERM. |
+| Windows service wrapper | Configure the wrapper to deliver Ctrl-C to `serve`, then wait at least ten seconds before terminating it. `serve` is a console program, not a native Windows service; the wrapper must relay the stop request. |
+
+Use the manager's normal stop command and wait for process exit before restarting.
+Avoid immediate forced termination such as SIGKILL or `docker kill`: it skips the
+six-second shutdown and can interrupt a confirmed Stop or Cancel already in flight.
 
 ## Server settings and hardening
 
@@ -553,8 +929,8 @@ replace a newer cancellation or restore a forgotten job.
 - Set a password unless everyone who can reach the service may read job names and control
   jobs. Listening beyond loopback without a password prints a warning. Use an HTTPS reverse
   proxy when basic authentication crosses an untrusted network; keep the companion port private.
-- Every POST checks `Sec-Fetch-Site` and `Origin`, in addition to password and action
-  confirmation. Cross-site requests are refused. Origin must match Host including its port,
+- Every POST and DELETE checks `Sec-Fetch-Site` and `Origin`, in addition to login.
+  Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
   or an exact configured public origin. Requests without either header are allowed. Preserve
   Host through a proxy or set `--public-origin`.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
@@ -624,8 +1000,9 @@ your own data folder.
 The installed legacy Orca Flatpak reports 2.0.0 in its package metadata and
 `OrcaSlicer-01.10.01.50` in CLI help. Its bundled `Bambu Lab A1 0.4 nozzle`,
 `0.20mm Standard @BBL A1`, and `Generic PLA @BBL A1` presets fail validation: relative
-extrusion is enabled, but `before_layer_change_gcode` is empty. The CLI asks for `G92 E0`
-to reset extrusion at every layer and exits with status 205 before slicing.
+extrusion is enabled, but `before_layer_change_gcode` is empty. Orca asks for `G92 E0`
+to reset extrusion at every layer and exits with status 205 before slicing; Dutchman
+reports this slicer failure with exit status 1.
 
 To use that installation, save an A1 printer preset with `G92 E0` in its before-layer-change
 G-code, and select the saved preset's name. The manual test can verify this correction by
@@ -767,7 +1144,7 @@ Dutchman checks prepared input and G-code bytes, configured profiles, machine in
 and firmware against the preparation review. It selects available writable storage with enough
 reported free space, uploads without overwrite or automatic printing, and checks the stored
 file's name, print-file type, and size. Uploads stop after 30 seconds without transport
-progress; continuing transfers have no fixed total deadline. Failed or uncertain uploads
+progress; continuing transfers have no fixed total deadline. Failed or [uncertain](#words-used-here) uploads
 and failed stored-file validation delete the staged file before returning an error. If cleanup
 is not confirmed, inspect storage and remove it before preparing again. These failures never
 send Start. Start is sent once and confirmed by fresh status matching the intended file and job.
@@ -789,18 +1166,21 @@ dutchman-print print part.3mf --printer mini --bed-clear --yes
 Without `--yes`, terminal use asks separately about bed clearance and Start, showing the
 current state each time. `clear mini` is an informational status command. Pause and resume
 also show a fresh challenge summary before confirmation or accept `--yes`.
-Printer JSON includes optional `needs_clearing` and `detail`; see [the API](print-api.md).
+See [Stop: read this first](#stop-read-this-first) for the shared Stop, Cancel, Pause
+and Resume four-second limit, supported backends and refusal behavior.
 
-A remote bed-clear acknowledgement exists only in the running process. While it is held,
-the server polls that printer every 5 seconds (`--clearance-interval-seconds`, 2–30).
-It is withdrawn on any non-idle or unknown state, failed read, observation gap longer than
-twice that interval, reconnect following unavailable telemetry, job identity or finished-job
-signal change, or expiry after 15 minutes (`--clearance-expiry-minutes`, 1–120). A Start
-attempt consumes it even if the result is uncertain or fails. Bed-clear polling stops when no remote
-acknowledgement is held; separate history polling continues for tracked jobs. Activity entirely between polls with no identity or terminal signal
-change cannot be detected; clearance is not proof that no physical activity occurred.
-PrusaLink `READY` is the operator's printer-side bed-clear signal and substitutes for the
-remote acknowledgement; `IDLE` still requires one. Restarting never restores remote clearance.
+The plain-text `printers` listing shows “Bed check needed” with the reason and next
+step, or a reminder to check and acknowledge the bed when no reason is available.
+Printer JSON includes optional `needs_clearing`, `needs_clearing_reason`, and `detail`.
+After Stop, Cancel of a started job, or a service restart, the reason explains why
+a fresh bed check is required, even with a bed sensor. Check the bed, then confirm
+it is clear; the reason is then cleared. Start refusals include the same explanation; see [the API](print-api.md).
+If Start was already attempted or its reply was lost, check printer status to see
+whether the job started; do not repeat Start. A changed prepared file needs a new
+preparation and review.
+
+See [Controls and bed clearance](print-api.md#controls) for polling, expiry,
+not-sent refusals, and PrusaLink `READY` rules.
 
 Standalone CLI commands save tracked jobs and reviews separately from service jobs. Use
 the service API to control service jobs. The attempted Start is saved before sending it,
@@ -859,7 +1239,7 @@ Status reads the documented [connection](https://docs.octoprint.org/en/main/api/
 host with disconnected serial reports offline. Opening, missing, contradictory, or unknown
 states block control. Summary states prefer the documented flags over display text.
 Starting, Resuming, Printing from SD, Pausing, Cancelling, and Finishing report printing;
-Finishing remains unresolved until newer history establishes the terminal result. Paused
+Finishing remains [unresolved](#words-used-here) until newer history establishes the terminal result. Paused
 reports paused. Error and Offline after error report error. Connection/detection phases and
 SD/file transfers report busy with their phase in detail.
 Starting still requires complete flags and consistent Operational readiness. Progress, remaining time,
@@ -886,7 +1266,7 @@ fresh readiness before upload and again before start. It stages a uniquely named
 using [file operations](https://docs.octoprint.org/en/main/api/files.html), with select and print
 disabled, refusing an existing name. Uploads are capped at 200 MiB with a 30-second transport
 idle timeout, reset by byte progress. It requires a completed upload and validates the stored name,
-origin, machine-code type, and size. Failed or uncertain uploads, including failed stored-file
+origin, machine-code type, and size. Failed or [uncertain](#words-used-here) uploads, including failed stored-file
 validation, trigger deletion of the staged remote file before the error is returned. If
 deletion cannot be confirmed, inspect OctoPrint storage and remove it before preparing again.
 These failures never send Start. It selects without printing, reads the selected file
@@ -904,8 +1284,8 @@ An idle machine alone does not prove completion. Dutchman requires a newer print
 record for that file after observing it active. History dates are finite floating-point Unix
 timestamps; fractions are retained when comparing against the pre-start history. A successful record means done; an unsuccessful
 record means failed, or cancelled when this companion requested cancellation. Without that
-evidence the outcome stays unresolved. After every start attempt, finish, cancellation, or
-failure, check and acknowledge the bed again. CLI state preserves attempted starts across
+evidence the outcome stays unresolved. After a start attempt, finish, cancellation, or failure, check and acknowledge the bed
+again. An explicit not-sent refusal preserves an otherwise fresh acknowledgement. CLI state preserves attempted starts across
 restarts; the service uses the same confirmation and safety policy described in
 [the job API](print-api.md).
 
@@ -966,7 +1346,7 @@ host = "printer.local"
 # port = 8883 # Optional MQTT TLS port; defaults to 8883.
 # ftps_port = 990 # Optional implicit FTPS port.
 lan_control = false # Change only after confirming control permission.
-serial = "REPLACE_WITH_PRINTER_SERIAL"
+serial = "REPLACE-WITH-PRINTER-SERIAL"
 access_code = "REPLACE_WITH_LAN_ACCESS_CODE"
 ca_file = "/path/to/trusted-bambu-ca.pem"
 # Alternatively remove ca_file and set cert_sha256 to 64 hexadecimal digits.
@@ -1016,7 +1396,8 @@ links appear in `detail`. Any HMS alert accompanying PAUSE reports `attention`, 
 and prevents Resume. Stop remains available for the matching live execution.
 
 Freshness requires an established MQTT connection and an incoming message within
-30 seconds. Changed fields merge onto the cached state, including across reconnects;
+30 seconds. Changed fields merge onto the cached state, including across reconnects (readiness
+for Start must be reported again after one);
 unchanged machine state and error fields need not repeat. A disconnected connection
 is offline. Reconnects back off from one to 60 seconds. Complete-report requests are
 spaced at least five minutes apart to protect P1 printers, while incoming deltas are
@@ -1031,18 +1412,35 @@ matching server-reported file size. Start checks fresh idle status and no active
 before upload and again before sending `project_file` once. FINISH/FAILED permit Start
 after a separate bed acknowledgement through the running server. The attempt is saved before
 sending, so a lost reply or restart cannot cause an automatic second Start. Read job
-status to reconcile an uncertain outcome. A reply reporting rejection names authorization
+status to reconcile an [uncertain](#words-used-here) outcome. A reply reporting rejection names authorization
 as a possible cause; delivery or an acknowledgement alone never means execution.
 Commands wait for matching live state for up to 25 seconds for start/stop and 10 seconds
 for pause/resume. Pending is announced on stderr before “not confirmed”; waiting never
 resends a command. Failed or uncertain FTPS uploads delete the staged file before returning
 an error. If cleanup is not confirmed, inspect storage and remove it before preparing again.
-Pause, resume, and job cancel require a matching tracked execution. Printer Stop also
+Pause and resume require the start time reported on the current MQTT
+connection after a reconnect. Cached execution fields remain available for Stop
+while waiting for those reports. Pause, resume, and job cancel require a matching tracked execution. Printer Stop also
 applies to an external live execution after a fresh identity-bound confirmation.
 Matching requires both the unique subtask name and a positive `gcode_start_time`; missing
 execution identity blocks control. A later execution of the same file is a different job.
 FINISH and FAILED consume bed clearance even between status polls. Stop requires FAILED
 for the matching job before reporting cancellation; idle alone proves no outcome.
+
+Bambu commands use the existing monitoring MQTT connection and match replies by sequence
+number. Stop and Cancel have a separate bounded queue that waits for space instead of
+refusing a full queue. They take priority over telemetry events and other queued commands,
+and interrupt reconnect backoff while retaining fresh telemetry and execution identity
+checks. They use no additional MQTT connection. Reconnect never replays a sent command. Upload is refused when telemetry reports no SD
+card. Preparation and printing status show the current stage in `detail`; unknown stage
+codes remain visible as numbers. Dual-extruder reports without `nozzle_temper` use extruder
+0 (or 1 when 0 is absent) for the scalar temperature and list both available readings in
+`detail`. Bed leveling stays enabled unless `bed_leveling = false` is explicitly set in
+that printer's `start_profile` table. These details use
+[Bambu's temperature field documentation](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20HTTP%20API%20EN%20v1.0.0.pdf),
+[community MQTT field notes](https://github.com/Doridian/OpenBambuAPI/blob/main/mqtt.md)
+and [community activity code notes](https://github.com/Doridian/OpenBambuAPI/blob/main/gcode.md#m1002).
+
 
 The single start profile is `lan-project-1`, a local plate-1 project profile. It uses
 `Metadata/plate_1.gcode`, local identifiers of zero, automatic bed type, and no timelapse.
@@ -1141,7 +1539,7 @@ Uploads, machine commands, file metadata, and execution history continue to use 
 execution identity, confirmation, readiness, and bed-clear checks still apply.
 
 Commission profiles for the actual model, build volume, nozzle, tooling, material, and
-plate. Only a single extruder is supported for control; unresolved material slots are
+plate. Only a single extruder is supported for control; [unresolved](#words-used-here) material slots are
 refused. [Snapmaker U1](#snapmaker-u1) printers have their own tool rule. Loaded material and physical plate identity have no universal telemetry here:
 check them before confirming each start. Set `resume_commissioned = true` only after
 checking that this printer's installed pause/resume macros behave safely. A changed
@@ -1179,7 +1577,7 @@ refused. The upload must report neither printing nor queueing. Stored metadata m
 the reviewed filename and size before an explicit print start. Prepared files are limited
 to 200 MiB, response bodies to 1 MiB, status snapshots to four seconds, and upload inactivity to
 30 seconds, reset by transport byte progress. Metadata that is not ready within these checks
-blocks start; it does not cause a start retry. Failed or uncertain uploads and failed
+blocks start; it does not cause a start retry. Failed or [uncertain](#words-used-here) uploads and failed
 stored-file validation trigger deletion of the staged file before returning an error.
 If cleanup cannot be confirmed, inspect Moonraker storage and remove the file before preparing again.
 These failures never send Start. See [file management](https://moonraker.readthedocs.io/en/latest/external_api/file_manager/).
@@ -1194,8 +1592,8 @@ Expiry leaves an unconfirmed outcome: read status before another action. Polling
 the command. Pause, resume, and cancel require the same live filename and
 execution ID started here. Moonraker's history component must be available for execution
 tracking and control. Completion, cancellation, and failure remain separate outcomes;
-idle alone cannot finish a tracked job. Any start attempt consumes bed clearance, and
-terminal reports require a new check. A stop requested during upload or pending start
+idle alone cannot finish a tracked job. A start attempt consumes bed clearance unless the backend explicitly reports that
+nothing was sent and the acknowledgement is still fresh. Terminal reports require a new check. A stop requested during upload or pending start
 cancels that same job once fresh status identifies it. See [print control](https://moonraker.readthedocs.io/en/latest/external_api/printer/)
 and [job history](https://moonraker.readthedocs.io/en/latest/external_api/history/).
 
@@ -1212,7 +1610,9 @@ The Snapmaker U1 runs Snapmaker's fork of Moonraker. Its published
 upstream Moonraker's, so `kind = "snapmaker-u1"` uses the Moonraker backend above: the same
 address and `api_key` settings, status mapping, staging, start, pause, resume, cancel, Stop,
 history reconciliation, confirmations, bed clearance, and cleanup. Only the toolhead checks
-differ.
+differ. A pending status poll does not hold up Stop while waiting for metadata or history.
+Stop uses a separate connection, still checks the live execution, and limits status
+reads to four seconds. This also applies to other Moonraker printers.
 
 ```toml
 [[printers]]
@@ -1289,8 +1689,8 @@ reports that in `detail` as an offline state. Close other clients or wait for th
 sessions to expire. See [HTTP requests](https://github.com/Duet3D/RepRapFirmware/wiki/HTTP-requests).
 
 The object model does not report a nozzle diameter. Set `nozzle_diameter` to the installed
-nozzle after checking it, in millimetres, greater than 0 and at most 10. Only Duet and
-Repetier-Server printers accept it. Preparation, challenge review, and upload refuse a missing value, and the sliced
+nozzle after checking it, in millimetres, greater than 0 and at most 10. Duet, Repetier-Server, and PrusaLink printers accept it; PrusaLink uses it only when
+the printer omits its nozzle diameter. Preparation, challenge review, and upload refuse a missing value, and the sliced
 `nozzle_diameter` must match it; mismatches name both values, with no override. This checks
 configuration, not the physical nozzle. Commission the profiles for the actual model, build
 volume, tooling, material, and plate. Only one tool with one extruder and one heater is
@@ -1331,7 +1731,7 @@ Start checks fresh idle status and the review, then lists `0:/gcodes` with `rr_f
 and refuses an existing staging name. It uploads the unique file with `POST /rr_upload`,
 raw bytes, `Content-Length`, and a CRC-32, under the shared 30-second transport idle
 timeout. The reply must report `err` 0 and the listing must show the reviewed size. Failed
-or uncertain uploads and failed size checks delete the staged file with `rr_delete` and
+or [uncertain](#words-used-here) uploads and failed size checks delete the staged file with `rr_delete` and
 confirm through the listing that it is gone before returning an error; Start is never sent.
 If cleanup cannot be confirmed, inspect Duet storage and remove the file before preparing
 again. After a final idle and review check, the attempt is saved durably and
@@ -1343,15 +1743,15 @@ and printer Stop use `M0`, which cancels only a paused job: a running job is fir
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
 sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
 to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is not sent. Pending is announced on stderr; expiry leaves an unconfirmed
+confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked
 job becomes `cancelled` when this companion cancelled it and the printer is idle again,
 `failed` when the printer halts, and otherwise `ended` (outcome unknown) once the printer
 is idle after the job was seen running, or reports the job's unique file as the last one
-processed. Its staged file is then deleted once the printer is idle; external files are
-never removed.
+processed. Status reads retain its staged file. Explicit Cancel, Stop, or forgetting the job may
+remove it once fresh status shows it is no longer live; external files are never removed.
 
 Testing uses synthetic responses on test-owned loopback servers. Session handling, path
 spelling in `job.file.fileName`, delete replies for missing files, and macro behaviour still
@@ -1381,7 +1781,7 @@ defines these transport differences:
   CRC-32 upload parameter. Both the directory size and
   `GET /machine/fileinfo/0:/gcodes/<file>` size must match the reviewed bytes.
 - Cleanup uses `DELETE /machine/file/0:/gcodes/<file>` (204, or 404 if already absent),
-  followed by a directory read confirming absence. Failed or uncertain uploads follow
+  followed by a directory read confirming absence. Failed or [uncertain](#words-used-here) uploads follow
   the same cleanup rule and never send Start.
 - G-code uses `POST /machine/code?async=true` with a `text/plain` body. A 200 with an empty reply
   proceeds to the shared telemetry wait. Nonempty replies are treated conservatively as
@@ -1483,7 +1883,7 @@ reviewed G-code as multipart field `filename` to `/printer/model/<slug>?a=upload
 where the name is unique to the job, under the shared 30-second transport idle timeout. The
 manual does not describe the upload reply, so success is HTTP 200 without an `error`, and
 `listModels` must then list exactly one model with that name and the reviewed size as
-`length`. A failed or uncertain upload or a failed check removes the staged model with
+`length`. A failed or [uncertain](#words-used-here) upload or a failed check removes the staged model with
 `removeModel` and confirms through `listModels` that it is gone before returning an error;
 nothing is queued or started. If cleanup cannot be confirmed, inspect the model list and
 remove the model before preparing again.
@@ -1511,13 +1911,14 @@ and confirmed through `listJobs`.
 
 The manual documents no pause command, and Repetier-Server reports no paused state, so
 pause is refused and resume is never offered: a paused job could not be told apart from a
-running one. Pause and resume jobs in Repetier-Server; `continueJob` is not sent.
+running one. Pause and resume jobs in Repetier-Server; `continueJob` is [not sent](#words-used-here).
 
 Repetier-Server reports how a job ended only through websocket events, which Print does not
 receive. A tracked job becomes `cancelled` when this companion stopped it and `ended`
-(outcome unknown) when it no longer runs after being seen running. Its staged model, and any
-queued copy, are then removed with `removeModel` and `removeJob` once the printer is idle and
-confirmed gone through the lists; external files are never removed.
+(outcome unknown) when it no longer runs after being seen running. Status reads retain its staged model and any queued copy. Explicit Cancel, Stop, or
+forgetting the job may remove them with `removeModel` and `removeJob` once fresh status
+shows they are no longer live. Removal is confirmed through the lists; external files
+are never removed.
 
 ### What needs a real server
 
@@ -1537,6 +1938,9 @@ check on a real Repetier-Server 2.0:
 ## Elegoo (SDCP)
 
 Controls: `stop` only for resin; none for Centauri. Bed clearance is unavailable for both.
+Print can monitor Elegoo resin printers and send Stop. Pause, Resume, Start and Cancel
+are refused with `"sent": false`, before contacting the printer. Send resin jobs from
+a resin slicer or the printer; use the printer to pause or resume.
 
 `kind = "elegoo-sdcp"` monitors Elegoo printers that speak SDCP, a JSON protocol over a
 WebSocket. Set `profile` to say which protocol variant the printer uses; there is no default
@@ -1593,7 +1997,14 @@ traffic. A status report is fresh for 30 seconds. A connection that delivers not
 seconds is closed and reopened; reconnects back off from 1 second, doubling up to 30 seconds.
 After any reconnect the printer reads offline, and refuses every action, until a new status
 report arrives on the new connection; the reconnect also withdraws bed clearance. Messages
-are limited to 1 MiB.
+are limited to 1 MiB. Socket writes have a two-second deadline and command send
+receipts a five-second one, so a stalled status poll or keepalive cannot hold Stop indefinitely. A stalled
+write closes the existing connection; Print never opens a second concurrent connection or
+resends a command. An unsent Stop queued behind that write can use the replacement
+connection within its original receipt deadline, after fresh status confirms the same
+mainboard, task and filename. While an unsent Stop is waiting, reconnects wait only 0.1 seconds instead of the usual backoff and request status at once; slow connection or status replies can still exhaust the original deadline. A Stop whose caller has given up is discarded.
+A full command queue fails immediately. After an [uncertain](#words-used-here) send, read
+fresh status before another action.
 
 Requests use the specification's envelope (`Id`, `Data` with `Cmd`, `Data`, `RequestID`,
 `MainboardID`, `TimeStamp`, and `From`). Resin requests add `Topic: sdcp/request/<MainboardID>`
@@ -1664,7 +2075,7 @@ Stop requires fresh status, a printing or paused state, and the same `TaskId` an
 you confirmed. Print sends command 130 once and waits up to 10 seconds for the reply with the
 same `RequestID` and `MainboardID`. A nonzero `Ack` is reported with its meaning from the
 specification (busy, file not found, and so on). A lost connection or missing reply reports
-an uncertain outcome; the command is never resent, and a reconnect never replays it. After an
+an [uncertain](#words-used-here) outcome; the command is never resent, and a reconnect never replays it. After an
 accepted reply, Stop waits up to 25 seconds for a report of the same task in substate STOPPED
 (8) with no active print activity. A report naming another task, or COMPLETED (9) for the
 same task, is never taken as the Stop outcome.
@@ -1816,47 +2227,32 @@ printers, check on real hardware:
 
 ## Stop a printer and clean staged files
 
-Run `dutchman-print --config config.toml stop <printer>` to review the current live job's
-name, identity, state and progress, then confirm Stop. `--yes` uses the same fresh challenge
-without an interactive prompt. No bed-clear acknowledgement is needed. Stop is available
-while printing, paused or awaiting attention, including work started outside Dutchman.
-A changed live identity or name requires another confirmation; progress may advance.
-Stop sends one command and waits up to 25 seconds. An unconfirmed result requires a fresh
-status read. It never resends the command automatically. Check and acknowledge the bed
-again afterwards. Printer Stop can overtake that printer's pending command outcome wait;
-other printers' uploads and waits do not block it.
+A send already underway and the status checks that establish its outcome are not cut off.
+Duet’s pause before Stop may finish, but Stop itself must begin within the original four seconds.
+After the backend action returns, saving and cleanup follow their own limits.
+This includes deleting staged PrusaLink files after a refusal.
+Pause and Resume follow the shared deadline on PrusaLink, OctoPrint, Moonraker (including Snapmaker U1), Bambu and Duet (including DSF).
+Unsupported controls remain unavailable.
+Live-identity reads use the same limit regardless of the bed-clearance polling interval.
+
+A Stop refused before sending is not recorded as stopped and adds no bed check.
+This includes an expired deadline, changed live identity, or unsupported control.
+On the command line it exits with status 1, like other refusals.
+For a shell example distinguishing `sent: false` from an uncertain outcome, see
+[When nothing was sent in the farm guide](farm.md#when-nothing-was-sent).
+A deadline refusal gives the deadline message on standard error and in the JSON `error` field.
+A Start explicitly refused before sending preserves a still-fresh bed acknowledgement and adds no history start time.
+A concurrent Stop still requires a new bed check.
 
 The running service already saves tracked jobs in its private data folder and reloads
 them on restart. It reconciles attempted executions with fresh status before control.
-After a terminal outcome, only the recorded unique file staged by Dutchman is deleted,
-and only after fresh status establishes it is no longer live. Uploaded ready jobs are
+Status and history reads retain staged files, including after a terminal outcome.
+Explicit Cancel, Stop, or forgetting a job may delete only the recorded unique file
+staged by Dutchman, after fresh status establishes it is no longer live.
+Forget a completed job to request cleanup. Service GET and HEAD requests do not run
+expiry cleanup; the periodic worker and mutating requests still expire old jobs. Uploaded ready jobs are
 also cleaned when cancelled before Start or forgotten. A cleanup failure is reported in
 job `detail` while preserving its outcome; inspect printer storage before removing a file.
-
-Elegoo resin Stop addresses the live `TaskId` and `Filename` and sends command 130 once;
-Centauri printers refuse Stop. See [Elegoo (SDCP)](#elegoo-sdcp).
-
-Snapmaker 2.0, J1, and Artisan printers refuse Stop. See
-[Snapmaker 2.0 and J1/Artisan](#snapmaker-20-and-j1artisan).
-
-Duet Stop addresses the live file path: a running job is paused with `M25`, the pause is
-confirmed, and then `M0` is sent. Stop is confirmed when the printer is idle with that file
-reported as the last one processed.
-
-Repetier-Server refuses printer-level Stop because `stopJob` names no job. Use Cancel for
-tracked work and stop external jobs in Repetier-Server. See
-[Repetier-Server](#repetier-server).
-
-Bambu commands use the existing monitoring MQTT connection and match replies by sequence
-number. Reconnect never replays a command. Upload is refused when telemetry reports no SD
-card. Preparation and printing status show the current stage in `detail`; unknown stage
-codes remain visible as numbers. Dual-extruder reports without `nozzle_temper` use extruder
-0 (or 1 when 0 is absent) for the scalar temperature and list both available readings in
-`detail`. Bed leveling stays enabled unless `bed_leveling = false` is explicitly set in
-that printer's `start_profile` table. These details use
-[Bambu's temperature field documentation](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20HTTP%20API%20EN%20v1.0.0.pdf),
-[community MQTT field notes](https://github.com/Doridian/OpenBambuAPI/blob/main/mqtt.md)
-and [community activity code notes](https://github.com/Doridian/OpenBambuAPI/blob/main/gcode.md#m1002).
 
 ## Releasing
 
@@ -1902,7 +2298,19 @@ python3 scripts/check-release-workflow.py
 
 The `queue` command manages prepared work on a running server.
 `list` shows the queue, `proposals` shows possible entry/printer matches, and
-`dispatch` reviews and starts a queued entry after confirmation.
+`dispatch` reviews and starts a queued entry after confirmation. When an otherwise
+eligible printer needs a bed check after Stop, cancellation of a started job, or
+service restart, `proposals` shows its bed-check reason. A stored refusal takes
+priority; without a specific bed-check reason, the usual availability message remains.
+
+| Message | What to do |
+|---|---|
+| `Stop was sent. Check the bed, then confirm it is clear.` | Inspect the bed after the job ends, then acknowledge it with a fresh Clear confirmation. |
+| `A started job was cancelled. Check the bed, then confirm it is clear.` | Inspect the bed, then acknowledge it before another Start. |
+| `The service restarted. Check the bed, then confirm it is clear.` | Read fresh status, inspect the bed, and acknowledge it again. |
+| `Stop requires another bed check. Check the bed, then confirm it is clear.` | Wait for Stop to finish, inspect the bed, and acknowledge it again. |
+| `Stop is pending. Read fresh status and acknowledge the bed again.` | Wait for Stop to finish, then read status and review a new Clear confirmation. |
+| `Check the bed, then confirm it is clear.` | Inspect the bed and approve a separate Clear confirmation. |
 
 A running server can keep a FIFO queue of prepared jobs in its private data folder.
 Queue commands connect to `--server http://127.0.0.1:8730` by default; they use
@@ -1931,21 +2339,42 @@ busy, offline, uncleared, incompatible, and monitoring-only printers, and propos
 printer only once. An unmatched entry does not block later entries with other targets.
 Proposals themselves reserve nothing and never start anything. An attempted dispatch
 reserves its bound printer while the entry remains queued, even before telemetry reports
-printing and after an uncertain refusal. A failed or uncertain entry keeps that printer
-reserved until you remove it from the queue, so the printer gets no proposals until then:
+printing and after an [uncertain](#words-used-here) failure. Unless Start explicitly reports nothing was sent,
+a failed or uncertain entry keeps that printer reserved until you remove it from the queue,
+so the printer gets no proposals until then:
 read the tracked job, check the printer, and then run `queue remove`. Matching fails closed if an attempted entry's bound printer cannot be resolved.
 Positions for `move` are zero-based.
 `remove` removes queue membership, retaining prepared and tracked job records.
+`list` and `proposals` send GET requests; `remove` sends DELETE. These CLI requests
+send no body.
 
 Dispatch requests a fresh server-issued Start challenge. The person must still check
 the bed; `--bed-clear` requests its own separate Clear challenge and approval first.
 Without `--yes`, each summary is shown for terminal approval. `--yes` approves those
 same challenges. Fresh status, per-printer controls, reviewed bytes, and bed checks
-remain mandatory. After challenge preparation, an entry stays bound to that printer;
+remain mandatory. Stop, or Cancel of a job that started, blocks matching and Start for
+the whole printer, including sensor-ready beds. Read fresh status and acknowledge the bed after it
+finishes, even if it failed, unless the action explicitly reports that nothing was sent.
+Restored prepared jobs also need a new bed check.
+After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
 Successful dispatch removes the entry and returns the tracked job. A refusal leaves
-it queued with a reason. Once a backend Start attempt begins, dispatch is durably
+it queued with a reason, visible in queue list JSON. Requesting proposals clears a previous refusal when that entry has a compatible ready printer
+available in FIFO order. Old reasons never prevent matching. A confirmed dispatch
+also clears the old reason before attempting Start; a new refusal replaces it.
+An explicit backend refusal before sending reports
+`sent: false` in API and queue CLI JSON errors and clears the attempt marker,
+releasing the printer reservation. The CLI also prints `Nothing was sent to the printer.`
+on stderr for typed not-sent failures of Start, Stop, Cancel, Pause, Resume and queue
+dispatch, including without `--json`. The extra line is omitted when the message already
+contains “nothing was sent”, “[not sent](#words-used-here)” or “was not sent” (case-insensitive). Other failures omit that line; absence does not
+establish delivery. Both kinds of failure exit unsuccessfully.
+Read fresh status and request a new confirmation
+before dispatching again. If the cleared marker cannot be saved, restart retains the
+reservation. Restart never dispatches that reserved entry automatically; a saved
+not-sent refusal still requires fresh confirmation and a new bed check.
+Otherwise, once a backend Start attempt begins, dispatch is durably
 blocked from retrying that entry, even after failure or restart. Read its `prepared`
 job's status and reconcile any uncertain result before deciding what to do next.
 The service retains queued job files beyond normal expiry; removing or successfully
@@ -1966,7 +2395,7 @@ envelopes. Repetier API-key reply validation is covered by its existing target. 
 
 The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
-4,000 ms budget, and whether state and detail match. A changed state can reflect real
+4,000 ms target, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
 This runs the automated read-only steps of the hardware checklist; manual checks remain.
 The companion's HTTP API returns the same report from
@@ -2087,10 +2516,18 @@ Every subcommand (including each `queue` operation) follows this table:
 | 1 | Printer unavailable: a requested operation could not reach or use the printer. |
 | 2 | Usage error: unknown command or option, missing required argument, invalid argument value, or conflicting flags detected by the argument parser. |
 | 1 | Config error: configuration cannot be located, read, or validated; invalid initialization settings. |
-| 1 | Internal or operational error: storage, preparation, serialization, server binding, or queue communication failed. |
+| 1 | Internal or operational error: storage, preparation, serialization, server binding, or connection to the service failed. |
+| 130 | Stopped with Ctrl-C (or SIGTERM on Unix) after the job was prepared, including while waiting for confirmation. |
+
+Ctrl-C while a job is still being prepared exits with 1. An exit code never tells you
+whether a printer action was sent: read fresh status before doing anything else.
 
 Runtime error classes intentionally share code 1. Read stderr for the reason and
-next step; scripts should not infer a class by matching error text. Validation
+next step; scripts should not infer a class by matching error text. Plain-text errors
+and displayed status messages use the same 64 KiB budget as JSON errors, reserving
+64 bytes for prefixes and formatting. Oversized text keeps a UTF-8 prefix; control
+characters become spaces, except newlines in multiline messages. Short plain messages
+are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init` and `queue`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no printer.

@@ -16,8 +16,14 @@ pub enum Error {
     Busy,
     #[error("{0}")]
     Refused(String),
+    /// The action was refused before anything was sent to the printer.
+    #[error("{0}")]
+    NotSent(String),
     #[error("The backend is unavailable or offline. Try again later.")]
     Unavailable,
+    /// The action was refused before anything went to the printer.
+    #[error("Print could not save its state, so nothing was sent to the printer. Check the private data folder and its free space.")]
+    NotSaved,
     #[error("Printer authentication failed. Check its configured credentials.")]
     Authentication,
     #[error("{0}")]
@@ -75,6 +81,8 @@ pub struct Printer {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_clearing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_clearing_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,7 +184,7 @@ pub trait Backend: Send + Sync {
         if self.controls(printer).contains(&action) {
             Ok(())
         } else {
-            Err(Error::Refused(format!(
+            Err(Error::NotSent(format!(
                 "This printer does not support {action}. Choose a supported control."
             )))
         }
@@ -248,8 +256,8 @@ pub trait Backend: Send + Sync {
         _path: Option<&'a str>,
     ) -> Reply<'a, Printer> {
         Box::pin(async {
-            Err(Error::Refused(
-                "Printer Stop is unavailable for this backend.".into(),
+            Err(Error::NotSent(
+                "Stop is not supported yet for this printer. Use the printer controls.".into(),
             ))
         })
     }
@@ -389,6 +397,7 @@ pub(crate) mod coverage_tests {
             controls: vec!["start".into(), "clear".into()],
             detail: None,
             needs_clearing: Some(false),
+            needs_clearing_reason: None,
             job_id: None,
             job_name: None,
             job_path: None,
@@ -424,6 +433,18 @@ pub(crate) mod coverage_tests {
         backend.forget("job").await.unwrap();
     }
     #[tokio::test]
+    async fn matching_fixture_refuses_machine_controls() {
+        let backend = Matching { stall: false };
+        for result in [
+            backend.start("job").await,
+            backend.cancel("job").await,
+            backend.pause("p").await,
+            backend.resume("p").await,
+        ] {
+            assert!(matches!(result, Err(Error::Unavailable)));
+        }
+    }
+    #[tokio::test]
     async fn conservative_defaults_and_state_names() {
         let backend = Bare;
         assert!(backend.queue_profile("p").is_none());
@@ -438,7 +459,7 @@ pub(crate) mod coverage_tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            "Printer Stop is unavailable for this backend."
+            "Stop is not supported yet for this printer. Use the printer controls."
         );
         for (state, name) in [
             (PrinterState::Attention, "attention"),
@@ -447,5 +468,18 @@ pub(crate) mod coverage_tests {
         ] {
             assert_eq!(state.to_string(), name);
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_boundary_tests {
+    use super::*;
+    #[test]
+    fn profile_limit_and_one_past() {
+        assert!(validate_profile_name(&"a".repeat(256)).is_ok());
+        assert_eq!(
+            validate_profile_name(&"a".repeat(257)).unwrap_err(),
+            "Use plain profile names of 1–256 bytes."
+        );
     }
 }

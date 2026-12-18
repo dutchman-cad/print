@@ -83,7 +83,7 @@ impl Printers {
             .get(&target.job.printer)
             .ok_or(Error::NotFound)?
             .clone();
-        let live = self.reconcile_duet(target).await?;
+        let live = self.reconcile_duet(target).await.map_err(before_send)?;
         let ours = staged_path(&target.filename);
         if !target.attempted
             || !matches!(target.job.state, JobState::Printing | JobState::Paused)
@@ -96,7 +96,7 @@ impl Printers {
                     | ("cancel", Some("processing" | "paused" | "pausing"))
             )
         {
-            return Err(refuse("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
+            return Err(not_sent("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
         }
         self.validate_control(target).await?;
         if action != "cancel" {
@@ -197,7 +197,7 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         if target.attempted || target.job.state != JobState::Ready {
-            return Err(refuse("Start was already attempted. Read status to reconcile the intended file and job. Start will not be repeated."));
+            return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         if self.profiles(&target.job.printer)? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
@@ -215,7 +215,9 @@ impl Printers {
             return Err(refuse("Machine identity, firmware, build volume, or tooling changed. Prepare and review again."));
         }
         if hash(&bytes) != target.digest {
-            return Err(refuse("Prepared G-code changed. Prepare and review again."));
+            return Err(refuse(
+                "Prepared file changed. Prepare and review the job again.",
+            ));
         }
         let filename = target.filename.clone();
         if client.stored(&filename).await?.is_some() {
@@ -255,7 +257,7 @@ impl Printers {
         if let Err(error) = reply {
             let _ = self.reconcile_duet(target).await;
             return Err(if matches!(error, Error::Unavailable) {
-                refuse("Start reply was lost. Read status to reconcile the intended file and job. Start will not be repeated.")
+                refuse("The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start.")
             } else {
                 error
             });
@@ -273,7 +275,7 @@ impl Printers {
     ) -> Result<(), Error> {
         use std::time::Duration;
         use tokio::time::{sleep, timeout_at, Instant};
-        let fresh = client.snapshot().await?;
+        let fresh = client.snapshot().await.map_err(before_send)?;
         if fresh.file.as_deref() != Some(identity)
             || fresh.printer.job_name.as_deref() != Some(name)
             || !matches!(
@@ -281,7 +283,9 @@ impl Printers {
                 Some("processing" | "paused" | "pausing")
             )
         {
-            return Err(refuse("The live job changed. Confirm Stop again."));
+            return Err(Error::NotSent(
+                "The live job changed. Confirm Stop again.".into(),
+            ));
         }
         if fresh.status.as_deref() != Some("paused") {
             if fresh.status.as_deref() == Some("processing") {
@@ -310,7 +314,16 @@ impl Printers {
                 .await;
             }
         }
-        client.gcode("M0").await?;
+        client.gcode("M0").await.map_err(|error| {
+            if fresh.status.as_deref() != Some("paused") {
+                match error {
+                    Error::NotSent(message) => Error::Refused(message),
+                    other => other,
+                }
+            } else {
+                error
+            }
+        })?;
         eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
         let deadline = Instant::now() + Duration::from_secs(25);
         loop {

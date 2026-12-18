@@ -25,7 +25,7 @@ pub use control::StartProfile;
 pub mod ftps;
 
 pub fn unsupported() -> Error {
-    Error::Refused(
+    Error::NotSent(
         "Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control."
             .into(),
     )
@@ -226,7 +226,10 @@ struct Telemetry {
     received: Option<Instant>,
     state_received: Option<Instant>,
     job_received: Option<Instant>,
+    start_received: Option<Instant>,
     reason: &'static str,
+    /// Why the last connection failed, shown while a retry is still unanswered.
+    failure: Option<&'static str>,
     terminal: bool,
     connected: bool,
     terminal_error: Option<u64>,
@@ -239,7 +242,9 @@ impl Default for Telemetry {
             received: None,
             state_received: None,
             job_received: None,
+            start_received: None,
             reason: "Waiting for fresh Bambu telemetry.",
+            failure: None,
             terminal: false,
             connected: false,
             terminal_error: None,
@@ -456,6 +461,9 @@ impl Telemetry {
                     if key == "subtask_name" && v.is_string() {
                         self.job_received = Some(Instant::now());
                     }
+                    if key == "gcode_start_time" {
+                        self.start_received = Some(Instant::now());
+                    }
                     if key == "gcode_state" && v.is_string() {
                         self.state_received = Some(Instant::now());
                     }
@@ -506,7 +514,7 @@ impl Telemetry {
         } else if self.received.is_some() {
             "Bambu telemetry is stale. Wait for fresh reports."
         } else {
-            self.reason
+            self.failure.unwrap_or(self.reason)
         };
         let state = if !live {
             PrinterState::Offline
@@ -605,6 +613,7 @@ impl Telemetry {
             state,
             detail: Some(detail),
             needs_clearing: Some(self.terminal),
+            needs_clearing_reason: None,
             job_path: None,
             job_id: if live {
                 let name = self
@@ -655,6 +664,8 @@ impl Telemetry {
 }
 
 struct CommandRequest {
+    writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    budget: Option<crate::stop_deadline::Budget>,
     payload: Value,
     identity: Option<String>,
     name: String,
@@ -663,6 +674,8 @@ struct CommandRequest {
 pub struct Client {
     config: crate::config::Printer,
     options: MqttOptions,
+    stops: mpsc::Sender<CommandRequest>,
+    stop_rx: Mutex<Option<mpsc::Receiver<CommandRequest>>>,
     commands: mpsc::Sender<CommandRequest>,
     command_rx: Mutex<Option<mpsc::Receiver<CommandRequest>>>,
     reports: broadcast::Sender<Value>,
@@ -792,7 +805,7 @@ impl Client {
             .get_mut("print")
             .and_then(Value::as_object_mut)
             .ok_or_else(|| {
-                Error::Refused("Cannot build the Bambu command. Review the start profile.".into())
+                Error::NotSent("Cannot build the Bambu command. Review the start profile.".into())
             })?;
         print.insert("sequence_id".into(), Value::String(sequence.clone()));
         let command = print
@@ -807,15 +820,28 @@ impl Client {
             telemetry.job_received = None;
         }
         let (sent, received) = oneshot::channel();
-        self.commands
-            .try_send(CommandRequest {
-                payload,
-                identity: identity.map(str::to_owned),
-                name: name.into(),
-                sent,
-            })
-            .map_err(|_| Error::Unavailable)?;
+        let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = CommandRequest {
+            writing: writing.clone(),
+            budget: crate::stop_deadline::current(),
+            payload,
+            identity: identity.map(str::to_owned),
+            name: name.into(),
+            sent,
+        };
+        // A bounded, independent queue applies backpressure rather than refusing Stop.
+        // Its wait is included in the command deadline, and cancelled callers are skipped.
         let operation = async {
+            if command == "stop" {
+                self.stops
+                    .send(request)
+                    .await
+                    .map_err(|_| Error::Unavailable)?;
+            } else {
+                self.commands
+                    .try_send(request)
+                    .map_err(|_| Error::Unavailable)?;
+            }
             received.await.map_err(|_| Error::Unavailable)??;
             if expected != "FAILED" {
                 guard.take();
@@ -880,7 +906,15 @@ impl Client {
             } else {
                 10
             });
-        tokio::time::timeout(deadline, operation).await.map_err(|_| Error::Refused("Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.".into()))?
+        tokio::time::timeout(deadline, operation).await.map_err(|_| {
+            if matches!(command.as_str(), "stop" | "pause" | "resume")
+                && !writing.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                Error::NotSent("Bambu connection unavailable before the command was sent. Read fresh status and confirm again.".into())
+            } else {
+                Error::Refused("Command is not confirmed. Check authorization and read status to reconcile the job. Start will not be repeated.".into())
+            }
+        })?
     }
 
     pub fn new(config: crate::config::Printer, oneshot: bool) -> Result<Self, String> {
@@ -898,10 +932,13 @@ impl Client {
         options.set_max_packet_size(1 << 20, 4096);
         let (state, _) = watch::channel(Telemetry::default());
         let (commands, command_rx) = mpsc::channel(8);
+        let (stops, stop_rx) = mpsc::channel(8);
         let (reports, _) = broadcast::channel(64);
         Ok(Self {
             config,
             options,
+            stops,
+            stop_rx: Mutex::new(Some(stop_rx)),
             commands,
             command_rx: Mutex::new(Some(command_rx)),
             reports,
@@ -940,6 +977,9 @@ impl Client {
             let Some(commands) = self.command_rx.lock().await.take() else {
                 return rx.borrow().printer(&self.config, self.fresh);
             };
+            let Some(stops) = self.stop_rx.lock().await.take() else {
+                return rx.borrow().printer(&self.config, self.fresh);
+            };
             let reports = self.reports.clone();
             let closed = self.closed.subscribe();
             *worker = Some(tokio::spawn(async move {
@@ -949,7 +989,7 @@ impl Client {
                     tx,
                     oneshot,
                     pacing,
-                    commands,
+                    (commands, stops),
                     (reports, closed),
                 )
                 .await;
@@ -999,16 +1039,41 @@ impl Client {
     }
 }
 
+// Wake a long backoff once for a newly requested Stop. Subsequent failed
+// connections still pause briefly, so an offline printer cannot cause a busy loop.
+async fn reconnect_wait(
+    closed: &mut watch::Receiver<bool>,
+    stops: &mut mpsc::Receiver<CommandRequest>,
+    pending: &mut Option<CommandRequest>,
+    backoff: u64,
+) {
+    // A Stop whose caller has given up no longer shortens the wait.
+    if pending.as_ref().is_some_and(|stop| stop.sent.is_closed()) {
+        *pending = None;
+    }
+    tokio::select! {
+        biased;
+        _ = closed.changed() => {},
+        Some(stop) = stops.recv(), if pending.is_none() => { *pending = Some(stop); },
+        () = tokio::time::sleep(Duration::from_secs(if pending.is_some() { 1 } else { backoff })) => {}
+    }
+}
+
 async fn monitor(
     options: MqttOptions,
     serial: String,
     tx: watch::Sender<Telemetry>,
     oneshot: bool,
     pacing: Duration,
-    mut commands: mpsc::Receiver<CommandRequest>,
+    queues: (
+        mpsc::Receiver<CommandRequest>,
+        mpsc::Receiver<CommandRequest>,
+    ),
     reporting: (broadcast::Sender<Value>, watch::Receiver<bool>),
 ) {
     let (reports, mut closed) = reporting;
+    let (mut commands, mut stops) = queues;
+    let mut pending_stop: Option<CommandRequest> = None;
     let report = format!("device/{serial}/report");
     let request = format!("device/{serial}/request");
     let mut last_request: Option<Instant> = None;
@@ -1021,9 +1086,36 @@ async fn monitor(
         let mut network = rumqttc::NetworkOptions::new();
         network.set_connection_timeout(4);
         events.set_network_options(network);
-        let mut state = tx.borrow().clone();
-        state.connected = false;
-        state.received = None;
+        // Readiness from an earlier connection must never approve a Start, so a
+        // new connection begins without it. The running job's state and name are
+        // kept: Stop names that job, and a full report can be minutes away.
+        let mut state = {
+            let old = tx.borrow();
+            let mut fresh = Telemetry {
+                terminal: old.terminal,
+                // A slow retry must not turn "unavailable" back into "waiting".
+                failure: old.failure,
+                // Kept so a Stop's outcome can still be confirmed; Pause and
+                // Resume wait for start_received from this connection instead.
+                state_received: old.state_received,
+                job_received: old.job_received,
+                ..Telemetry::default()
+            };
+            for key in [
+                "gcode_state",
+                "subtask_name",
+                "gcode_start_time",
+                "gcode_file",
+                "mc_percent",
+                "mc_remaining_time",
+                "stg_cur",
+            ] {
+                if let Some(value) = old.fields.get(key) {
+                    fresh.fields.insert(key.into(), value.clone());
+                }
+            }
+            fresh
+        };
         let mut due = None;
         let mut subscribed = false;
         let mut transmitting: Option<oneshot::Sender<Result<(), Error>>> = None;
@@ -1044,20 +1136,43 @@ async fn monitor(
                     }
                     return;
                 },
-                event = events.poll() => event,
-                Some(command) = commands.recv(), if transmitting.is_none() => {
+                Some(stop) = stops.recv(), if pending_stop.is_none() => {
+                    pending_stop = Some(stop);
+                    continue;
+                },
+                Some(command) = async {
+                    if pending_stop.is_some() {
+                        pending_stop.take()
+                    } else {
+                        commands.recv().await
+                    }
+                }, if transmitting.is_none() && (pending_stop.is_none() || (subscribed && state.connected && state.received.is_some_and(|t| t.elapsed() < FRESH))) => {
                     if command.sent.is_closed() { continue; }
                     let current = tx.borrow().clone();
-                    let valid = subscribed && current.connected && current.received.is_some_and(|t| t.elapsed() < FRESH)
+                    let needs_current_execution = command.payload.get("print")
+                        .and_then(|print| print.get("command"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| matches!(command, "pause" | "resume"));
+                    let execution_current = !needs_current_execution
+                        || current.start_received.is_some();
+                    let valid = execution_current && subscribed && current.connected && current.received.is_some_and(|t| t.elapsed() < FRESH)
                         && command.identity.as_deref().is_none_or(|identity| {
                             let start = current.fields.get("gcode_start_time").and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
                             current.fields.get("subtask_name").and_then(Value::as_str) == Some(command.name.as_str())
                                 && start.is_some_and(|start| start > 0 && format!("{}:{start}", command.name) == identity)
                                 && !matches!(current.fields.get("gcode_state").and_then(Value::as_str), Some("IDLE" | "FINISH" | "FAILED"))
                         });
-                    if !valid { let _ = command.sent.send(Err(Error::Refused("Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again.".into()))); continue; }
+                    if !valid { let _ = command.sent.send(Err(Error::NotSent("Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again.".into()))); continue; }
+                if let Some(budget) = &command.budget {
+                    if let Err(error) = budget.sending() {
+                        let _ = command.sent.send(Err(error));
+                        continue;
+                    }
+                }
+                    // Claim the write against a caller timing out on another runtime thread.
+                    if command.writing.swap(true, std::sync::atomic::Ordering::SeqCst) { continue; }
                     if client.publish(&request, QoS::AtLeastOnce, false, command.payload.to_string()).await.is_err() {
-                        let _ = command.sent.send(Err(Error::Unavailable)); break;
+                        let _ = command.sent.send(Err(Error::NotSent("Bambu connection unavailable before the command was sent. Read fresh status and confirm again.".into()))); break;
                     }
                     transmitting = Some(command.sent);
                     continue;
@@ -1068,11 +1183,13 @@ async fn monitor(
                     last_request = Some(Instant::now());
                     due = None;
                     continue;
-                }
+                },
+                event = events.poll() => event,
             };
             match event {
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
                     state.connected = true;
+                    state.failure = None;
                     if client.subscribe(&report, QoS::AtMostOnce).await.is_err() {
                         break;
                     }
@@ -1140,6 +1257,7 @@ async fn monitor(
                         s.received = None;
                         s.connected = false;
                         s.reason = reason;
+                        s.failure = Some(reason);
                     });
                     break;
                 }
@@ -1147,7 +1265,7 @@ async fn monitor(
         }
         let _ = reports.send(Value::Null);
         while let Ok(command) = commands.try_recv() {
-            let _ = command.sent.send(Err(Error::Unavailable));
+            let _ = command.sent.send(Err(Error::NotSent("Bambu connection unavailable before the command was sent. Read fresh status and confirm again.".into())));
         }
         // A reconnect must revoke bed clearance even if it happens between safety polls.
         tx.send_modify(|s| {
@@ -1158,10 +1276,8 @@ async fn monitor(
         if oneshot {
             return;
         }
-        tokio::select! {
-            _ = closed.changed() => return,
-            () = tokio::time::sleep(Duration::from_secs(backoff)) => {}
-        }
+        reconnect_wait(&mut closed, &mut stops, &mut pending_stop, backoff).await;
+
         backoff = (backoff * 2).min(60);
     }
 }
@@ -1222,7 +1338,7 @@ pub async fn fingerprint(p: &crate::config::Printer) -> Result<Fingerprint, Stri
 
 #[cfg(test)]
 #[path = "bambu_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[doc(hidden)]
 pub fn fuzz_parse(data: &[u8]) {

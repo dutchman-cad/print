@@ -1,0 +1,2 @@
+# Tests compare the guides and sources by line, so every system checks them out with LF.
+* text=auto eol=lf

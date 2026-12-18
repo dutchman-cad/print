@@ -1,4 +1,5 @@
 //! Keep the user guide in step with clap's visible command tree.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use std::collections::BTreeSet;
 use std::process::Command;
 

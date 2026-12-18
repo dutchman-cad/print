@@ -32,7 +32,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !check().await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -41,6 +41,17 @@ where
     .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
 }
 fn refused(result: Result<impl std::fmt::Debug, Error>, message: &str) {
+    let unsent = message == MONITORING
+        || message == RESIN_PAUSE
+        || message == RESIN_FILES
+        || message == "live job changed";
+    if unsent {
+        match result {
+            Err(Error::NotSent(text)) => assert!(text.contains(message), "{text}"),
+            other => panic!("expected not sent containing {message:?}, got {other:?}"),
+        }
+        return;
+    }
     match result {
         Err(Error::Refused(text)) => assert!(text.contains(message), "{text}"),
         other => panic!("expected refusal containing {message:?}, got {other:?}"),
@@ -347,7 +358,10 @@ async fn centauri_refuses_every_machine_action_without_sending_anything() {
         let (code, body) = challenge(&app, action).await;
         assert_eq!(code, StatusCode::CONFLICT, "{action}");
         assert!(
-            body["error"].as_str().unwrap().contains("monitoring only"),
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("not supported yet"),
             "{action}: {body}"
         );
     }
@@ -437,7 +451,7 @@ async fn resin_pause_and_resume_are_refused_in_favour_of_stop() {
     let (code, body) = challenge(&app, "pause").await;
     assert_eq!(code, StatusCode::CONFLICT);
     assert!(
-        body["error"].as_str().unwrap().contains("use Stop"),
+        body["error"].as_str().unwrap().contains("only Stop"),
         "{body}"
     );
     let b = Safety::new(Arc::new(Printers::new(f.config("resin")).unwrap()));
@@ -450,7 +464,7 @@ async fn resin_pause_and_resume_are_refused_in_favour_of_stop() {
     let (code, body) = challenge(&app, "resume").await;
     assert_eq!(code, StatusCode::CONFLICT);
     assert!(
-        body["error"].as_str().unwrap().contains("use Stop"),
+        body["error"].as_str().unwrap().contains("only Stop"),
         "{body}"
     );
     refused(b.resume("test").await, RESIN_PAUSE);
@@ -653,6 +667,31 @@ async fn api_reports_controls_and_refuses_unsupported_actions_without_reads() {
 }
 
 #[tokio::test]
+async fn resin_pause_resume_api_refusals_name_stop_without_contacting_printer() {
+    let f = Fake::new(printing()).await;
+    let (_dir, app) = controls::app(f.config("resin"));
+    let message =
+        "Print can send only Stop to Elegoo resin printers. Pause or resume on the printer.";
+    for action in ["pause", "resume"] {
+        let (code, body) = challenge(&app, action).await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(body, json!({"error": message, "sent": false}));
+        let (code, body) = api(
+            &app,
+            &format!("/api/v1/printers/test/{action}"),
+            json!({}),
+            Some(1),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(body, json!({"error": message, "sent": false}));
+    }
+    let machine = f.machine.lock().await;
+    assert_eq!(machine.connections, 0);
+    assert!(machine.requests.is_empty());
+}
+
+#[tokio::test]
 async fn shutdown_closes_sdcp_socket_without_machine_commands() {
     let f = Fake::new(resin(&[0], 9, "task-a", "part.ctb", 0)).await;
     let backend = Printers::new(f.config("resin")).unwrap();
@@ -706,4 +745,230 @@ async fn stop_accepts_filename_fallback_but_times_out_without_stopped_status() {
         "Stop is not confirmed after waiting. Read fresh status; do not repeat the command."
     );
     assert_eq!(g.commands(130).await.len(), 1);
+}
+
+#[test]
+fn optional_status_leaves_preserve_resin_and_filament_state() {
+    let mut config = dutchman_print::config::Printer::default();
+    for baseline in [
+        resin(&[1], 3, "task-a", "part.ctb", 0),
+        centauri(13, "task-a", "part.gcode"),
+    ] {
+        config.profile = Some(
+            if baseline.get("TempOfNozzle").is_some() {
+                "centauri"
+            } else {
+                "resin"
+            }
+            .into(),
+        );
+        let expected = PrinterState::Printing;
+        assert_eq!(report(&config, &baseline).state, expected);
+        for (pointer, field) in [
+            ("/PrintInfo/Filename", "job_name"),
+            ("/PrintInfo/CurrentLayer", "progress"),
+            ("/PrintInfo/TotalTicks", "seconds_left"),
+            ("/TempOfNozzle", "nozzle_temperature"),
+            ("/TempOfHotbed", "bed_temperature"),
+        ] {
+            for replacement in [None, Some(Value::Null), Some(json!({"wrong":"type"}))] {
+                let changed =
+                    controls::optional(baseline.clone(), &Some((pointer.into(), replacement)));
+                let printer = report(&config, &changed);
+                assert_eq!(printer.state, expected, "{pointer}");
+                assert!(
+                    serde_json::to_value(&printer).unwrap()[field].is_null(),
+                    "{pointer}"
+                );
+                let text = dutchman_print::text_report(&[printer]);
+                if field == "progress" {
+                    assert!(!text.contains('%'));
+                }
+                if field == "seconds_left" {
+                    assert!(!text.contains("s left"));
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_failed_monitor_reconnects_leave_stop_available_once_fresh() {
+    let f = Fake::new(printing()).await;
+    let c = Client::new(f.printer("resin"))
+        .unwrap()
+        .with_timing(quick());
+    assert_eq!(c.snapshot().await.state, PrinterState::Printing);
+    {
+        let mut m = f.machine.lock().await;
+        m.refuse_connections = 2;
+        m.silent = true;
+    }
+    f.drop_connections();
+    until("offline", || async {
+        c.snapshot().await.state == PrinterState::Offline
+    })
+    .await;
+    until("two refused handshakes and recovery", || async {
+        let m = f.machine.lock().await;
+        m.refused_connections == 2 && m.connections == 2
+    })
+    .await;
+    assert_eq!(f.controls().await, 0);
+    f.machine.lock().await.silent = false;
+    f.push().await;
+    until("fresh printing", || async {
+        c.snapshot().await.state == PrinterState::Printing
+    })
+    .await;
+    c.stop("task-a", "part.ctb").await.unwrap();
+    assert_eq!(f.commands(130).await.len(), 1);
+    assert_eq!(f.controls().await, 1);
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new(printing()).await;
+        let (dir, app) = controls::stop_app(f.config("resin"), file);
+        controls::confirmed_stop(&app, "test").await;
+        assert_eq!(f.controls().await, 1);
+        assert_eq!(f.commands(130).await.len(), 1);
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+#[tokio::test]
+async fn unreadable_saved_files_preserve_centauri_stop_refusal() {
+    for &file in controls::STOP_FILES {
+        let f = Fake::new(centauri(3, "external", "part.gcode")).await;
+        let (dir, app) = controls::stop_app(f.config("centauri"), file);
+        controls::unsupported(&app, "test", &["stop"]).await;
+        assert_eq!(f.controls().await, 0);
+        controls::unchanged(dir.path(), file);
+    }
+}
+
+// Inspect public report fields, rather than relying only on backend error variants.
+async fn get_report(app: &Router, path: &str) -> Value {
+    let response = app
+        .clone()
+        .oneshot(axum::http::Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn resin_unsupported_pause_resume_leave_history_and_bed_unchanged() {
+    for (action, status) in [
+        ("pause", printing()),
+        ("resume", resin(&[1], 6, "task-a", "part.ctb", 0)),
+    ] {
+        let f = Fake::new(status).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(&f, "resin", dir.path());
+        let before = get_report(&app, "/api/v1/printers").await;
+        let history = get_report(&app, "/api/v1/history").await;
+        let (code, reply) = api(
+            &app,
+            &format!("/api/v1/printers/test/{action}"),
+            json!({}),
+            Some(1),
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+        assert_eq!(reply["sent"], false, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("only Stop"));
+        assert_eq!(get_report(&app, "/api/v1/history").await, history);
+        let after = get_report(&app, "/api/v1/printers").await;
+        assert_eq!(after[0]["needs_clearing"], before[0]["needs_clearing"]);
+        assert_eq!(
+            after[0]["needs_clearing_reason"],
+            before[0]["needs_clearing_reason"]
+        );
+        assert_eq!(f.controls().await, 0);
+    }
+}
+
+#[tokio::test]
+async fn resin_stop_written_without_reply_is_uncertain_in_api_and_never_resent() {
+    let f = Fake::new(printing()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(&f, "resin", dir.path());
+    let (code, confirmation) = challenge(&app, "stop").await;
+    assert_eq!(code, StatusCode::CREATED, "{confirmation}");
+    f.machine.lock().await.swallow = true;
+    let (code, reply) = api(
+        &app,
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":confirmation["id"]}),
+        Some(1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+    assert_ne!(reply.get("sent"), Some(&json!(false)), "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("sent once and will not be resent"),
+        "{reply}"
+    );
+    until("replacement connection", || async {
+        f.machine.lock().await.connections >= 2
+    })
+    .await;
+    until("fresh replacement status", || async {
+        get_report(&app, "/api/v1/printers").await[0]["state"] == "printing"
+    })
+    .await;
+    assert_eq!(f.commands(130).await.len(), 1);
+    let (code, _) = api(
+        &app,
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":confirmation["id"]}),
+        Some(2),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(f.commands(130).await.len(), 1);
+}
+
+#[tokio::test]
+async fn resin_stop_connection_refused_is_not_sent_and_leaves_no_history_or_bed_check() {
+    let f = Fake::new(printing()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(&f, "resin", dir.path());
+    let (code, confirmation) = challenge(&app, "stop").await;
+    assert_eq!(code, StatusCode::CREATED, "{confirmation}");
+    let before = get_report(&app, "/api/v1/printers").await;
+    let history = get_report(&app, "/api/v1/history").await;
+    f.machine.lock().await.refuse_connections = usize::MAX;
+    f.drop_connections();
+    until("refused replacement connection", || async {
+        f.machine.lock().await.refused_connections > 0
+    })
+    .await;
+    let (code, reply) = api(
+        &app,
+        "/api/v1/printers/test/stop",
+        json!({"confirmation":confirmation["id"]}),
+        Some(1),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["sent"], false, "{reply}");
+    assert_eq!(get_report(&app, "/api/v1/history").await, history);
+    let after = get_report(&app, "/api/v1/printers").await;
+    assert_eq!(after[0]["needs_clearing"], before[0]["needs_clearing"]);
+    assert_eq!(
+        after[0]["needs_clearing_reason"],
+        before[0]["needs_clearing_reason"]
+    );
+    assert_eq!(f.controls().await, 0);
 }

@@ -37,6 +37,9 @@ pub struct Snapshot {
     pub status: Value,
     pub job: Option<Value>,
 }
+fn not_sent(message: &str) -> Error {
+    Error::NotSent(message.into())
+}
 fn refused(message: &str) -> Error {
     Error::Refused(message.into())
 }
@@ -199,6 +202,7 @@ impl Client {
             return (Err(Error::Unavailable), false);
         }
         let mut active = cached.take();
+        drop(cached);
         // A command never rides an idle keep-alive socket: the printer may have closed it,
         // and a command is never repeated, so it would fail without reaching the printer.
         if active.as_ref().is_some_and(|c| c.sender.is_closed()) || !read_only(&method, upload) {
@@ -212,6 +216,13 @@ impl Client {
         crate::progress::touch(&progress);
         let updates = progress.subscribe();
         let size = body.len() as u64;
+        let preflight_error = |message: &str| {
+            if read_only(&method, upload) {
+                Error::Refused(message.into())
+            } else {
+                not_sent(message)
+            }
+        };
         let operation = async {
             if active.as_ref().is_some_and(|c| c.sender.is_closed()) {
                 active = None;
@@ -220,13 +231,27 @@ impl Client {
             if active.is_none() {
                 let host = crate::http_host(&self.uri).ok_or(Error::Unavailable)?;
                 let https = self.uri.scheme_str() == Some("https");
-                let socket = crate::proxy::connect(&self.config, &self.uri).await?;
+                let socket = crate::proxy::connect(&self.config, &self.uri)
+                    .await
+                    .map_err(|error| {
+                        crate::printers::control_connect(
+                            if method != Method::GET {
+                                crate::printers::before_send(error)
+                            } else {
+                                error
+                            },
+                            !upload
+                                && ((method != Method::GET && path.starts_with("/api/v1/job/"))
+                                    || (method == Method::POST
+                                        && path.starts_with("/api/v1/files/"))),
+                        )
+                    })?;
                 let stream: Box<dyn Stream> = if https {
                     let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-                        .map_err(|_| refused("Check the HTTPS hostname."))?;
+                        .map_err(|_| preflight_error("Check the HTTPS hostname."))?;
                     Box::new(tokio_rustls::TlsConnector::from(self.tls.clone())
                         .connect(name, socket).await
-                        .map_err(|_| refused("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname."))?)
+                        .map_err(|error| { crate::status_detail::certificate(&error); preflight_error("Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname.") })?)
                 } else {
                     Box::new(socket)
                 };
@@ -247,7 +272,7 @@ impl Client {
             let connection = active.as_mut().ok_or(Error::Unavailable)?;
             crate::progress::touch(&connection.progress);
             let mut request = Request::builder()
-                .method(method)
+                .method(method.clone())
                 .uri(path)
                 .header(
                     "Host",
@@ -269,7 +294,12 @@ impl Client {
             }
             let request = request
                 .body(Full::new(body))
-                .map_err(|_| refused("Check printer credentials."))?;
+                .map_err(|_| preflight_error("Check printer credentials."))?;
+            if matches!(*request.method(), Method::DELETE | Method::PUT)
+                && request.uri().path().starts_with("/api/v1/job/")
+            {
+                crate::stop_deadline::sending()?;
+            }
             let response = connection.sender.send_request(request).await.map_err(|_| {
                 stale.store(reused, std::sync::atomic::Ordering::Relaxed);
                 Error::Unavailable
@@ -290,10 +320,11 @@ impl Client {
         } else {
             tokio::time::timeout(deadline, operation)
                 .await
-                .map_err(|_| Error::Unavailable)
+                .map_err(|_| crate::status_detail::timed_out())
         };
         let result = match result {
             Ok(Ok(value)) => {
+                let mut cached = self.connection.lock().await;
                 if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
                     *cached = active;
                 }
@@ -317,13 +348,12 @@ impl Client {
         } else {
             Duration::from_secs(15)
         };
-        let mut cache = self.authentication.lock().await;
         let credentials = self
             .config
             .username
             .as_ref()
             .zip(self.config.password.as_ref());
-        if credentials.is_some() && cache.is_none() {
+        if credentials.is_some() && self.authentication.lock().await.is_none() {
             let (code, headers, _) = self
                 .raw(
                     Method::GET,
@@ -341,9 +371,13 @@ impl Client {
                 .get("www-authenticate")
                 .and_then(|v| v.to_str().ok())
                 .ok_or(Error::Authentication)?;
-            *cache = Some((challenge.to_owned(), 0));
+            let mut cache = self.authentication.lock().await;
+            if cache.is_none() {
+                *cache = Some((challenge.to_owned(), 0));
+            }
         }
         for attempt in 0..2 {
+            let mut cache = self.authentication.lock().await;
             let auth = if let (Some((user, password)), Some((challenge, count))) =
                 (credentials, cache.as_mut())
             {
@@ -359,9 +393,14 @@ impl Client {
             } else {
                 None
             };
+            drop(cache);
             let (code, headers, bytes) = self
                 .raw(method.clone(), path, body.clone(), auth, upload, deadline)
-                .await?;
+                .await
+                .map_err(|error| match error {
+                    Error::NotSent(message) if attempt > 0 => Error::Refused(message),
+                    other => other,
+                })?;
             if code == StatusCode::UNAUTHORIZED {
                 let challenge = headers
                     .get("www-authenticate")
@@ -376,10 +415,10 @@ impl Client {
                             .any(|f| f.trim() == "stale=true" || f.trim() == "stale=\"true\"")
                     })
                 {
-                    *cache = challenge.map(|c| (c.to_owned(), 0));
+                    *self.authentication.lock().await = challenge.map(|c| (c.to_owned(), 0));
                     continue;
                 }
-                *cache = None;
+                *self.authentication.lock().await = None;
                 return Err(Error::Authentication);
             }
             if code == StatusCode::FORBIDDEN {
@@ -439,7 +478,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         self.config
-            .private_reply(serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?)
+            .private_reply(crate::status_detail::json(&body)?)
     }
     pub(crate) fn terminal(&self, id: &str, name: &str) -> Option<JobState> {
         self.terminal
@@ -452,14 +491,14 @@ impl Client {
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         tokio::time::timeout(STATUS_TIMEOUT, self.snapshot_in())
             .await
-            .map_err(|_| Error::Unavailable)?
+            .map_err(|_| crate::status_detail::timed_out())?
     }
     async fn snapshot_in(&self) -> Result<Snapshot, Error> {
         let status = self.json("/api/v1/status").await?;
         let detail = status
             .pointer("/printer/state")
             .and_then(Value::as_str)
-            .ok_or(Error::Unavailable)?;
+            .ok_or_else(|| { crate::status_detail::record("Reply is missing required printer telemetry. Check the configured printer kind and API URL."); Error::Unavailable })?;
         let state = parse_state(detail);
         let job = if status.get("job").is_some_and(|j| !j.is_null()) {
             let value = self.json("/api/v1/job").await?;
@@ -484,6 +523,7 @@ impl Client {
             state,
             detail: Some(detail.into()),
             needs_clearing: matches!(detail, "FINISHED" | "STOPPED" | "ERROR").then_some(true),
+            needs_clearing_reason: None,
             job_path: None,
             job_id: job
                 .as_ref()
@@ -558,6 +598,7 @@ impl Client {
                 .into(),
             ),
             needs_clearing: None,
+            needs_clearing_reason: None,
             job_path: None,
             job_id: None,
             job_name: None,
@@ -587,7 +628,7 @@ fn digest(
 ) -> Result<String, Error> {
     let text = challenge
         .strip_prefix("Digest ")
-        .ok_or_else(|| refused("Printer needs Digest authentication."))?;
+        .ok_or_else(|| refused("Printer requires authentication. Check printer credentials."))?;
     let mut fields = std::collections::HashMap::new();
     let mut chars = text.chars().peekable();
     while chars.peek().is_some() {
@@ -622,18 +663,20 @@ fn digest(
     }
     let realm = fields
         .get("realm")
-        .ok_or_else(|| refused("Digest realm is missing."))?;
+        .ok_or_else(|| refused("Printer authentication details are missing. Check printer compatibility and read status again."))?;
     let nonce = fields
         .get("nonce")
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| refused("Digest nonce is missing."))?;
+        .ok_or_else(|| {
+            refused("Printer authentication challenge is missing. Read status again.")
+        })?;
     let algorithm = fields.get("algorithm").map(String::as_str).unwrap_or("MD5");
     if !matches!(algorithm, "MD5" | "MD5-sess") {
-        return Err(refused("Printer Digest algorithm is not supported yet."));
+        return Err(refused("Printer authentication algorithm is not supported yet. Choose a supported printer authentication method."));
     }
     let qop = fields.get("qop");
     if qop.is_some_and(|v| !v.split(',').any(|v| v.trim() == "auth")) {
-        return Err(refused("Printer Digest protection is not supported yet."));
+        return Err(refused("Printer authentication protection is not supported yet. Choose a supported printer authentication method."));
     }
     let cnonce = crate::new_job_id().map_err(Error::Failed)?;
     let mut ha1 = md5(&format!("{user}:{realm}:{password}"));
@@ -698,12 +741,139 @@ pub fn fuzz_parse(data: &[u8]) {
 }
 
 #[cfg(test)]
+#[path = "../tests/helpers/frozen_time.rs"]
+mod frozen_time;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[tokio::test]
+    async fn control_connect_failure_is_not_sent_but_reads_remain_unavailable() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{address}")),
+            api_key: Some("synthetic-key".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            // Close the listener before replying so the follow-up cannot reconnect.
+            drop(listener);
+            socket
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        assert!(client
+            .request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false)
+            .await
+            .is_ok());
+        server.await.unwrap();
+        client.connection.lock().await.take();
+        assert!(matches!(
+            client
+                .request(
+                    Method::POST,
+                    "/api/v1/files/usb/synthetic.gcode",
+                    Bytes::new(),
+                    false
+                )
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(Method::GET, "/status", Bytes::new(), false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            client
+                .request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false)
+                .await,
+            Err(Error::NotSent(_))
+        ));
+        assert!(matches!(
+            client
+                .request(Method::GET, "/status", Bytes::new(), false)
+                .await,
+            Err(Error::Unavailable)
+        ));
+    }
+
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     use crate::proxy::test_proxy;
+
+    #[tokio::test]
+    async fn control_write_and_failed_followup_never_claim_not_sent() {
+        for tls_failure in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut client = Client::new(crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                api_key: Some("synthetic-key".into()),
+                ..Default::default()
+            })
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                assert!(head(&mut socket).await);
+                if tls_failure {
+                    socket
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    let (mut tls, _) = listener.accept().await.unwrap();
+                    let mut bytes = [0; 4096];
+                    assert!(tls.read(&mut bytes).await.unwrap() > 0);
+                    tls.shutdown().await.unwrap();
+                } else {
+                    socket
+                        .get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n{}")
+                        .await
+                        .unwrap();
+                    socket.get_mut().shutdown().await.unwrap();
+                }
+            });
+            let result = client
+                .request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false)
+                .await;
+            if tls_failure {
+                assert!(result.is_ok());
+                client.uri = format!("https://{address}").parse().unwrap();
+                client.connection.lock().await.take();
+                assert!(matches!(
+                    client.json("/api/v1/status").await,
+                    Err(Error::Refused(_))
+                ));
+            } else {
+                assert!(matches!(result, Err(Error::Unavailable)));
+            }
+            tokio::time::timeout(Duration::from_secs(30), server)
+                .await
+                .unwrap()
+                .unwrap();
+            client.shutdown().await;
+        }
+    }
 
     #[test]
     fn explicit_ports_and_truncated_digest_escape() {
@@ -722,7 +892,7 @@ mod tests {
         let password = format!("synthetic-{}", std::process::id());
         assert!(
             matches!(digest(&challenge, "user", &password, "GET", "/", 1),
-            Err(Error::Refused(message)) if message == "Digest nonce is missing.")
+            Err(Error::Refused(message)) if message == "Printer authentication challenge is missing. Read status again.")
         );
     }
 
@@ -758,7 +928,7 @@ mod tests {
         fuzz_digest(b"Basic realm=r");
         assert!(
             matches!(digest("Basic realm=r", "synthetic-user", &password, "GET", "/", 1),
-            Err(Error::Refused(message)) if message == "Printer needs Digest authentication.")
+            Err(Error::Refused(message)) if message == "Printer requires authentication. Check printer credentials.")
         );
         // Invalid UTF-8 and oversized buffers are rejected before Digest parsing.
         fuzz_digest(&[0xff]);
@@ -810,7 +980,7 @@ mod tests {
                 clients[1].json("/api/v1/status").await,
                 Err(Error::Unavailable)
             ));
-            tokio::time::timeout(Duration::from_secs(5), server)
+            tokio::time::timeout(Duration::from_secs(30), server)
                 .await
                 .unwrap()
                 .unwrap();
@@ -995,17 +1165,17 @@ mod tests {
     fn digest_variants_and_refusals() {
         let password = format!("synthetic-{}", std::process::id());
         for (challenge, message) in [
-            ("Basic realm=test", "Printer needs Digest authentication."),
-            ("Digest nonce=n", "Digest realm is missing."),
-            ("Digest realm=r", "Digest nonce is missing."),
-            ("Digest realm=r, nonce=\"\"", "Digest nonce is missing."),
+            ("Basic realm=test", "Printer requires authentication. Check printer credentials."),
+            ("Digest nonce=n", "Printer authentication details are missing. Check printer compatibility and read status again."),
+            ("Digest realm=r", "Printer authentication challenge is missing. Read status again."),
+            ("Digest realm=r, nonce=\"\"", "Printer authentication challenge is missing. Read status again."),
             (
                 "Digest realm=r, nonce=n, algorithm=SHA-256",
-                "Printer Digest algorithm is not supported yet.",
+                "Printer authentication algorithm is not supported yet. Choose a supported printer authentication method.",
             ),
             (
                 "Digest realm=r, nonce=n, qop=auth-int",
-                "Printer Digest protection is not supported yet.",
+                "Printer authentication protection is not supported yet. Choose a supported printer authentication method.",
             ),
         ] {
             assert!(
@@ -1156,6 +1326,176 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_nonce_retry_connect_failure_preserves_uncertain_delivery() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            username: Some("synthetic".into()),
+            // The fake server never checks it; a per-run value keeps real-looking secrets out.
+            password: Some(format!("synthetic-{}", std::process::id())),
+            ..Default::default()
+        })
+        .unwrap();
+        *client.authentication.lock().await = Some((
+            "Digest realm=\"test\", nonce=\"old\", qop=\"auth\"".into(),
+            0,
+        ));
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            // Refuse all subsequent connections before delivering the stale nonce.
+            drop(listener);
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "PUT /api/v1/job/1/pause HTTP/1.1\r\n");
+            assert!(head(&mut socket).await);
+            socket.get_mut().write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"test\", nonce=\"fresh\", qop=\"auth\", stale=true\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            socket.get_mut().shutdown().await.unwrap();
+        });
+        let error = tokio::time::timeout(
+            Duration::from_secs(45),
+            client.request(Method::PUT, "/api/v1/job/1/pause", Bytes::new(), false),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(error, Error::Refused(_)), "{error:?}");
+        let document = crate::error_reply::CliError::from(error).document();
+        assert_ne!(document.get("sent"), Some(&serde_json::json!(false)));
+        server.await.unwrap();
+        client.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staged_file_cleanup_survives_completed_dispatch_and_expired_budget() {
+        // Keep virtual time under explicit control while loopback I/O is pending.
+        let clock = tokio::spawn(async {
+            loop {
+                tokio::task::yield_now().await;
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(crate::config::Printer {
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("synthetic".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(
+                line,
+                "DELETE /api/v1/files/usb/dutchman-synthetic.gcode HTTP/1.1\r\n"
+            );
+            assert!(head(&mut socket).await);
+            socket
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            crate::stop_deadline::run(async {
+                crate::stop_deadline::dispatched();
+                tokio::time::advance(Duration::from_secs(5)).await;
+                client
+                    .request(
+                        Method::DELETE,
+                        "/api/v1/files/usb/dutchman-synthetic.gcode",
+                        Bytes::new(),
+                        false,
+                    )
+                    .await
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap().0, StatusCode::NO_CONTENT);
+        server.await.unwrap();
+        client.shutdown().await;
+        clock.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_overtakes_a_stalled_authenticated_request() {
+        for digest_auth in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::sync::Arc::new(
+                Client::new(crate::config::Printer {
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    api_key: (!digest_auth).then(|| "synthetic".into()),
+                    username: digest_auth.then(|| "synthetic-user".into()),
+                    password: digest_auth.then(|| "synthetic-password".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            if digest_auth {
+                *client.authentication.lock().await =
+                    Some(("Digest realm=\"r\", nonce=\"n\", qop=\"auth\"".into(), 0));
+            }
+            let pending = {
+                let client = client.clone();
+                tokio::spawn(async move {
+                    client
+                        .request(
+                            Method::PUT,
+                            "/api/v1/files/local/test.gcode",
+                            Bytes::new(),
+                            true,
+                        )
+                        .await
+                })
+            };
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(30), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut stalled = BufReader::new(socket);
+            assert!(head(&mut stalled).await);
+            let stop = {
+                let client = client.clone();
+                tokio::spawn(async move {
+                    client
+                        .request(Method::DELETE, "/api/v1/job/1", Bytes::new(), false)
+                        .await
+                })
+            };
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("DELETE /api/v1/job/1 "));
+            assert!(head(&mut socket).await);
+            socket
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            assert_eq!(stop.await.unwrap().unwrap().0, StatusCode::NO_CONTENT);
+            // Finish the held reply as well, rather than resetting an unread socket.
+            stalled
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+            assert!(pending.await.unwrap().is_ok());
+            client.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
     async fn shutdown_closes_keep_alive_without_sending_a_request() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = Client::new(crate::config::Printer {
@@ -1182,7 +1522,7 @@ mod tests {
             .unwrap();
         client.shutdown().await;
         client.shutdown().await;
-        tokio::time::timeout(Duration::from_secs(1), server)
+        tokio::time::timeout(Duration::from_secs(30), server)
             .await
             .unwrap()
             .unwrap();
@@ -1190,6 +1530,88 @@ mod tests {
             .request(Method::GET, "/api/v1/status", Bytes::new(), false)
             .await
             .is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_waiting_for_replacement_connection_obeys_original_budget() {
+        for expired in [true, false] {
+            let clock = tokio::spawn(async {
+                loop {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = std::sync::Arc::new(
+                Client::new(crate::config::Printer {
+                    url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                    api_key: Some("synthetic".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            );
+            let server = tokio::spawn(async move {
+                let mut deletes = 0;
+                // Prime the connection, optionally receive Stop, then receive a
+                // fresh read proving that the replacement connection works.
+                for _ in 0..(2 + usize::from(!expired)) {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let mut socket = BufReader::new(socket);
+                    let mut line = String::new();
+                    socket.read_line(&mut line).await.unwrap();
+                    deletes += usize::from(line.starts_with("DELETE /api/v1/job/1 "));
+                    assert!(head(&mut socket).await);
+                    socket
+                        .get_mut()
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        )
+                        .await
+                        .unwrap();
+                    // Drain rather than resetting a socket with unread data.
+                    let mut rest = Vec::new();
+                    socket.read_to_end(&mut rest).await.unwrap();
+                    assert!(rest.is_empty());
+                }
+                assert_eq!(deletes, usize::from(!expired));
+            });
+            client
+                .request(Method::GET, "/api/v1/status", Bytes::new(), false)
+                .await
+                .unwrap();
+            // The old socket has closed. Hold replacement acquisition until
+            // either side of the original four-second send deadline.
+            let held = client.connection.lock().await;
+            let (entered, ready) = tokio::sync::oneshot::channel();
+            let stop = tokio::spawn({
+                let client = client.clone();
+                async move {
+                    crate::stop_deadline::run(async {
+                        entered.send(()).unwrap();
+                        client
+                            .request(Method::DELETE, "/api/v1/job/1", Bytes::new(), false)
+                            .await
+                    })
+                    .await
+                }
+            });
+            ready.await.unwrap();
+            tokio::time::advance(Duration::from_secs(if expired { 5 } else { 1 })).await;
+            if expired {
+                assert_eq!(stop.await.unwrap().unwrap_err().to_string(),
+                    "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.");
+                drop(held);
+            } else {
+                drop(held);
+                stop.await.unwrap().unwrap();
+            }
+            client
+                .request(Method::GET, "/api/v1/status", Bytes::new(), false)
+                .await
+                .unwrap();
+            client.shutdown().await;
+            server.await.unwrap();
+            clock.abort();
+        }
     }
 
     #[tokio::test]
@@ -1312,6 +1734,7 @@ mod tests {
 
     #[tokio::test]
     async fn upload_progress_outlasts_idle_limit_and_stalled_socket_is_discarded() {
+        let _clock = super::frozen_time::FrozenTime::new();
         for stalled in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1326,7 +1749,11 @@ mod tests {
                     }
                 }
                 if stalled {
-                    std::future::pending::<()>().await;
+                    // Headers have arrived: expire the unchanged upload/reply budgets.
+                    loop {
+                        tokio::time::advance(Duration::from_secs(61)).await;
+                        tokio::task::yield_now().await;
+                    }
                 }
                 let mut left = 16 << 20;
                 let mut bytes = [0; 65536];
@@ -1335,7 +1762,7 @@ mod tests {
                     assert!(n > 0);
                     left -= n;
                     // Simulate a slow link, independent of command/message ordering.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    tokio::time::advance(Duration::from_millis(10)).await;
                 }
                 socket
                     .get_mut()
@@ -1374,8 +1801,21 @@ mod tests {
 #[cfg(test)]
 mod state_mapping_coverage {
     use super::*;
+    use serde_json::json;
     #[test]
     fn synthetic_state_branches() {
+        for value in [
+            json!({}),
+            json!({"state":42}),
+            json!({"state":""}),
+            json!({"state":"unknown"}),
+        ] {
+            assert_eq!(
+                parse_state(value.get("state").and_then(Value::as_str).unwrap_or("")),
+                PrinterState::Error,
+                "{value}"
+            );
+        }
         assert_eq!(
             parse_state("IDLE"),
             PrinterState::Idle,

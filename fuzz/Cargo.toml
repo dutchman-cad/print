@@ -12,6 +12,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
 dutchman-print = { path = "../crates/dutchman-print" }
 
 [[bin]]
@@ -148,6 +149,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stop_receipt"
+path = "fuzz_targets/stop_receipt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "moonraker_monitor"
 path = "fuzz_targets/moonraker_monitor.rs"
 test = false
@@ -155,8 +163,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "confirmations"
+path = "fuzz_targets/confirmations.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "proxy"
 path = "fuzz_targets/proxy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "error_reply"
+path = "fuzz_targets/error_reply.rs"
 test = false
 doc = false
 bench = false

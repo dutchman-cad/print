@@ -3,10 +3,18 @@ use std::io::Write as _;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if let Ok(text) = std::env::var("DUTCHMAN_FAKE_TERMINAL_DIAGNOSTIC") {
+        eprintln!("{text}");
+        std::process::exit(7);
+    }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let expected: Vec<String> = serde_json::from_slice(&std::fs::read("expected.json")?)?;
-    if args != expected {
-        return Err(format!("Arguments differ: {args:?}, expected {expected:?}").into());
+    // A service started by a test slices in a folder the test cannot write to, so such a
+    // test may ask for the argument check to be skipped.
+    if std::env::var_os("DUTCHMAN_FAKE_SLICER_ANY_ARGS").is_none() {
+        let expected: Vec<String> = serde_json::from_slice(&std::fs::read("expected.json")?)?;
+        if args != expected {
+            return Err(format!("Arguments differ: {args:?}, expected {expected:?}").into());
+        }
     }
     std::fs::write("started", b"started")?;
     let mode = std::fs::read_to_string("mode").unwrap_or_default();
@@ -16,8 +24,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::thread::sleep(std::time::Duration::from_secs(3));
             std::fs::write("finished", b"finished")?;
         }
-        "fail" => {
-            for _ in 0..10000 {
+        "nothing" => return Ok(()),
+        "truncated" => {
+            std::fs::write("sliced.3mf", b"PK\x03\x04")?;
+            return Ok(());
+        }
+        "oversized" => {
+            std::fs::File::create("sliced.gcode")?.set_len((512 << 20) + 1)?;
+            return Ok(());
+        }
+        "fail" | "flood" => {
+            for _ in 0..if mode == "flood" { 200000 } else { 10000 } {
                 println!("old stdout");
                 eprintln!("old stderr");
             }

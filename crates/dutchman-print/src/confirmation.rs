@@ -67,6 +67,8 @@ struct Entry {
     challenge: Challenge,
     digest: Option<String>,
     used: bool,
+    #[serde(skip)]
+    restarted: bool,
     job_state: Option<JobState>,
 }
 #[derive(Default, Deserialize, Serialize)]
@@ -76,15 +78,53 @@ struct Ledger {
 }
 pub struct Confirmations {
     ledger: Mutex<Option<Ledger>>,
+    // Stop and cancel confirmations while the saved ones cannot be read. Never saved, so
+    // the unreadable file stays as it is.
+    unsaved: Mutex<Option<Ledger>>,
     path: Option<PathBuf>,
 }
-fn refused() -> Error {
-    Error::Refused("Confirmation is invalid, used, or expired. Confirm again.".into())
+fn storage_error() -> Error {
+    Error::Failed(
+        "Cannot read confirmations.json. Check the private data folder and restore a valid backup."
+            .into(),
+    )
 }
+fn refused() -> Error {
+    Error::NotSent("This confirmation is no longer available. Ask for a new confirmation.".into())
+}
+/// Stop and cancel must go out even when the data folder is full or read-only. Their
+/// confirmations then stay single-use in memory. If the service restarts before one expires,
+/// the worst case is that the same job is asked to stop again.
+fn works_without_saving(action: &str) -> bool {
+    matches!(action, "stop" | "cancel")
+}
+// Share disk decoding and restart invalidation with the fuzz target.
+fn parse_ledger(bytes: &[u8], now: u64) -> Result<Ledger, Error> {
+    if bytes.len() > 16 << 20 {
+        return Err(storage_error());
+    }
+    let mut loaded: Ledger = serde_json::from_slice(bytes).map_err(|_| storage_error())?;
+    for entry in loaded.challenges.values_mut() {
+        entry.restarted |= !entry.used;
+        entry.used = true;
+    }
+    for expiry in loaded.headers.values_mut() {
+        *expiry = (*expiry).min(now.saturating_add(600));
+    }
+    Ok(loaded)
+}
+
+#[doc(hidden)]
+pub fn fuzz_confirmations(bytes: &[u8]) {
+    let _ = parse_ledger(bytes, 0);
+    let _ = parse_ledger(bytes, u64::MAX);
+}
+
 impl Confirmations {
     pub fn new(path: Option<PathBuf>) -> Self {
         Self {
             ledger: Mutex::new(None),
+            unsaved: Mutex::new(None),
             path,
         }
     }
@@ -92,9 +132,13 @@ impl Confirmations {
         if ledger.is_none() {
             *ledger = Some(if let Some(path) = &self.path {
                 match crate::safety::read_state(path).await {
-                    Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?,
+                    Ok(bytes) => {
+                        let now =
+                            crate::simulated::Clock::confirmation_now(&crate::simulated::WallClock);
+                        parse_ledger(&bytes, now.as_secs())?
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger::default(),
-                    Err(_) => return Err(Error::Unavailable),
+                    Err(_) => return Err(storage_error()),
                 }
             } else {
                 Ledger::default()
@@ -108,17 +152,68 @@ impl Confirmations {
         }
         Ok(())
     }
+    /// Locks the confirmations to use for this action, and says whether to save them.
+    async fn open(
+        &self,
+        action: &str,
+        id: Option<&str>,
+    ) -> Result<(tokio::sync::MutexGuard<'_, Option<Ledger>>, bool), Error> {
+        if let Some(id) = id.filter(|_| works_without_saving(action)) {
+            let unsaved = self.unsaved.lock().await;
+            if unsaved
+                .as_ref()
+                .is_some_and(|ledger| ledger.challenges.contains_key(id))
+            {
+                return Ok((unsaved, false));
+            }
+        }
+        let loading = async {
+            let mut saved = self.ledger.lock().await;
+            self.load(&mut saved).await.map(|()| saved)
+        };
+        let loaded = if id.is_none() && works_without_saving(action) {
+            // A new Stop or Cancel confirmation need not wait for the disk.
+            tokio::time::timeout(std::time::Duration::from_secs(1), loading)
+                .await
+                .unwrap_or(Err(Error::Unavailable))
+        } else {
+            loading.await
+        };
+        match loaded {
+            Ok(saved) => Ok((saved, true)),
+            Err(_) if works_without_saving(action) => {
+                let mut unsaved = self.unsaved.lock().await;
+                unsaved.get_or_insert_default();
+                Ok((unsaved, false))
+            }
+            Err(error) => Err(error),
+        }
+    }
     async fn save(&self, ledger: &Ledger) -> Result<(), Error> {
         if let Some(path) = &self.path {
-            let bytes = serde_json::to_vec(ledger).map_err(|_| Error::Unavailable)?;
+            let bytes = serde_json::to_vec(ledger).map_err(|_| Error::NotSaved)?;
             if bytes.len() > 16 << 20 {
-                return Err(Error::Unavailable);
+                return Err(Error::NotSaved);
             }
             crate::safety::write_state(path, &bytes)
                 .await
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| Error::NotSaved)?;
         }
         Ok(())
+    }
+    pub async fn issue_with_clock(
+        &self,
+        safety: &Safety,
+        intent: Intent,
+        clock: &dyn crate::simulated::Clock,
+        ttl: Duration,
+    ) -> Result<Challenge, Error> {
+        let mut challenge = self
+            .issue(safety, intent, clock.confirmation_now(), ttl)
+            .await?;
+        // Unix time is for display only, never a lifetime or replay decision.
+        challenge.expires_at = clock.now().saturating_add(ttl).as_secs();
+        Ok(challenge)
     }
     pub async fn issue(
         &self,
@@ -134,7 +229,11 @@ impl Confirmations {
             return Err(refused());
         }
         safety.check_action(&intent.printer, &intent.action)?;
-        let printer = safety.printer(&intent.printer).await?;
+        let printer = if works_without_saving(&intent.action) {
+            safety.control_printer(&intent.printer).await?
+        } else {
+            safety.printer(&intent.printer).await?
+        };
         let job = if let Some(id) = &intent.job {
             let job = safety.job(id).await?;
             if job.printer != intent.printer {
@@ -185,6 +284,9 @@ impl Confirmations {
         };
         if !possible {
             if intent.action == "start" {
+                if let Some(reason) = &printer.needs_clearing_reason {
+                    return Err(Error::Refused(reason.clone()));
+                }
                 if let Some(detail) = printer.detail.as_deref().filter(|d| d.contains("HMS")) {
                     return Err(Error::Refused(format!(
                         "Resolve Bambu alerts before starting: {detail}."
@@ -201,7 +303,9 @@ impl Confirmations {
             .await?;
         let digest = safety.review_digest(intent.job.as_deref()).await?;
         if intent.action == "start" && digest.is_none() {
-            return Err(Error::Refused("Prepare and review this job again.".into()));
+            return Err(Error::Refused(
+                "This job has no saved review. Prepare and review the job again.".into(),
+            ));
         }
         let action = match intent.action.as_str() {
             "start" => "Start printing",
@@ -251,8 +355,7 @@ impl Confirmations {
             intent,
             expires_at: now.saturating_add(ttl).as_secs(),
         };
-        let mut guard = self.ledger.lock().await;
-        self.load(&mut guard).await?;
+        let (mut guard, keep) = self.open(&challenge.intent.action, None).await?;
         let ledger = guard.as_mut().ok_or(Error::Unavailable)?;
         ledger
             .challenges
@@ -267,10 +370,23 @@ impl Confirmations {
                 challenge: challenge.clone(),
                 digest,
                 used: false,
+                restarted: false,
                 job_state: job.as_ref().map(|j| j.state),
             },
         );
-        self.save(ledger).await?;
+        let saved = if !keep {
+            Ok(())
+        } else if works_without_saving(&challenge.intent.action) {
+            // Consume in memory under the ledger lock even when storage stalls.
+            tokio::time::timeout(Duration::from_millis(250), self.save(ledger))
+                .await
+                .unwrap_or(Err(Error::NotSaved))
+        } else {
+            self.save(ledger).await
+        };
+        if !works_without_saving(&challenge.intent.action) {
+            saved?;
+        }
         Ok(challenge)
     }
     pub async fn consume(
@@ -283,10 +399,14 @@ impl Confirmations {
     ) -> Result<Observation, Error> {
         safety.check_action(&intent.printer, &intent.action)?;
         let started = std::time::Instant::now();
-        let mut guard = self.ledger.lock().await;
-        self.load(&mut guard).await?;
-        let ledger = guard.as_mut().ok_or(Error::Unavailable)?;
+        let (guard, _) = self.open(&intent.action, Some(id)).await?;
+        let ledger = guard.as_ref().ok_or(Error::Unavailable)?;
         let entry = ledger.challenges.get(id).ok_or_else(refused)?.clone();
+        if entry.restarted {
+            return Err(Error::NotSent(
+                "The service restarted. Ask for a new confirmation.".into(),
+            ));
+        }
         if entry.used
             || entry.challenge.expires_at <= now.as_secs()
             || entry.challenge.intent.action != intent.action
@@ -309,18 +429,31 @@ impl Confirmations {
         }
         drop(guard);
         let job_state = if let Some(id) = &intent.job {
-            Some(safety.job(id).await?.state)
+            Some(
+                safety
+                    .job(id)
+                    .await
+                    .map_err(crate::printers::unsent_read)?
+                    .state,
+            )
         } else {
             None
         };
-        let observed: Observation = safety.printer(&intent.printer).await?.into();
+        // Nothing has been sent yet, so a read that fails here is a refusal to send.
+        let observed: Observation = if works_without_saving(&intent.action) {
+            safety.control_printer(&intent.printer).await
+        } else {
+            safety.printer(&intent.printer).await
+        }
+        .map_err(crate::printers::unsent_read)?
+        .into();
         let digest = safety.review_digest(intent.job.as_deref()).await?;
         if !observed.matches(&entry.challenge.observed, &intent.action)
             || digest != entry.digest
             || job_state != entry.job_state
         {
-            return Err(Error::Refused(
-                "The printer changed since you confirmed; confirm again.".into(),
+            return Err(Error::NotSent(
+                "The printer changed since you confirmed. Ask for a new confirmation.".into(),
             ));
         }
         let expiry = entry.challenge.expires_at;
@@ -329,8 +462,7 @@ impl Confirmations {
         }
         // Network reads above never hold the shared ledger. Recheck single-use state
         // atomically before consuming the challenge and header.
-        let mut guard = self.ledger.lock().await;
-        self.load(&mut guard).await?;
+        let (mut guard, keep) = self.open(&intent.action, Some(id)).await?;
         let ledger = guard.as_mut().ok_or(Error::Unavailable)?;
         if now.saturating_add(started.elapsed()).as_secs() >= expiry
             || ledger.challenges.get(id).is_none_or(|entry| entry.used)
@@ -353,7 +485,18 @@ impl Confirmations {
                 .headers
                 .insert(hash, now.as_secs().saturating_add(600).max(expiry));
         }
-        self.save(ledger).await?;
+        let saved = if !keep {
+            Ok(())
+        } else if works_without_saving(&intent.action) {
+            tokio::time::timeout(Duration::from_millis(250), self.save(ledger))
+                .await
+                .unwrap_or(Err(Error::NotSaved))
+        } else {
+            self.save(ledger).await
+        };
+        if !works_without_saving(&intent.action) {
+            saved?;
+        }
         Ok(observed)
     }
 }
@@ -395,9 +538,42 @@ mod coverage_tests {
             },
             digest: None,
             used: false,
+            restarted: false,
             job_state: None,
         }
     }
+    #[test]
+    fn fuzz_ledger_damage_and_restart() {
+        for bytes in [
+            b"".as_slice(),
+            b"{",
+            b"null",
+            b"[]",
+            br#"{"challenges":{},"headers":{"x":-1}}"#,
+        ] {
+            fuzz_confirmations(bytes);
+            assert!(parse_ledger(bytes, 0).is_err());
+        }
+        let mut ledger = Ledger::default();
+        ledger.challenges.insert("fresh".into(), entry());
+        let mut used = entry();
+        used.used = true;
+        ledger.challenges.insert("used".into(), used);
+        ledger.headers.insert("header".into(), u64::MAX);
+        let mut value = serde_json::to_value(ledger).unwrap();
+        value["future"] = serde_json::json!(true);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fuzz_confirmations(&bytes);
+        for now in [0, u64::MAX] {
+            let loaded = parse_ledger(&bytes, now).unwrap();
+            assert!(loaded.challenges.values().all(|e| e.used));
+            assert!(loaded.challenges.get("fresh").unwrap().restarted);
+            assert!(!loaded.challenges.get("used").unwrap().restarted);
+            assert_eq!(loaded.headers.get("header"), Some(&now.saturating_add(600)));
+        }
+        assert!(parse_ledger(&vec![b' '; (16 << 20) + 1], 0).is_err());
+    }
+
     #[test]
     fn observation_floors_progress_to_two_decimals() {
         for (progress, expected) in [(0.12345, 0.12), (0.98765, 0.98), (1.0, 1.0)] {
@@ -459,7 +635,7 @@ mod coverage_tests {
             .summary
             .push('x');
         assert_eq!(serde_json::to_vec(&ledger).unwrap().len(), (16 << 20) + 1);
-        assert!(matches!(c.save(&ledger).await, Err(Error::Unavailable)));
+        assert!(matches!(c.save(&ledger).await, Err(Error::NotSaved)));
         assert_eq!(std::fs::read(&path).unwrap(), saved);
     }
 
@@ -531,7 +707,10 @@ mod coverage_tests {
     }
 
     // A telemetry-only fixture: every machine action delegates to Bare's refusal.
-    struct Telemetry(Printer, Option<(std::sync::Arc<Confirmations>, u64)>);
+    pub(super) struct Telemetry(
+        pub(super) Printer,
+        pub(super) Option<(std::sync::Arc<Confirmations>, u64)>,
+    );
     impl Backend for Telemetry {
         fn bed_ready(&self, _: &str, _: Option<&str>) -> bool {
             self.0.needs_clearing == Some(false)
@@ -545,6 +724,10 @@ mod coverage_tests {
                         drop(guard);
                         tokio::time::sleep(Duration::from_millis(1100)).await;
                         return Ok(vec![self.0.clone()]);
+                    } else if *mode == u64::MAX - 2 {
+                        for n in 0..10000 {
+                            ledger.headers.insert(format!("concurrent-{n}"), 1000);
+                        }
                     } else if *mode == u64::MAX {
                         ledger.challenges.get_mut("review").unwrap().used = true;
                     } else {
@@ -662,7 +845,10 @@ mod coverage_tests {
     async fn ledger_refuses_unreadable_oversized_and_unwritable_state() {
         let dir = tempfile::tempdir().unwrap();
         let c = Confirmations::new(Some(dir.path().to_owned()));
-        assert!(matches!(c.load(&mut None).await, Err(Error::Unavailable)));
+        assert_eq!(
+            c.load(&mut None).await.unwrap_err().to_string(),
+            storage_error().to_string()
+        );
         let c = Confirmations::new(None);
         let mut ledger = Ledger::default();
         for n in 0..10001 {
@@ -677,14 +863,14 @@ mod coverage_tests {
         std::fs::write(dir.path().join("missing"), b"file").unwrap();
         assert!(matches!(
             c.save(&Ledger::default()).await,
-            Err(Error::Unavailable)
+            Err(Error::NotSaved)
         ));
         let c = Confirmations::new(Some(dir.path().join("ledger.json")));
         let mut ledger = Ledger::default();
         let mut e = entry();
         e.challenge.summary = "x".repeat(16 << 20);
         ledger.challenges.insert("review".into(), e);
-        assert!(matches!(c.save(&ledger).await, Err(Error::Unavailable)));
+        assert!(matches!(c.save(&ledger).await, Err(Error::NotSaved)));
         assert!(!dir.path().join("ledger.json").exists());
     }
     #[tokio::test]
@@ -810,7 +996,7 @@ mod coverage_tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-                "The printer changed since you confirmed; confirm again."
+                "The printer changed since you confirmed. Ask for a new confirmation."
             );
             assert_eq!(snapshot(&c).await, before);
         }
@@ -890,6 +1076,32 @@ mod coverage_tests {
     }
 
     #[tokio::test]
+    async fn header_capacity_reached_during_telemetry_does_not_consume_challenge() {
+        let c = std::sync::Arc::new(Confirmations::new(None));
+        seeded(&c, entry()).await;
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(
+            race_printer(),
+            Some((c.clone(), u64::MAX - 2)),
+        )));
+        let error = c
+            .consume(
+                &safety,
+                "review",
+                &intent(),
+                Some("header"),
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Unavailable));
+        let guard = c.ledger.lock().await;
+        let ledger = guard.as_ref().unwrap();
+        assert!(!ledger.challenges["review"].used);
+        assert_eq!(ledger.headers.len(), 10000);
+        assert!(!ledger.headers.contains_key(&crate::safety::hash(b"header")));
+    }
+
+    #[tokio::test]
     async fn consume_rechecks_single_use_after_telemetry() {
         let c = std::sync::Arc::new(Confirmations::new(None));
         seeded(&c, entry()).await;
@@ -933,6 +1145,7 @@ mod coverage_tests {
             None,
         )));
         safety.restore(&state).await.unwrap();
+        safety.clear("p").await.unwrap();
         let c = Confirmations::new(None);
         let challenge = c
             .issue(
@@ -965,7 +1178,7 @@ mod coverage_tests {
             .await
             .unwrap_err()
             .to_string(),
-            "Prepare and review this job again."
+            "This job has no saved review. Prepare and review the job again."
         );
         assert!(c.ledger.lock().await.is_none());
         // A non-start action can have no digest, even on a printer reporting an HMS alert.
@@ -1000,6 +1213,83 @@ mod coverage_tests {
             "This action is not possible now. Read fresh status and check bed clearance."
         );
         assert!(c.ledger.lock().await.is_none());
+    }
+
+    async fn unavailable_confirmation_is_unsent(action: &str) {
+        for reason in ["expired", "used", "restarted"] {
+            let c = Confirmations::new(None);
+            let mut e = entry();
+            e.challenge.intent.action = action.into();
+            if matches!(action, "start" | "cancel") {
+                e.challenge.intent.job = Some("b".repeat(32));
+            }
+            e.used = reason == "used";
+            e.restarted = reason == "restarted";
+            if reason == "expired" {
+                e.challenge.expires_at = 10;
+            }
+            let intent = e.challenge.intent.clone();
+            seeded(&c, e).await;
+            let before = snapshot(&c).await;
+            let error = c
+                .consume(&safety(), "review", &intent, None, Duration::from_secs(10))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::NotSent(_)),
+                "{action}: {reason}: {error}"
+            );
+            let expected = if reason == "restarted" {
+                "The service restarted. Ask for a new confirmation."
+            } else {
+                "This confirmation is no longer available. Ask for a new confirmation."
+            };
+            assert_eq!(error.to_string(), expected);
+            // Exercise API normalization and both CLI error document builders.
+            for bytes in crate::server::fuzz_error_reply(3, error.to_string())
+                .await
+                .unwrap()
+            {
+                let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    document,
+                    serde_json::json!({"error": expected, "sent": false})
+                );
+            }
+            let cli = crate::error_reply::CliError::from(error);
+            assert_eq!(
+                cli.document(),
+                serde_json::json!({"error": expected, "sent": false})
+            );
+            assert_eq!(snapshot(&c).await, before);
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_used_and_restarted_stop_are_unsent() {
+        unavailable_confirmation_is_unsent("stop").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_cancel_are_unsent() {
+        unavailable_confirmation_is_unsent("cancel").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_pause_are_unsent() {
+        unavailable_confirmation_is_unsent("pause").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_resume_are_unsent() {
+        unavailable_confirmation_is_unsent("resume").await;
+    }
+    #[tokio::test]
+    async fn expired_used_and_restarted_start_are_unsent() {
+        unavailable_confirmation_is_unsent("start").await;
+    }
+
+    #[tokio::test]
+    async fn expired_used_and_restarted_dispatch_confirmations_are_unsent() {
+        // Dispatch uses a Start intent bound to the prepared job.
+        unavailable_confirmation_is_unsent("start").await;
     }
 
     #[tokio::test]
@@ -1115,5 +1405,197 @@ mod coverage_tests {
         let mut printer = crate::backend::coverage_tests::printer();
         printer.needs_clearing = Some(true);
         printer
+    }
+}
+
+#[cfg(test)]
+mod damage_regressions {
+    use super::*;
+    #[test]
+    fn damaged_confirmation_state_fails_closed() {
+        for bytes in [b"{".to_vec(), b"false".to_vec(), Vec::new()] {
+            assert!(serde_json::from_slice::<Ledger>(&bytes).is_err());
+        }
+        for wrong_type in [false, true] {
+            let mut value = serde_json::to_value(Ledger::default()).unwrap();
+            assert!(serde_json::from_value::<Ledger>(value.clone()).is_ok());
+            if wrong_type {
+                value["headers"] = serde_json::json!(false);
+            } else {
+                value["future"] = serde_json::json!(true);
+            }
+            // A field from a newer version is ignored.
+            let bytes = serde_json::to_vec(&value).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Ledger>(&bytes).is_err(),
+                wrong_type
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod damaged_ledger_disk_tests {
+    use super::*;
+    #[tokio::test]
+    async fn damaged_ledger_is_not_reset_or_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("confirmations.json");
+        for bytes in [
+            b"".as_slice(),
+            b"{",
+            b"{\"challenges\":false,\"headers\":{}}",
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let c = Confirmations::new(Some(path.clone()));
+            let mut ledger = None;
+            assert_eq!(
+                c.load(&mut ledger).await.unwrap_err().to_string(),
+                storage_error().to_string()
+            );
+            assert!(ledger.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert!(c.load(&mut ledger).await.is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "confirmation_races.rs"]
+mod race_tests;
+
+#[cfg(all(test, unix))]
+mod stalled_read_tests {
+    use super::coverage_tests::Telemetry;
+    use super::*;
+
+    #[tokio::test]
+    async fn stalled_ledger_read_releases_stop_confirmation_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("confirmations.json");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        // Keep a writer open without sending bytes. Dropping it also releases the
+        // blocking filesystem read if the test fails, so runtime shutdown can finish.
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let confirmations = std::sync::Arc::new(Confirmations::new(Some(path)));
+        let reader = confirmations.clone();
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let mut task = tokio::spawn(async move {
+            let mut ledger = reader.ledger.lock().await;
+            entered.send(()).unwrap();
+            reader.load(&mut ledger).await
+        });
+        waiting.await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(15), &mut task).await;
+        if result.is_err() {
+            task.abort();
+        }
+        // Close the synthetic FIFO even on the pre-fix failure path.
+        drop(writer);
+        assert_eq!(result.unwrap().unwrap().unwrap_err().to_string(),
+            "Cannot read confirmations.json. Check the private data folder and restore a valid backup.");
+        // Both issue() and consume() take this mutex before loading the ledger.
+        let ledger = confirmations.ledger.try_lock().unwrap();
+        assert!(ledger.is_none());
+    }
+    #[tokio::test]
+    async fn memory_stop_and_cancel_capacity_is_bounded_and_expiry_reclaims_space() {
+        for action in ["stop", "cancel"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("confirmations.json");
+            std::fs::write(&path, b"damaged").unwrap();
+            let c = Confirmations::new(Some(path.clone()));
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = PrinterState::Printing;
+            printer.job_id = Some("live".into());
+            printer.job_name = Some("Part".into());
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+            let input = Intent {
+                action: action.into(),
+                printer: "p".into(),
+                job: (action == "cancel").then(|| "one".into()),
+            };
+            for n in 0..10000 {
+                let challenge = c
+                    .issue(
+                        &safety,
+                        input.clone(),
+                        Duration::ZERO,
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    .unwrap();
+                if n == 0 {
+                    for field in 0..3 {
+                        let mut wrong = input.clone();
+                        match field {
+                            0 => {
+                                wrong.action =
+                                    if action == "stop" { "cancel" } else { "stop" }.into()
+                            }
+                            1 => wrong.printer = "other".into(),
+                            _ => wrong.job = Some("other".into()),
+                        }
+                        assert_eq!(
+                            c.consume(&safety, &challenge.id, &wrong, None, Duration::ZERO)
+                                .await
+                                .unwrap_err()
+                                .to_string(),
+                            refused().to_string()
+                        );
+                    }
+                    // Binding failures leave the original confirmation usable.
+                    c.consume(&safety, &challenge.id, &input, None, Duration::ZERO)
+                        .await
+                        .unwrap();
+                }
+            }
+            assert!(c.ledger.lock().await.is_none());
+            for _ in 0..3 {
+                assert!(matches!(
+                    c.issue(
+                        &safety,
+                        input.clone(),
+                        Duration::ZERO,
+                        Duration::from_secs(60)
+                    )
+                    .await,
+                    Err(Error::Unavailable)
+                ));
+                let guard = c.unsaved.lock().await;
+                let ledger = guard.as_ref().unwrap();
+                assert_eq!(ledger.challenges.len(), 10000);
+                assert!(ledger.headers.is_empty());
+            }
+            // The issue path prunes expired replay headers as well as challenges.
+            c.unsaved
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .headers
+                .insert("expired".into(), 60);
+            c.issue(
+                &safety,
+                input,
+                Duration::from_secs(60),
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+            let guard = c.unsaved.lock().await;
+            let ledger = guard.as_ref().unwrap();
+            assert_eq!(ledger.challenges.len(), 1);
+            assert!(ledger.headers.is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), b"damaged");
+        }
     }
 }

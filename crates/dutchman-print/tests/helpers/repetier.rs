@@ -11,7 +11,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub const KEY: &str = "synthetic-repetier-key";
 pub const SLUG: &str = "bench_1";
@@ -33,6 +33,7 @@ pub struct Record {
     pub data: Value,
 }
 pub struct Machine {
+    pub optional: Option<(String, Option<Value>)>,
     pub key: String,
     pub replies: BTreeMap<String, Value>,
     pub upload_status: Option<axum::http::StatusCode>,
@@ -62,10 +63,13 @@ pub struct Machine {
     pub stall_start: Option<bool>,
     pub start_refused: bool,
     pub stop_lost: bool,
+    pub hold_stop_reply: bool,
     pub delay_reads: usize,
     pub pending: Option<(Value, Option<u64>)>,
 }
 pub struct Shared {
+    pub entered: Notify,
+    pub release: Notify,
     pub machine: Mutex<Machine>,
 }
 pub struct Fake {
@@ -317,6 +321,13 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             if m.stop_lost {
                 return lost();
             }
+            if m.hold_stop_reply {
+                m.hold_stop_reply = false;
+                drop(m);
+                shared.entered.notify_one();
+                shared.release.notified().await;
+                return axum::Json(json!({})).into_response();
+            }
             json!({})
         }
         "removeJob" => {
@@ -332,7 +343,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         }
         _ => json!({"error":"Unknown command"}),
     };
-    axum::Json(value).into_response()
+    axum::Json(crate::controls::optional(value, &m.optional)).into_response()
 }
 impl Fake {
     pub async fn new() -> Self {
@@ -341,6 +352,8 @@ impl Fake {
     }
     pub async fn with_listener(listener: tokio::net::TcpListener) -> Self {
         let shared = Arc::new(Shared {
+            entered: Notify::new(),
+            release: Notify::new(),
             machine: Mutex::new(Machine {
                 key: KEY.into(),
                 replies: BTreeMap::new(),
@@ -358,6 +371,7 @@ impl Fake {
                 models: vec![],
                 jobs: vec![],
                 next_id: 10,
+                optional: None,
                 records: vec![],
                 commands: vec![],
                 no_space: false,
@@ -370,6 +384,7 @@ impl Fake {
                 stall_start: None,
                 start_refused: false,
                 stop_lost: false,
+                hold_stop_reply: false,
                 delay_reads: 0,
                 pending: None,
             }),
@@ -389,6 +404,12 @@ impl Fake {
         c.printers[0].slug = Some(SLUG.into());
         c.slicer.as_mut().unwrap().path = Some(env!("CARGO_BIN_EXE_dutchman-fake-slicer").into());
         c
+    }
+    /// Stops serving and waits until the listener is closed, so the next read is refused
+    /// rather than racing a listener that is still being torn down.
+    pub async fn stop(&mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
     }
     pub async fn commands(&self) -> Vec<String> {
         self.shared.machine.lock().await.commands.clone()

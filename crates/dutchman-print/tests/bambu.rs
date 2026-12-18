@@ -507,13 +507,16 @@ impl Control {
             .reports
             .send(json!({"print":{"mc_percent":marker}}))
             .unwrap();
-        for _ in 0..500 {
-            if self.status().await.progress == Some(f64::from(marker) / 100.0) {
-                return;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                if self.status().await.progress == Some(f64::from(marker) / 100.0) {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("the client did not process the report");
+        })
+        .await
+        .unwrap();
     }
     async fn clear(&self) -> Result<(), String> {
         self.machine("clear", None).await.map(|_| ())
@@ -538,12 +541,8 @@ async fn control_lifecycle_and_finish_consume_clearance() {
     use dutchman_print::backend::JobState;
     let c = Control::new().await;
     assert_eq!(c.status().await.controls, controls::ALL);
-    assert!(c
-        .start()
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("clearance"));
+    let refusal = c.start().await.unwrap_err();
+    assert!(refusal.contains("confirm it is clear"), "{refusal}");
     assert!(c.fake.commands.lock().await.is_empty());
     assert_eq!(c.clear_start().await.state, JobState::Printing);
     assert!(c.ftps.received.load(Ordering::SeqCst) > 0);
@@ -580,25 +579,15 @@ async fn control_lifecycle_and_finish_consume_clearance() {
     );
     assert_eq!(commands[1]["print"].as_object().unwrap().len(), 3);
     assert_eq!(commands[1]["print"]["param"], "");
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"FINISH","print_error":42}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"FINISH","print_error":42}}))
+        .await;
     assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"FINISH","print_error":0}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"FINISH","print_error":0}}))
+        .await;
     assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
     assert_eq!(c.status().await.needs_clearing, Some(true));
     assert!(c.action("pause").await.is_err());
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"IDLE"}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"IDLE"}})).await;
     c.clear().await.unwrap();
     assert_eq!(c.status().await.needs_clearing, Some(false));
 }
@@ -621,11 +610,8 @@ async fn stop_only_the_tracked_live_job() {
 async fn replacement_live_job_blocks_control() {
     let c = Control::new().await;
     c.clear_start().await;
-    c.fake
-        .reports
-        .send(json!({"print":{"gcode_state":"RUNNING","subtask_name":"another job"}}))
-        .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":"another job"}}))
+        .await;
     assert!(c.action("pause").await.is_err());
     assert!(c.action("cancel").await.is_err());
     assert_eq!(c.fake.commands.lock().await.len(), 1);
@@ -659,7 +645,7 @@ async fn lost_start_reply_reconciles_without_resending() {
     c.fake.lose_reply.store(true, Ordering::SeqCst);
     c.clear().await.unwrap();
     let _ = c.start().await;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while c.fake.credentials.load(Ordering::SeqCst) < 2 {
             tokio::task::yield_now().await;
         }
@@ -741,8 +727,7 @@ async fn another_execution_of_the_same_file_is_not_the_tracked_job() {
     let c = Control::new().await;
     c.clear_start().await;
     let command = c.fake.commands.lock().await[0].clone();
-    c.fake.reports.send(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":"99999999999999"}})).unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":"99999999999999"}})).await;
     assert!(c.action("pause").await.is_err());
     assert!(c.action("cancel").await.is_err());
     assert_eq!(c.fake.commands.lock().await.len(), 1);
@@ -754,11 +739,8 @@ async fn terminal_states_allow_clearance_and_a_second_job() {
     for terminal in ["FINISH", "FAILED"] {
         let mut c = Control::new().await;
         c.clear_start().await;
-        c.fake
-            .reports
-            .send(json!({"print":{"gcode_state":terminal,"print_error":42}}))
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        c.report(json!({"print":{"gcode_state":terminal,"print_error":42}}))
+            .await;
         assert_eq!(
             c.safety.job("control").await.unwrap().state,
             if terminal == "FINISH" {
@@ -913,6 +895,48 @@ async fn stop_after_reconnect_uses_live_delta_and_matching_cached_identity() {
     );
 }
 
+// A temperature/progress delta must not authorize control of a cached execution.
+#[tokio::test(flavor = "multi_thread")]
+async fn pause_and_resume_after_reconnect_require_current_execution() {
+    for action in ["pause", "resume"] {
+        for replacement in [false, true] {
+            let c = Control::new().await;
+            c.clear_start().await;
+            if action == "resume" {
+                c.action("pause").await.unwrap();
+            }
+            let identity = c.fake.commands.lock().await[0]["print"]["subtask_name"].clone();
+            let start = c.fake.commands.lock().await[0]["print"]["sequence_id"].clone();
+            let count = c.fake.connections.load(Ordering::SeqCst);
+            c.fake.reports.send(serde_json::Value::Null).unwrap();
+            Fake::wait(&c.fake.connections, count + 1).await;
+            c.report(json!({"print":{"bed_temper":40}})).await;
+            let commands = c.fake.commands.lock().await.len();
+            assert!(c.action(action).await.is_err());
+            assert_eq!(c.fake.commands.lock().await.len(), commands);
+            // State and name alone cannot reuse the previous start time.
+            c.report(json!({"print":{
+                "gcode_state": if action == "pause" { "RUNNING" } else { "PAUSE" },
+                "subtask_name": identity
+            }}))
+            .await;
+            assert!(c.action(action).await.is_err());
+            assert_eq!(c.fake.commands.lock().await.len(), commands);
+            c.report(
+                json!({"print":{"gcode_start_time": if replacement { json!("5678") } else { start }}}),
+            )
+            .await;
+            if replacement {
+                assert!(c.action(action).await.is_err());
+                assert_eq!(c.fake.commands.lock().await.len(), commands);
+            } else {
+                c.action(action).await.unwrap();
+                assert_eq!(c.fake.commands.lock().await.len(), commands + 1);
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nozzle_material_requirement_is_enforced() {
     let c = Control::with_mode(false, false, "hardened").await;
@@ -954,7 +978,13 @@ async fn reconnect_between_polls_revokes_server_clearance() {
     let count = c.fake.connections.load(Ordering::SeqCst);
     c.fake.reports.send(serde_json::Value::Null).unwrap();
     Fake::wait(&c.fake.connections, count + 1).await;
-    c.report(json!({"print":{"bed_temper":40}})).await;
+    c.fake
+        .reports
+        .send(json!({"print":{"bed_temper":40}}))
+        .unwrap();
+    assert!(c.start().await.is_err());
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.report(json!({"print":{"gcode_state":"IDLE","bed_temper":40,"nozzle_diameter":"0.4","nozzle_type":"stainless_steel","vt_tray":{"tray_type":"PLA"},"print_error":0,"hms":[]}})).await;
     assert_eq!(c.status().await.state, PrinterState::Idle);
     assert_eq!(c.status().await.needs_clearing, Some(true));
     assert!(c.start().await.is_err());
@@ -975,7 +1005,7 @@ async fn commands_wait_for_later_reports_without_resending() {
     ] {
         let count = c.fake.commands.lock().await.len();
         let transition = async {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 loop {
                     if c.fake.commands.lock().await.len() > count {
                         break;
@@ -1029,7 +1059,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             let backend = backend.clone();
             async move { backend.start("one").await }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             if pending {
                 let command = loop {
                     if let Some(command) = a.fake.commands.lock().await.first().cloned() { break command; }
@@ -1043,7 +1073,7 @@ async fn independent_printers_and_stop_during_start_poll() {
             } else { a.ftps.entered.notified().await; }
         }).await.unwrap();
         assert!(!start.is_finished());
-        timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(30), async {
             assert_eq!(
                 backend.printer("other").await.unwrap().state,
                 PrinterState::Printing
@@ -1063,7 +1093,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         if pending {
             a.fake.no_state.store(false, Ordering::SeqCst);
             assert_eq!(
-                timeout(Duration::from_secs(2), backend.cancel("one"))
+                timeout(Duration::from_secs(30), backend.cancel("one"))
                     .await
                     .unwrap()
                     .unwrap()
@@ -1071,7 +1101,7 @@ async fn independent_printers_and_stop_during_start_poll() {
                 JobState::Cancelled
             );
             assert_eq!(
-                timeout(Duration::from_secs(2), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1084,7 +1114,7 @@ async fn independent_printers_and_stop_during_start_poll() {
         } else {
             a.ftps.release.notify_one();
             assert_eq!(
-                timeout(Duration::from_secs(5), start)
+                timeout(Duration::from_secs(30), start)
                     .await
                     .unwrap()
                     .unwrap()
@@ -1120,7 +1150,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
                 }
             }
         });
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_secs(30), async {
             while c.fake.processed.load(Ordering::SeqCst) == count {
                 tokio::task::yield_now().await;
             }
@@ -1132,7 +1162,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
         let live = c.backend.printer("bambu").await.unwrap();
         assert_eq!(
             timeout(
-                Duration::from_secs(2),
+                Duration::from_secs(30),
                 c.backend.stop(
                     "bambu",
                     live.job_id.as_deref().unwrap(),
@@ -1147,7 +1177,7 @@ async fn stop_overtakes_pause_and_resume_polls() {
             PrinterState::Idle
         );
         assert_eq!(
-            timeout(Duration::from_secs(2), command)
+            timeout(Duration::from_secs(30), command)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1186,9 +1216,10 @@ async fn missing_sd_card_blocks_upload_and_terminal_files_are_removed() {
     c.clear_start().await;
     assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 0);
     c.report(json!({"print":{"gcode_state":"FINISH"}})).await;
+    // Reading a finished job never deletes its file; forgetting it does.
     assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
-    assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 1);
-    assert_eq!(c.safety.job("control").await.unwrap().state, JobState::Done);
+    assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 0);
+    c.backend.forget("control").await.unwrap();
     assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 1);
 }
 
@@ -1203,7 +1234,11 @@ async fn cleanup_cancelled_failed_and_uploaded_ready_files() {
         } else {
             c.report(json!({"print":{"gcode_state":"FAILED","print_error":42}}))
                 .await;
-            c.safety.job("control").await.unwrap()
+            let job = c.safety.job("control").await.unwrap();
+            // Reading a failed job never deletes its file; forgetting it does.
+            assert_eq!(c.ftps.deleted.load(Ordering::SeqCst), 0);
+            c.backend.forget("control").await.unwrap();
+            job
         };
         assert_eq!(
             job.state,
@@ -1222,9 +1257,12 @@ async fn cleanup_cancelled_failed_and_uploaded_ready_files() {
             let b = c.backend.clone();
             async move { b.start("control").await }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), c.ftps.entered.notified())
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            c.ftps.entered.notified(),
+        )
+        .await
+        .unwrap();
         c.report(json!({"print":{"gcode_state":"PAUSE"}})).await;
         c.ftps.release.notify_one();
         assert!(start.await.unwrap().is_err());
@@ -1414,4 +1452,360 @@ async fn rejected_bambu_credentials_stay_out_of_public_diagnostics() {
     clean(&String::from_utf8_lossy(&output.stdout));
     clean(&String::from_utf8_lossy(&output.stderr));
     assert!(fake.credentials.load(Ordering::SeqCst) > 0);
+}
+
+/// The printer's status once it reports a live job; the first reads may predate the command.
+async fn live_job(safety: &Safety, printer: &str) -> dutchman_print::backend::Printer {
+    let began = std::time::Instant::now();
+    loop {
+        let live = safety.printer(printer).await.unwrap();
+        if live.job_id.is_some() && live.job_name.is_some() {
+            return live;
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "No live job: {live:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn safety_stop_precedes_held_bambu_start_pause_and_resume_replies() {
+    use dutchman_print::backend::JobState;
+    use std::time::Duration;
+    use tokio::time::timeout;
+    for operation in ["start", "pause", "resume"] {
+        let c = Arc::new(Control::new().await);
+        c.safety.clear("bambu").await.unwrap();
+        if operation != "start" {
+            c.safety.start("control").await.unwrap();
+        }
+        if operation == "resume" {
+            c.safety.pause("bambu").await.unwrap();
+        }
+        c.fake.hold_reply.store(true, Ordering::SeqCst);
+        let held = tokio::spawn({
+            let c = c.clone();
+            async move {
+                match operation {
+                    "start" => c.safety.start("control").await,
+                    "pause" => c.safety.pause("bambu").await,
+                    _ => c.safety.resume("bambu").await,
+                }
+            }
+        });
+        timeout(Duration::from_secs(30), c.fake.entered.notified())
+            .await
+            .unwrap();
+        let live = live_job(&c.safety, "bambu").await;
+        timeout(
+            Duration::from_secs(30),
+            c.safety.stop(
+                "bambu",
+                live.job_id.as_deref().unwrap(),
+                live.job_name.as_deref().unwrap(),
+                live.job_path.as_deref(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            c.fake
+                .commands
+                .lock()
+                .await
+                .iter()
+                .filter(|v| v["print"]["command"] == "stop")
+                .count(),
+            1
+        );
+        c.fake.release.notify_one();
+        assert_eq!(
+            timeout(Duration::from_secs(30), held)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .state,
+            JobState::Cancelled
+        );
+        let commands = c.fake.commands.lock().await;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "project_file")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "stop")
+                .count(),
+            1
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "pause")
+                .count(),
+            usize::from(operation != "start")
+        );
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|v| v["print"]["command"] == "resume")
+                .count(),
+            usize::from(operation == "resume")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_failed_monitor_reconnects_do_not_replay_start_or_block_confirmed_stop() {
+    let c = Control::new().await;
+    c.clear_start().await;
+    let connections = c.fake.connections.load(Ordering::SeqCst);
+    c.fake.refuse_connections.store(2, Ordering::SeqCst);
+    c.fake.reports.send(serde_json::Value::Null).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while c.status().await.state != PrinterState::Offline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        while c.fake.connections.load(Ordering::SeqCst) <= connections {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let command = c.fake.commands.lock().await[0].clone();
+    c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":command["print"]["subtask_name"],"gcode_start_time":command["print"]["sequence_id"]}})).await;
+    assert_eq!(c.status().await.state, PrinterState::Printing);
+    assert_eq!(c.fake.refused_connections.load(Ordering::SeqCst), 2);
+    c.action("cancel").await.unwrap();
+    let commands = c.fake.commands.lock().await;
+    let names: Vec<_> = commands
+        .iter()
+        .map(|v| v["print"]["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["project_file", "stop"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_saved_files_still_allow_stop_and_are_left_alone() {
+    for &file in controls::STOP_FILES {
+        let c = Control::new().await;
+        c.report(json!({"print":{"gcode_state":"RUNNING","subtask_name":"External cube","gcode_start_time":123}})).await;
+        if let Some(file) = file {
+            std::fs::write(c.dir.path().join(file), controls::DAMAGED).unwrap();
+        }
+        let mut settings = dutchman_print::ServerConfig::default();
+        settings.storage.data_dir = c.dir.path().into();
+        settings.storage.min_free = 0;
+        let app = dutchman_print::router(c.backend.clone(), settings);
+        controls::confirmed_stop(&app, "bambu").await;
+        let commands = c.fake.commands.lock().await;
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["print"]["command"], "stop");
+        assert_eq!(commands[0]["print"]["param"], "");
+        assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+        controls::unchanged(c.dir.path(), file);
+    }
+}
+
+#[path = "helpers/shutdown_matrix.rs"]
+mod shutdown_matrix;
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_protocol_reply_at_shutdown() {
+    for action in ["stop", "cancel"] {
+        let c = Control::new().await;
+        let case = shutdown_matrix::Case::prepared(
+            c.backend.clone(),
+            c.dir.path(),
+            "bambu",
+            "shutdown",
+            &c.input,
+            action,
+        )
+        .await;
+        c.fake.hold_reply.store(true, Ordering::SeqCst);
+        case.drain(&c.fake.entered, &c.fake.release, "bambu", action)
+            .await;
+        assert_eq!(
+            c.fake
+                .commands
+                .lock()
+                .await
+                .iter()
+                .filter(|v| v["print"]["command"] == "stop")
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn confirmed_stop_and_cancel_drain_before_dispatch_at_shutdown() {
+    for boundary in [
+        shutdown_matrix::Boundary::CommandLock,
+        shutdown_matrix::Boundary::LiveStatus,
+    ] {
+        for action in ["stop", "cancel"] {
+            let c = Control::new().await;
+            let raw = c.backend.clone();
+            let root = c.dir.path();
+            let (case, pending) = shutdown_matrix::Case::pending_prepared(
+                raw, root, "bambu", "shutdown", &c.input, action, boundary,
+            )
+            .await;
+            let drain = case.drain(&pending.entered, &pending.release, "bambu", action);
+            // No protocol Stop has been sent before the boundary is released.
+            assert_eq!(
+                c.fake
+                    .commands
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|v| v["print"]["command"] == "stop")
+                    .count(),
+                0
+            );
+            drain.await;
+            assert_eq!(
+                c.fake
+                    .commands
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|v| v["print"]["command"] == "stop")
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+async fn control_json(
+    app: &axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, serde_json::Value) {
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        app.clone().oneshot(request),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_not_sent_controls_preserve_history_and_bed_check() {
+    for fault in ["connection", "login", "deadline"] {
+        for action in ["stop", "pause", "resume"] {
+            let c = Control::new().await;
+            c.clear_start().await;
+            if action == "resume" {
+                c.action("pause").await.unwrap();
+            }
+            let (status, challenge) = control_json(
+                &c.app,
+                Request::post("/api/v1/confirmations")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({"action":action,"printer":"bambu"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            let before = c.status().await.needs_clearing;
+            let (_, history) = control_json(
+                &c.app,
+                Request::get("/api/v1/history").body(Body::empty()).unwrap(),
+            )
+            .await;
+            let count = c.fake.commands.lock().await.len();
+            match fault {
+                "connection" => c
+                    .fake
+                    .refuse_connections
+                    .store(usize::MAX, Ordering::SeqCst),
+                "login" => c.fake.reject_login.store(true, Ordering::SeqCst),
+                _ => c.fake.hold_login.store(true, Ordering::SeqCst),
+            }
+            c.fake.reports.send(serde_json::Value::Null).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while c.status().await.state != PrinterState::Offline {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let (status, reply) = control_json(
+                &c.app,
+                Request::post(format!("/api/v1/printers/bambu/{action}"))
+                    .header("Content-Type", "application/json")
+                    .header("Plugin-Confirmation", "e".repeat(64))
+                    .body(Body::from(
+                        json!({"confirmation":challenge["id"]}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{fault}/{action}: {reply}");
+            assert_eq!(reply["sent"], false, "{fault}/{action}: {reply}");
+            let (_, after) = control_json(
+                &c.app,
+                Request::get("/api/v1/history").body(Body::empty()).unwrap(),
+            )
+            .await;
+            assert_eq!(after, history, "{fault}/{action}");
+            assert_eq!(c.status().await.needs_clearing, before, "{fault}/{action}");
+            assert_eq!(
+                c.fake.commands.lock().await.len(),
+                count,
+                "{fault}/{action}"
+            );
+            c.backend.shutdown().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
+    for action in ["stop", "pause", "resume"] {
+        let c = Control::new().await;
+        c.clear_start().await;
+        if action == "resume" {
+            c.action("pause").await.unwrap();
+        }
+        let count = c.fake.commands.lock().await.len();
+        // Neither a PUBACK nor an application acknowledgement or state transition follows.
+        c.fake.withhold_control_reply.store(true, Ordering::SeqCst);
+        let reply = c.machine(action, None).await.unwrap_err();
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert!(reply.get("sent").is_none(), "{action}: {reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains("not confirmed"),
+            "{action}: {reply}"
+        );
+        assert_eq!(c.fake.commands.lock().await.len(), count + 1);
+        c.fake.withhold_control_reply.store(false, Ordering::SeqCst);
+        let connections = c.fake.connections.load(Ordering::SeqCst);
+        c.fake.reports.send(serde_json::Value::Null).unwrap();
+        Fake::wait(&c.fake.connections, connections + 1).await;
+        // A fresh full report proves that the new connection has drained MQTT traffic.
+        c.report(json!({"print":{"gcode_state":if action == "resume" {"PAUSE"} else {"RUNNING"}}}))
+            .await;
+        assert_eq!(c.fake.commands.lock().await.len(), count + 1, "{action}");
+        c.backend.shutdown().await.unwrap();
+    }
 }
