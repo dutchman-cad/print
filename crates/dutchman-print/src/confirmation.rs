@@ -347,10 +347,17 @@ impl Confirmations {
             .unwrap_or_default();
         let challenge = Challenge {
             id: crate::new_job_id().map_err(Error::Failed)?,
-            summary: format!(
-                "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?",
-                printer.name
-            ),
+            summary: if intent.action == "clear" {
+                format!(
+                    "Mark the bed on {} as clear? ({detail}{bed}{live}{file_path}{progress})",
+                    printer.name
+                )
+            } else {
+                format!(
+                    "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?",
+                    printer.name
+                )
+            },
             observed: printer.into(),
             intent,
             expires_at: now.saturating_add(ttl).as_secs(),
@@ -1371,9 +1378,49 @@ mod coverage_tests {
             };
             assert_eq!(
                 challenge.summary,
-                format!("Acknowledge the checked, clear bed on Printer (idle, {bed}, 12%)?")
+                format!("Mark the bed on Printer as clear? (idle, {bed}, 12%)")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn issue_summary_keeps_start_and_stop_wording() {
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.needs_clearing = Some(false);
+        printer.controls.push("stop".into());
+        printer.state = PrinterState::Printing;
+        printer.job_id = Some("j1".into());
+        printer.job_name = Some("bracket".into());
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+        let c = Confirmations::new(None);
+        let stop = c
+            .issue(
+                &safety,
+                Intent {
+                    action: "stop".into(),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stop.summary,
+            "Stop printing 'bracket' on Printer (printing, job j1, 12%)?"
+        );
+        let idle = Safety::new(std::sync::Arc::new(Telemetry(
+            crate::backend::coverage_tests::printer(),
+            None,
+        )));
+        let clear = c
+            .issue(&idle, intent(), Duration::ZERO, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(
+            clear.summary,
+            "Mark the bed on Printer as clear? (idle, bed clear, 12%)"
+        );
     }
 
     #[tokio::test]
