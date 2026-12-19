@@ -176,6 +176,7 @@ request before any command in that action was written. Status and upload connect
 failures retain their existing classification; a failed follow-up read stays uncertain.
 The simulated `pause_uncertain = true` scenario exercises an uncertain pause error
 without [`sent: false`](#how-the-service-knows-nothing-was-sent); fresh status reports printing and confirmed Stop remains available.
+The simulated `unsent_controls` and `uncertain_controls` lists do the same for Start, Pause, Resume, Cancel, and Stop; the command line prints the same error document as the API.
 Commands with uncertain results require status reconciliation; clients must never repeat
 Start automatically. A cancellation requested while Start is pending remains pending until
 the same live job is cancelled and fresh telemetry confirms the outcome.
