@@ -6810,3 +6810,133 @@ async fn binary_uncertain_pause_matches_simulated_api_delivery_error() {
     let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(actual, expected);
 }
+
+// Compare the command line's error with the API's for one scripted simulated control.
+// The same config drives both, so both see the same message and delivery outcome.
+async fn assert_cli_matches_api(action: &str, unsent: bool) {
+    let key = if unsent {
+        "unsent_controls"
+    } else {
+        "uncertain_controls"
+    };
+    let text = format!("{CONFIG}{key} = [\"{action}\"]\n");
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let backend = Arc::new(Simulated::new(toml::from_str(&text).unwrap(), clock.clone()).unwrap());
+    // The service keeps its state apart from the command line's, in a folder made first.
+    std::fs::create_dir_all(dir.path().join("api")).unwrap();
+    let app = router(backend.clone(), settings(&dir.path().join("api"), clock));
+    let job = ready(&app).await;
+    let id = job["id"].as_str().unwrap();
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+    if action != "start" {
+        let start = confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await;
+        accepted(&app, start, 200).await;
+    }
+    if action == "resume" {
+        backend.pause("demo").await.unwrap();
+    }
+    let path = match action {
+        "start" | "cancel" => format!("/api/v1/jobs/{id}/{action}"),
+        _ => format!("/api/v1/printers/demo/{action}"),
+    };
+    let request = confirmed(&app, &path, &token()).await;
+    let (status, _, bytes) = send(&app, request).await;
+    assert!(!status.is_success(), "{action}: {status}");
+    let expected: Value = serde_json::from_slice(&bytes).unwrap();
+    let not_sent = json!(false);
+    assert_eq!(
+        expected.get("sent"),
+        unsent.then_some(&not_sent),
+        "{action}: {expected}"
+    );
+    let config = private_config(dir.path(), &text);
+    let input = dir.path().join("part.3mf");
+    std::fs::write(&input, model()).unwrap();
+    let action = action.to_owned();
+    let out = tokio::time::timeout(
+        Duration::from_secs(90),
+        tokio::task::spawn_blocking(move || {
+            let print = [
+                "print",
+                input.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--bed-clear",
+                "--yes",
+                "--json",
+            ];
+            if action == "start" {
+                return cli(&config, &print);
+            }
+            let started = cli(&config, &print);
+            assert!(
+                started.status.success(),
+                "{}",
+                String::from_utf8_lossy(&started.stderr)
+            );
+            let job: Value = serde_json::from_slice(&started.stdout).unwrap();
+            let job = job["id"].as_str().unwrap().to_owned();
+            if action == "resume" {
+                let paused = cli(&config, &["pause", "demo", "--yes"]);
+                assert!(
+                    paused.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&paused.stderr)
+                );
+            }
+            match action.as_str() {
+                "cancel" => cli(&config, &["cancel", &job, "--yes"]),
+                other => cli(&config, &[other, "demo", "--yes"]),
+            }
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_pause_matches_api() {
+    assert_cli_matches_api("pause", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_resume_matches_api() {
+    assert_cli_matches_api("resume", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_stop_matches_api() {
+    assert_cli_matches_api("stop", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_cancel_matches_api() {
+    assert_cli_matches_api("cancel", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_start_matches_api() {
+    assert_cli_matches_api("start", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_resume_matches_api() {
+    assert_cli_matches_api("resume", false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_stop_matches_api() {
+    assert_cli_matches_api("stop", false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_cancel_matches_api() {
+    assert_cli_matches_api("cancel", false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_start_matches_api() {
+    assert_cli_matches_api("start", false).await;
+}

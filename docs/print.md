@@ -471,6 +471,8 @@ fail_after_seconds = 30
 | `external_job = "name"` | Status reports `printing` a job Print did not start, under that name. Start is refused as busy and a queue skips the printer. Stop works after its normal confirmation and leaves the printer idle; pause and resume are refused. |
 | `fail_after_seconds = N` | A job Print started ends as `failed` after N seconds of simulated printing (1 to 31536000) instead of `done`, and history records the outcome `failed`. A value at or above the job's estimate has no effect. |
 | `pause_uncertain = true` | Pause of a job Print started fails with an [uncertain](#words-used-here) outcome (no `sent: false`). Fresh status still reports printing. Stop and Cancel remain available with their normal confirmation. |
+| `unsent_controls = ["stop"]` | Each listed control (`start`, `pause`, `resume`, `cancel`, `stop`) is refused before anything is sent, with `sent: false`, after its normal confirmation. |
+| `uncertain_controls = ["stop"]` | Each listed control fails with an [uncertain](#words-used-here) outcome (no `sent: false`). Use `pause_uncertain` for Pause; a control cannot be in both lists. |
 | `bed_sensor = true` | The printer reports a clear bed whenever it is idle and healthy, so `needs_clearing` is false and no bed acknowledgement is needed, like a printer with a bed sensor. |
 
 Use at most one of `offline`, `fault`, and `external_job` per printer. Unknown values are
