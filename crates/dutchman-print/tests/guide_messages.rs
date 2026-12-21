@@ -1,5 +1,5 @@
 //! Every message the guides quote exists in the source, so the guides cannot drift from it.
-#![allow(clippy::indexing_slicing)]
+#![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
