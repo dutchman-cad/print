@@ -143,16 +143,21 @@ impl Case {
         tokio::time::timeout_at(requested + Duration::from_secs(4), entered.notified())
             .await
             .unwrap();
-        let began = std::time::Instant::now();
+        let began = tokio::time::Instant::now();
         signal.send(()).unwrap();
         received.await.unwrap();
         // Pass the old two-second drain while retaining time in the send budget.
-        tokio::time::sleep(Duration::from_millis(if self.before_send {
+        // No protocol reply is released during this interval. Advance only the
+        // drain timer, then resume real time for response I/O and history writes.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(if self.before_send {
             2100
         } else {
             2500
         }))
         .await;
+        tokio::task::yield_now().await;
+        tokio::time::resume();
         assert!(
             !server.is_finished(),
             "shutdown abandoned the confirmed {action}"
@@ -170,14 +175,11 @@ impl Case {
         .unwrap()
         .unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        tokio::time::timeout_at(
-            tokio::time::Instant::from_std(began) + Duration::from_secs(6),
-            server,
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+        tokio::time::timeout_at(began + Duration::from_secs(6), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert!(began.elapsed() < Duration::from_secs(6));
         self.safety.flush_history().await;
         let rows = dutchman_print::history::query(&self.root, &Default::default())

@@ -196,6 +196,8 @@ async fn timeout_and_drop_kill_the_child() {
             let error = handle.await.unwrap().err().unwrap();
             assert!(error.contains("timed out") && error.contains("waiting for slice"));
         }
+        // Real time is required: the external fixture writes finished after three
+        // seconds on its own clock. Virtual time would miss a surviving child.
         tokio::time::sleep(Duration::from_millis(3200)).await;
         assert!(!dir.join("finished").exists());
     }

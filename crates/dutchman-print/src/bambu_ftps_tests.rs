@@ -353,17 +353,20 @@ async fn truncated_tls_greeting_and_cleanup_authentication_fail_closed() {
 async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
     use std::sync::{atomic::AtomicUsize, Arc};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // Each case owns its loopback server and state; overlap the real deadlines.
+    // Each case owns its loopback server and pauses only after the TLS peer stalls.
     let case = |partial| async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let connections = Arc::new(AtomicUsize::new(0));
         let observed = connections.clone();
+        let stalled = Arc::new(tokio::sync::Notify::new());
+        let reached = stalled.clone();
         let server = tokio::spawn(async move {
             let mut peers = tokio::task::JoinSet::new();
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 observed.fetch_add(1, Ordering::SeqCst);
+                let reached = reached.clone();
                 peers.spawn(async move {
                     let mut buf = [0; 4096];
                     assert!(socket.read(&mut buf).await.unwrap() > 0);
@@ -373,6 +376,7 @@ async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
                             .await
                             .unwrap();
                     }
+                    reached.notify_one();
                     while socket.read(&mut buf).await.unwrap_or(0) > 0 {}
                 });
             }
@@ -385,8 +389,8 @@ async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
             cert_sha256: Some("0".repeat(64)),
             ..Default::default()
         };
-        let started = std::time::Instant::now();
-        let result = tokio::time::timeout(
+        let started = tokio::time::Instant::now();
+        let request = tokio::time::timeout(
             Duration::from_secs(if cfg!(windows) { 12 } else { 8 }),
             upload_with_idle(
                 &config,
@@ -395,9 +399,15 @@ async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
                 Duration::from_secs(4),
                 Duration::from_secs(4),
             ),
-        )
-        .await
-        .unwrap();
+        );
+        tokio::pin!(request);
+        tokio::select! {
+            _ = stalled.notified() => {}
+            _ = &mut request => panic!("Upload completed before the TLS peer stalled"),
+        }
+        tokio::time::pause();
+        let result = request.await.unwrap();
+        tokio::time::resume();
         assert_eq!(
             result.unwrap_err().to_string(),
             "FTPS upload stopped making progress. No print was started."
@@ -407,5 +417,7 @@ async fn silent_and_partial_tls_peers_bound_ftps_without_reconnecting() {
         server.abort();
         let _ = server.await;
     };
-    tokio::join!(case(false), case(true));
+    // Separate runtimes are unnecessary: each case resumes time before returning.
+    case(false).await;
+    case(true).await;
 }

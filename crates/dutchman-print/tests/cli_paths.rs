@@ -913,6 +913,8 @@ fn interrupting_print_ends_everything_the_slicer_started() {
     assert!(!stderr(&out)
         .lines()
         .any(|line| line == "Nothing was sent to the printer."));
+    // The shell grandchild uses its own three-second clock. Wait past that
+    // boundary to detect a leaked process; Tokio time cannot drive another process.
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!leaked.exists());
 }
@@ -1264,6 +1266,7 @@ async fn stop_with_held_cli_lock_keeps_deadline_and_success_receipt() {
             .iter()
             .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
             .count();
+        // This deadline belongs to the CLI subprocess and cannot use paused time.
         if slow {
             assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
             assert!(stderr(&out).contains("Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."), "{}", stderr(&out));
@@ -1386,6 +1389,7 @@ async fn binary_stop_and_cancel_refuse_while_another_process_holds_the_printer()
             "{}",
             stderr(&out)
         );
+        // The competing CLI owns this four-second deadline on its real clock.
         if action == "stop" {
             assert!(began.elapsed() >= Duration::from_secs(4));
         }
