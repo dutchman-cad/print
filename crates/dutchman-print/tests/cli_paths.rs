@@ -3,9 +3,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::indexing_slicing)]
 use serde_json::Value;
+#[cfg(unix)]
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::process::Output;
+#[cfg(unix)]
+use std::process::{Command, Stdio};
 
 #[path = "helpers/cli.rs"]
 mod cli_helpers;
