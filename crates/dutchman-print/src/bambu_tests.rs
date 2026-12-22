@@ -1796,7 +1796,9 @@ async fn control_connection_failures_are_not_sent_and_status_is_offline() {
     }
 }
 
-#[tokio::test]
+// Nothing may connect, so no socket can race the paused clock, and Tokio does not
+// advance it while a DNS lookup is running.
+#[tokio::test(start_paused = true)]
 async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
     let fake = Fake::new().await;
     let mut cfg = config(&fake);

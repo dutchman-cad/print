@@ -1784,7 +1784,8 @@ async fn mqtt_not_sent_controls_preserve_history_and_bed_check() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
-    for action in ["stop", "pause", "resume"] {
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str| async move {
         let c = Control::new().await;
         c.clear_start().await;
         if action == "resume" {
@@ -1810,5 +1811,6 @@ async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
             .await;
         assert_eq!(c.fake.commands.lock().await.len(), count + 1, "{action}");
         c.backend.shutdown().await.unwrap();
-    }
+    };
+    tokio::join!(case("stop"), case("pause"), case("resume"));
 }
