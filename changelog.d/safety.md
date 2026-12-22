@@ -4,8 +4,8 @@
   service restart cancels them.
 - Start also needs a recent check that the bed is clear. After a Stop, a canceled print, or a
   service restart, check the bed again.
-- Start is never sent twice, because it may already have reached the printer. If the outcome is
-  uncertain, look at the printer before doing anything else.
+- Start is never sent again once it may have reached the printer. If the outcome is uncertain,
+  look at the printer before doing anything else.
 - "Nothing was sent" means exactly that: the command did not reach the printer and will not be
   sent later. When Print cannot be sure, it says so.
 - Stop ends the running job, even one started elsewhere, on printers that support it. It stays

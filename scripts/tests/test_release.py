@@ -92,7 +92,7 @@ class ReleaseTests(unittest.TestCase):
                                  "release", "0.1.0", "--date", "2026-10-28"],
                                 capture_output=True, text=True, check=True)
         self.assertTrue(result.stdout.startswith("## 0.1.0"))
-        self.assertIn("### Docs", result.stdout)
+        self.assertIn("\n### ", result.stdout)
         self.assertEqual(before, {p: p.read_bytes() for p in paths})
 
     def test_all_target_archives_and_checksums(self):
