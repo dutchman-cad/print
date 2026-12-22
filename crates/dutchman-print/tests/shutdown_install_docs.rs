@@ -72,7 +72,8 @@ fn background_example(language: &str) -> &'static str {
         .nth(1)
         .and_then(|rest| rest.split("\n## ").next())
         .unwrap();
-    let mut blocks = section.split(&format!("```{language}\n")).skip(1);
+    let fence = format!("```{language}\n");
+    let mut blocks = section.split(&fence).skip(1);
     let block = blocks.next().unwrap().split("```").next().unwrap();
     assert!(blocks.next().is_none(), "More than one {language} example");
     block
