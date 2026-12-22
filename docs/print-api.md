@@ -953,268 +953,281 @@ removal in the printer's storage before preparing again.
 ### Not-sent message inventory
 
 For confirmations, printer Pause/Resume/Stop/Clear, job Start/Cancel and queue
-confirmation/dispatch, `sent: false` identifies a refusal before dispatch. The
-SolidCraft Print panel shows the service message first, then adds “Nothing happened
-at the printer.” The second column marks wording that already communicates this.
+confirmation/dispatch, `"sent": false` in the reply is the only proof that nothing was sent.
+Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
 
-This conservative inventory includes shared refusal messages and constants: a
-read-only preflight can promote `Refused` to `NotSent`. Some shared refusals are
-also used on routes or after dispatch where they do not carry `sent: false`.
-Clearance and confirmation validation errors do not acquire that flag merely
-because no command was requested. `NotSaved` is a separate error variant.
+#### Something may have been sent: check the printer
 
-| Message or template | Already says nothing was sent |
+These messages can come after a command or a file has already reached the printer. **Look at
+the printer and read fresh status before doing anything else. Do not start the print again.**
+
+| Message or template | What may have reached the printer |
 |---|---|
-| Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | No |
-| Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | No |
-| Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | No |
-| Cannot build the Bambu command. Review the start profile. | No |
-| Cannot connect to proxy. Check proxy availability and configuration. | No |
-| Cannot connect to the printer. Nothing was sent; read fresh status and confirm again. | Yes |
-| Cannot read history-pending.json. Check the private data folder and restore a valid backup. | No |
-| Cannot read sliced 3MF metadata. | No |
-| Cannot read sliced filament settings. Prepare again. | No |
-| Cannot read sliced settings. Prepare again. | No |
-| Cannot read the FTPS reply. Check printer compatibility. | No |
-| Cannot read the printer. Nothing was sent; read fresh status and confirm again. | Yes |
-| Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname. | No |
-| Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname. | No |
-| Cannot verify the sliced nozzle diameter. Use a single-nozzle PrusaSlicer profile. | No |
-| Cannot verify the sliced nozzle diameters. Export text G-code with its settings comments. | No |
-| Check printer credentials. | No |
-| Check the HTTPS hostname. | No |
-| Choose a sliced 3MF archive. | No |
-| Choose this entry's current proposed printer and confirm again. | No |
-| Connected, but the printer has not answered the SACP module-info request. Snapmaker has not published how J1 and Artisan printers pair with network clients, so Print cannot complete a pairing step; check the touchscreen for a connection request. | No |
-| Connecting to the Snapmaker printer. | No |
-| Controller firmware information is missing. Read fresh status and review the printer. | No |
-| Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically. | No |
-| Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | No |
-| Duet command reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | No |
-| Duet does not report its nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | No |
-| Duet has no free sessions. Close another connected client or wait for its session to expire, then read status again. | No |
-| Duet reported a failed upload. Inspect storage before preparing again. | No |
-| Duet returned an unconfirmed command reply. Read fresh status to reconcile the job; the command will not be repeated. | No |
-| Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software. | No |
-| Elegoo Centauri printers are monitoring only. There is no published control contract for them, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the printer's screen or Elegoo's software. | Yes |
-| Elegoo connection lost. Reconnecting; status is not fresh until a new report arrives. | No |
-| Elegoo connection unavailable before the command was sent. Read fresh status and confirm again. | No |
-| Elegoo connection unavailable. Check the printer's host, port, and network. | No |
-| Elegoo status is stale. Wait for fresh reports. | No |
-| FTPS data TLS could not be verified. No print was started. | No |
-| FTPS data TLS did not resume the control session. No file bytes were sent. | No |
-| FTPS reply is too long. Check printer compatibility. | No |
-| FTPS TLS identity could not be verified. Check this printer's CA or fingerprint. | No |
-| FTPS upload failed and cleanup is not confirmed. Inspect storage and remove the staged file before preparing again. No print was started. | No |
-| FTPS upload stopped making progress. No print was started. | No |
-| Invalid proxy reply. Check proxy configuration. | No |
-| Job storage is full or this id is already in use. | No |
-| Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again. | No |
-| Live file changed while the command was pending. Read fresh status to reconcile the job. | No |
-| Live file identity is missing. Read fresh status. | No |
-| Live file path is missing. Read fresh status before Stop. | No |
-| Live job changed while Stop was pending. Read fresh status. | No |
-| Live job changed while the command was pending. Read fresh status. | No |
-| Machine configuration changed during upload. Prepare and review again. | No |
-| Machine configuration is missing. Review the printer before preparing. | No |
-| Machine configuration or resume macros changed. Review the printer before resuming. | No |
-| Machine identity, firmware, build volume, or nozzle information is missing. Review the printer configuration. | No |
-| Machine identity, firmware, build volume, or tool information is missing. Review the printer configuration. | No |
-| Machine identity, firmware, build volume, or tooling changed. Prepare and review again. | No |
-| Machine identity, firmware, or tooling changed during upload. Prepare and review again. | No |
-| Machine identity, firmware, or tooling changed. Prepare and review the job again. | No |
-| Map every filament with ams_mapping before starting. | No |
-| Material slot assignments are not supported yet. Use a commissioned single-material printer. | No |
-| Material slot assignments are unresolved. Use a reviewed single-extruder printer. | No |
-| Material slot assignments are unresolved. Use a reviewed single-tool Duet printer. | No |
-| Moonraker command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | No |
-| Moonraker readiness is unknown or the printer is busy. Restore Klippy ready status before starting. | No |
-| Moonraker refused the command. Read fresh status before another action. | No |
-| Moonraker upload validation failed. Inspect storage before starting. | No |
-| No available writable storage matches the configuration. Check printer storage and the storage setting. | No |
-| No live job is reported. Read status to reconcile it. | No |
-| No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer. | No |
-| No matching live job for this command. Read status to reconcile the printer. | No |
-| No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | No |
-| No matching tracked job. Read status to reconcile the printer. | No |
-| No printing module is installed, so this machine is not a printer right now. | No |
-| Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Yes |
-| OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | No |
-| OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | No |
-| OctoPrint connection, version, build volume, or tooling changed. Prepare and review again. | No |
-| OctoPrint machine profile or connection changed during upload. Prepare and review again. | No |
-| OctoPrint machine profile or connection changed. Prepare and review again. | No |
-| OctoPrint printer identity is missing. Review its connection and profile. | No |
-| OctoPrint printer profile is missing. Review its configuration. | No |
-| OctoPrint readiness is unknown, busy, or the serial connection is disconnected. Read fresh status and resolve the printer problem. | No |
-| OctoPrint refused the command. Read fresh status before another action. | No |
-| OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | No |
-| OctoPrint upload failed and remote cleanup is unconfirmed. Inspect storage and remove the staged file before preparing again. | No |
-| OctoPrint upload validation failed. Read status and inspect storage. | No |
-| Pause and resume act on a job this companion started, and Print never starts resin jobs. Pause or resume on the printer, or use Stop. | No |
-| Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action. | Yes |
-| Plate tool selection exceeds its filament metadata. Prepare and review again. | No |
-| Prepare and review the original job again. | No |
-| Prepared 3MF changed. Prepare and review again. | No |
-| Prepared file changed. Prepare and review the job again. | No |
-| Prepared file or printer changed. Prepare and review again. | No |
-| Print can send only Stop to Elegoo resin printers. Pause or resume on the printer. | No |
-| Print can Stop only jobs it started on Repetier-Server. Stop other jobs in Repetier-Server. | No |
-| Print did not start this job, so it cannot pause or resume it. Use Stop. | No |
-| Print slices FDM G-code only, and resin printers need CTB or GOO files from a resin slicer. Send resin jobs from that slicer or the printer, then monitor or Stop them here. | No |
-| Printer authentication algorithm is not supported yet. Choose a supported printer authentication method. | No |
-| Printer authentication challenge is missing. Read status again. | No |
-| Printer authentication details are missing. Check printer compatibility and read status again. | No |
-| Printer authentication failed. Nothing was sent; check its configured credentials. | Yes |
-| Printer authentication protection is not supported yet. Choose a supported printer authentication method. | No |
-| Printer control capability is missing. Review the installed pause and cancel macros. | No |
-| Printer does not support the required PUT upload API. Update PrusaLink before preparing again. | No |
-| Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname. | No |
-| Printer identity is unknown. Read fresh status before Stop. | No |
-| Printer is not idle and ready. Read status and resolve active work or attention before starting. | No |
-| Printer is not printing. Read fresh status. | No |
-| Printer job changed while reading status. Read status again. | No |
-| Printer model, tooling, material, or plate profiles changed. Prepare and review again. | No |
-| Printer nozzle diameter is unknown or invalid. Set nozzle_diameter to the installed size when the printer does not report it. | No |
-| Printer nozzle diameter is unknown. Check the selected printer profile before preparing again. | No |
-| Printer profiles changed. Prepare and review again. | No |
-| Printer readiness is unknown or attention is required. Read fresh status before resuming. | No |
-| Printer readiness is unknown or this transition is unavailable. Read fresh status. | No |
-| Printer refused Start. Read status to reconcile the job. Start will not be repeated. | No |
-| Printer refused Stop. Read fresh status before another action. | No |
-| Printer refused the FTPS operation. Check storage, LAN control permission, and printer compatibility. | No |
-| Printer refused the job command. Read status before another action. | No |
-| Printer refused the upload. Check storage before preparing again. | No |
-| Printer requires authentication. Check printer credentials. | No |
-| Printer serial or firmware is missing. Check PrusaLink setup and update its firmware before preparing again. | No |
-| Printer storage is ambiguous. Set storage to one available writable storage path name. | No |
-| Printer storage is unavailable. Read storage again. | No |
-| Printer storage path is not supported. Check printer storage. | No |
-| Proxy cannot reach the printer. Check printer availability. | No |
-| Proxy connection failed. Check proxy availability. | No |
-| Proxy connection timed out. Check proxy availability. | No |
-| Proxy refused the tunnel. Check proxy access rules. | No |
-| Proxy refused the tunnel. Check proxy configuration. | No |
-| Proxy reply failed. Check proxy availability. | No |
-| Proxy reply is too large. Check proxy configuration. | No |
-| Proxy requires authentication. Check proxy credentials. | No |
-| PrusaLink command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | No |
-| Queue a prepared, ready service job. | No |
-| Queueing the job is not confirmed. Read status to reconcile the intended file and job. Start will not be repeated. | No |
-| Removing the queued job is not confirmed. Read fresh status before another action. | No |
-| Repetier-Server command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | No |
-| Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | No |
-| Repetier-Server does not report a nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | No |
-| Repetier-Server printer configuration lists no extruders. Review the printer configuration. | No |
-| Repetier-Server refused the request. Read fresh status before another action. | No |
-| Repetier-Server refused the upload. Inspect its model list before preparing again. | No |
-| Repetier-Server reported a failed upload. Inspect its model list before preparing again. | No |
-| Repetier-Server reports no paused state, so a paused job cannot be verified. Resume the job in Repetier-Server. | No |
-| Repetier-Server reports too little free disk space for this G-code. Free space on the server, then start again. | No |
-| Repetier-Server returned another printer's configuration. Check slug. | No |
-| Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server. | No |
-| Request a queue confirmation before dispatch. | No |
-| Resin job preparation and Start are not supported yet. Send jobs from a resin slicer or the printer; monitor or Stop them here. | No |
-| Resume behaviour has not been commissioned. Review the printer macros and set resume_commissioned before resuming. | No |
-| Review the printer configuration and commission resume before resuming. | No |
-| Selected file differs from the reviewed upload. Read status and review selection before starting. | No |
-| Server version, firmware, or build volume is missing. Review the Repetier-Server printer configuration. | No |
-| Server, machine configuration, build volume, or tooling changed. Prepare and review again. | No |
-| Set the nozzle diameter in millimetres, greater than 0 and at most 10. | No |
-| Sliced 3MF has too many entries. | No |
-| Sliced 3MF metadata exceeds the size limit. | No |
-| Sliced 3MF metadata is missing. Prepare and review it again. | No |
-| Sliced filament list is unknown. Prepare again. | No |
-| Sliced filament list is unknown. Prepare with filament_type metadata before starting. | No |
-| Sliced G-code changes tools with ACTIVATE_EXTRUDER, which cannot be checked. Slice with T tool commands. | No |
-| Sliced G-code selects an unknown tool. Slice for an installed tool. | No |
-| Sliced G-code selects no tool. Slice with a Snapmaker U1 profile that selects the print tool. | No |
-| Sliced nozzle diameter is missing. Export PrusaSlicer text G-code with its settings comments. | No |
-| Sliced nozzle diameter is missing. Export text G-code with its settings comments. | No |
-| Sliced nozzle diameter is missing. Prepare with nozzle_diameter metadata. | No |
-| Sliced nozzle settings are ambiguous. Prepare a single-nozzle profile. | No |
-| Sliced nozzle settings disagree. Prepare and review again. | No |
-| Snapmaker 2.0 control is not supported yet. Use the touchscreen or Snapmaker Luban. | No |
-| Snapmaker 2.0 printers are monitoring only. Snapmaker has not published an HTTP contract for uploading, starting, pausing, resuming, or stopping a job on them, only connect, status, and disconnect, so Print never sends one. Use the touchscreen or Snapmaker Luban. | Yes |
-| Snapmaker connection lost. Reconnecting; status is not fresh until a new reply arrives. | No |
-| Snapmaker connection unavailable. Check the printer's host, port, and network, then read status again. | No |
-| Snapmaker connection unavailable. Check the printer's host, port, and network. | No |
-| Snapmaker did not confirm the connection in time, so Print kept no connection. Approve the request on the touchscreen when it appears, then retry by reading status again. | No |
-| Snapmaker has not published the print state, so Print never reports idle or printing. | No |
-| Snapmaker has published only IDLE, so Print does not recognise this status. Check the printer. | No |
-| Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban. | No |
-| Snapmaker J1 and Artisan printers are monitoring only. Snapmaker has not published the SACP commands for 3D printing, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the touchscreen or Snapmaker Luban. | Yes |
-| Snapmaker status is stale. Wait for fresh replies. | No |
-| Snapmaker status is stale. Wait for fresh status. | No |
-| Staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | No |
-| Staging file already exists. Prepare a new job after inspecting storage. | No |
-| Staging model already exists. Prepare a new job after inspecting the Repetier-Server model list. | No |
-| Start configuration changed. Prepare and review again. | No |
-| Start is not confirmed. Read status to reconcile the job. | No |
-| Start was already attempted or cancelled. Read status; do not repeat Start. | No |
-| Start was already attempted. Check printer status to see whether the job started; do not repeat Start. | No |
-| Start was already attempted. Read status to reconcile it; Start will not be repeated. | No |
-| Stop is not confirmed after waiting. Read fresh status; do not repeat the command. | No |
-| Stop is not supported yet for this printer. Use the printer controls. | No |
-| Storage has insufficient or unknown free space. Check printer storage. | No |
-| Stored file identity differs from the tracked job. Read fresh status. | No |
-| The active toolhead is unknown. Read fresh status and review the printer. | No |
-| The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status. | No |
-| The connection failed while sending the command. It may have reached the printer and will not be resent; read fresh status. | No |
-| The Duet session expired before the command was accepted. It was not resent; read fresh status before another action. | No |
-| The installed head is not a printing head, so this machine is not a printer right now. | No |
-| The job completed before Stop was confirmed. Read fresh status. | No |
-| The job ended while the command was pending. Read fresh status. | No |
-| The job is already in that state. Read fresh status before another action. | No |
-| The live job changed. Confirm Stop again. | No |
-| The live job changed. Read fresh status and confirm Stop again. | No |
-| The live job differs from the reviewed job or readiness is unknown. Read fresh status. | No |
-| The live job differs from the reviewed job. Read fresh status and confirm again. | No |
-| The printer changed since you confirmed. Ask for a new confirmation. | No |
-| The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Yes |
-| The printer connection was lost before the command was sent. It was not sent; read fresh status. | Yes |
-| The printer did not accept the sign-in. Nothing was sent; check its access key, then confirm again. | Yes |
-| The printer has no active job. Read fresh status before another action. | No |
-| The printer is busy or its readiness is unknown. Check printer status before starting. | No |
-| The printer reports a different mainboard than mainboard_id. Check the configured host. | No |
-| The proposed printer changed. Ask for a new queue confirmation. | No |
-| The queued job started while its removal was pending. Read fresh status before another action. | No |
-| The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start. | No |
-| The right-aligned-five convention supports at most four filaments and slots 0–3. | No |
-| The running job could not be identified. Read fresh status before Stop. | No |
-| The service restarted. Ask for a new confirmation. | No |
-| The sliced filament material could not be read. Prepare again. | No |
-| The sliced nozzle setting could not be read. Prepare again. | No |
-| The Snapmaker connect reply carried no usable token. Read status again to retry. | No |
-| The Snapmaker printer no longer accepts this connection. Read status again to request a new one, then approve it on the touchscreen. | No |
-| The Snapmaker printer refused the connection request. Check the touchscreen, then read status again. | No |
-| The tracked job changed. Read fresh status before another action. | No |
-| The uploaded file differs from the reviewed file. Check its stored name, location, type, and size. | No |
-| The uploaded file differs from the reviewed file. Prepare and review the job again. | No |
-| This confirmation is no longer available. Ask for a new confirmation. | No |
-| This entry is already reviewed for another printer. Remove it and queue the original job again. | No |
-| This job has already ended. Read fresh status before another action. | No |
-| This job is already queued. | No |
-| This printer does not support this action. Choose a supported control. | No |
-| This printer does not support {action}. Choose a supported control. | No |
-| Toolhead configuration is incomplete. Review the printer's extruder settings. | No |
-| Upload failed and cleanup is not confirmed. Inspect printer storage and remove the staged file before preparing again. No print was started. | No |
-| Upload failed and remote cleanup is not confirmed. Inspect Duet storage and remove the staged file before preparing again. | No |
-| Upload failed and remote cleanup is not confirmed. Inspect Moonraker storage and remove the staged file before preparing again. | No |
-| Upload failed and remote cleanup is not confirmed. Inspect the Repetier-Server model list and remove the staged model before preparing again. | No |
-| Uploaded file differs from the reviewed name or size. Prepare again. | No |
-| Uploaded file metadata differs from the reviewed name or size. Prepare again. | No |
-| Uploaded file size differs from the prepared bytes. No print was started. | No |
-| Uploaded model differs from the reviewed name or size. Prepare again. | No |
-| Use a sliced .gcode.3mf basename and at most 200 MiB of prepared bytes. | No |
-| Use plain filament names of at most 128 bytes. | No |
-| Use text G-code. Binary G-code support is not established for this printer. | No |
-| Use text plate G-code in the sliced 3MF. | No |
-| Use the staged .gcode.3mf basename for cleanup. | No |
-| Waiting for a Snapmaker SACP reply. | No |
-| Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | No |
-| Waiting for fresh Elegoo status. | No |
+| Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | The command |
+| Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically. | The command |
+| Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
+| Duet command reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | The command |
+| Duet reported a failed upload. Inspect storage before preparing again. | A file |
+| Duet returned an unconfirmed command reply. Read fresh status to reconcile the job; the command will not be repeated. | The command |
+| FTPS upload failed and cleanup is not confirmed. Inspect storage and remove the staged file before preparing again. No print was started. | A file |
+| FTPS upload stopped making progress. No print was started. | A file |
+| Live file changed while the command was pending. Read fresh status to reconcile the job. | The command |
+| Live job changed while Stop was pending. Read fresh status. | The command |
+| Live job changed while the command was pending. Read fresh status. | The command |
+| Moonraker command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
+| Moonraker refused the command. Read fresh status before another action. | The command |
+| Moonraker upload validation failed. Inspect storage before starting. | A file |
+| OctoPrint command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
+| OctoPrint refused the command. Read fresh status before another action. | The command |
+| OctoPrint upload failed and remote cleanup is unconfirmed. Inspect storage and remove the staged file before preparing again. | A file |
+| OctoPrint upload validation failed. Read status and inspect storage. | A file |
+| Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action. | The command |
+| Printer refused Start. Read status to reconcile the job. Start will not be repeated. | The command |
+| Printer refused Stop. Read fresh status before another action. | The command |
+| Printer refused the job command. Read status before another action. | The command |
+| Printer refused the upload. Check storage before preparing again. | A file |
+| PrusaLink command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
+| Queueing the job is not confirmed. Read status to reconcile the intended file and job. Start will not be repeated. | The command |
+| Removing the queued job is not confirmed. Read fresh status before another action. | The command |
+| Repetier-Server command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
+| Repetier-Server refused the request. Read fresh status before another action. | The command |
+| Repetier-Server refused the upload. Inspect its model list before preparing again. | A file |
+| Repetier-Server reported a failed upload. Inspect its model list before preparing again. | A file |
+| Selected file differs from the reviewed upload. Read status and review selection before starting. | A file |
+| Start is not confirmed. Read status to reconcile the job. | The command |
+| Start was already attempted or cancelled. Read status; do not repeat Start. | The command |
+| Start was already attempted. Check printer status to see whether the job started; do not repeat Start. | The command |
+| Start was already attempted. Read status to reconcile it; Start will not be repeated. | The command |
+| Stop is not confirmed after waiting. Read fresh status; do not repeat the command. | The command |
+| The command send was not confirmed. It may have reached the printer and will not be resent; read fresh status. | The command |
+| The connection failed while sending the command. It may have reached the printer and will not be resent; read fresh status. | The command |
+| The Duet session expired before the command was accepted. It was not resent; read fresh status before another action. | The command |
+| The job completed before Stop was confirmed. Read fresh status. | The command |
+| The job ended while the command was pending. Read fresh status. | The command |
+| The queued job started while its removal was pending. Read fresh status before another action. | The command |
+| The reply to Start was lost. Check printer status to see whether the job started; do not repeat Start. | The command |
+| Upload failed and cleanup is not confirmed. Inspect printer storage and remove the staged file before preparing again. No print was started. | A file |
+| Upload failed and remote cleanup is not confirmed. Inspect Duet storage and remove the staged file before preparing again. | A file |
+| Upload failed and remote cleanup is not confirmed. Inspect Moonraker storage and remove the staged file before preparing again. | A file |
+| Upload failed and remote cleanup is not confirmed. Inspect the Repetier-Server model list and remove the staged model before preparing again. | A file |
+| Uploaded file size differs from the prepared bytes. No print was started. | A file |
+
+#### Refused, usually before sending
+
+The second column says what the message tells you:
+
+- **Nothing was sent**: Print uses this message only when nothing reached the printer.
+- **Check `sent`**: nothing was sent only if the reply has `"sent": false`. Without it, treat the
+  outcome as uncertain and check the printer first. Some of these messages are shared with
+  routes that send nothing, or can come after sending.
+
+The SolidCraft Print panel shows the service message first. When nothing was sent and the message
+does not say so, it adds “Nothing happened at the printer.”
+
+| Message or template | What it tells you |
+|---|---|
+| Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
+| Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | Nothing was sent |
+| Cannot build the Bambu command. Review the start profile. | Nothing was sent |
+| Cannot connect to proxy. Check proxy availability and configuration. | Check `sent` |
+| Cannot connect to the printer. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
+| Cannot read history-pending.json. Check the private data folder and restore a valid backup. | Check `sent` |
+| Cannot read sliced 3MF metadata. | Check `sent` |
+| Cannot read sliced filament settings. Prepare again. | Check `sent` |
+| Cannot read sliced settings. Prepare again. | Check `sent` |
+| Cannot read the FTPS reply. Check printer compatibility. | Check `sent` |
+| Cannot read the printer. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
+| Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname. | Check `sent` |
+| Cannot verify the PrusaLink HTTPS connection. Check the certificate trust and hostname. | Check `sent` |
+| Cannot verify the sliced nozzle diameter. Use a single-nozzle PrusaSlicer profile. | Check `sent` |
+| Cannot verify the sliced nozzle diameters. Export text G-code with its settings comments. | Check `sent` |
+| Check printer credentials. | Check `sent` |
+| Check the HTTPS hostname. | Check `sent` |
+| Choose a sliced 3MF archive. | Check `sent` |
+| Choose this entry's current proposed printer and confirm again. | Check `sent` |
+| Connected, but the printer has not answered the SACP module-info request. Snapmaker has not published how J1 and Artisan printers pair with network clients, so Print cannot complete a pairing step; check the touchscreen for a connection request. | Check `sent` |
+| Connecting to the Snapmaker printer. | Check `sent` |
+| Controller firmware information is missing. Read fresh status and review the printer. | Check `sent` |
+| Duet does not report its nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
+| Duet has no free sessions. Close another connected client or wait for its session to expire, then read status again. | Check `sent` |
+| Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software. | Check `sent` |
+| Elegoo Centauri printers are monitoring only. There is no published control contract for them, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the printer's screen or Elegoo's software. | Nothing was sent |
+| Elegoo connection lost. Reconnecting; status is not fresh until a new report arrives. | Check `sent` |
+| Elegoo connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
+| Elegoo connection unavailable. Check the printer's host, port, and network. | Check `sent` |
+| Elegoo status is stale. Wait for fresh reports. | Check `sent` |
+| FTPS data TLS could not be verified. No print was started. | Check `sent` |
+| FTPS data TLS did not resume the control session. No file bytes were sent. | Check `sent` |
+| FTPS reply is too long. Check printer compatibility. | Check `sent` |
+| FTPS TLS identity could not be verified. Check this printer's CA or fingerprint. | Check `sent` |
+| Invalid proxy reply. Check proxy configuration. | Check `sent` |
+| Job storage is full or this id is already in use. | Check `sent` |
+| Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again. | Nothing was sent |
+| Live file identity is missing. Read fresh status. | Nothing was sent |
+| Live file path is missing. Read fresh status before Stop. | Nothing was sent |
+| Machine configuration changed during upload. Prepare and review again. | Check `sent` |
+| Machine configuration is missing. Review the printer before preparing. | Check `sent` |
+| Machine configuration or resume macros changed. Review the printer before resuming. | Nothing was sent |
+| Machine identity, firmware, build volume, or nozzle information is missing. Review the printer configuration. | Check `sent` |
+| Machine identity, firmware, build volume, or tool information is missing. Review the printer configuration. | Check `sent` |
+| Machine identity, firmware, build volume, or tooling changed. Prepare and review again. | Check `sent` |
+| Machine identity, firmware, or tooling changed during upload. Prepare and review again. | Check `sent` |
+| Machine identity, firmware, or tooling changed. Prepare and review the job again. | Check `sent` |
+| Map every filament with ams_mapping before starting. | Check `sent` |
+| Material slot assignments are not supported yet. Use a commissioned single-material printer. | Check `sent` |
+| Material slot assignments are unresolved. Use a reviewed single-extruder printer. | Check `sent` |
+| Material slot assignments are unresolved. Use a reviewed single-tool Duet printer. | Check `sent` |
+| Moonraker readiness is unknown or the printer is busy. Restore Klippy ready status before starting. | Check `sent` |
+| No available writable storage matches the configuration. Check printer storage and the storage setting. | Check `sent` |
+| No live job is reported. Read status to reconcile it. | Nothing was sent |
+| No matching live job for this command or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
+| No matching live job for this command. Read status to reconcile the printer. | Nothing was sent |
+| No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
+| No matching tracked job. Read status to reconcile the printer. | Nothing was sent |
+| No printing module is installed, so this machine is not a printer right now. | Check `sent` |
+| Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Nothing was sent |
+| OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | Check `sent` |
+| OctoPrint connection, version, build volume, or tooling changed. Prepare and review again. | Check `sent` |
+| OctoPrint machine profile or connection changed during upload. Prepare and review again. | Check `sent` |
+| OctoPrint machine profile or connection changed. Prepare and review again. | Check `sent` |
+| OctoPrint printer identity is missing. Review its connection and profile. | Check `sent` |
+| OctoPrint printer profile is missing. Review its configuration. | Check `sent` |
+| OctoPrint readiness is unknown, busy, or the serial connection is disconnected. Read fresh status and resolve the printer problem. | Check `sent` |
+| OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | Check `sent` |
+| Pause and resume act on a job this companion started, and Print never starts resin jobs. Pause or resume on the printer, or use Stop. | Check `sent` |
+| Plate tool selection exceeds its filament metadata. Prepare and review again. | Check `sent` |
+| Prepare and review the original job again. | Check `sent` |
+| Prepared 3MF changed. Prepare and review again. | Check `sent` |
+| Prepared file changed. Prepare and review the job again. | Check `sent` |
+| Prepared file or printer changed. Prepare and review again. | Check `sent` |
+| Print can send only Stop to Elegoo resin printers. Pause or resume on the printer. | Check `sent` |
+| Print can Stop only jobs it started on Repetier-Server. Stop other jobs in Repetier-Server. | Check `sent` |
+| Print did not start this job, so it cannot pause or resume it. Use Stop. | Nothing was sent |
+| Print slices FDM G-code only, and resin printers need CTB or GOO files from a resin slicer. Send resin jobs from that slicer or the printer, then monitor or Stop them here. | Check `sent` |
+| Printer authentication algorithm is not supported yet. Choose a supported printer authentication method. | Check `sent` |
+| Printer authentication challenge is missing. Read status again. | Check `sent` |
+| Printer authentication details are missing. Check printer compatibility and read status again. | Check `sent` |
+| Printer authentication failed. Nothing was sent; check its configured credentials. | Nothing was sent |
+| Printer authentication protection is not supported yet. Choose a supported printer authentication method. | Check `sent` |
+| Printer control capability is missing. Review the installed pause and cancel macros. | Nothing was sent |
+| Printer does not support the required PUT upload API. Update PrusaLink before preparing again. | Check `sent` |
+| Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname. | Check `sent` |
+| Printer identity is unknown. Read fresh status before Stop. | Nothing was sent |
+| Printer is not idle and ready. Read status and resolve active work or attention before starting. | Check `sent` |
+| Printer is not printing. Read fresh status. | Nothing was sent |
+| Printer job changed while reading status. Read status again. | Check `sent` |
+| Printer model, tooling, material, or plate profiles changed. Prepare and review again. | Check `sent` |
+| Printer nozzle diameter is unknown or invalid. Set nozzle_diameter to the installed size when the printer does not report it. | Check `sent` |
+| Printer nozzle diameter is unknown. Check the selected printer profile before preparing again. | Check `sent` |
+| Printer profiles changed. Prepare and review again. | Check `sent` |
+| Printer readiness is unknown or attention is required. Read fresh status before resuming. | Nothing was sent |
+| Printer readiness is unknown or this transition is unavailable. Read fresh status. | Nothing was sent |
+| Printer refused the FTPS operation. Check storage, LAN control permission, and printer compatibility. | Check `sent` |
+| Printer requires authentication. Check printer credentials. | Check `sent` |
+| Printer serial or firmware is missing. Check PrusaLink setup and update its firmware before preparing again. | Check `sent` |
+| Printer storage is ambiguous. Set storage to one available writable storage path name. | Check `sent` |
+| Printer storage is unavailable. Read storage again. | Check `sent` |
+| Printer storage path is not supported. Check printer storage. | Check `sent` |
+| Proxy cannot reach the printer. Check printer availability. | Check `sent` |
+| Proxy connection failed. Check proxy availability. | Check `sent` |
+| Proxy connection timed out. Check proxy availability. | Check `sent` |
+| Proxy refused the tunnel. Check proxy access rules. | Check `sent` |
+| Proxy refused the tunnel. Check proxy configuration. | Check `sent` |
+| Proxy reply failed. Check proxy availability. | Check `sent` |
+| Proxy reply is too large. Check proxy configuration. | Check `sent` |
+| Proxy requires authentication. Check proxy credentials. | Check `sent` |
+| Queue a prepared, ready service job. | Check `sent` |
+| Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | Check `sent` |
+| Repetier-Server does not report a nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
+| Repetier-Server printer configuration lists no extruders. Review the printer configuration. | Check `sent` |
+| Repetier-Server reports no paused state, so a paused job cannot be verified. Resume the job in Repetier-Server. | Check `sent` |
+| Repetier-Server reports too little free disk space for this G-code. Free space on the server, then start again. | Check `sent` |
+| Repetier-Server returned another printer's configuration. Check slug. | Check `sent` |
+| Repetier-Server's stopJob cannot name the job it stops, so Stop is available only for a job this companion started. Stop other jobs in Repetier-Server. | Check `sent` |
+| Request a queue confirmation before dispatch. | Check `sent` |
+| Resin job preparation and Start are not supported yet. Send jobs from a resin slicer or the printer; monitor or Stop them here. | Check `sent` |
+| Resume behaviour has not been commissioned. Review the printer macros and set resume_commissioned before resuming. | Check `sent` |
+| Review the printer configuration and commission resume before resuming. | Nothing was sent |
+| Server version, firmware, or build volume is missing. Review the Repetier-Server printer configuration. | Check `sent` |
+| Server, machine configuration, build volume, or tooling changed. Prepare and review again. | Check `sent` |
+| Set the nozzle diameter in millimetres, greater than 0 and at most 10. | Check `sent` |
+| Sliced 3MF has too many entries. | Check `sent` |
+| Sliced 3MF metadata exceeds the size limit. | Check `sent` |
+| Sliced 3MF metadata is missing. Prepare and review it again. | Check `sent` |
+| Sliced filament list is unknown. Prepare again. | Check `sent` |
+| Sliced filament list is unknown. Prepare with filament_type metadata before starting. | Check `sent` |
+| Sliced G-code changes tools with ACTIVATE_EXTRUDER, which cannot be checked. Slice with T tool commands. | Check `sent` |
+| Sliced G-code selects an unknown tool. Slice for an installed tool. | Check `sent` |
+| Sliced G-code selects no tool. Slice with a Snapmaker U1 profile that selects the print tool. | Check `sent` |
+| Sliced nozzle diameter is missing. Export PrusaSlicer text G-code with its settings comments. | Check `sent` |
+| Sliced nozzle diameter is missing. Export text G-code with its settings comments. | Check `sent` |
+| Sliced nozzle diameter is missing. Prepare with nozzle_diameter metadata. | Check `sent` |
+| Sliced nozzle settings are ambiguous. Prepare a single-nozzle profile. | Check `sent` |
+| Sliced nozzle settings disagree. Prepare and review again. | Check `sent` |
+| Snapmaker 2.0 control is not supported yet. Use the touchscreen or Snapmaker Luban. | Check `sent` |
+| Snapmaker 2.0 printers are monitoring only. Snapmaker has not published an HTTP contract for uploading, starting, pausing, resuming, or stopping a job on them, only connect, status, and disconnect, so Print never sends one. Use the touchscreen or Snapmaker Luban. | Nothing was sent |
+| Snapmaker connection lost. Reconnecting; status is not fresh until a new reply arrives. | Check `sent` |
+| Snapmaker connection unavailable. Check the printer's host, port, and network, then read status again. | Check `sent` |
+| Snapmaker connection unavailable. Check the printer's host, port, and network. | Check `sent` |
+| Snapmaker did not confirm the connection in time, so Print kept no connection. Approve the request on the touchscreen when it appears, then retry by reading status again. | Check `sent` |
+| Snapmaker has not published the print state, so Print never reports idle or printing. | Check `sent` |
+| Snapmaker has published only IDLE, so Print does not recognise this status. Check the printer. | Check `sent` |
+| Snapmaker J1 and Artisan control is not supported yet. Use the touchscreen or Snapmaker Luban. | Check `sent` |
+| Snapmaker J1 and Artisan printers are monitoring only. Snapmaker has not published the SACP commands for 3D printing, so Print never uploads, starts, pauses, resumes, or stops a job on them. Use the touchscreen or Snapmaker Luban. | Nothing was sent |
+| Snapmaker status is stale. Wait for fresh replies. | Check `sent` |
+| Snapmaker status is stale. Wait for fresh status. | Check `sent` |
+| Staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | Check `sent` |
+| Staging file already exists. Prepare a new job after inspecting storage. | Check `sent` |
+| Staging model already exists. Prepare a new job after inspecting the Repetier-Server model list. | Check `sent` |
+| Start configuration changed. Prepare and review again. | Check `sent` |
+| Stop is not supported yet for this printer. Use the printer controls. | Nothing was sent |
+| Storage has insufficient or unknown free space. Check printer storage. | Check `sent` |
+| Stored file identity differs from the tracked job. Read fresh status. | Check `sent` |
+| The active toolhead is unknown. Read fresh status and review the printer. | Check `sent` |
+| The installed head is not a printing head, so this machine is not a printer right now. | Check `sent` |
+| The job is already in that state. Read fresh status before another action. | Nothing was sent |
+| The live job changed. Confirm Stop again. | Nothing was sent |
+| The live job changed. Read fresh status and confirm Stop again. | Nothing was sent |
+| The live job differs from the reviewed job or readiness is unknown. Read fresh status. | Nothing was sent |
+| The live job differs from the reviewed job. Read fresh status and confirm again. | Nothing was sent |
+| The printer changed since you confirmed. Ask for a new confirmation. | Check `sent` |
+| The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
+| The printer connection was lost before the command was sent. It was not sent; read fresh status. | Nothing was sent |
+| The printer did not accept the sign-in. Nothing was sent; check its access key, then confirm again. | Nothing was sent |
+| The printer has no active job. Read fresh status before another action. | Nothing was sent |
+| The printer is busy or its readiness is unknown. Check printer status before starting. | Check `sent` |
+| The printer reports a different mainboard than mainboard_id. Check the configured host. | Check `sent` |
+| The proposed printer changed. Ask for a new queue confirmation. | Check `sent` |
+| The right-aligned-five convention supports at most four filaments and slots 0–3. | Check `sent` |
+| The running job could not be identified. Read fresh status before Stop. | Nothing was sent |
+| The service restarted. Ask for a new confirmation. | Check `sent` |
+| The sliced filament material could not be read. Prepare again. | Check `sent` |
+| The sliced nozzle setting could not be read. Prepare again. | Check `sent` |
+| The Snapmaker connect reply carried no usable token. Read status again to retry. | Check `sent` |
+| The Snapmaker printer no longer accepts this connection. Read status again to request a new one, then approve it on the touchscreen. | Check `sent` |
+| The Snapmaker printer refused the connection request. Check the touchscreen, then read status again. | Check `sent` |
+| The tracked job changed. Read fresh status before another action. | Nothing was sent |
+| The uploaded file differs from the reviewed file. Check its stored name, location, type, and size. | Check `sent` |
+| The uploaded file differs from the reviewed file. Prepare and review the job again. | Check `sent` |
+| This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
+| This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
+| This job has already ended. Read fresh status before another action. | Nothing was sent |
+| This job is already queued. | Check `sent` |
+| This printer does not support this action. Choose a supported control. | Check `sent` |
+| This printer does not support {action}. Choose a supported control. | Nothing was sent |
+| Toolhead configuration is incomplete. Review the printer's extruder settings. | Check `sent` |
+| Uploaded file differs from the reviewed name or size. Prepare again. | Check `sent` |
+| Uploaded file metadata differs from the reviewed name or size. Prepare again. | Check `sent` |
+| Uploaded model differs from the reviewed name or size. Prepare again. | Check `sent` |
+| Use a sliced .gcode.3mf basename and at most 200 MiB of prepared bytes. | Check `sent` |
+| Use plain filament names of at most 128 bytes. | Check `sent` |
+| Use text G-code. Binary G-code support is not established for this printer. | Check `sent` |
+| Use text plate G-code in the sliced 3MF. | Check `sent` |
+| Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
+| Waiting for a Snapmaker SACP reply. | Check `sent` |
+| Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
+| Waiting for fresh Elegoo status. | Check `sent` |
 
 <!-- not-sent-boundaries
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505

@@ -2372,8 +2372,7 @@ contains “nothing was sent”, “[not sent](#words-used-here)” or “was no
 establish delivery. Both kinds of failure exit unsuccessfully.
 Read fresh status and request a new confirmation
 before dispatching again. The [API not-sent inventory](print-api.md#not-sent-message-inventory)
-lists the service wording and marks messages that repeat the Print panel’s
-“Nothing happened at the printer.” line. If the cleared marker cannot be saved, restart retains the
+lists the service wording, starting with the messages that can come after something was sent. If the cleared marker cannot be saved, restart retains the
 reservation. Restart never dispatches that reserved entry automatically; a saved
 not-sent refusal still requires fresh confirmation and a new bed check.
 Otherwise, once a backend Start attempt begins, dispatch is durably

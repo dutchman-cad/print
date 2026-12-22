@@ -221,6 +221,96 @@ fn not_sent_boundaries_require_inventory_review() {
     assert_eq!(actual, expected, "Review every changed error boundary, list its messages in the not-sent table, then update its SHA-256 inventory entry. Include Refused preflight conversions.");
 }
 
+/// The rows of one inventory table: message and second column.
+fn rows<'a>(docs: &'a str, heading: &str) -> Vec<(&'a str, &'a str)> {
+    docs.split(heading)
+        .nth(1)
+        .unwrap()
+        .split("\n#### ")
+        .next()
+        .unwrap()
+        .split("<!-- not-sent-boundaries")
+        .next()
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("| ")?
+                .strip_suffix(" |")?
+                .rsplit_once(" | ")
+        })
+        .skip(1)
+        .collect()
+}
+
+fn sources(dir: &Path, test_only: &BTreeSet<String>, found: &mut String) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() {
+            sources(&path, test_only, found);
+        } else if name.ends_with(".rs") && !name.contains("test") && !test_only.contains(&name) {
+            found.push_str(&production(&fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+/// Nobody may read a message that can follow a sent command as "nothing was sent".
+#[test]
+fn messages_that_can_follow_a_send_are_listed_apart() {
+    let docs = include_str!("../../../docs/print-api.md");
+    let maybe = rows(
+        docs,
+        "\n#### Something may have been sent: check the printer\n",
+    );
+    let refused = rows(docs, "\n#### Refused, usually before sending\n");
+    assert!(maybe.len() > 40 && refused.len() > 150);
+    for (message, sent) in &maybe {
+        assert!(
+            ["The command", "A file"].contains(sent),
+            "{message}: {sent}"
+        );
+    }
+    for (message, sent) in &refused {
+        assert!(
+            ["Nothing was sent", "Check `sent`"].contains(sent),
+            "{message}: {sent}"
+        );
+        for phrase in [
+            "not confirmed after waiting",
+            "reply was lost",
+            "was pending",
+            "already attempted",
+            "may have reached the printer",
+            "cleanup is not confirmed",
+        ] {
+            assert!(!message.contains(phrase), "List apart: {message}");
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut test_only, mut source) = (BTreeSet::new(), String::new());
+    test_only_files(&root, &mut test_only);
+    sources(&root, &test_only, &mut source);
+    for expression in boundaries(&source) {
+        let unsent = expression.starts_with("NotSent") || expression.starts_with("not_sent");
+        for literal in expression.split('"').skip(1).step_by(2) {
+            if unsent {
+                assert!(
+                    !maybe.iter().any(|(message, _)| *message == literal),
+                    "Print sends this only when nothing was sent: {literal}"
+                );
+            } else {
+                assert!(
+                    !refused.iter().any(|(message, sent)| *message == literal
+                        && *sent == "Nothing was sent"
+                        && !message.to_lowercase().contains("nothing was sent")
+                        && !message.contains("not sent")),
+                    "Nothing in the code says this was not sent: {literal}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn scanner_detects_new_literal_and_indirect_messages() {
     let original = boundaries("Error::NotSent(message.into())");
