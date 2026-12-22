@@ -183,3 +183,37 @@ fn control_route_error_schemas_document_not_sent() {
         "Review control route error schema coverage"
     );
 }
+
+#[test]
+fn install_guide_filenames_match_source_constants() {
+    let guide = include_str!("../../../docs/print.md");
+    let section = guide
+        .split("## Move, back up or remove an install\n")
+        .nth(1)
+        .unwrap()
+        .split("\n## ")
+        .next()
+        .unwrap();
+    for (source, constant) in [
+        (include_str!("../src/config.rs"), "CONFIG_FILE"),
+        (include_str!("../src/main.rs"), "SERVICE_LOCK_FILE"),
+    ] {
+        let declaration = format!("const {constant}: &str = \"");
+        let filename = source
+            .split(&declaration)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(
+            section.contains(&format!("`{filename}`")),
+            "Document {constant}: {filename}"
+        );
+        assert!(
+            source.contains(&format!(".join({constant})")),
+            "Use the documented constant"
+        );
+    }
+    assert!(section.contains("(#saved-service-state)"));
+}

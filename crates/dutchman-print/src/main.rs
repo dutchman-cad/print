@@ -516,7 +516,8 @@ async fn run(args: Args) -> Result<(), CliError> {
     result
 }
 fn server_lock(data: &Path) -> Result<Lock, String> {
-    let path = data.join("serve.lock");
+    const SERVICE_LOCK_FILE: &str = "serve.lock";
+    let path = data.join(SERVICE_LOCK_FILE);
     Lock::take(path).ok_or_else(|| {
         "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
     })

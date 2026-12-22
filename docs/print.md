@@ -912,6 +912,52 @@ Use the manager's normal stop command and wait for process exit before restartin
 Avoid immediate forced termination such as SIGKILL or `docker kill`: it skips the
 six-second shutdown and can interrupt a confirmed Stop or Cancel already in flight.
 
+## Move, back up or remove an install
+
+Stop the service with its manager and wait for process exit first (see
+[Service shutdown](#service-shutdown)); finish any CLI commands too. This lets pending
+requests and saves finish and prevents a backup mixing different checkpoints. Stopping
+Print does not stop a physical print. Never run both computers against the same printer.
+
+The config folder holds `config.toml` (or your chosen `--config` file); interrupted `init`
+can leave a `config.toml.init-*` staging file. For every automatic data-folder file,
+including job contents, lock files such as `serve.lock`, and replacement scratch files,
+use the [saved-state inventory](#saved-service-state). User-selected output files and
+externally referenced slicer profiles, certificates and keys may live elsewhere.
+Config can contain printer passwords, API keys and access codes; the service password is
+provided separately through the environment. Confirmation state contains challenges and
+replay-protection hashes. Job inputs, previews, snapshots and history contain private
+designs, names or paths. Keep the entire backup private, including damaged recovery copies.
+
+Copy the config, the whole selected `--data-dir` and referenced files to private storage;
+restore them with the same owner-only permissions on the new computer. Use a persistent
+data directory rather than the default temporary directory. Install the external slicer
+separately and update config paths for the new computer. Saved job paths and CLI snapshot
+names depend on the original paths: a folder copy is not a portable job export. Preserve
+paths where possible; otherwise prepare and review jobs again, keeping the backup.
+
+Unfinished service jobs reload and reconcile with fresh printer status; recovery never
+resends Start (`restart_saved_point_live_state_matrix` in `tests/prusalink.rs`). An
+uncertain start remains for operator review, not automatic retry. Old confirmations cannot
+be reused: request fresh ones (`expired_used_and_restarted_start_are_unsent` in
+`src/confirmation.rs`). Check and acknowledge the bed again, even after copying safety
+state (`start_requires_new_bed_check_after_restart_end_stop_and_offline` in `src/safety.rs`).
+These are restart guarantees, not a promise that moved absolute paths remain usable.
+
+Saved formats have no version discriminator. An older reader ignores added unknown fields
+but refuses malformed or wrongly typed required data; it cannot promise support for every
+future format (`legacy_messages_and_unversioned_compatibility` in `src/history_pending.rs`
+and `damaged_confirmation_state_fails_closed` in `src/confirmation.rs`). Keep a backup
+before downgrading: rewriting files can discard fields the older reader does not know.
+
+To remove Print, stop and disable your own service-manager entry, then remove the binary
+and any integration you installed. After exit, staging and `.new` scratch files and lock
+files are disposable. Delete config and the whole data folder only when you intend to
+lose credentials, job tracking, queue, history and replay protection; retain a private
+backup if needed. Do not selectively delete safety or confirmation state to repair an
+install: [restore a valid backup](#damaged-private-state). Local deletion neither cancels
+a physical print nor removes staged files on the printer; inspect printer storage separately.
+
 ## Server settings and hardening
 
 | Option | Environment | Default |
