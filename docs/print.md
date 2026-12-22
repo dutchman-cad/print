@@ -805,6 +805,7 @@ An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip 
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
 An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
 failure returns HTTP 500. The simulator supplies previews only when slicing produces one.
+Invalid 3MF contents return HTTP 400, and an upload over the size limit returns HTTP 413.
 
 Printer objects have `id`, `name`, `model`, required `controls`, and `state`: `idle`, `printing`, `paused`,
 `attention`, `busy`, `error`, or `offline`. While printing or paused they may include `job_id`, `job_name`, `progress`
@@ -1178,6 +1179,9 @@ it is clear; the reason is then cleared. Start refusals include the same explana
 If Start was already attempted or its reply was lost, check printer status to see
 whether the job started; do not repeat Start. A changed prepared file needs a new
 preparation and review.
+
+PrusaLink `READY` normally counts as the bed check; `IDLE` does not. After Stop, Cancel of a
+started job, or a service restart, check and acknowledge the bed again even in `READY`.
 
 See [Controls and bed clearance](print-api.md#controls) for polling, expiry,
 not-sent refusals, and PrusaLink `READY` rules.
@@ -1686,7 +1690,10 @@ in again; reads and uploads are then sent once more, but G-code is never resent:
 command reports that the session expired and needs fresh status before another action.
 A refused password reports an authentication failure; a board with no free sessions
 reports that in `detail` as an offline state. Close other clients or wait for their
-sessions to expire. See [HTTP requests](https://github.com/Duet3D/RepRapFirmware/wiki/HTTP-requests).
+sessions to expire. A status reply that repeats the session
+key, or a configured password of at least eight characters, is refused and the printer reads
+offline, so neither reaches status reports or history.
+See [HTTP requests](https://github.com/Duet3D/RepRapFirmware/wiki/HTTP-requests).
 
 The object model does not report a nozzle diameter. Set `nozzle_diameter` to the installed
 nozzle after checking it, in millimetres, greater than 0 and at most 10. Duet, Repetier-Server, and PrusaLink printers accept it; PrusaLink uses it only when
@@ -2346,7 +2353,8 @@ read the tracked job, check the printer, and then run `queue remove`. Matching f
 Positions for `move` are zero-based.
 `remove` removes queue membership, retaining prepared and tracked job records.
 `list` and `proposals` send GET requests; `remove` sends DELETE. These CLI requests
-send no body.
+send no body. Listing entries and adding a prepared job to the queue do not wait for slow
+printer status checks.
 
 Dispatch requests a fresh server-issued Start challenge. The person must still check
 the bed; `--bed-clear` requests its own separate Clear challenge and approval first.
@@ -2527,7 +2535,8 @@ next step; scripts should not infer a class by matching error text. Plain-text e
 and displayed status messages use the same 64 KiB budget as JSON errors, reserving
 64 bytes for prefixes and formatting. Oversized text keeps a UTF-8 prefix; control
 characters become spaces, except newlines in multiline messages. Short plain messages
-are unchanged. Validation
+are unchanged. JSON output escapes control characters instead. Setting and profile names
+in errors appear as written, without doubled backslashes. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init` and `queue`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no printer.
