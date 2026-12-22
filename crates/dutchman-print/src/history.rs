@@ -682,6 +682,38 @@ url = "http://127.0.0.1/?token=private-token"
             estimate: None,
         }
     }
+    #[tokio::test]
+    async fn saving_a_stop_changes_only_that_entry_and_keeps_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut lines = Vec::new();
+        for id in 0..3 {
+            let mut cancelled = record(id);
+            cancelled.outcome = "cancelled".into();
+            cancelled.job_name = Some(r#""outcome":"cancelled""#.into());
+            let mut value = serde_json::to_value(&cancelled).unwrap();
+            value["added_later"] = "kept".into();
+            lines.push(format!("{value}\n"));
+        }
+        // An entry still being written must survive too.
+        let torn = r#"{"printer":"a""#;
+        let before = lines.concat() + torn;
+        tokio::fs::write(&path, &before).await.unwrap();
+        save_stopped(dir.path(), &[1]).await.unwrap();
+        let after = tokio::fs::read_to_string(&path).await.unwrap();
+        assert_eq!(after.len(), before.len());
+        let saved: Vec<_> = after.split_inclusive('\n').collect();
+        assert_eq!(saved[0], lines[0]);
+        assert_eq!(saved[2], lines[2]);
+        assert_eq!(saved[3], torn);
+        let changed: serde_json::Value = serde_json::from_str(saved[1]).unwrap();
+        let mut expected: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        expected["outcome"] = "stopped".into();
+        assert_eq!(changed, expected);
+        let (records, _, _) = read(dir.path()).await.unwrap();
+        assert_eq!(records[1].outcome, "stopped");
+    }
+
     #[test]
     fn unresolved_labels_preserve_json_and_csv_codes() {
         for (code, label) in [

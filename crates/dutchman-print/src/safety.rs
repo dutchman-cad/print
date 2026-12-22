@@ -63,6 +63,8 @@ pub struct Safety {
     stops: Arc<Mutex<HashMap<String, usize>>>,
     checkpoint_reviews: Arc<std::sync::Mutex<Option<HashMap<String, Review>>>>,
     barriers: Arc<std::sync::Mutex<HashMap<String, (u64, u64)>>>,
+    // Stops sent or being sent whose history records are not marked yet, by printer.
+    stopping: Arc<std::sync::Mutex<HashMap<String, usize>>>,
     // Only Start takes these locks. Stop, cancel, pause, resume, clear, status,
     // and history must never wait on a pending Start.
     starts: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
@@ -77,6 +79,22 @@ pub struct Safety {
     clock: Arc<dyn crate::simulated::Clock>,
     interval: std::time::Duration,
     expiry: std::time::Duration,
+}
+/// Counts one Stop as in flight until dropped, however that Stop ends.
+struct Stopping {
+    counts: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    printer: String,
+}
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = counts.get_mut(&self.printer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.printer);
+            }
+        }
+    }
 }
 struct StopGuard {
     safety: Safety,
@@ -324,6 +342,7 @@ impl Safety {
             stops: Arc::new(Mutex::new(HashMap::new())),
             checkpoint_reviews: Arc::default(),
             barriers: Arc::default(),
+            stopping: Arc::default(),
             starts: Arc::new(Mutex::new(HashMap::new())),
             history_pending: Arc::new(crate::history_pending::Pending::default()),
             history_poll: Arc::new(Mutex::new(())),
@@ -501,15 +520,15 @@ impl Safety {
         let Some(root) = &self.history_root else {
             return Ok(());
         };
-        let Some(mut record) = self
-            .history_pending
-            .records
-            .lock()
-            .await
-            .get(&job.id)
-            .cloned()
-        else {
-            return Ok(());
+        // Stop marks its records under the same lock before it leaves flight, so a record read
+        // here is either already marked or has its Stop still in flight.
+        let (mut record, stopping) = {
+            let records = self.history_pending.records.lock().await;
+            let Some(record) = records.get(&job.id).cloned() else {
+                return Ok(());
+            };
+            let stopping = self.stop_in_flight(&record.printer);
+            (record, stopping)
         };
         let terminal = match job.state {
             JobState::Done => "done",
@@ -518,6 +537,11 @@ impl Safety {
             JobState::Ended => "ended",
             _ => return Ok(()),
         };
+        // The printer can report the job ended before its Stop returns. Leave the record
+        // pending: the Stop's own history task, or the next poll, writes the outcome.
+        if stopping && outcome.is_none() && terminal == "cancelled" && record.outcome != "stopped" {
+            return Ok(());
+        }
         let stopped = terminal == "cancelled"
             && (record.outcome == "stopped" || self.stopped_elsewhere(&record).await);
         record.outcome = outcome
@@ -691,6 +715,21 @@ impl Safety {
             .get(printer)
             .copied()
             .unwrap_or_default()
+    }
+    fn mark_stopping(&self, printer: &str) -> Stopping {
+        let mut counts = self.stopping.lock().unwrap_or_else(|e| e.into_inner());
+        let count = counts.entry(printer.into()).or_default();
+        *count = count.saturating_add(1);
+        Stopping {
+            counts: self.stopping.clone(),
+            printer: printer.into(),
+        }
+    }
+    fn stop_in_flight(&self, printer: &str) -> bool {
+        self.stopping
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(printer)
     }
     fn block_printer(&self, printer: &str) -> StopGuard {
         let mut barriers = self.barriers.lock().unwrap_or_else(|e| e.into_inner());
@@ -1268,6 +1307,7 @@ impl Backend for Safety {
             self.inner.check_action(printer, "stop")?;
             let pending = self.block_printer(printer);
             let requested_at = crate::history::now();
+            let stopping = self.mark_stopping(printer);
             let result = self.inner.stop(printer, identity, name, path).await;
             if result
                 .as_ref()
@@ -1331,6 +1371,7 @@ impl Backend for Safety {
                 }
                 ids
             };
+            drop(stopping);
             self.queue_history(HistoryTask::Stop(ids, result.is_ok()));
             let mut sent = result?;
             // Read status only after the stop has been sent, so the reply carries the
@@ -2157,6 +2198,69 @@ mod tests {
         crate::history::tests::assert_outcome_exports(dir.path(), "stopped", 1).await;
     }
 
+    // The printer reports the job ended while its Stop is still waiting for the reply.
+    async fn poll_during_stop(hold: usize, expected: &str) {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", true));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        backend.hold_stop.store(hold, Ordering::SeqCst);
+        let stop = tokio::spawn({
+            let safety = safety.clone();
+            async move { safety.stop("one", "", "", None).await }
+        });
+        timeout(Duration::from_secs(30), backend.stop_entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        safety.poll_history(false).await.unwrap();
+        assert!(
+            crate::history::query(dir.path(), &crate::history::Filter::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        backend.stop_release.add_permits(1);
+        assert_eq!(stop.await.unwrap().is_ok(), hold == 1);
+        assert!(!safety.stop_in_flight("one"));
+        safety.flush_history().await;
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        let records = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].outcome, expected);
+    }
+
+    #[tokio::test]
+    async fn job_ending_before_its_stop_returns_is_recorded_as_stopped_once() {
+        poll_during_stop(1, "stopped").await;
+    }
+
+    #[tokio::test]
+    async fn job_ending_during_an_uncertain_stop_is_recorded_as_cancelled_once() {
+        poll_during_stop(2, "cancelled").await;
+    }
+
+    #[tokio::test]
+    async fn abandoned_and_overlapping_stops_leave_flight() {
+        let (_dir, safety, _backend) = prepared(&["one"]).await;
+        let first = safety.mark_stopping("one");
+        let second = safety.mark_stopping("one");
+        assert!(!safety.stop_in_flight("two"));
+        drop(first);
+        assert!(safety.stop_in_flight("one"));
+        drop(second);
+        assert!(!safety.stop_in_flight("one"));
+    }
+
     #[tokio::test]
     async fn stop_only_marks_started_jobs_on_the_selected_printer() {
         let (_dir, safety, backend) = prepared(&["one"]).await;
@@ -2246,6 +2350,7 @@ mod tests {
         hold_cancel_send: std::sync::atomic::AtomicBool,
         cancel_entered: Semaphore,
         cancel_release: Semaphore,
+        // 1: Stop ends the job, waits, then succeeds. 2: the same, then its outcome is unknown. 3: nothing was sent.
         hold_stop: AtomicUsize,
         stop_entered: Semaphore,
         stop_release: Semaphore,
