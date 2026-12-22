@@ -2278,6 +2278,9 @@ The tag must match the workspace version in `Cargo.toml` (for example, `v0.1.0`)
 run on a branch only keeps build artifacts; a run on an existing version tag also creates
 a draft. The workflow never creates a tag, publishes a release, or marks one as latest.
 An existing draft or published release for that tag is refused, rather than replaced.
+A tag also needs a completely green CI run on `main` for its commit. Pre-release versions such
+as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
+jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
 Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
 changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
@@ -2295,9 +2298,9 @@ CI checks the changelog, script tests, and release YAML without building release
 
 ```sh
 python3 scripts/changelog.py check
+python3 -m pip install PyYAML==6.0.3
 python3 -m unittest discover -s scripts/tests -v
 python3 scripts/changelog.py release 0.1.0
-python3 -m pip install PyYAML==6.0.3
 python3 scripts/check-release-workflow.py
 ```
 

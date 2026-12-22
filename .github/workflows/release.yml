@@ -50,6 +50,7 @@ jobs:
           name: release-notes
           path: release-notes.md
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
   # Native Linux and Windows runners, matching Dutchman's release builds.
@@ -104,6 +105,7 @@ jobs:
           name: dutchman-print-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
   # Both Mac targets on one Apple silicon runner, as in Dutchman.
@@ -137,6 +139,7 @@ jobs:
           name: dutchman-print-macos
           path: dist/*
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
   draft-release:
@@ -162,22 +165,7 @@ jobs:
         with:
           name: release-notes
       - name: Verify archives
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist
-          shopt -s nullglob
-          files=(*)
-          checksums=(*.sha256)
-          [[ ${#files[@]} == 10 && ${#checksums[@]} == 5 ]]
-          for checksum in "${checksums[@]}"; do
-            sha256sum --check --strict "$checksum"
-          done
-          for file in *; do
-            if [[ "$file" != *.sha256 ]]; then
-              test -f "$file.sha256"
-            fi
-          done
+        run: python3 scripts/package-release.py verify "$VERSION"
       - name: Create draft release
         shell: bash
         run: |
