@@ -914,49 +914,58 @@ six-second shutdown and can interrupt a confirmed Stop or Cancel already in flig
 
 ## Move, back up or remove an install
 
-Stop the service with its manager and wait for process exit first (see
-[Service shutdown](#service-shutdown)); finish any CLI commands too. This lets pending
-requests and saves finish and prevents a backup mixing different checkpoints. Stopping
-Print does not stop a physical print. Never run both computers against the same printer.
+Print keeps everything in two places:
 
-The config folder holds `config.toml` (or your chosen `--config` file); interrupted `init`
-can leave a `config.toml.init-*` staging file. For every automatic data-folder file,
-including job contents, lock files such as `serve.lock`, and replacement scratch files,
-use the [saved-state inventory](#saved-service-state). User-selected output files and
-externally referenced slicer profiles, certificates and keys may live elsewhere.
-Config can contain printer passwords, API keys and access codes; the service password is
-provided separately through the environment. Confirmation state contains challenges and
-replay-protection hashes. Job inputs, previews, snapshots and history contain private
-designs, names or paths. Keep the entire backup private, including damaged recovery copies.
+- **The config file**, `config.toml` unless you chose another with `--config`. It can hold printer
+  passwords, API keys and access codes.
+- **The data folder**, the one you pass as `--data-dir`. It holds your jobs, queue, history and
+  safety records, including the private designs in them. [Saved service state](#saved-service-state)
+  lists every file. Without `--data-dir` it is in the system's temporary folder, which a restart
+  can empty, so choose a permanent folder first.
 
-Copy the config, the whole selected `--data-dir` and referenced files to private storage;
-restore them with the same owner-only permissions on the new computer. Use a persistent
-data directory rather than the default temporary directory. Install the external slicer
-separately and update config paths for the new computer. Saved job paths and CLI snapshot
-names depend on the original paths: a folder copy is not a portable job export. Preserve
-paths where possible; otherwise prepare and review jobs again, keeping the backup.
+Stopping Print doesn't stop a print that is running on the printer.
 
-Unfinished service jobs reload and reconcile with fresh printer status; recovery never
-resends Start (`restart_saved_point_live_state_matrix` in `tests/prusalink.rs`). An
-uncertain start remains for operator review, not automatic retry. Old confirmations cannot
-be reused: request fresh ones (`expired_used_and_restarted_start_are_unsent` in
-`src/confirmation.rs`). Check and acknowledge the bed again, even after copying safety
-state (`start_requires_new_bed_check_after_restart_end_stop_and_offline` in `src/safety.rs`).
-These are restart guarantees, not a promise that moved absolute paths remain usable.
+### Back up
 
-Saved formats have no version discriminator. An older reader ignores added unknown fields
-but refuses malformed or wrongly typed required data; it cannot promise support for every
-future format (`legacy_messages_and_unversioned_compatibility` in `src/history_pending.rs`
-and `damaged_confirmation_state_fails_closed` in `src/confirmation.rs`). Keep a backup
-before downgrading: rewriting files can discard fields the older reader does not know.
+1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown). Let any
+   other Print command finish too. A copy made while Print runs can mix old and new files.
+2. Copy the config file and the whole data folder.
+3. Copy the slicer profiles, certificates and keys that your config names, if they are stored
+   somewhere else. A service password set through the environment isn't in any of these files.
+4. Keep the backup where only you can read it.
 
-To remove Print, stop and disable your own service-manager entry, then remove the binary
-and any integration you installed. After exit, staging and `.new` scratch files and lock
-files are disposable. Delete config and the whole data folder only when you intend to
-lose credentials, job tracking, queue, history and replay protection; retain a private
-backup if needed. Do not selectively delete safety or confirmation state to repair an
-install: [restore a valid backup](#damaged-private-state). Local deletion neither cancels
-a physical print nor removes staged files on the printer; inspect printer storage separately.
+### Move to another computer
+
+1. Make a backup as above. On the old computer, also turn off automatic starting. Never let two
+   computers control the same printer.
+2. Install Print and your slicer on the new computer.
+3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
+   paths in the config file. The command line finds its jobs by the config file's path, so with a new
+   path it starts with an empty job list. If a prepared job can't be used after the move, prepare it
+   again.
+4. Start Print and read the status of each printer.
+5. Look at each bed, then confirm that it is clear. Print asks again after every restart.
+
+Print never sends Start again by itself. It compares unfinished jobs with what the printer reports,
+and a start it isn't sure about waits for you to check. Confirmations you asked for before the move no
+longer work; ask for new ones.
+
+### Go back to an older version
+
+Make a backup first. An older version ignores saved fields it doesn't know and can drop them when it
+saves. If it refuses a file, go back to the newer version or restore the backup.
+
+### Remove Print
+
+1. Check that no print you still want to follow is running. Removing Print neither stops a print nor
+   deletes files on the printer; see [Stop a printer and clean staged files](#stop-a-printer-and-clean-staged-files).
+2. Stop the service, wait until it has exited, and remove its automatic start entry.
+3. Delete the program and any integration you installed.
+4. Delete the config file and the data folder only if you no longer need the passwords, jobs, queue and
+   history in them.
+
+Don't delete `safety.json`, `confirmations.json` or lock files such as `serve.lock` to repair an
+install; see [Damaged private state](#damaged-private-state).
 
 ## Server settings and hardening
 
