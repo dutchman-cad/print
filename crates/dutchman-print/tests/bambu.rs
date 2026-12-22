@@ -1706,7 +1706,7 @@ async fn control_json(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn mqtt_not_sent_controls_preserve_history_and_bed_check() {
     for fault in ["connection", "login", "deadline"] {
         for action in ["stop", "pause", "resume"] {
@@ -1749,6 +1749,8 @@ async fn mqtt_not_sent_controls_preserve_history_and_bed_check() {
             })
             .await
             .unwrap();
+            // Offline is established with real socket I/O; only the command budget remains.
+            tokio::time::pause();
             let (status, reply) = control_json(
                 &c.app,
                 Request::post(format!("/api/v1/printers/bambu/{action}"))
@@ -1775,6 +1777,7 @@ async fn mqtt_not_sent_controls_preserve_history_and_bed_check() {
                 "{fault}/{action}"
             );
             c.backend.shutdown().await.unwrap();
+            tokio::time::resume();
         }
     }
 }
