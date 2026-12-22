@@ -1705,10 +1705,13 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
             if held {
                 tokio::time::pause();
             }
+            // The deadline can drop the operation before it pauses, so resume only a paused clock.
+            let paused = std::sync::atomic::AtomicBool::new(held);
             let operation = async {
                 let live = c.snapshot().await;
                 if !held {
                     tokio::time::pause();
+                    paused.store(true, Ordering::SeqCst);
                 }
                 c.command(
                     json!({"print":{"command":action}}),
@@ -1744,7 +1747,9 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
             }
             assert!(fake.commands.lock().await.is_empty(), "{fault}/{action}");
             c.shutdown().await;
-            tokio::time::resume();
+            if paused.load(Ordering::SeqCst) {
+                tokio::time::resume();
+            }
         }
     }
 }
