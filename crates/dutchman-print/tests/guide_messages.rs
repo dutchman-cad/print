@@ -104,15 +104,26 @@ fn guides_do_not_quote_the_reworded_refusals() {
         "The job is already in that state.",
         "This job has already ended.",
     ];
+    let src = source();
+    let src = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut found = Vec::new();
     for name in ["print.md", "farm.md", "print-api.md"] {
         let text = guide(name);
         for message in old {
-            assert!(
-                !text.contains(message),
-                "{name} quotes old wording: {message}"
-            );
+            for (at, _) in text.match_indices(message) {
+                // Some current messages start with an old one and then say what to do next.
+                let next = text[at + message.len()..]
+                    .split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !src.contains(&format!("{message} {next}")) {
+                    found.push(format!("{name}: {message}"));
+                }
+            }
         }
     }
+    assert!(found.is_empty(), "the guides quote old wording: {found:#?}");
 }
 
 #[test]
