@@ -59,9 +59,9 @@ class Version(Folder):
     def run_step(self, tag: str, version: str = "0.1.0") -> subprocess.CompletedProcess:
         (self.root / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{version}"\n')
         (self.root / "CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n")
-        (self.root / "changelog.d").mkdir()
+        (self.root / "changelog.d").mkdir(exist_ok=True)
         (self.root / "changelog.d/a.md").write_text("### Docs\n\n- First.\n")
-        (self.root / "scripts").mkdir()
+        (self.root / "scripts").mkdir(exist_ok=True)
         shutil.copy(SCRIPTS / "changelog.py", self.root / "scripts")
         self.fake("git", '[[ "$*" == "show -s --format=%cs HEAD" ]] && echo 2026-10-28\n')
         return self.bash(step("metadata", "Check version and assemble notes"),
@@ -86,19 +86,38 @@ class Version(Folder):
         self.assertIn("must match the Cargo.toml version", result.stderr)
 
     def test_a_pre_release_version_is_refused(self):
+        for version in ("0.1.0-rc", "0.1.0-rc.", "0.1.0-rc.0", "0.1.0-rc.01", "0.1.0-rc.0x",
+                        "0.1.0-rc1", "0.1.0-rc.1.2", "0.1.0-beta.1", "0.1.0-rc.1+build"):
+            with self.subTest(version):
+                result = self.run_step(f"v{version}", version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("X.Y.Z-rc.N", result.stderr)
+
+    def test_a_candidate_tag_gets_notes_with_its_full_version_and_keeps_fragments(self):
         result = self.run_step("v0.1.0-rc.1", "0.1.0-rc.1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("X.Y.Z", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "output").read_text(), "version=0.1.0-rc.1\n")
+        self.assertEqual((self.root / "release-notes.md").read_text(),
+                         "## 0.1.0-rc.1 (2026-10-28)\n\n### Docs\n\n- First.\n")
+        self.assertTrue((self.root / "changelog.d/a.md").is_file())
+
+    def test_a_candidate_version_refuses_every_other_tag(self):
+        for tag in ("v0.1.0", "v0.1.0-rc.2", "v0.1.0-rc.10", "v0.2.0-rc.1", "v0.1.0-rc"):
+            with self.subTest(tag):
+                result = self.run_step(tag, "0.1.0-rc.1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("expected v0.1.0-rc.1", result.stderr)
 
 
 class Draft(Folder):
-    def run_step(self, existing: str = "", status: int = 0) -> tuple[int, str, str]:
+    def run_step(self, existing: str = "", status: int = 0,
+                 version: str = "0.1.0") -> tuple[int, str, str]:
         (self.root / "dist").mkdir()
         (self.root / "dist/a.zip").write_text("a")
         self.fake("gh", 'echo "$*" >> calls\n'
                   f'if [[ "$1" == api ]]; then printf "%s" "{existing}"; exit {status}; fi\n')
         result = self.bash(step("draft-release", "Create draft release"),
-                           VERSION="0.1.0", GITHUB_REPOSITORY="o/r")
+                           VERSION=version, GITHUB_REPOSITORY="o/r")
         return result.returncode, result.stderr, (self.root / "calls").read_text()
 
     def test_creates_one_unpublished_draft_for_the_existing_tag(self):
@@ -106,6 +125,18 @@ class Draft(Folder):
         self.assertEqual(code, 0, error)
         self.assertIn("release create v0.1.0 --draft --latest=false --verify-tag", calls)
         self.assertIn("--notes-file release-notes.md dist/a.zip", calls)
+
+    def test_a_final_version_is_never_a_pre_release(self):
+        code, error, calls = self.run_step()
+        self.assertEqual(code, 0, error)
+        self.assertIn(" --prerelease=false ", calls)
+        self.assertNotIn("--prerelease=true", calls)
+
+    def test_a_candidate_is_a_draft_pre_release_and_never_latest(self):
+        code, error, calls = self.run_step(version="0.1.0-rc.1")
+        self.assertEqual(code, 0, error)
+        self.assertIn("release create v0.1.0-rc.1 --draft --latest=false --verify-tag "
+                      "--prerelease=true --title Dutchman Print 0.1.0-rc.1 ", calls)
 
     def test_an_existing_release_is_refused(self):
         code, error, calls = self.run_step(existing="https://example.invalid/draft")
@@ -250,6 +281,12 @@ class Safeguards(unittest.TestCase):
             ("publishes later", create, '          gh api -X PATCH "$url"\n' + create),
             ("marks as latest", "--latest=false", "--latest"),
             ("creates the tag", " --verify-tag", ""),
+            ("drafts a candidate as final", ' --prerelease="$prerelease"', ""),
+            ("marks a final as a pre-release", '--prerelease="$prerelease"', "--prerelease"),
+            ("starts as a pre-release", "prerelease=false", "prerelease=true"),
+            ("never marks a pre-release", "prerelease=true", "prerelease=false"),
+            ("reverses the pre-release test", '"$VERSION" == *-*', '"$VERSION" != *-*'),
+            ("marks every version later", create, "          prerelease=true\n" + create),
             ("skips the main check", "python3 scripts/require-green-main.py", "true"),
             ("skips the main check on tags", guard, "        if: github.ref == 'refs/heads/main'\n"),
             ("ignores a red main", guard, guard + "        continue-on-error: true\n"),

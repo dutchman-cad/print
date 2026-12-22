@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo 'Release tag must match the Cargo.toml version.' >&2
+            echo "Release tag must match the Cargo.toml version: expected v$version. For a candidate, set X.Y.Z-rc.N in Cargo.toml first." >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -176,5 +176,10 @@ jobs:
             echo 'A release already exists for this tag; remove it explicitly before retrying.' >&2
             exit 1
           fi
-          gh release create "$tag" --draft --latest=false --verify-tag \
+          # Only a release candidate has a hyphen: the notes step refuses every other version form.
+          prerelease=false
+          if [[ "$VERSION" == *-* ]]; then
+            prerelease=true
+          fi
+          gh release create "$tag" --draft --latest=false --verify-tag --prerelease="$prerelease" \
             --title "Dutchman Print $VERSION" --notes-file release-notes.md dist/*
