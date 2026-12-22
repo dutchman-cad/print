@@ -38,6 +38,9 @@ fn guide(name: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// The SolidCraft Print panel adds this line itself, so the service never sends it.
+const PANEL: &str = "Nothing happened at the printer.";
+
 // Sentences the guides quote: inside curly quotes, or an inline code span that starts with a
 // capital letter. A quote counts when it is a whole sentence of four or more words.
 fn quoted(text: &str) -> Vec<String> {
@@ -70,7 +73,7 @@ fn quoted_messages_in_the_guides_exist_in_the_source() {
     for name in ["print.md", "farm.md", "print-api.md"] {
         for message in quoted(&guide(name)) {
             total += 1;
-            if !src.contains(&message) {
+            if message != PANEL && !src.contains(&message) {
                 missing.push(format!("{name}: {message}"));
             }
         }
