@@ -176,6 +176,7 @@ request before any command in that action was written. Status and upload connect
 failures retain their existing classification; a failed follow-up read stays uncertain.
 The simulated `pause_uncertain = true` scenario exercises an uncertain pause error
 without [`sent: false`](#how-the-service-knows-nothing-was-sent); fresh status reports printing and confirmed Stop remains available.
+The simulated `unsent_controls` and `uncertain_controls` lists do the same for Start, Pause, Resume, Cancel, and Stop; the command line prints the same error document as the API.
 Commands with uncertain results require status reconciliation; clients must never repeat
 Start automatically. A cancellation requested while Start is pending remains pending until
 the same live job is cancelled and fresh telemetry confirms the outcome.
@@ -1204,6 +1205,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The right-aligned-five convention supports at most four filaments and slots 0–3. | Check `sent` |
 | The running job could not be identified. Read fresh status before Stop. | Nothing was sent |
 | The service restarted. Ask for a new confirmation. | Check `sent` |
+| The simulated {action} was not sent. Read fresh status before another action. | Nothing was sent |
 | The sliced filament material could not be read. Prepare again. | Check `sent` |
 | The sliced nozzle setting could not be read. Prepare again. | Check `sent` |
 | The Snapmaker connect reply carried no usable token. Read status again to retry. | Check `sent` |
@@ -1505,6 +1507,7 @@ server.rs 2d5880b2c7bdc1b747e41832d7c1d256b9ea20a8c8ec513152c2f7be60cda2d6
 server.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 server.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 simulated.rs 0b24a30cfff5d11964a1c880d5818cb26f62a98f6c197a6adb64a66e55b0f87f
+simulated.rs 0dc2b02671c23e2691759de153352a6975c9e458dd21024553917ee66b9e0e07
 simulated.rs 12e427e7ce9c17752c0af1a983778a0985e3aaf32f44162a1903c20d7b072136
 simulated.rs 610c5a696abe85d94dc8861e22d65443a25d34ae26e90961279c8943ac45d315
 simulated.rs 648caa6a90d314bd4a8f0c601f3a115cda2b56a3854d9d6516849e2805db76b3

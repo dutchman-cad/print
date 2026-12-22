@@ -92,6 +92,24 @@ impl Simulated {
         self.config(printer).is_some_and(|p| p.offline)
     }
 
+    /// A scripted control scenario for this printer: nothing sent, or an uncertain outcome.
+    fn scripted(&self, printer: &str, action: &str) -> Result<(), Error> {
+        let Some(config) = self.config(printer) else {
+            return Ok(());
+        };
+        if config.unsent_controls.iter().any(|c| c == action) {
+            return Err(Error::NotSent(format!(
+                "The simulated {action} was not sent. Read fresh status before another action."
+            )));
+        }
+        if config.uncertain_controls.iter().any(|c| c == action) {
+            return Err(Error::Failed(format!(
+                "The simulated {action} outcome is uncertain. Read fresh status before another action."
+            )));
+        }
+        Ok(())
+    }
+
     /// The external job name while the printer still reports it.
     fn external(&self, printer: &str) -> Option<&str> {
         let name = self.config(printer)?.external_job.as_deref()?;
@@ -240,6 +258,7 @@ impl Simulated {
                 "Print did not start this job, so it cannot pause or resume it. Use Stop.".into(),
             ));
         }
+        self.scripted(printer, if pause { "pause" } else { "resume" })?;
         let mut jobs = self.jobs()?;
         let running = jobs
             .values_mut()
@@ -507,6 +526,7 @@ impl Backend for Simulated {
                 ));
             }
             self.refuse_start(&target.job.printer)?;
+            self.scripted(&target.job.printer, "start")?;
             if jobs.values().any(|r| {
                 r.job.printer == target.job.printer
                     && matches!(r.job.state, JobState::Printing | JobState::Paused)
@@ -527,6 +547,7 @@ impl Backend for Simulated {
             if self.offline(&target.job.printer) {
                 return Err(Error::Unavailable);
             }
+            self.scripted(&target.job.printer, "cancel")?;
             if !matches!(
                 target.job.state,
                 JobState::Ready | JobState::Printing | JobState::Paused
@@ -552,6 +573,7 @@ impl Backend for Simulated {
             if self.offline(printer) {
                 return Err(Error::Unavailable);
             }
+            self.scripted(printer, "stop")?;
             if let Some(external) = self.external(printer) {
                 if identity != EXTERNAL_ID || name != external {
                     return Err(Error::NotSent(
