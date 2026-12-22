@@ -463,3 +463,15 @@ fn farm_explains_queue_and_history_in_short_steps() {
         assert!(doc.contains(fact), "Missing explanation: {fact}");
     }
 }
+
+#[test]
+fn first_check_authentication_detail_matches_source() {
+    let checklist = include_str!("../../../docs/hardware-checklist.md");
+    let source = include_str!("../src/prusalink.rs");
+    let detail = "Authentication failed. Check printer credentials.";
+    let quoted = format!("\"{detail}\"");
+    assert!(checklist.contains(&quoted));
+    assert!(source.contains(&quoted));
+    let guide = include_str!("../../../docs/print.md");
+    assert!(guide.contains("hardware-checklist.md#first-check-read-only-about-five-minutes"));
+}
