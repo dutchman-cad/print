@@ -330,3 +330,15 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
         }
     }
 }
+
+#[test]
+fn first_check_authentication_detail_matches_source() {
+    let checklist = include_str!("../../../docs/hardware-checklist.md");
+    let source = include_str!("../src/prusalink.rs");
+    let detail = "Authentication failed. Check printer credentials.";
+    let quoted = format!("\"{detail}\"");
+    assert!(checklist.contains(&quoted));
+    assert!(source.contains(&quoted));
+    let guide = include_str!("../../../docs/print.md");
+    assert!(guide.contains("hardware-checklist.md#first-check-read-only-about-five-minutes"));
+}

@@ -2405,6 +2405,7 @@ The `check` command is read-only. Run `dutchman-print check <printer>` for one c
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
 4,000 ms target, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
+Start with the [five-minute read-only first check](hardware-checklist.md#first-check-read-only-about-five-minutes).
 This runs the automated read-only steps of the hardware checklist; manual checks remain.
 The companion's HTTP API returns the same report from
 [`GET /api/v1/printers/{id}/check`](print-api.md#read-only-checklist), without `--prepare`.
