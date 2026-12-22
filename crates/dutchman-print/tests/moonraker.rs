@@ -2851,7 +2851,8 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
 
 #[tokio::test]
 async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop() {
-    for kind in ["moonraker", "snapmaker-u1"] {
+    // Each case owns its printer and server, so the real waits can overlap.
+    let case = |kind: &'static str| async move {
         let f = Fake::new().await;
         {
             let mut m = f.shared.machine.lock().await;
@@ -2907,7 +2908,8 @@ async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop(
         c.command("/printer/print/cancel").await.unwrap();
         assert_eq!(f.commands().await, vec!["/printer/print/cancel"], "{kind}");
         c.shutdown().await;
-    }
+    };
+    tokio::join!(case("moonraker"), case("snapmaker-u1"));
 }
 
 /// HTTP readers share a service with four peers that never send a reply.
@@ -3053,42 +3055,45 @@ mod stalled_save;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_disk_stop_cancel_and_start_boundaries() {
-    for action in ["stop", "cancel", "start"] {
-        for file in ["jobs.new", "queue.new", "history-pending.new"] {
-            // History is asynchronous audit data, not a Start authorization save.
-            if action == "start" && file == "history-pending.new" {
-                continue;
-            }
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let path = input(dir.path());
-            stalled_save::exercise(
-                Arc::new(concurrent::QueuePreparation(Arc::new(
-                    Printers::new(f.config())
-                        .unwrap()
-                        .with_store(dir.path().join("jobs.json")),
-                ))),
-                dir.path(),
-                &std::fs::read(path).unwrap(),
-                file,
-                action,
-            )
-            .await;
-            let m = f.shared.machine.lock().await;
-            let starts = m
-                .records
-                .iter()
-                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/start")
-                .count();
-            let stops = m
-                .records
-                .iter()
-                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
-                .count();
-            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
-            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, file: &'static str| async move {
+        // History is asynchronous audit data, not a Start authorization save.
+        if action == "start" && file == "history-pending.new" {
+            return;
         }
-    }
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = input(dir.path());
+        stalled_save::exercise(
+            Arc::new(concurrent::QueuePreparation(Arc::new(
+                Printers::new(f.config())
+                    .unwrap()
+                    .with_store(dir.path().join("jobs.json")),
+            ))),
+            dir.path(),
+            &std::fs::read(path).unwrap(),
+            file,
+            action,
+        )
+        .await;
+        let m = f.shared.machine.lock().await;
+        let starts = m
+            .records
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/printer/print/start")
+            .count();
+        let stops = m
+            .records
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
+            .count();
+        assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+        assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    };
+    futures_util::future::join_all(["stop", "cancel", "start"].into_iter().flat_map(|action| {
+        ["jobs.new", "queue.new", "history-pending.new"].map(|file| case(action, file))
+    }))
+    .await;
 }
 
 // Both owners of the shared state are real executables, rather than an in-process router.

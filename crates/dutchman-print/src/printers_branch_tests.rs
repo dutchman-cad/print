@@ -2592,13 +2592,8 @@ async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
     // Real-time exception: reconciliation interleaves repeated loopback HTTP reads
     // with the 25-second observation window. Auto-advancing paused time can expire
     // an HTTP read before the mock responds; retain the full safety assertion.
-    for (state, date, success, confirmed) in [
-        ("Operational", 11, false, true),
-        ("Operational", 10, false, false),
-        ("Operational", 9, false, false),
-        ("Operational", 11, true, false),
-        ("Printing", 11, false, false),
-    ] {
+    // Each case owns its printer and server, so the real windows can overlap.
+    let case = |(state, date, success, confirmed): (&'static str, u64, bool, bool)| async move {
         let (backend, m, task) = stop_octo_mock().await;
         *m.state.lock().await = "Printing".into();
         *m.after_cancel.lock().await = Some((state.into(), json!({"date":date,"success":success})));
@@ -2630,7 +2625,18 @@ async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
             1
         );
         task.abort();
-    }
+    };
+    futures_util::future::join_all(
+        [
+            ("Operational", 11, false, true),
+            ("Operational", 10, false, false),
+            ("Operational", 9, false, false),
+            ("Operational", 11, true, false),
+            ("Printing", 11, false, false),
+        ]
+        .map(case),
+    )
+    .await;
 }
 
 struct StopMoon {
@@ -2707,14 +2713,8 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence() {
     .unwrap();
 }
 async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
-    for scenario in [
-        "identity",
-        "name",
-        "fresh_history",
-        "history",
-        "active",
-        "confirmed",
-    ] {
+    // Each case owns its printer and server, so the real reconciliation windows overlap.
+    let case = |scenario: &'static str| async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let m = Arc::new(StopMoon {
             phase: Mutex::new(0),
@@ -2767,7 +2767,19 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
             assert_eq!(*m.commands.lock().await, 1);
         }
         task.abort();
-    }
+    };
+    futures_util::future::join_all(
+        [
+            "identity",
+            "name",
+            "fresh_history",
+            "history",
+            "active",
+            "confirmed",
+        ]
+        .map(case),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -3768,7 +3780,8 @@ async fn octoprint_terminal_identity_requires_both_name_and_origin() {
 
 #[tokio::test]
 async fn octoprint_wait_requires_matching_path_and_live_paused_state() {
-    for defect in ["path", "state"] {
+    // Each case owns its printer and server, so the real reconciliation windows overlap.
+    let case = |defect: &'static str| async move {
         let (backend, m, task) = octo_mock().await;
         let mut p = target();
         p.job.state = JobState::Paused;
@@ -3795,7 +3808,8 @@ async fn octoprint_wait_requires_matching_path_and_live_paused_state() {
             .iter()
             .all(|method| *method == Method::GET));
         task.abort();
-    }
+    };
+    tokio::join!(case("path"), case("state"));
 }
 
 #[tokio::test]
@@ -4063,7 +4077,8 @@ async fn bambu_closed_backend_refuses_consumed_start_and_unbound_review() {
 
 #[test]
 fn pending_commands_emit_the_specific_do_not_repeat_notice() {
-    for (test, backend, action) in [
+    // Each child process waits ten real seconds; start all of them before collecting any.
+    let children = [
         (
             "prusalink_control_requires_live_job_transition_and_acceptance",
             "PrusaLink",
@@ -4079,15 +4094,22 @@ fn pending_commands_emit_the_specific_do_not_repeat_notice() {
             "Moonraker",
             "pause",
         ),
-    ] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+    ]
+    .map(|(test, backend, action)| {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 &format!("printers::branch_tests::{test}"),
                 "--nocapture",
             ])
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        (child, backend, action)
+    });
+    for (child, backend, action) in children {
+        let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}",

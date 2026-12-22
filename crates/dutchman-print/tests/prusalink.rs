@@ -1230,9 +1230,10 @@ async fn monitor_sees_activity_between_client_reads_and_stops_without_clearance(
     b.monitor();
     b.clear("test").await.unwrap();
     fake.shared.machine.lock().await.state = "BUSY".into();
-    // Let the monitor register its timer before advancing the full cadence.
+    // Let the monitor register its timer before advancing the full cadence. Tokio rounds
+    // timers up to the next millisecond, so exactly two seconds would not reach it.
     tokio::task::yield_now().await;
-    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    tokio::time::advance(std::time::Duration::from_millis(2002)).await;
     fake.shared.polled.notified().await;
     // The monitor holds a strong reference until fresh() has observed BUSY.
     let began = std::time::Instant::now();
@@ -2672,42 +2673,45 @@ mod stalled_save;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_disk_stop_cancel_and_start_boundaries() {
-    for action in ["stop", "cancel", "start"] {
-        for file in ["jobs.new", "queue.new", "history-pending.new"] {
-            // History is asynchronous audit data, not a Start authorization save.
-            if action == "start" && file == "history-pending.new" {
-                continue;
-            }
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let path = slicer_input(dir.path());
-            stalled_save::exercise(
-                Arc::new(concurrent::QueuePreparation(Arc::new(
-                    Printers::new(f.config())
-                        .unwrap()
-                        .with_store(dir.path().join("jobs.json")),
-                ))),
-                dir.path(),
-                &std::fs::read(path).unwrap(),
-                file,
-                action,
-            )
-            .await;
-            let m = f.shared.machine.lock().await;
-            let starts = m
-                .records
-                .iter()
-                .filter(|r| r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
-                .count();
-            let stops = m
-                .records
-                .iter()
-                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
-                .count();
-            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
-            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, file: &'static str| async move {
+        // History is asynchronous audit data, not a Start authorization save.
+        if action == "start" && file == "history-pending.new" {
+            return;
         }
-    }
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = slicer_input(dir.path());
+        stalled_save::exercise(
+            Arc::new(concurrent::QueuePreparation(Arc::new(
+                Printers::new(f.config())
+                    .unwrap()
+                    .with_store(dir.path().join("jobs.json")),
+            ))),
+            dir.path(),
+            &std::fs::read(path).unwrap(),
+            file,
+            action,
+        )
+        .await;
+        let m = f.shared.machine.lock().await;
+        let starts = m
+            .records
+            .iter()
+            .filter(|r| r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+            .count();
+        let stops = m
+            .records
+            .iter()
+            .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+            .count();
+        assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+        assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    };
+    futures_util::future::join_all(["stop", "cancel", "start"].into_iter().flat_map(|action| {
+        ["jobs.new", "queue.new", "history-pending.new"].map(|file| case(action, file))
+    }))
+    .await;
 }
 
 #[tokio::test]

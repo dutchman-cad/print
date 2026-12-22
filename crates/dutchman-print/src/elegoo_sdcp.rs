@@ -1308,7 +1308,8 @@ mod command_delivery_tests {
 
     #[tokio::test]
     async fn stop_connection_failures_are_not_sent_and_status_stays_offline() {
-        for failure in ["refused", "dns", "tls"] {
+        // Each case owns its client and link, so the real receipt deadlines overlap.
+        let case = |failure: &'static str| async move {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let url = match failure {
@@ -1351,10 +1352,14 @@ mod command_delivery_tests {
                 task.abort();
                 let _ = task.await;
             }
-        }
+        };
+        // "tls" binds its listener before "refused" frees a port, so it cannot reuse it.
+        tokio::join!(biased; case("dns"), case("tls"), case("refused"));
     }
 
-    #[tokio::test]
+    // Nothing may connect, so no socket can race the paused clock, and Tokio does not
+    // advance it while a DNS lookup is running.
+    #[tokio::test(start_paused = true)]
     async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

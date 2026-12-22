@@ -28,7 +28,9 @@ async fn expire_after_request<T>(
         _ = &mut request => panic!("Request completed before the peer stalled"),
     }
     let _clock = frozen_time::FrozenTime::new();
-    tokio::time::advance(elapsed).await;
+    // Tokio rounds a timer up to its next millisecond tick. Advancing by exactly the
+    // deadline can stop just short of it and leave the request to the 60-second watchdog.
+    tokio::time::advance(elapsed + Duration::from_millis(2)).await;
     request.await
 }
 
