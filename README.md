@@ -13,6 +13,7 @@ Not released yet. Tested against simulated printers.
   Only one Start per printer runs at a time; Stop never waits for it.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
+  History reads retain confirmed CLI Stops even when the service polls before the receipt arrives.
   History failures are logged, and slow history writes never hold up printer actions.
 
 ## First run

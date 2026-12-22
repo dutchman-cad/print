@@ -186,7 +186,28 @@ fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
 pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
     filter.validate().map_err(Error::Refused)?;
     let _lock = lock(root).await?;
-    let (records, _, _) = read(root).await?;
+    let (mut records, _, _) = read(root).await?;
+    let cancelled = records.iter().filter(|r| r.outcome == "cancelled").count();
+    crate::safety::reconcile_stop_receipts(root, &mut records).await;
+    if records.iter().filter(|r| r.outcome == "cancelled").count() != cancelled {
+        // Keep the correction after the per-printer receipt is replaced. The
+        // journal lock also protects this rewrite from concurrent appends.
+        let mut bytes = Vec::new();
+        for record in &records {
+            serde_json::to_writer(&mut bytes, record).map_err(storage_error)?;
+            bytes.push(b'\n');
+        }
+        if !matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                crate::safety::write_state(&root.join("history.jsonl"), &bytes),
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            log_error();
+        }
+    }
     let since = filter
         .since
         .as_deref()

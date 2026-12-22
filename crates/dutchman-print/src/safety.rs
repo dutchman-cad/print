@@ -35,6 +35,8 @@ struct State {
 struct StopReceipt {
     name: String,
     sent_at: String,
+    #[serde(default)]
+    requested_at: Option<String>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -1265,6 +1267,7 @@ impl Backend for Safety {
         Box::pin(async move {
             self.inner.check_action(printer, "stop")?;
             let pending = self.block_printer(printer);
+            let requested_at = crate::history::now();
             let result = self.inner.stop(printer, identity, name, path).await;
             if result
                 .as_ref()
@@ -1278,6 +1281,7 @@ impl Backend for Safety {
                     let receipt = StopReceipt {
                         name: name.into(),
                         sent_at: crate::history::now(),
+                        requested_at: Some(requested_at),
                     };
                     if let Ok(bytes) = serde_json::to_vec(&receipt) {
                         // Best effort, after Stop went out. Awaited so a command-line
@@ -1433,6 +1437,49 @@ fn ended_job(id: &str, state: JobState) -> Job {
         seconds_left: None,
         detail: None,
     }
+}
+
+// Reconcile archived cancellations too: another process may have polled before
+// the successful Stop could save its receipt. The request time excludes older
+// executions of the same file. Old receipts remain valid for pending records.
+pub(crate) async fn reconcile_stop_receipts(root: &Path, records: &mut [crate::history::Record]) {
+    let mut receipts = HashMap::new();
+    let work = async {
+        for record in records.iter_mut().filter(|r| r.outcome == "cancelled") {
+            if !receipts.contains_key(&record.printer) {
+                let path = root.join(format!("stop-{}.json", hash(record.printer.as_bytes())));
+                let receipt = match read_state(&path).await {
+                    Ok(bytes) => serde_json::from_slice::<StopReceipt>(&bytes).ok(),
+                    Err(_) => None,
+                };
+                receipts.insert(record.printer.clone(), receipt);
+            }
+            let Some(Some(receipt)) = receipts.get(&record.printer) else {
+                continue;
+            };
+            let times = receipt
+                .requested_at
+                .as_deref()
+                .and_then(|t| crate::history::parse_time(t).ok())
+                .zip(crate::history::parse_time(&record.ended_at).ok())
+                .zip(
+                    record
+                        .started_at
+                        .as_deref()
+                        .and_then(|t| crate::history::parse_time(t).ok()),
+                )
+                .zip(crate::history::parse_time(&receipt.sent_at).ok());
+            if record.file_name.as_deref() == Some(receipt.name.as_str())
+                && times.is_some_and(|(((request, end), start), sent)| {
+                    start <= request && request <= end && end <= sent
+                })
+            {
+                record.outcome = "stopped".into();
+            }
+        }
+    };
+    // Damaged or stalled receipt storage must not prevent a history read.
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), work).await;
 }
 
 fn receipt_matches(bytes: &[u8], name: Option<&str>, started_at: Option<&str>) -> bool {
@@ -1818,6 +1865,87 @@ mod tests {
         }
     }
 
+    async fn separate_process_stop(hold: usize, expected: &str) {
+        let (dir, service, backend) = prepared(&["one"]).await;
+        let service = service.with_history(dir.path().into());
+        let cli = Safety::new(backend.clone()).with_history(dir.path().into());
+        let mut record = pending_record("one", "job0", true);
+        record.file_name = Some("part.gcode".into());
+        service
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), record);
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Printing;
+        backend.hold_stop.store(hold, Ordering::SeqCst);
+        let stop = tokio::spawn(async move { cli.stop("one", "", "part.gcode", None).await });
+        timeout(Duration::from_secs(60), backend.stop_entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        service.poll_history(false).await.unwrap();
+        let before = crate::history::query(dir.path(), &crate::history::Filter::default())
+            .await
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].outcome, "cancelled");
+        backend.stop_release.add_permits(1);
+        assert_eq!(stop.await.unwrap().is_ok(), hold == 1);
+        service.poll_history(false).await.unwrap();
+        service.flush_history().await;
+        crate::history::tests::assert_outcome_exports(dir.path(), expected, 1).await;
+        if hold == 1 {
+            tokio::fs::write(service.stop_receipt_path("one").unwrap(), b"damaged")
+                .await
+                .unwrap();
+            crate::history::tests::assert_outcome_exports(dir.path(), expected, 1).await;
+        }
+        // Receipt reconciliation corrects the journal without appending a second record.
+        let journal = tokio::fs::read_to_string(dir.path().join("history.jsonl"))
+            .await
+            .unwrap();
+        assert_eq!(journal.lines().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn cli_stop_after_service_archives_cancellation_is_stopped_once() {
+        separate_process_stop(1, "stopped").await;
+    }
+
+    #[tokio::test]
+    async fn uncertain_cli_stop_after_service_archives_remains_cancelled_once() {
+        separate_process_stop(2, "cancelled").await;
+    }
+
+    #[tokio::test]
+    async fn unsent_cli_stop_after_service_archives_remains_cancelled_once() {
+        separate_process_stop(3, "cancelled").await;
+    }
+
+    #[tokio::test]
+    async fn archived_cancellation_ignores_old_damaged_and_other_execution_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let safety = Safety::new(Arc::new(BlockingStart::new())).with_history(dir.path().into());
+        let path = safety.stop_receipt_path("one").unwrap();
+        let mut record = pending_record("one", "job0", true);
+        record.file_name = Some("part.gcode".into());
+        record.outcome = "cancelled".into();
+        record.ended_at = "2026-01-02T00:00:00Z".into();
+        for bytes in [
+            br#"{}"#.as_slice(),
+            br#"{"name":"part.gcode","sent_at":"2026-01-03T00:00:00Z"}"#.as_slice(),
+            br#"{"name":"part.gcode","requested_at":"2026-01-03T00:00:00Z","sent_at":"2026-01-04T00:00:00Z"}"#.as_slice(),
+            br#"{"name":"other.gcode","requested_at":"2026-01-01T12:00:00Z","sent_at":"2026-01-03T00:00:00Z"}"#.as_slice(),
+        ] {
+            tokio::fs::write(&path, bytes).await.unwrap();
+            let mut records = vec![record.clone()];
+            reconcile_stop_receipts(dir.path(), &mut records).await;
+            assert_eq!(records[0].outcome, "cancelled");
+        }
+    }
+
     #[tokio::test]
     async fn separate_stop_receipt_matches_only_the_current_file_execution() {
         let (dir, safety, _) = prepared(&["one"]).await;
@@ -1826,6 +1954,7 @@ mod tests {
         let mut record = pending_record("one", "selected", true);
         record.file_name = Some("synthetic.gcode".into());
         let receipt = StopReceipt {
+            requested_at: None,
             name: "synthetic.gcode".into(),
             sent_at: "2026-01-02T00:00:00Z".into(),
         };
@@ -2117,6 +2246,9 @@ mod tests {
         hold_cancel_send: std::sync::atomic::AtomicBool,
         cancel_entered: Semaphore,
         cancel_release: Semaphore,
+        hold_stop: AtomicUsize,
+        stop_entered: Semaphore,
+        stop_release: Semaphore,
     }
 
     impl BlockingStart {
@@ -2145,6 +2277,9 @@ mod tests {
                 hold_cancel_send: std::sync::atomic::AtomicBool::new(false),
                 cancel_entered: Semaphore::new(0),
                 cancel_release: Semaphore::new(0),
+                hold_stop: AtomicUsize::new(0),
+                stop_entered: Semaphore::new(0),
+                stop_release: Semaphore::new(0),
             }
         }
 
@@ -2331,6 +2466,26 @@ mod tests {
                     .await
                     .push(("stop".into(), printer.into()));
                 self.controls_sent.add_permits(1);
+                let hold = self.hold_stop.load(Ordering::SeqCst);
+                if hold != 0 {
+                    for job in self.jobs.lock().await.values_mut() {
+                        if job.printer == printer {
+                            job.state = JobState::Cancelled;
+                        }
+                    }
+                    self.stop_entered.add_permits(1);
+                    timeout(Duration::from_secs(60), self.stop_release.acquire())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .forget();
+                    if hold == 2 {
+                        return Err(Error::Failed("Stop outcome is unknown.".into()));
+                    }
+                    if hold == 3 {
+                        return Err(Error::NotSent("No Stop was sent.".into()));
+                    }
+                }
                 let result = self.printer(printer).await;
                 if self.stop_loses_status.load(Ordering::SeqCst) {
                     self.fail_status.store(true, Ordering::SeqCst);

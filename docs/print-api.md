@@ -596,7 +596,7 @@ For example, plain-text `history` output for two unresolved records is:
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
 service checkpoints. History uses it only for a matching cancelled file execution
-started before the receipt. Missing or damaged receipts do not block actions.
+started before the receipt. History reads also reconcile archived `cancelled` entries whose end time falls between the Stop request and successful receipt, before filtering, CSV export or summary counting. This retains one entry even if the service polled before the CLI saved its receipt. Older receipts without a request time continue to match pending jobs only. Missing or damaged receipts do not block actions.
 `ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
 `unresolved_after_restart` means an attempted job could not be reconciled during a bounded
 startup read (including a missing expired snapshot), except that a tracked job already
