@@ -9,23 +9,23 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADINGS = (
-    "Getting started",
     "Safety",
     "Printers",
     "Slicing",
     "Queue",
-    "History",
-    "Command line and install",
+    "Command line",
     "Reports",
     "Docs",
+    "History",
 )
+OPENING = "opening.md"
 
 
 def fragments(root: Path) -> list[tuple[Path, str, str]]:
     """Read fragments in filename order, leaving their bullet wrapping intact."""
     result = []
     for path in sorted((root / "changelog.d").glob("*.md")):
-        if path.name == "README.md":
+        if path.name in ("README.md", OPENING):
             continue
         lines = path.read_text(encoding="utf-8").splitlines()
         first = lines[0] if lines else ""
@@ -47,6 +47,17 @@ def fragments(root: Path) -> list[tuple[Path, str, str]]:
     return result
 
 
+def opening(root: Path) -> str:
+    """Optional text before the first heading: an introduction, a warning, or a table."""
+    path = root / "changelog.d" / OPENING
+    if not path.exists():
+        return ""
+    text = path.read_text(encoding="utf-8").strip()
+    if not text or re.search(r"^#{1,6}\s", text, re.MULTILINE):
+        raise ValueError(f"{path}: write plain text or a table, without headings.")
+    return text + "\n\n"
+
+
 def check(root: Path = ROOT) -> None:
     """Reject repeated topic headings in each version and malformed fragments."""
     version = "intro"
@@ -61,6 +72,7 @@ def check(root: Path = ROOT) -> None:
                 raise ValueError(f"CHANGELOG.md: {version}: duplicate heading ### {heading}.")
             seen.add(heading)
     fragments(root)
+    opening(root)
 
 
 def assembled(entries: list[tuple[Path, str, str]]) -> str:
@@ -73,7 +85,7 @@ def assembled(entries: list[tuple[Path, str, str]]) -> str:
 
 
 def preview(root: Path = ROOT) -> str:
-    content = assembled(fragments(root))
+    content = opening(root) + assembled(fragments(root))
     return "## Unreleased\n" + (f"\n{content}\n" if content else "")
 
 
@@ -101,12 +113,13 @@ def release(version: str, release_date: str | None = None, root: Path = ROOT,
     newest = re.search(r"^## ", changelog, re.MULTILINE)
     if newest is None:
         raise ValueError("CHANGELOG.md: no version heading found for release insertion.")
-    entry = f"## {version} ({stamp})\n\n{assembled(entries)}\n\n"
+    entry = f"## {version} ({stamp})\n\n{opening(root)}{assembled(entries)}\n\n"
     if write:
         path.write_text(changelog[:newest.start()] + entry + changelog[newest.start():],
                         encoding="utf-8")
         for fragment, _, _ in entries:
             fragment.unlink()
+        (root / "changelog.d" / OPENING).unlink(missing_ok=True)
     return entry.rstrip() + "\n"
 
 

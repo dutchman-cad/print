@@ -45,6 +45,21 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             changelog.release("0.1.0", root=self.root, write=True)
 
+    def test_opening_comes_first_and_is_used_once(self):
+        opening = self.root / "changelog.d/opening.md"
+        opening.write_text("Hello.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")
+        section = changelog.release("0.1.0", "2026-10-28", self.root, write=True)
+        self.assertTrue(section.startswith(
+            "## 0.1.0 (2026-10-28)\n\nHello.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n### Docs\n\n"))
+        self.assertFalse(opening.exists())
+        self.assertEqual(changelog.release("0.1.0", root=self.root), section)
+
+    def test_opening_cannot_be_empty_or_hold_headings(self):
+        for text in ("", "Hello.\n\n### Docs\n"):
+            (self.root / "changelog.d/opening.md").write_text(text)
+            with self.assertRaises(ValueError):
+                changelog.check(self.root)
+
     def test_existing_section_excludes_other_versions_and_new_fragments(self):
         (self.root / "CHANGELOG.md").write_text(
             "# Changelog\n\n## Unreleased\n\n## 0.1.0 (2026-10-28)\n\n### Docs\n\n- Shipped.\n\n## 0.0.9\n\n- Older.\n")

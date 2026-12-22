@@ -17,6 +17,9 @@ The allowed headings and their order are defined by `HEADINGS` in
 workflow changes. Known issues belong in the dated release entry when preparing a release.
 `README.md` is documentation, not a fragment.
 
+An optional `opening.md` holds the text before the first heading, such as an introduction, a
+warning, or a table. It has no heading of its own.
+
 Run `python3 scripts/changelog.py check` to validate fragments and catch repeated topic
 headings in any released version. Run `python3 scripts/changelog.py preview` to print the
 would-be Unreleased section: topics follow the canonical order, and fragments within each
