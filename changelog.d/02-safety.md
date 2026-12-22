@@ -1,4 +1,4 @@
-### Command line and install
+### Safety
 
 - Every machine action needs a fresh confirmation that works once. Expired confirmations, and
   those from before a service restart, are refused.

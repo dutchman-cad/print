@@ -1,4 +1,4 @@
-### Command line and install
+### Printers
 
 - HTTPS and Bambu connections always verify the printer's certificate. For Bambu, trust a CA
   file or a certificate fingerprint; `dutchman-print fingerprint` shows the fingerprint to

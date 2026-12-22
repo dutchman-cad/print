@@ -1,4 +1,4 @@
-### Command line and install
+### Getting started
 
 - Dutchman Print prepares and sends print jobs from SolidCraft to your own printers. Use it
   from the command line, or run it as a local service with a job API.

@@ -1,4 +1,4 @@
-### Command line and install
+### Queue
 
 - Run several printers from a saved queue. Jobs are offered in order, you can reorder them, and
   Print suggests a suitable printer that is ready. You still confirm the bed and each Start.

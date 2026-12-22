@@ -9,14 +9,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADINGS = (
-    "Formats",
+    "Getting started",
+    "Safety",
+    "Printers",
+    "Slicing",
+    "Queue",
     "History",
-    "Assemblies",
-    "Desktop app",
     "Command line and install",
     "Reports",
-    "FreeCAD output (experimental)",
-    "cadmpeg",
     "Docs",
 )
 

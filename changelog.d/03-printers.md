@@ -1,4 +1,4 @@
-### Command line and install
+### Printers
 
 - Start, pause, resume, Cancel, and Stop: PrusaLink, OctoPrint, Moonraker (Klipper), Snapmaker
   U1, and Duet, standalone or with an attached computer (`duet-sbc`). Resume on Moonraker and
