@@ -1180,7 +1180,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | The live job changed. Confirm Stop again. | No |
 | The live job changed. Read fresh status and confirm Stop again. | No |
 | The live job differs from the reviewed job or readiness is unknown. Read fresh status. | No |
-| The live job differs from the reviewed job. No command was sent. | No |
 | The live job differs from the reviewed job. Read fresh status and confirm again. | No |
 | The printer changed since you confirmed. Ask for a new confirmation. | No |
 | The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Yes |
