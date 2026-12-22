@@ -896,6 +896,16 @@ reads the printer to settle it and never sends it again. Saved jobs stay availab
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
 
+On Windows, Ctrl-C, Ctrl-Break, console window close, logoff, and system shutdown
+request the same graceful shutdown. Each listener registers independently; an unavailable
+listener does not disable the others or stop the service. Windows may allow only about
+five seconds after console close, and logoff or system shutdown may allow less or deliver
+no console notification in some environments. The six-second limit remains the service's
+own budget, not a Windows guarantee: forced termination can cut short a confirmed Stop
+or Cancel, printer disconnection, or history writes. Prefer Ctrl-C and wait for exit before
+closing the console. After an interrupted shutdown, check printer status and saved history;
+never assume a Stop succeeded or resend an uncertain Start.
+
 When installing `serve` under a service manager or container runtime, give it at least
 **ten seconds** after the graceful stop signal before a forced kill. Keep any longer
 existing timeout. The repository does not ship service units, container definitions, or

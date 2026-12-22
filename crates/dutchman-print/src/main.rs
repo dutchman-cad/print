@@ -868,7 +868,7 @@ async fn prepare_cli(
     });
     prepared
 }
-/// Starts listening for Ctrl-C and termination now, and finishes when either arrives.
+/// Registers platform stop signals now, and finishes when any arrives.
 fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
@@ -889,13 +889,20 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     }
     #[cfg(windows)]
     {
-        let interrupt = tokio::signal::windows::ctrl_c().ok();
+        use tokio::signal::windows;
+        // Register every handler before returning the future, even if another fails.
+        let interrupt = windows::ctrl_c().ok();
+        let quit = windows::ctrl_break().ok();
+        let close = windows::ctrl_close().ok();
+        let logoff = windows::ctrl_logoff().ok();
+        let shutdown = windows::ctrl_shutdown().ok();
         async move {
-            match interrupt {
-                Some(mut interrupt) => {
-                    interrupt.recv().await;
-                }
-                None => std::future::pending::<()>().await,
+            tokio::select! {
+                () = registered_stop_event(interrupt.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(quit.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(close.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(logoff.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(shutdown.map(|mut s| async move { s.recv().await })) => {}
             }
         }
     }
@@ -904,6 +911,17 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
+// Failed registrations and closed streams must not request a shutdown themselves.
+#[cfg(any(windows, test))]
+async fn registered_stop_event(event: Option<impl std::future::Future<Output = Option<()>>>) {
+    if let Some(event) = event {
+        if event.await.is_some() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 fn hardening_storage(
     dir: &Path,
     max: u64,
@@ -1111,6 +1129,37 @@ mod ipv6;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_stop_event_registration_leaves_each_other_event_working() {
+        // Model each of the five Windows registrations failing in turn.
+        for failed in 0..5 {
+            for active in (0..5).filter(|active| *active != failed) {
+                let mut senders = Vec::new();
+                let mut listeners = Vec::new();
+                for slot in 0..5 {
+                    let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+                    senders.push(sender);
+                    let event = (slot != failed).then_some(async move { receiver.await.ok() });
+                    listeners.push(Box::pin(registered_stop_event(event)));
+                }
+                let mut arrival = Box::pin(futures_util::future::select_all(listeners));
+                // A failed registration alone must leave shutdown pending.
+                assert!(futures_util::poll!(&mut arrival).is_pending());
+                senders.into_iter().nth(active).unwrap().send(()).unwrap();
+                let (_, winner, _) = tokio::time::timeout(Duration::from_secs(10), arrival)
+                    .await
+                    .unwrap();
+                assert_eq!(winner, active);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_stop_event_does_not_request_shutdown() {
+        let mut arrival = Box::pin(registered_stop_event(Some(async { None })));
+        assert!(futures_util::poll!(&mut arrival).is_pending());
+    }
+
     #[tokio::test]
     async fn printer_text_explains_bed_check_after_stop_and_started_cancel() {
         for action in ["stop", "cancel"] {
