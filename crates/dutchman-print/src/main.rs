@@ -488,9 +488,12 @@ async fn run(args: Args) -> Result<(), CliError> {
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
+        // Listen for signals before announcing the service, so one sent right away still
+        // drains a confirmed Stop and shuts down cleanly.
+        let stop = stop_listener();
         eprintln!("dutchman-print: listening on http://{address}");
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
-        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
+        let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|err| err.to_string().into());
     }
     let state = state_path(&data_dir, &path)?;
@@ -865,7 +868,7 @@ async fn prepare_cli(
     });
     prepared
 }
-/// Starts listening for Ctrl-C and termination now, and finishes when either arrives.
+/// Registers platform stop signals now, and finishes when any arrives.
 fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
@@ -884,11 +887,41 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
             tokio::select! { () = arrival(interrupt) => {} () = arrival(terminate) => {} }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        // Register every handler before returning the future, even if another fails.
+        let interrupt = windows::ctrl_c().ok();
+        let quit = windows::ctrl_break().ok();
+        let close = windows::ctrl_close().ok();
+        let logoff = windows::ctrl_logoff().ok();
+        let shutdown = windows::ctrl_shutdown().ok();
+        async move {
+            tokio::select! {
+                () = registered_stop_event(interrupt.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(quit.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(close.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(logoff.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(shutdown.map(|mut s| async move { s.recv().await })) => {}
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     async {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
+// Failed registrations and closed streams must not request a shutdown themselves.
+#[cfg(any(windows, test))]
+async fn registered_stop_event(event: Option<impl std::future::Future<Output = Option<()>>>) {
+    if let Some(event) = event {
+        if event.await.is_some() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 fn hardening_storage(
     dir: &Path,
     max: u64,
@@ -900,24 +933,6 @@ fn hardening_storage(
         )
     })
 }
-async fn stopped() {
-    let interrupt = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! { () = interrupt => {} () = terminate => {} }
-}
-
 async fn real_commands(
     cmd: Command,
     config: config::Config,
@@ -1078,9 +1093,12 @@ async fn real_command(
         let address = listener
             .local_addr()
             .map_err(|_| "Cannot read the listening address.")?;
+        // Listen for signals before announcing the service, so one sent right away still
+        // drains a confirmed Stop and shuts down cleanly.
+        let stop = stop_listener();
         eprintln!("dutchman-print: listening on http://{address}");
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
-        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
+        let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
     }
     backend.restore(state).await?;
@@ -1111,6 +1129,37 @@ mod ipv6;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_stop_event_registration_leaves_each_other_event_working() {
+        // Model each of the five Windows registrations failing in turn.
+        for failed in 0..5 {
+            for active in (0..5).filter(|active| *active != failed) {
+                let mut senders = Vec::new();
+                let mut listeners = Vec::new();
+                for slot in 0..5 {
+                    let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+                    senders.push(sender);
+                    let event = (slot != failed).then_some(async move { receiver.await.ok() });
+                    listeners.push(Box::pin(registered_stop_event(event)));
+                }
+                let mut arrival = Box::pin(futures_util::future::select_all(listeners));
+                // A failed registration alone must leave shutdown pending.
+                assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
+                senders.into_iter().nth(active).unwrap().send(()).unwrap();
+                let (_, winner, _) = tokio::time::timeout(Duration::from_secs(10), arrival)
+                    .await
+                    .unwrap();
+                assert_eq!(winner, active);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_stop_event_does_not_request_shutdown() {
+        let mut arrival = Box::pin(registered_stop_event(Some(async { None })));
+        assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
+    }
+
     #[tokio::test]
     async fn printer_text_explains_bed_check_after_stop_and_started_cancel() {
         for action in ["stop", "cancel"] {
