@@ -1,3 +1,3 @@
 ### Command line and install
 
-- The bed-clear confirmation now asks "Mark the bed on <printer> as clear?" instead of naming a selection.
+- Before it marks a bed clear, Print now asks "Have you checked that the bed on <printer> is clear?"

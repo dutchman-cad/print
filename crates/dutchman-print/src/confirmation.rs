@@ -349,7 +349,7 @@ impl Confirmations {
             id: crate::new_job_id().map_err(Error::Failed)?,
             summary: if intent.action == "clear" {
                 format!(
-                    "Mark the bed on {} as clear? ({detail}{bed}{live}{file_path}{progress})",
+                    "Have you checked that the bed on {} is clear? ({detail}{live}{file_path}{progress})",
                     printer.name
                 )
             } else {
@@ -1361,7 +1361,7 @@ mod coverage_tests {
         assert!(c.ledger.lock().await.is_none());
     }
     #[tokio::test]
-    async fn issue_summary_distinguishes_clear_and_uncleared_beds() {
+    async fn clear_summary_asks_about_the_bed_without_stating_its_saved_state() {
         for clear in [Some(false), Some(true), None] {
             let mut printer = crate::backend::coverage_tests::printer();
             printer.needs_clearing = clear;
@@ -1371,14 +1371,10 @@ mod coverage_tests {
                 .issue(&safety, intent(), Duration::ZERO, Duration::from_secs(60))
                 .await
                 .unwrap();
-            let bed = if clear == Some(false) {
-                "bed clear"
-            } else {
-                "bed clearance required"
-            };
+            // The saved bed state must not answer the question for the person.
             assert_eq!(
                 challenge.summary,
-                format!("Mark the bed on Printer as clear? (idle, {bed}, 12%)")
+                "Have you checked that the bed on Printer is clear? (idle, 12%)"
             );
         }
     }
@@ -1419,7 +1415,7 @@ mod coverage_tests {
             .unwrap();
         assert_eq!(
             clear.summary,
-            "Mark the bed on Printer as clear? (idle, bed clear, 12%)"
+            "Have you checked that the bed on Printer is clear? (idle, 12%)"
         );
     }
 
