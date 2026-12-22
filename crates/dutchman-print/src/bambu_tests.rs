@@ -1699,10 +1699,17 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
                 _ => fake.hold_login.store(true, Ordering::SeqCst),
             }
             let c = control_client(&fake);
+            // None of these faults can publish; exercise the full budget in virtual time.
+            // A held login already uses up the four seconds in the first status read.
+            let held = fault == "deadline";
+            if held {
+                tokio::time::pause();
+            }
             let operation = async {
                 let live = c.snapshot().await;
-                // These faults cannot publish; exercise the full budget in virtual time.
-                tokio::time::pause();
+                if !held {
+                    tokio::time::pause();
+                }
                 c.command(
                     json!({"print":{"command":action}}),
                     "Test cube",
