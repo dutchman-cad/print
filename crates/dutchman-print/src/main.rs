@@ -1144,7 +1144,7 @@ mod tests {
                 }
                 let mut arrival = Box::pin(futures_util::future::select_all(listeners));
                 // A failed registration alone must leave shutdown pending.
-                assert!(futures_util::poll!(&mut arrival).is_pending());
+                assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
                 senders.into_iter().nth(active).unwrap().send(()).unwrap();
                 let (_, winner, _) = tokio::time::timeout(Duration::from_secs(10), arrival)
                     .await
@@ -1157,7 +1157,7 @@ mod tests {
     #[tokio::test]
     async fn closed_stop_event_does_not_request_shutdown() {
         let mut arrival = Box::pin(registered_stop_event(Some(async { None })));
-        assert!(futures_util::poll!(&mut arrival).is_pending());
+        assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
     }
 
     #[tokio::test]

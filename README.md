@@ -42,9 +42,6 @@ Choose `simulated` in step 2 to try Print without a printer.
 CLI automation: see the [exit code table](docs/print.md#exit-codes) (0 success,
 1 runtime failure, 2 argument parsing error).
 
-See [Service shutdown](docs/print.md#service-shutdown) for Windows console stop events
-and the time Windows may allow to finish a confirmed Stop.
-
 ## Printers
 
 | Printer or software | `kind` | Status | Control |
