@@ -137,6 +137,7 @@ fn every_kind_writes_a_private_config_that_loads_without_contacting_anything() {
         ("snapmaker-2", vec!["--host", "127.0.0.1", "--port", &port]),
         ("snapmaker-j1", vec!["--host", "127.0.0.1", "--port", &port]),
     ];
+    let mut written_configs = Vec::new();
     for (kind, args) in cases {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
@@ -164,8 +165,34 @@ fn every_kind_writes_a_private_config_that_loads_without_contacting_anything() {
         } else {
             assert_eq!(config.printers[0].kind.as_deref(), Some(kind));
         }
+        written_configs.push((dir, path, config));
     }
     assert_untouched(&listener);
+    // Listing polls real backends. Close our loopback listener so every protocol
+    // gets an immediate connection refusal and reports its configured identity.
+    drop(listener);
+    for (dir, path, config) in written_configs {
+        let listed = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .arg("--config")
+            .arg(&path)
+            .arg("--data-dir")
+            .arg(dir.path().join("data"))
+            .args(["printers", "--json"])
+            .env_remove("DUTCHMAN_PRINT_CONFIG")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(listed.status.success(), "{}", text(&listed.stderr));
+        assert!(!text(&listed.stdout).contains(SECRET));
+        assert!(!text(&listed.stderr).contains(SECRET));
+        let reports: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+        assert_eq!(reports.as_array().unwrap().len(), 1);
+        let printer = &config.printers[0];
+        assert_eq!(reports[0]["id"], printer.id);
+        assert_eq!(reports[0]["name"], printer.name);
+        assert_eq!(reports[0]["model"], printer.model);
+        assert_private(&path);
+    }
 }
 
 // Exercise both slicer templates through the file loader after editing their presets,
