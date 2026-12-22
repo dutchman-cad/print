@@ -671,6 +671,8 @@ and rejection status codes.
 
 Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
+A clear challenge asks about the bed instead, for example
+`Have you checked that the bed on Workbench MINI is clear? (idle)`.
 The challenge expires after 60 seconds (`--confirmation-seconds`, 1–600).
 Lifetimes and confirmation-header replay retention use elapsed time, so wall-clock
 adjustments do not shorten or extend them. `expires_at` remains a Unix-time display

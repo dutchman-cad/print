@@ -425,7 +425,8 @@ Help and version requests print plain text and exit 0, even alongside `--json`.
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
-clear bed, then start the named job. Each challenge summary shows the current printer state.
+clear bed, then start the named job. Each challenge summary shows the current printer state;
+the bed question reads like `Have you checked that the bed on Workbench is clear? (idle)`.
 Without a terminal it refuses to start unless `--yes` is present. `--json` never prompts:
 without `--yes` it prepares only and returns the ready job and estimate; with `--yes` it
 starts and returns the printing job. Estimates go to stderr in plain mode; job JSON goes
