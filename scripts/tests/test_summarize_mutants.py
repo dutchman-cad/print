@@ -58,6 +58,15 @@ class MutationSummaryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("mutants-dispatch shard 0 failed or did not finish.", result.stderr)
 
+    def test_failed_baseline_is_explicit_in_summary(self):
+        (self.artifacts / "mutants-dispatch-0/mutants-exit-code.txt").write_text("4\n")
+        result = self.summarize()
+        self.assertEqual(result.returncode, 1)
+        line = ("mutants-dispatch shard 0: unmutated baseline failed; "
+                "no mutations were tested. See its job log.")
+        self.assertIn(line, (self.root / "summary.md").read_text())
+        self.assertIn(line, result.stderr)
+
     def test_unsuccessful_matrix_fails_even_with_artifacts(self):
         result = self.summarize(result="failure")
         self.assertEqual(result.returncode, 1)

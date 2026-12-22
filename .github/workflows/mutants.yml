@@ -42,7 +42,7 @@ jobs:
           NO_COLOR: '1'
         run: |
           set +e
-          cargo mutants -p dutchman-print --file crates/dutchman-print/src/safety.rs --file crates/dutchman-print/src/confirmation.rs --file crates/dutchman-print/src/printers_stop.rs --file crates/dutchman-print/src/queue.rs --timeout 300 --no-shuffle --shard "${{ matrix.shard }}/24" > mutants-report.txt 2>&1
+          cargo mutants -p dutchman-print --file crates/dutchman-print/src/safety.rs --file crates/dutchman-print/src/confirmation.rs --file crates/dutchman-print/src/printers_stop.rs --file crates/dutchman-print/src/queue.rs --timeout 900 --no-shuffle --shard "${{ matrix.shard }}/24" > mutants-report.txt 2>&1
           status=$?
           echo "$status" > mutants-exit-code.txt
           cat mutants-report.txt
@@ -95,7 +95,7 @@ jobs:
           NO_COLOR: '1'
         run: |
           set +e
-          cargo mutants -p dutchman-print --file crates/dutchman-print/src/printers.rs --file crates/dutchman-print/src/printers_duet.rs --file crates/dutchman-print/src/printers_repetier.rs --timeout 300 --no-shuffle --shard "${{ matrix.shard }}/48" > mutants-report.txt 2>&1
+          cargo mutants -p dutchman-print --file crates/dutchman-print/src/printers.rs --file crates/dutchman-print/src/printers_duet.rs --file crates/dutchman-print/src/printers_repetier.rs --timeout 900 --no-shuffle --shard "${{ matrix.shard }}/48" > mutants-report.txt 2>&1
           status=$?
           echo "$status" > mutants-exit-code.txt
           cat mutants-report.txt

@@ -1701,6 +1701,8 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
             let c = control_client(&fake);
             let operation = async {
                 let live = c.snapshot().await;
+                // These faults cannot publish; exercise the full budget in virtual time.
+                tokio::time::pause();
                 c.command(
                     json!({"print":{"command":action}}),
                     "Test cube",
@@ -1735,6 +1737,7 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
             }
             assert!(fake.commands.lock().await.is_empty(), "{fault}/{action}");
             c.shutdown().await;
+            tokio::time::resume();
         }
     }
 }
@@ -1758,6 +1761,8 @@ async fn control_connection_failures_are_not_sent_and_status_is_offline() {
             c.options = MqttOptions::new("synthetic-dns", "invalid\0name", 8883);
         }
         assert_eq!(c.snapshot().await.state, PrinterState::Offline);
+        // The endpoint is unusable; advance command budgets without wall-clock waits.
+        tokio::time::pause();
         for command in ["stop", "pause", "resume"] {
             let result = c
                 .command(
@@ -1775,6 +1780,7 @@ async fn control_connection_failures_are_not_sent_and_status_is_offline() {
         }
         assert!(fake.commands.lock().await.is_empty());
         c.shutdown().await;
+        tokio::time::resume();
     }
 }
 
