@@ -670,6 +670,8 @@ Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by pr
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
 `bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
+If a job ends while its Stop is still being answered, Print waits for that answer before it
+records the outcome.
 
 JSON and CSV keep the codes `ended` and `unresolved_after_restart`; the
 `--outcome` filter accepts either the code or the word.
@@ -887,6 +889,8 @@ Start attempts are durably recorded before sending Start. Late status results ca
 replace a newer cancellation or restore a forgotten job.
 
 ## Service shutdown
+
+You can stop the service cleanly from the moment it prints the address it listens on.
 
 Stopping the service accepts no new requests and gives those already being answered, such as
 a Stop or Cancel, up to five seconds to finish before it disconnects from the printers, all
