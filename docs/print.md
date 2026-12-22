@@ -888,6 +888,8 @@ replace a newer cancellation or restore a forgotten job.
 
 ## Service shutdown
 
+You can stop the service cleanly from the moment it prints the address it listens on.
+
 Stopping the service accepts no new requests and gives those already being answered, such as
 a Stop or Cancel, up to five seconds to finish before it disconnects from the printers, all
 within six seconds. A Stop confirmed just before shutdown still has its full four seconds. Shutdown itself sends no pause, cancel or

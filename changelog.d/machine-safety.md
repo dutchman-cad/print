@@ -30,6 +30,7 @@
   never sends a printer command.
 - On service shutdown, finish answering Stop and Cancel before disconnecting printers,
   preserving their full four seconds to go out. Shutdown takes up to six seconds, releases
-  connections, finishes history writes, and retains saved jobs and safety state.
+  connections, finishes history writes, and retains saved jobs and safety state. This also
+  holds for a stop signal sent the moment the service starts.
 - Refusals for Start, Stop, Pause, Resume, Cancel and bed clear say in a short sentence what happened
   and what to do next, and say "nothing was sent" only when that is known.
