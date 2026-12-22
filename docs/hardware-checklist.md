@@ -131,7 +131,7 @@ login. Fix credentials and repeat with a fresh output folder.
 This command without `--prepare` only reads status and saves local reports. It never
 slices, uploads, starts, pauses, resumes, cancels, stops, clears or homes the printer,
 and consumes no confirmation or bed-clear acknowledgement. Read protocols may log in
-or subscribe to monitoring. No printer hardware is claimed to have passed this check.
+or subscribe to monitoring.
 
 ## PrusaLink (Prusa MINI+)
 
