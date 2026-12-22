@@ -452,12 +452,29 @@ async fn wall_jumps_preserve_lifetime_replay_and_fresh_stop() {
     }
 }
 
+fn saved_confirmations(root: &std::path::Path) -> String {
+    std::fs::read_to_string(root.join("confirmations.json")).unwrap_or_default()
+}
+
 #[tokio::test]
 async fn restart_requires_fresh_review_after_wall_jump() {
     for wall in [0, 86400, 172800] {
         let (dir, mock, first) = fixture();
         mock.clock.1.store(86400, Ordering::SeqCst);
-        let id = challenge(&first).await;
+        // A Stop confirmation stays in memory when its save is slow, and then a restart
+        // cannot know it. This test is about a saved one, so ask until one is on disk.
+        let id = tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let id = challenge(&first).await;
+                let saved = saved_confirmations(dir.path());
+                if saved.contains(&id) {
+                    break id;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
         drop(first);
         mock.clock.1.store(wall, Ordering::SeqCst);
         let restarted = app(dir.path(), mock.clone());

@@ -584,7 +584,8 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            // Leave gaps: Windows cannot replace a file while it is being read.
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
