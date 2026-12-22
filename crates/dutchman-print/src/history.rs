@@ -183,26 +183,60 @@ fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
     }
     Ok((records, complete, complete != bytes.len() as u64))
 }
+/// Changes saved cancellations to stops in place, for the given entries. The replacement has
+/// the same length, so a write that outlives its deadline and the journal lock can never move,
+/// drop or overwrite another process's entry.
+async fn save_stopped(root: &Path, entries: &[usize]) -> Result<(), Error> {
+    const CANCELLED: &[u8] = br#""outcome":"cancelled""#;
+    const STOPPED: &[u8] = br#""outcome":"stopped"  "#;
+    let path = root.join("history.jsonl");
+    let mut file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .await
+        .map_err(storage_error)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(storage_error)?;
+    let mut start = 0_u64;
+    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        if entries.contains(&index) {
+            // Quotes inside values are escaped, so this matches only the field itself.
+            let at = line
+                .windows(CANCELLED.len())
+                .position(|part| part == CANCELLED)
+                .ok_or_else(|| storage_error("outcome"))?;
+            file.seek(std::io::SeekFrom::Start(start + at as u64))
+                .await
+                .map_err(storage_error)?;
+            file.write_all(STOPPED).await.map_err(storage_error)?;
+        }
+        start += line.len() as u64;
+    }
+    file.sync_all().await.map_err(storage_error)
+}
 pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
     filter.validate().map_err(Error::Refused)?;
     let _lock = lock(root).await?;
     let (mut records, _, _) = read(root).await?;
-    let cancelled = records.iter().filter(|r| r.outcome == "cancelled").count();
+    let before: Vec<bool> = records.iter().map(|r| r.outcome == "cancelled").collect();
     crate::safety::reconcile_stop_receipts(root, &mut records).await;
-    if records.iter().filter(|r| r.outcome == "cancelled").count() != cancelled {
-        // Keep the correction after the per-printer receipt is replaced. The
-        // journal lock also protects this rewrite from concurrent appends.
-        let mut bytes = Vec::new();
-        for record in &records {
-            serde_json::to_writer(&mut bytes, record).map_err(storage_error)?;
-            bytes.push(b'\n');
-        }
+    let stopped: Vec<usize> = records
+        .iter()
+        .zip(before)
+        .enumerate()
+        .filter(|(_, (record, was_cancelled))| *was_cancelled && record.outcome == "stopped")
+        .map(|(index, _)| index)
+        .collect();
+    if !stopped.is_empty() {
+        // Keep the correction after the per-printer receipt is replaced.
+        let save = save_stopped(root, &stopped);
         if !matches!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(500),
-                crate::safety::write_state(&root.join("history.jsonl"), &bytes),
-            )
-            .await,
+            tokio::time::timeout(std::time::Duration::from_millis(500), save).await,
             Ok(Ok(()))
         ) {
             log_error();
