@@ -2473,14 +2473,11 @@ fuzz schedule, and can also be started with **Run workflow**. It uses
 `confirmation.rs`, `printers_stop.rs` (Stop), and `queue.rs` (job queue) across
 24 independent safety shards. A second job covers printer dispatch in
 `printers.rs`, `printers_duet.rs`, and `printers_repetier.rs` across 48 shards.
-Each shard has a 120-minute limit. The estimated total is
-about 520 safety mutants (22 per shard) and 790 dispatch mutants (17 per shard).
-The earlier two-file run took
-20 to 71 minutes per shard including its baseline; the expanded run still needs
-timing confirmation. A dispatch trial with 32 shards took up to 107 minutes
-per shard. With 48 shards, expect roughly 75–90 minutes for slower shards
-if work scales evenly, including baseline overhead; this estimate needs
-confirmation after merge. At most six shards run at once, so a full run takes most of a day. Open the final
+Each run tests a quarter of the mutants, chosen by its run number, so four runs in a
+row cover them all. That is about 7 of roughly 700 safety mutants and 4 of roughly 800
+dispatch mutants per shard. Each shard has a 120-minute limit, and each mutant's tests
+have 900 seconds; shard times still need confirmation from a full run.
+At most six shards run at once. Open the final
 summary job for combined outcome counts and every missed mutation with its
 source location across both jobs. Download `mutants-<shard>` (safety) or
 `mutants-dispatch-<shard>` (dispatch) artifacts for each shard's
