@@ -1063,8 +1063,9 @@ Start-ScheduledTask -TaskName "Dutchman Print"
 The time limit of zero matters: by default Task Scheduler ends a task after three days.
 
 `serve` runs in a console window. To stop it, press Ctrl-C in that window and wait for it to
-close. Closing the window, logging off, or choosing End in Task Scheduler can cut the service
-off at once, and a Stop you have just confirmed may not go out. This example does not restart the
+close. Closing the window or logging off also asks it to stop cleanly, but Windows may end it
+sooner. Choosing End in Task Scheduler can cut it off at once. Either way, a Stop you have just
+confirmed may not go out: check the printer. This example does not restart the
 service after a crash; run the `Start-ScheduledTask` line again.
 
 For a password, add `DUTCHMAN_PRINT_PASSWORD` under "Edit environment variables for your
