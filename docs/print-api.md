@@ -989,8 +989,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Connected, but the printer has not answered the SACP module-info request. Snapmaker has not published how J1 and Artisan printers pair with network clients, so Print cannot complete a pairing step; check the touchscreen for a connection request. | No |
 | Connecting to the Snapmaker printer. | No |
 | Controller firmware information is missing. Read fresh status and review the printer. | No |
-| Digest nonce is missing. | No |
-| Digest realm is missing. | No |
 | Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically. | No |
 | Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | No |
 | Duet command reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | No |
@@ -1018,7 +1016,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Live file path is missing. Read fresh status before Stop. | No |
 | Live job changed while Stop was pending. Read fresh status. | No |
 | Live job changed while the command was pending. Read fresh status. | No |
-| Live job identity is invalid. Read fresh status. | No |
 | Machine configuration changed during upload. Prepare and review again. | No |
 | Machine configuration is missing. Review the printer before preparing. | No |
 | Machine configuration or resume macros changed. Review the printer before resuming. | No |
@@ -1072,8 +1069,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Printer authentication failed. Nothing was sent; check its configured credentials. | Yes |
 | Printer authentication protection is not supported yet. Choose a supported printer authentication method. | No |
 | Printer control capability is missing. Review the installed pause and cancel macros. | No |
-| Printer Digest algorithm is not supported yet. | No |
-| Printer Digest protection is not supported yet. | No |
 | Printer does not support the required PUT upload API. Update PrusaLink before preparing again. | No |
 | Printer HTTPS certificate could not be verified; install a trusted, current certificate for the configured hostname. | No |
 | Printer identity is unknown. Read fresh status before Stop. | No |
@@ -1081,7 +1076,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Printer is not printing. Read fresh status. | No |
 | Printer job changed while reading status. Read status again. | No |
 | Printer model, tooling, material, or plate profiles changed. Prepare and review again. | No |
-| Printer needs Digest authentication. | No |
 | Printer nozzle diameter is unknown or invalid. Set nozzle_diameter to the installed size when the printer does not report it. | No |
 | Printer nozzle diameter is unknown. Check the selected printer profile before preparing again. | No |
 | Printer profiles changed. Prepare and review again. | No |
@@ -1094,7 +1088,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Printer refused the upload. Check storage before preparing again. | No |
 | Printer requires authentication. Check printer credentials. | No |
 | Printer serial or firmware is missing. Check PrusaLink setup and update its firmware before preparing again. | No |
-| Printer Stop is unavailable for this backend. | No |
 | Printer storage is ambiguous. Set storage to one available writable storage path name. | No |
 | Printer storage is unavailable. Read storage again. | No |
 | Printer storage path is not supported. Check printer storage. | No |
@@ -1134,14 +1127,12 @@ because no command was requested. `NotSaved` is a separate error variant.
 | Sliced 3MF metadata is missing. Prepare and review it again. | No |
 | Sliced filament list is unknown. Prepare again. | No |
 | Sliced filament list is unknown. Prepare with filament_type metadata before starting. | No |
-| Sliced filament material is invalid. Prepare again. | No |
 | Sliced G-code changes tools with ACTIVATE_EXTRUDER, which cannot be checked. Slice with T tool commands. | No |
 | Sliced G-code selects an unknown tool. Slice for an installed tool. | No |
 | Sliced G-code selects no tool. Slice with a Snapmaker U1 profile that selects the print tool. | No |
 | Sliced nozzle diameter is missing. Export PrusaSlicer text G-code with its settings comments. | No |
 | Sliced nozzle diameter is missing. Export text G-code with its settings comments. | No |
 | Sliced nozzle diameter is missing. Prepare with nozzle_diameter metadata. | No |
-| Sliced nozzle setting is invalid. Prepare again. | No |
 | Sliced nozzle settings are ambiguous. Prepare a single-nozzle profile. | No |
 | Sliced nozzle settings disagree. Prepare and review again. | No |
 | Snapmaker 2.0 control is not supported yet. Use the touchscreen or Snapmaker Luban. | No |
@@ -1176,7 +1167,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | The job completed before Stop was confirmed. Read fresh status. | No |
 | The job ended while the command was pending. Read fresh status. | No |
 | The job is already in that state. Read fresh status before another action. | No |
-| The job is already in that state. | No |
 | The live job changed. Confirm Stop again. | No |
 | The live job changed. Read fresh status and confirm Stop again. | No |
 | The live job differs from the reviewed job or readiness is unknown. Read fresh status. | No |
@@ -1186,7 +1176,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | The printer connection was lost before the command was sent. It was not sent; read fresh status. | Yes |
 | The printer did not accept the sign-in. Nothing was sent; check its access key, then confirm again. | Yes |
 | The printer has no active job. Read fresh status before another action. | No |
-| The printer has no active job. | No |
 | The printer is busy or its readiness is unknown. Check printer status before starting. | No |
 | The printer reports a different mainboard than mainboard_id. Check the configured host. | No |
 | The proposed printer changed. Ask for a new queue confirmation. | No |
@@ -1206,7 +1195,6 @@ because no command was requested. `NotSaved` is a separate error variant.
 | This confirmation is no longer available. Ask for a new confirmation. | No |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | No |
 | This job has already ended. Read fresh status before another action. | No |
-| This job has already ended. | No |
 | This job is already queued. | No |
 | This printer does not support this action. Choose a supported control. | No |
 | This printer does not support {action}. Choose a supported control. | No |
