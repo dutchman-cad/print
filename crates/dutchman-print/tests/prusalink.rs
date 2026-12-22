@@ -13,12 +13,15 @@ mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
-#[path = "helpers/moonraker.rs"]
-mod farm_moonraker;
-use farm_moonraker::stalled_reply;
 #[cfg(unix)]
 #[path = "helpers/farm_load.rs"]
 mod farm_load;
+#[path = "helpers/moonraker.rs"]
+mod farm_moonraker;
+use farm_moonraker::stalled_reply;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
@@ -137,17 +140,7 @@ fn digest_ok(header: Option<&str>, method: &Method, path: &str, username: &str) 
                 .as_str(),
             )
 }
-struct Broken;
-impl hyper::body::Body for Broken {
-    type Data = Bytes;
-    type Error = std::io::Error;
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
-        std::task::Poll::Ready(Some(Err(std::io::Error::other("lost reply"))))
-    }
-}
+use synthetic_server::Broken;
 async fn handle(
     State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
@@ -282,7 +275,7 @@ if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwra
 }
 impl Fake {
     async fn new() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         Self::with_listener(listener).await
     }
     async fn with_listener(listener: tokio::net::TcpListener) -> Self {
@@ -2153,7 +2146,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
@@ -2561,7 +2554,7 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
             machine.id = 41;
             machine.name = "External cube.gcode".into();
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         let address = listener.local_addr().unwrap();
         let (entered, accepted) = tokio::sync::oneshot::channel();
         let (release, released) = tokio::sync::oneshot::channel();
