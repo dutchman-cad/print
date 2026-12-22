@@ -2376,7 +2376,8 @@ dispatch, including without `--json`. The extra line is omitted when the message
 contains “nothing was sent”, “[not sent](#words-used-here)” or “was not sent” (case-insensitive). Other failures omit that line; absence does not
 establish delivery. Both kinds of failure exit unsuccessfully.
 Read fresh status and request a new confirmation
-before dispatching again. If the cleared marker cannot be saved, restart retains the
+before dispatching again. The [API not-sent inventory](print-api.md#not-sent-message-inventory)
+lists the service wording, starting with the messages that can come after something was sent. If the cleared marker cannot be saved, restart retains the
 reservation. Restart never dispatches that reserved entry automatically; a saved
 not-sent refusal still requires fresh confirmation and a new bed check.
 Otherwise, once a backend Start attempt begins, dispatch is durably
