@@ -1,5 +1,6 @@
 //! The asynchronous seam implemented by print backends.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -163,8 +164,29 @@ pub struct Job {
     pub seconds_left: Option<u64>,
 }
 
+/// What a stored job says about itself, without its live state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobSummary {
+    pub printer: String,
+    pub name: String,
+    /// Estimated print time.
+    pub seconds: Option<u64>,
+    pub ready: bool,
+}
+
 /// Stable report order for backends supporting every machine action.
 pub const ALL_CONTROLS: &[&str] = &["start", "pause", "resume", "cancel", "stop", "clear"];
+
+impl From<&Job> for JobSummary {
+    fn from(job: &Job) -> Self {
+        Self {
+            printer: job.printer.clone(),
+            name: job.name.clone(),
+            seconds: job.estimate.seconds,
+            ready: job.state == JobState::Ready,
+        }
+    }
+}
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
@@ -266,6 +288,10 @@ pub trait Backend: Send + Sync {
     /// Metadata for the prepared file, without its private local path.
     fn history_file<'a>(&'a self, _job: &'a str) -> Reply<'a, Option<(String, u64)>> {
         Box::pin(async { Ok(None) })
+    }
+    /// Stored facts about these jobs, by id, without reading a printer. Unknown ids are left out.
+    fn job_summaries<'a>(&'a self, _ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async { Ok(HashMap::new()) })
     }
     /// Resolve a stored job's printer without reading machine status.
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {

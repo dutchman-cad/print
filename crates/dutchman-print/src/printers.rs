@@ -1,13 +1,15 @@
 //! Individually configured printers and their prepared jobs.
 
-use crate::backend::{Backend, Error, Estimate, Job, JobState, Options, Printer, Reply};
+use crate::backend::{
+    Backend, Error, Estimate, Job, JobState, JobSummary, Options, Printer, Reply,
+};
 use crate::prusalink::{Client, Snapshot};
 use crate::safety::{file_bytes, hash};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -2518,6 +2520,20 @@ impl Backend for Printers {
         Box::pin(async move {
             self.check_action(printer, "resume")?;
             crate::stop_deadline::control(self.control(printer, "resume", JobState::Paused)).await
+        })
+    }
+    fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async move {
+            let jobs = self.jobs.lock().await;
+            Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    let stored = jobs.get(*id)?;
+                    let mut summary = JobSummary::from(&stored.job);
+                    summary.ready &= !stored.attempted;
+                    Some(((*id).to_owned(), summary))
+                })
+                .collect())
         })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {

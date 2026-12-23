@@ -1,7 +1,7 @@
 //! Shared readiness, review, and bed clearance policy for every backend.
 
 use crate::backend::{
-    Backend, Error, Estimate, Job, JobState, Options, Printer, PrinterState, Reply,
+    Backend, Error, Estimate, Job, JobState, JobSummary, Options, Printer, PrinterState, Reply,
 };
 use axum::body::Bytes;
 use sha2::{Digest as _, Sha256};
@@ -22,12 +22,24 @@ struct State {
     stop_required: std::collections::HashSet<String>,
     #[serde(skip)]
     bed_reasons: HashMap<String, String>,
+    /// For the queue list only: whether each printer needed a bed check at its last status
+    /// read, or `None` if it was not idle. Start and matching never use this.
+    #[serde(skip)]
+    beds: Vec<(String, Option<bool>)>,
     #[serde(default)]
     job_names: HashMap<String, Option<String>>,
     #[serde(default)]
     terminal_seen: HashMap<String, bool>,
     #[serde(default)]
     observed: HashMap<String, (Option<String>, Option<String>)>,
+}
+impl State {
+    fn note_bed(&mut self, printer: &str, bed: Option<bool>) {
+        match self.beds.iter_mut().find(|(id, _)| id == printer) {
+            Some(known) => known.1 = bed,
+            None => self.beds.push((printer.into(), bed)),
+        }
+    }
 }
 // One receipt per printer lets a separate CLI process explain a confirmed Stop
 // without rewriting the service's jobs or safety checkpoints.
@@ -938,7 +950,38 @@ impl Safety {
                     || state.stop_required.contains(&printer.id)
                     || (!*cleared && !self.inner.bed_ready(&printer.id, printer.detail.as_deref())),
             );
+            let bed = printer
+                .needs_clearing
+                .filter(|_| printer.state == PrinterState::Idle);
+            state.note_bed(&printer.id, bed);
         }
+    }
+    /// Which printers need a bed check (`true`) or can take a job (`false`), as last seen and in
+    /// configuration order. Reads no printer, so this is a hint for lists, never a permission.
+    pub(crate) async fn beds(&self) -> Vec<(String, bool)> {
+        let state = self.state.lock().await;
+        let required = |id: &str| self.barrier(id).1 != 0 || state.stop_required.contains(id);
+        let mut beds: Vec<_> = state
+            .beds
+            .iter()
+            .filter_map(|(id, bed)| {
+                if required(id) {
+                    Some((id.clone(), true))
+                } else {
+                    bed.map(|bed| (id.clone(), bed))
+                }
+            })
+            .collect();
+        // After a restart these need a check before anything has read their status.
+        let mut unread: Vec<_> = state
+            .stop_required
+            .iter()
+            .filter(|id| !state.beds.iter().any(|(known, _)| known == *id))
+            .map(|id| (id.clone(), true))
+            .collect();
+        unread.sort();
+        beds.extend(unread);
+        beds
     }
     async fn fresh(&self, id: &str) -> Result<Printer, Error> {
         let mut printer =
@@ -948,6 +991,7 @@ impl Safety {
                     let mut state = self.state.lock().await;
                     state.cleared.insert(id.into(), false);
                     state.clearance.remove(id);
+                    state.note_bed(id, None);
                     return Err(Error::Unavailable);
                 }
             };
@@ -1000,10 +1044,14 @@ impl Backend for Safety {
                         let mut state = self.state.lock().await;
                         state.cleared.clear();
                         state.clearance.clear();
+                        state.beds.clear();
                         return Err(Error::Unavailable);
                     }
                 };
-            self.observe(&mut *self.state.lock().await, &mut printers);
+            let mut state = self.state.lock().await;
+            state.beds.clear();
+            self.observe(&mut state, &mut printers);
+            drop(state);
             Ok(printers)
         })
     }
@@ -1042,6 +1090,7 @@ impl Backend for Safety {
             state.stop_required.remove(id);
             state.bed_reasons.remove(id);
             state.cleared.insert(id.into(), true);
+            state.note_bed(id, Some(false));
             state
                 .clearance
                 .insert(id.into(), (self.clock.now(), self.clock.now()));
@@ -1233,6 +1282,7 @@ impl Backend for Safety {
             }
             // A failed or uncertain start can still have moved the machine.
             let cleared = state.cleared.insert(job.printer.clone(), false);
+            state.note_bed(&job.printer, None);
             let clearance = state.clearance.get(&job.printer).copied();
             self.checkpoint(&state).await?;
             drop(state);
@@ -1473,6 +1523,9 @@ impl Backend for Safety {
             }
             self.inner.resume(printer).await
         }))
+    }
+    fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        self.inner.job_summaries(ids)
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         self.inner.job_printer(id)

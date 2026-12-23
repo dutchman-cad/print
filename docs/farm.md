@@ -131,6 +131,7 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir "$H
 
 Queue commands talk to the running server. They use `--server` (default
 `http://127.0.0.1:8730`) and `--user`, and read `DUTCHMAN_PRINT_PASSWORD` for the password.
+They print readable text; add `--json` for the server's reply as JSON, for example in a script.
 The full description is [Print farm queue](print.md#print-farm-queue); the routes are in the
 [API](print-api.md#print-farm-queue).
 
@@ -176,7 +177,31 @@ dutchman-print queue move ENTRY_ID 0
 Proposals check the entries in queue order and the printers in config order. Each printer is
 proposed once, to its earliest compatible entry. Busy, offline, uncleared, incompatible,
 and monitoring-only printers are skipped, and an entry with no match does not block later
-ones. An entry without a match shows a reason. `move` takes a zero-based position.
+ones. An entry without a match shows a reason.
+
+`queue list` shows what is next. Its first column is the position that `move` takes, from 0:
+
+```text
+POS  PART                 TARGET  STATE                      EST. TIME  ENTRY ID
+  0  bracket.3mf, 1 of 2  any     needs a bed check on mini  1h10m00s   4f0c2a7e91d35b68a0e4c7f1d2b39658
+  1  bracket.3mf, 2 of 2  any     waiting                    1h10m00s   9be1760d43fa28c5517e0dc48a62f39b
+
+2 entries. Estimated time: 2h20m00s in total.
+```
+
+| State | What to do |
+|---|---|
+| waiting | Nothing yet. It waits for its turn or for a matching printer. |
+| needs a bed check on mini | Check that bed, then [dispatch](#3-check-the-bed-and-dispatch) with `--bed-clear`. |
+| may have been started, check the printer | Follow [When something fails](#5-when-something-fails). |
+
+The list does not contact printers: a bed check comes from the last status read. `queue proposals`
+reads them now, and gives the command to dispatch each part:
+
+```text
+bracket.3mf, 1 of 2 (4f0c2a7e91d35b68a0e4c7f1d2b39658): Check the bed, then confirm it is clear.
+  After checking the bed on mini: dutchman-print queue dispatch 4f0c2a7e91d35b68a0e4c7f1d2b39658 --printer mini --bed-clear
+```
 
 ### 3. Check the bed and dispatch
 
@@ -187,7 +212,7 @@ dutchman-print queue dispatch ENTRY_ID --printer mini --bed-clear
 ```
 
 `--printer` must be the printer the entry is proposed for once that bed is cleared. Until
-then `queue proposals` does not name the printer (`printer` is `null`), so name the one whose
+then `queue proposals` does not name the printer (`printer` is `null`) as ready, so name the one whose
 bed you checked. `--bed-clear` asks for
 a separate Clear confirmation first; Print then shows a Start summary, for example
 `Start printing 'bracket.3mf' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is

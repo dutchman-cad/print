@@ -1603,11 +1603,11 @@ without an explicit confirmed dispatch.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `GET /api/v1/queue` | No body | 200, entry array in FIFO order |
+| `GET /api/v1/queue` | No body | 200, entry array in FIFO order. With `?details=true`, each entry also has [details](#queue-details) |
 | `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}`, optionally with `"copies":20` | 201, entry; with `copies`, an array of the new entries |
 | `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained. With `?copies=unstarted`, 200 and an array of the removed entries |
 | `POST /api/v1/queue/{id}/move` | `{"position":0}` (zero-based, within queue) | 200, ordered entry array |
-| `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order |
+| `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order. With `?details=true`, each proposal also has [details](#queue-details) |
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
 
@@ -1664,6 +1664,26 @@ that uses them expires; queued, printing, and paused jobs do not expire.
 | `id` | string | Queue entry id |
 | `printer` | string or null | Proposed compatible printer id |
 | `reason` | string or null | Explanation when no printer is proposed |
+
+### Queue details
+
+`?details=true` on `GET /api/v1/queue` and `GET /api/v1/queue/proposals` adds these optional
+fields to each entry or proposal, so a list of 5,000 entries needs one request. Without it, or
+with `details=false`, the reply is unchanged. Any other value returns 400.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Job name; for one of several copies, the same text as `copy.label` |
+| `estimate_seconds` | integer | Estimated print time of the prepared job, in seconds |
+| `bed_check` | string | Printer id. Once this printer's bed is checked and acknowledged, the entry can be proposed for it |
+| `maybe_started` | boolean | Present only with the value `true`: dispatch was attempted, so the part may have been started |
+
+A field is left out when it is unknown, for example when the tracked job is gone. A missing
+job, or one that is slow to read, never fails the list.
+
+`bed_check` in the queue list comes from the last status read of each printer, because the list
+reads no printer. Proposals read every printer first. Each printer is named for one entry only:
+the one that would get it next. It is a hint for people; dispatch still makes every check itself.
 
 Reading queue proposals clears an unattempted entry's stored refusal reason when fresh
 matching selects a printer for it; the queue list itself only reads. Printer status

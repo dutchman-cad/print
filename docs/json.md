@@ -12,7 +12,7 @@ establish whether anything was sent; see [Errors](print-api.md#errors).
 | Job and estimate | [Job JSON and states](print-api.md#job-json-and-states) |
 | History records and summary | [Print history](print-api.md#print-history) |
 | Confirmation and observation | [Confirmation for machine actions](print-api.md#confirmation-for-machine-actions) |
-| Queue entries and proposals | [Print farm queue](print-api.md#print-farm-queue) |
+| Queue entries and proposals (`queue` commands with `--json`) | [Print farm queue](print-api.md#print-farm-queue) |
 | Read-only checklist | [Read-only checklist](print-api.md#read-only-checklist) |
 
 For standalone command output, see [Commands](print.md#commands).

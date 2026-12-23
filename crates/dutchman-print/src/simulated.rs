@@ -1,12 +1,12 @@
 //! In-memory demonstration backend. Optional external slicing; no printer connections.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    Backend, Error, Estimate, Job, JobState, Options, Printer, PrinterState, Reply,
+    Backend, Error, Estimate, Job, JobState, JobSummary, Options, Printer, PrinterState, Reply,
 };
 
 pub trait Clock: Send + Sync {
@@ -657,6 +657,15 @@ impl Backend for Simulated {
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move { self.change(printer, false) })
+    }
+    fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async move {
+            let jobs = self.jobs()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| Some(((*id).to_owned(), (&jobs.get(*id)?.job).into())))
+                .collect())
+        })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         Box::pin(async move {

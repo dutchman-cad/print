@@ -81,7 +81,7 @@ Tried it on a real printer, or hit a problem? [Open an issue](https://github.com
 Print farms can keep a persistent FIFO job queue, review suitable idle printers,
 and dispatch each job with a fresh human confirmation. One upload can queue up to
 100 copies of a part. Queue commands support adding,
-listing, moving, removing, proposing, and dispatching jobs. Attempted dispatches
+listing, moving, removing, proposing, and dispatching jobs, as readable text or `--json`. Attempted dispatches
 reserve their printers until their entries leave the queue. See
 [Print farm queue](docs/print.md#print-farm-queue), or follow the
 [print farm guide](docs/farm.md).
