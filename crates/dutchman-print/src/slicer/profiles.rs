@@ -320,8 +320,10 @@ fn fill(
                 .take(8)
                 .collect();
             let linked = links.folder || links.names.iter().any(|name| name == preset);
+            // PrusaSlicer has a few presets of its own, such as "- default FFF -", in no file.
+            let default = slicer.kind == "prusaslicer" && preset.starts_with("- default ");
             // Whether PrusaSlicer still accepts an old name is not known.
-            let list = if complete && renamed_to.is_empty() && !linked {
+            let list = if complete && renamed_to.is_empty() && !linked && !default {
                 &mut report.not_found
             } else {
                 &mut report.not_checked
