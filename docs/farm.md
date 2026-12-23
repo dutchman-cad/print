@@ -156,6 +156,9 @@ dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
 dutchman-print queue add bracket.3mf --printer mini --copies 20
 ```
 
+To queue a file the service already has, list the waiting jobs with `dutchman-print jobs`, then use
+`queue add --job JOB_ID`. See [Find and start a waiting job](print.md#find-and-start-a-waiting-job).
+
 - `--target` is a printer id or `any` (the default for a 3MF or STL). A named target limits the
   job to that printer.
 - An [already sliced file](print.md#already-sliced-files) belongs to the printer in `--printer`, and

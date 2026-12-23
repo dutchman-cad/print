@@ -434,7 +434,7 @@ This is tested with made-up files and simulated printers, not yet with files fro
 ### Upload from a slicer
 
 PrusaSlicer and OrcaSlicer can send a sliced file to an OctoPrint host with their own Upload button.
-`serve` can take that upload, so the job appears in Print, ready for you to review and start.
+`serve` can take that upload and keep it as a prepared job, ready for you to find, review, and start.
 
 **Not tried with a real slicer yet.** The steps below, and the names in the slicers' windows, may
 differ in your version.
@@ -464,15 +464,27 @@ differ in your version.
    If Print runs on another computer, use its address instead of `127.0.0.1`, and see `--listen` in
    [Server settings and hardening](#server-settings-and-hardening).
 4. Press Test. Then slice, send the file to the printer, and choose **Upload**, not "Upload and Print".
-5. Review and start the job in Print as usual.
+5. Within an hour, find the job and start it. Slicers do not show its id, so list the waiting jobs,
+   queue the one you want by its id, and dispatch its entry, which asks you to confirm Start:
+
+   ```sh
+   dutchman-print jobs
+   dutchman-print queue add --job JOB_ID
+   dutchman-print queue proposals
+   dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear
+   ```
+
+   With a service password, set `DUTCHMAN_PRINT_PASSWORD` for these commands too. See
+   [Find and start a waiting job](#find-and-start-a-waiting-job).
 
 **An upload never starts a print.** "Upload and Print" is refused with a message and the file is not
 kept. Slicers show nothing about an upload that worked, so you would otherwise wait for a print that
 does not begin.
 
 - **Files.** The same [already sliced files](#already-sliced-files), checks, and limits as everywhere
-  else: text `.gcode`, or a sliced `.gcode.3mf` for a Bambu printer. For PrusaSlicer, turn off binary
-  G-code first. Print does not slice a project or an STL that arrives this way.
+  else: text `.gcode`, or a sliced `.gcode.3mf` for a Bambu printer. A `.gcode.3mf` must hold one
+  sliced plate, because a slicer cannot say which to print. For PrusaSlicer, turn off binary G-code
+  first. Print does not slice a project or an STL that arrives this way.
 - **With a service password.** A slicer sends only its key. The key replaces
   `DUTCHMAN_PRINT_PASSWORD` for the test and the upload, and opens nothing else: it cannot list
   printers, read jobs, or start or stop anything. Every other route still asks for the password.
@@ -540,6 +552,38 @@ folder is reported with the setting to change.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
 
+## Find and start a waiting job
+
+A file sent to the running service, over the [API](#plugin-api) or with `queue add`, becomes a job.
+`jobs` lists the jobs that are prepared and wait, newest first:
+
+```sh
+dutchman-print jobs
+dutchman-print jobs --printer workbench
+```
+
+```text
+NAME           PRINTER    STATE  EST. TIME  EXPIRES IN  JOB ID
+bracket.gcode  workbench  ready  0h42m10s   0h57m02s    4f0c2a7e91d35b68a0e4c7f1d2b39658
+```
+
+To start a `ready` job, queue it by its id, then dispatch its entry. Dispatch asks you to confirm
+Start, as for every queued job:
+
+```sh
+dutchman-print queue add --job JOB_ID
+dutchman-print queue proposals
+dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear
+```
+
+`queue proposals` prints the dispatch command for you. `--bed-clear` asks you to confirm that you
+checked the bed. A `queued` job is in the queue already: start at `queue proposals`. A job that is
+not queued is removed after an hour.
+
+`jobs` takes `--server`, `--user`, and `DUTCHMAN_PRINT_PASSWORD` like the `queue` commands, and
+`--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
+list jobs that `dutchman-print print` prepared: those belong to the command line.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -562,6 +606,7 @@ dutchman-print print bracket.3mf --printer workbench --print-profile Fine --json
 dutchman-print print bracket.3mf --printer workbench --bed-clear --yes --json
 dutchman-print status JOB_ID
 dutchman-print cancel JOB_ID --yes
+dutchman-print jobs
 dutchman-print pause workbench
 dutchman-print resume workbench
 ```
@@ -988,6 +1033,14 @@ saves. Finished jobs can add history records. Expiry skips printing, paused and
 queued jobs. Preparing a job or acting on one can also save related state even
 when that state has not changed.
 
+### Unfinished uploads
+
+An upload that is refused or whose connection is lost leaves nothing in the data folder. If the
+service itself is ended in the middle of one, the job's folder stays until the next start. Then
+`serve` removes a folder only when it made it for a job, no saved job, queue entry or other state
+file mentions it, and every state file can be read. Folders made by the command line, or by an
+earlier version, are never removed this way.
+
 ### Private job paths
 
 Service job and queue entry ids are generated as 32 lowercase hexadecimal characters.
@@ -1233,6 +1286,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set. The two routes for
 | `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
+| `GET /api/v1/jobs` | Prepared jobs that wait, newest first; optional `printer` |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
 | `GET /api/v1/jobs/{id}` | Current job |
 | `GET /api/v1/jobs/{id}/preview.png` | PNG when the backend supplied one; otherwise 404 |
@@ -3143,6 +3197,10 @@ dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear --yes
 dutchman-print queue remove ENTRY_ID
 dutchman-print queue remove ENTRY_ID --unstarted-copies
 ```
+
+`queue add --job JOB_ID` queues a job the service already has, without sending the file again; see
+[Find and start a waiting job](#find-and-start-a-waiting-job). It takes `--target`, `--profile`,
+`--kind`, and `--copies`, but not a file, `--printer`, or `--plate`.
 
 Queue commands print text. With `--json`, before or after the subcommand, they print the
 server's reply as one JSON document instead; use that in scripts.

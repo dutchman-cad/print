@@ -258,6 +258,104 @@ pub(super) fn list(reply: &Value, width: Option<usize>) -> Result<String, String
     Ok(text)
 }
 
+/// Jobs that wait for a person, newest first, and how to go on with one. `command` starts a
+/// queue command for the same server, and `now` is Unix time in seconds.
+pub(super) fn jobs(
+    reply: &Value,
+    printer: Option<&str>,
+    now: u64,
+    width: Option<usize>,
+    command: &str,
+) -> Result<String, String> {
+    let waiting = reply.get("jobs").unwrap_or(&Value::Null);
+    let waiting = rows(waiting, "job list")?;
+    if waiting.is_empty() {
+        return Ok(match printer {
+            Some(printer) => format!(
+                "No jobs are waiting for printer {}.\n",
+                terminal_line(printer)
+            ),
+            None => "No jobs are waiting.\n".into(),
+        });
+    }
+    let queued = |job: &Value| job.get("queued").and_then(Value::as_bool) == Some(true);
+    let mut table = vec![[
+        "NAME".to_owned(),
+        "PRINTER".to_owned(),
+        "STATE".to_owned(),
+        "EST. TIME".to_owned(),
+        "EXPIRES IN".to_owned(),
+        "JOB ID".to_owned(),
+    ]];
+    table.extend(waiting.iter().map(|job| {
+        let estimate = job
+            .get("estimate")
+            .and_then(|estimate| estimate.get("seconds"))
+            .and_then(Value::as_u64);
+        let left = job.get("expires_at").and_then(Value::as_u64);
+        [
+            field(job, "name").unwrap_or_else(|| "(name unknown)".into()),
+            field(job, "printer").unwrap_or_else(|| "-".into()),
+            if queued(job) { "queued" } else { "ready" }.into(),
+            estimate.map_or("-".into(), time),
+            left.map_or("-".into(), |at| time(at.saturating_sub(now))),
+            entry_id(job),
+        ]
+    }));
+    let mut widths = [0usize; 6];
+    for row in &table {
+        for (widest, cell) in widths.iter_mut().zip(row) {
+            *widest = (*widest).max(columns(cell));
+        }
+    }
+    let [natural, printer_width, state, estimate, left, id] = widths;
+    // As in the queue: only the name is cut, and a narrow window gets two lines per job.
+    let short = printer_width + estimate + left + 3 * 2;
+    let full = short + state + id + 2 * 2;
+    let (name_width, one_line) = match width {
+        None => (natural, true),
+        Some(width) if width >= full + natural.min(MIN_NAME) => (natural.min(width - full), true),
+        Some(width) => (
+            natural.min(width.saturating_sub(printer_width + 2).max(8)),
+            false,
+        ),
+    };
+    let mut text = String::new();
+    for [name, on, status, took, expires, job] in &table {
+        let start = format!(
+            "{}  {}  ",
+            pad(&cut(name, name_width), name_width),
+            pad(on, printer_width)
+        );
+        let start = start.trim_end();
+        if one_line {
+            text.push_str(&format!(
+                "{start}  {}  {}  {}  {job}\n",
+                pad(status, state),
+                pad(took, estimate),
+                pad(expires, left),
+            ));
+        } else {
+            text.push_str(&format!(
+                "{start}\n  {}  {status}  {took}  {expires}\n",
+                pad(job, id)
+            ));
+        }
+    }
+    if reply.get("more").and_then(Value::as_bool) == Some(true) {
+        text.push_str(&format!(
+            "Only the newest {} are shown; use --printer to narrow the list.\n",
+            waiting.len()
+        ));
+    }
+    text.push_str(&if waiting.iter().all(queued) {
+        format!("\nTo start a queued job: {command} proposals shows the dispatch command.\n")
+    } else {
+        format!("\nTo start a ready job: {command} add --job JOB_ID, then {command} proposals shows the dispatch command.\n")
+    });
+    Ok(text)
+}
+
 /// Quote only what a shell would not read as one plain word.
 fn word(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/@".contains(c);

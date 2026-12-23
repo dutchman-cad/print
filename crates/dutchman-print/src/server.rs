@@ -284,7 +284,7 @@ pub fn router_with_shutdown(
             "/api/v1/confirmations",
             post(challenge).layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/api/v1/jobs", post(create))
+        .route("/api/v1/jobs", get(waiting::list).post(create))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/preview.png", get(preview))
         .route("/api/v1/jobs/{id}/start", post(start))
@@ -481,6 +481,16 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         }
         *app.queue.lock().await = queue::load(app).await?;
         app.backend.poll_history_best_effort(true).await;
+        // Listed before the first upload can make a folder; removed without holding up Stop.
+        let data = app.config.storage.data_dir.clone();
+        let orphans = tokio::task::spawn_blocking(move || job_folders::orphans(&data))
+            .await
+            .unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            for folder in orphans {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        });
         *initialized = true;
     }
     Ok(())
@@ -716,8 +726,8 @@ async fn create(State(app): State<Shared>, request: Request) -> Result<impl Into
     let job = create_job(&app, request).await?;
     Ok((StatusCode::CREATED, Json(job)))
 }
-/// Receives, checks, and prepares one job. A refused upload leaves nothing behind.
-async fn create_job(app: &App, request: Request) -> Result<Job, Problem> {
+/// Receives, checks, and prepares one job. A refused or dropped upload leaves no folder.
+async fn create_job(app: &Shared, request: Request) -> Result<Job, Problem> {
     if app.saved.lock().await.len() >= 5000 {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -746,11 +756,16 @@ async fn create_job(app: &App, request: Request) -> Result<Job, Problem> {
     let id = crate::new_job_id().map_err(internal)?;
     let dir = crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?;
     tokio::fs::create_dir(&dir).await.map_err(internal)?;
-    let result = create_in(app, &id, &dir, request).await;
+    let folder = job_folders::Unfinished::new(app.clone(), &id, &dir);
+    let result = match tokio::fs::write(dir.join(job_folders::MARKER), b"").await {
+        Ok(()) => create_in(app, &id, &dir, request, &folder).await,
+        Err(error) => Err(internal(error)),
+    };
     if result.is_err() {
         let _ = app.backend.forget(&id).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
+    folder.keep();
     result
 }
 fn too_big(model: ModelKind) -> Problem {
@@ -828,6 +843,7 @@ async fn create_in(
     id: &str,
     dir: &std::path::Path,
     mut request: Request,
+    folder: &Arc<job_folders::Unfinished>,
 ) -> Result<Job, Problem> {
     let mut slicer = request.extensions_mut().remove::<slicer_upload::Form>();
     let content_type = request
@@ -986,7 +1002,9 @@ async fn create_in(
     let checked = path.clone();
     let scratch = dir.join("check");
     let limits = app.config.storage.zip;
+    let writing = folder.clone();
     tokio::task::spawn_blocking(move || {
+        let _writing = writing;
         crate::upload::check_model_for_service(model, &checked, &scratch, limits)?;
         if slicer.is_some() {
             slicer_upload::Form::check_sliced(model, &checked)?;
@@ -1053,6 +1071,7 @@ async fn create_in(
         },
     );
     drop(saved);
+    folder.keep();
     checkpoint(app).await?;
     app.backend.job(id).await.map_err(backend_error)
 }
@@ -1355,10 +1374,14 @@ async fn history_summary(
     ))
 }
 
+#[path = "job_folders.rs"]
+mod job_folders;
 #[path = "queue.rs"]
 mod queue;
 #[path = "slicer_routes.rs"]
 mod slicer_routes;
+#[path = "waiting.rs"]
+mod waiting;
 
 #[doc(hidden)]
 pub fn fuzz_queue(bytes: &[u8]) {

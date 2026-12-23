@@ -155,6 +155,51 @@ async fn each_key_stores_a_job_for_its_own_printer_and_starts_nothing() {
     assert_eq!(queue, json!([]));
 }
 
+/// A POST as a person confirms it.
+async fn confirmed(app: &Router, path: &str, body: Value, status: u16) -> Value {
+    let request = Request::post(path)
+        .header("content-type", "application/json")
+        .header(
+            "plugin-confirmation",
+            dutchman_print::new_job_id().unwrap().repeat(2),
+        )
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    reply(app, request, status).await
+}
+
+#[tokio::test]
+async fn an_upload_is_found_in_the_list_and_started_through_the_queue() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    let body = form("part.gcode", GCODE.as_bytes());
+    reply(&app, upload(TWIN_KEY, body), 201).await;
+
+    let listing = reply(&app, call("GET", "/api/v1/jobs", None), 200).await;
+    let jobs = listing["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{listing}");
+    assert_eq!(jobs[0]["name"], "part.gcode");
+    assert_eq!(jobs[0]["printer"], "twin");
+    assert_eq!(jobs[0]["queued"], false);
+    let job = jobs[0]["id"].as_str().unwrap();
+
+    let add = json!({"job":job,"target":"twin"});
+    let entry = confirmed(&app, "/api/v1/queue", add, 201).await;
+    let clear = json!({"action":"clear","printer":"twin"});
+    let challenge = confirmed(&app, "/api/v1/confirmations", clear, 201).await;
+    let answer = json!({"confirmation":challenge["id"]});
+    confirmed(&app, "/api/v1/printers/twin/clear", answer, 204).await;
+    let path = format!("/api/v1/queue/{}", entry["id"].as_str().unwrap());
+    let ask = json!({"printer":"twin"});
+    let challenge = confirmed(&app, &format!("{path}/confirmations"), ask, 201).await;
+    let answer = json!({"confirmation":challenge["id"]});
+    let started = confirmed(&app, &format!("{path}/dispatch"), answer, 200).await;
+    assert_eq!(started["state"], "printing");
+    assert_eq!(started["name"], "part.gcode");
+    let listing = reply(&app, call("GET", "/api/v1/jobs", None), 200).await;
+    assert_eq!(listing["jobs"], json!([]));
+}
+
 #[tokio::test]
 async fn names_are_cleaned_like_those_of_any_other_upload() {
     let root = tempfile::tempdir().unwrap();
@@ -335,6 +380,10 @@ async fn only_sliced_files_are_taken_and_refusals_say_what_to_do() {
     let app = app(root.path());
     let project = archive(&[]);
     let sliced = archive(&[("Metadata/plate_1.gcode", GCODE)]);
+    let two_plates = archive(&[
+        ("Metadata/plate_1.gcode", GCODE),
+        ("Metadata/plate_2.gcode", GCODE),
+    ]);
     let stl = b"solid part\nendsolid part\n";
     let gcode = GCODE.as_bytes();
     for (key, name, bytes, status, part) in [
@@ -375,6 +424,13 @@ async fn only_sliced_files_are_taken_and_refusals_say_what_to_do() {
             "The file has no G-code commands.",
         ),
         (BAMBU_KEY, "part.3mf", &project, 400, "not sliced yet"),
+        (
+            BAMBU_KEY,
+            "part.gcode.3mf",
+            &two_plates,
+            400,
+            "Export one sliced plate",
+        ),
         (
             BAMBU_KEY,
             "part.gcode",

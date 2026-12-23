@@ -188,7 +188,7 @@ impl Form {
     /// storing the file would leave the person waiting for a print that never begins.
     pub(crate) fn check_start(&self) -> Result<(), &'static str> {
         if self.start {
-            return Err("Print never starts a print from a slicer. The file was not kept, and nothing was sent to the printer. Use the slicer's Upload button without printing, then review and start the job in Print.");
+            return Err("Print never starts a print from a slicer. The file was not kept, and nothing was sent to the printer. Use the slicer's Upload button without printing, then find the job with `dutchman-print jobs` and start it through the queue.");
         }
         Ok(())
     }
@@ -202,17 +202,21 @@ impl Form {
         }
     }
 
-    /// Refuses a project that still needs slicing. Other files are not opened.
+    /// Refuses a project that still needs slicing, and a 3MF with several sliced plates, since a
+    /// slicer cannot say which one to print. Other files are not opened.
     pub(crate) fn check_sliced(
         kind: ModelKind,
         path: &std::path::Path,
     ) -> Result<(), &'static str> {
-        if kind == ModelKind::ThreeMf
-            && crate::slicer::output::sliced_plates(path).is_ok_and(|plates| plates.is_empty())
-        {
-            return Err("This 3MF is a project that is not sliced yet. Slice the plate, then upload the sliced .gcode.3mf file.");
+        if kind != ModelKind::ThreeMf {
+            return Ok(());
         }
-        Ok(())
+        // A file that cannot be read here is refused by the checks that follow.
+        match crate::slicer::output::sliced_plates(path).map(|plates| plates.len()) {
+            Ok(0) => Err("This 3MF is a project that is not sliced yet. Slice the plate, then upload the sliced .gcode.3mf file."),
+            Ok(2..) => Err("This 3MF has several sliced plates, and a slicer cannot say which one to print. Export one sliced plate and upload that."),
+            _ => Ok(()),
+        }
     }
 }
 

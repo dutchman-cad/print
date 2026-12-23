@@ -19,6 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
+| `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
@@ -104,7 +105,8 @@ zip with a regular `3D/*.model` part. Servers bound entry counts and actual expa
 and refuse paths outside the extraction folder. Dutchman Print defaults to 200 MiB of
 uploaded file bytes, 5,000 zip entries, and 2 GiB expanded bytes. Unsupported media types
 return 415 with a message naming the accepted forms. Uploads are streamed to private job
-storage and removed on failure.
+storage and removed on failure, also when the connection is lost. A folder left because the
+service itself was ended mid-upload is removed at its next start.
 
 An STL has no units or print settings. Millimetres are assumed, and the settings come from
 the slicer's presets. The prepared job says so in `estimate.note`, and so does the summary of
@@ -135,6 +137,41 @@ its plate for its queue copies and after a restart. It returns 409 when the file
 or has several and `plate` is missing, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
 for a Bambu printer. It returns 400 when `plate` is not a whole number from 1.
 
+## List waiting jobs
+
+`GET /api/v1/jobs` lists the jobs that are prepared and wait for a person: state `ready`, never
+started, and not expired. It is how to find a job when its id was not kept. It takes one optional
+query field, `printer`, a printer ID; other fields are refused with 400, and an unknown printer has
+no jobs. It needs the same sign-in as the other routes. It reads stored jobs only: it contacts no
+printer and saves nothing.
+
+### Waiting job list fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `jobs` | array | At most 100 waiting jobs, newest first; each has the fields below |
+| `more` | boolean | `true` when more jobs wait than are listed |
+
+### Waiting job fields
+
+The [job fields](#job-json-and-states), and:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Job id |
+| `printer` | string | Printer ID the job was prepared for |
+| `name` | string | Display name |
+| `state` | string | Always `ready` here |
+| `estimate` | object | As in [Estimate fields](#estimate-fields) |
+| `detail` | string | Optional; as in a job |
+| `progress` | number or null | As in a job |
+| `seconds_left` | nonnegative integer or null | As in a job |
+| `added_at` | nonnegative integer | When the job was added, Unix seconds |
+| `expires_at` | nonnegative integer | Optional; until when the job is kept, Unix seconds. Absent for a queued job, which stays while its entry does |
+| `queued` | boolean | `true` when a [queue](#print-farm-queue) entry holds the job. Start it through the queue; the job's own start route refuses it |
+
+A job prepared for another printer by a queue confirmation is not listed beside the entry's own job.
+
 ## Uploads from slicers
 
 Slicers can upload to an OctoPrint host by themselves. Dutchman Print offers the small part of
@@ -155,7 +192,8 @@ OctoPrint's documented REST API that this needs, for slicers only; other clients
 `POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, or a sliced
 3MF for a Bambu printer. It follows the rules, limits, and errors of an
 [already sliced upload](#prepare-a-job), and the file name becomes the job name. A project that still
-needs slicing, an STL, or a 3MF for a printer that takes text G-code returns 400. Another content
+needs slicing, an STL, a 3MF with several sliced plates (the route takes no `plate`), or a 3MF for a
+printer that takes text G-code returns 400. Another content
 type returns 415. The answer has a `Location` header with the job's path, and this body:
 
 ```json
@@ -175,8 +213,11 @@ type returns 415. The answer has a `Location` header with the job's path, and th
 slicers do not show the answer to an upload that worked, so the person would wait for a print that
 never begins. Other form fields, such as `path`, are ignored.
 
-After a refusal, Print reads the rest of the file for at most a minute before it answers, because a
-slicer sends the whole file first and would otherwise miss the reason. A wrong key is refused at once.
+A slicer sends its whole file before it reads the answer. So after a refusal of the form or file,
+Print first reads on, for at most a minute and at most the upload limit (200 MiB) more. A very large
+file can therefore end in a closed connection in the slicer instead of the "too big" message.
+Refusals made before the file is looked at, such as a wrong key, uploads turned off, or the
+cross-site check, are answered at once and the rest is not read.
 
 ## Printer JSON
 
