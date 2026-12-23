@@ -1185,3 +1185,27 @@ async fn binary_stop_sends_once_when_the_other_process_releases_within_the_budge
         1
     );
 }
+
+#[test]
+fn a_data_folder_that_cannot_be_created_says_to_choose_another() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(
+        root.path(),
+        &format!("[backend]\nkind = \"simulated\"\n{PRINTER}"),
+    );
+    std::fs::write(root.path().join("blocker"), b"keep").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&cfg)
+        .arg("--data-dir")
+        .arg(root.path().join("blocker").join("data"))
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    refused(
+        out,
+        "Cannot create the data folder. Choose a folder you can write to with --data-dir.",
+    );
+    assert_eq!(std::fs::read(root.path().join("blocker")).unwrap(), b"keep");
+}
