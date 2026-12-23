@@ -425,7 +425,8 @@ Help and version requests print plain text and exit 0, even alongside `--json`.
 `print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
-clear bed, then start the named job. Each challenge summary shows the current printer state.
+clear bed, then start the named job. Each challenge summary shows the current printer state;
+the bed question reads like `Have you checked that the bed on Workbench is clear? (idle)`.
 Without a terminal it refuses to start unless `--yes` is present. `--json` never prompts:
 without `--yes` it prepares only and returns the ready job and estimate; with `--yes` it
 starts and returns the printing job. Estimates go to stderr in plain mode; job JSON goes
@@ -471,6 +472,8 @@ fail_after_seconds = 30
 | `external_job = "name"` | Status reports `printing` a job Print did not start, under that name. Start is refused as busy and a queue skips the printer. Stop works after its normal confirmation and leaves the printer idle; pause and resume are refused. |
 | `fail_after_seconds = N` | A job Print started ends as `failed` after N seconds of simulated printing (1 to 31536000) instead of `done`, and history records the outcome `failed`. A value at or above the job's estimate has no effect. |
 | `pause_uncertain = true` | Pause of a job Print started fails with an [uncertain](#words-used-here) outcome (no `sent: false`). Fresh status still reports printing. Stop and Cancel remain available with their normal confirmation. |
+| `unsent_controls = ["stop"]` | Each listed control (`start`, `pause`, `resume`, `cancel`, `stop`) is refused before anything is sent, with `sent: false`, after its normal confirmation. |
+| `uncertain_controls = ["stop"]` | Each listed control fails with an [uncertain](#words-used-here) outcome (no `sent: false`). Use `pause_uncertain` for Pause; a control cannot be in both lists. |
 | `bed_sensor = true` | The printer reports a clear bed whenever it is idle and healthy, so `needs_clearing` is false and no bed acknowledgement is needed, like a printer with a bed sensor. |
 
 Use at most one of `offline`, `fault`, and `external_job` per printer. Unknown values are
@@ -668,7 +671,7 @@ combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC off
 matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. History reads also apply the receipt if the service archived cancellation while the CLI Stop was still returning; JSON, CSV, filters and summaries agree without adding a second entry. Only cancellations observed between that Stop request and its successful receipt qualify. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 If a job ends while its Stop is still being answered, Print waits for that answer before it
 records the outcome.
@@ -2285,6 +2288,9 @@ The tag must match the workspace version in `Cargo.toml` (for example, `v0.1.0`)
 run on a branch only keeps build artifacts; a run on an existing version tag also creates
 a draft. The workflow never creates a tag, publishes a release, or marks one as latest.
 An existing draft or published release for that tag is refused, rather than replaced.
+A tag also needs a completely green CI run on `main` for its commit. Pre-release versions such
+as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
+jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
 Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
 changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
@@ -2302,9 +2308,9 @@ CI checks the changelog, script tests, and release YAML without building release
 
 ```sh
 python3 scripts/changelog.py check
+python3 -m pip install PyYAML==6.0.3
 python3 -m unittest discover -s scripts/tests -v
 python3 scripts/changelog.py release 0.1.0
-python3 -m pip install PyYAML==6.0.3
 python3 scripts/check-release-workflow.py
 ```
 
@@ -2385,7 +2391,8 @@ dispatch, including without `--json`. The extra line is omitted when the message
 contains “nothing was sent”, “[not sent](#words-used-here)” or “was not sent” (case-insensitive). Other failures omit that line; absence does not
 establish delivery. Both kinds of failure exit unsuccessfully.
 Read fresh status and request a new confirmation
-before dispatching again. If the cleared marker cannot be saved, restart retains the
+before dispatching again. The [API not-sent inventory](print-api.md#not-sent-message-inventory)
+lists the service wording, starting with the messages that can come after something was sent. If the cleared marker cannot be saved, restart retains the
 reservation. Restart never dispatches that reserved entry automatically; a saved
 not-sent refusal still requires fresh confirmation and a new bed check.
 Otherwise, once a backend Start attempt begins, dispatch is durably
@@ -2411,6 +2418,7 @@ The `check` command is read-only. Run `dutchman-print check <printer>` for one c
 showing state, detail, nozzle and bed temperatures, elapsed milliseconds against a
 4,000 ms target, and whether state and detail match. A changed state can reflect real
 activity; inspect it before repeating the check. Each read has a 15-second timeout.
+Start with the [five-minute read-only first check](hardware-checklist.md#first-check-read-only-about-five-minutes).
 This runs the automated read-only steps of the hardware checklist; manual checks remain.
 The companion's HTTP API returns the same report from
 [`GET /api/v1/printers/{id}/check`](print-api.md#read-only-checklist), without `--prepare`.
@@ -2487,14 +2495,11 @@ fuzz schedule, and can also be started with **Run workflow**. It uses
 `confirmation.rs`, `printers_stop.rs` (Stop), and `queue.rs` (job queue) across
 24 independent safety shards. A second job covers printer dispatch in
 `printers.rs`, `printers_duet.rs`, and `printers_repetier.rs` across 48 shards.
-Each shard has a 120-minute limit. The estimated total is
-about 520 safety mutants (22 per shard) and 790 dispatch mutants (17 per shard).
-The earlier two-file run took
-20 to 71 minutes per shard including its baseline; the expanded run still needs
-timing confirmation. A dispatch trial with 32 shards took up to 107 minutes
-per shard. With 48 shards, expect roughly 75–90 minutes for slower shards
-if work scales evenly, including baseline overhead; this estimate needs
-confirmation after merge. At most six shards run at once, so a full run takes most of a day. Open the final
+Each run tests a quarter of the mutants, chosen by its run number, so four runs in a
+row cover them all. That is about 7 of roughly 700 safety mutants and 4 of roughly 800
+dispatch mutants per shard. Each shard has a 120-minute limit, and each mutant's tests
+have 900 seconds; shard times still need confirmation from a full run.
+At most six shards run at once. Open the final
 summary job for combined outcome counts and every missed mutation with its
 source location across both jobs. Download `mutants-<shard>` (safety) or
 `mutants-dispatch-<shard>` (dispatch) artifacts for each shard's

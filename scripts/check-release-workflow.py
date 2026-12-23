@@ -6,10 +6,16 @@ import re
 import subprocess
 import yaml
 
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = ROOT / ".github/workflows/release.yml"
+# Anything else in the job that can write could publish, replace, or tag.
+DRAFT_ACTIONS = {"actions/checkout", "actions/download-artifact"}
+DRAFT_GH = [("gh", "api"), ("gh", "release")]
 
-def check() -> None:
+
+def check(text: str) -> None:
     # BaseLoader keeps GitHub's `on` key as text rather than a YAML 1.1 boolean.
-    workflow = yaml.load(Path(".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
+    workflow = yaml.load(text, Loader=yaml.BaseLoader)
     assert set(workflow["on"]) == {"push", "workflow_dispatch"}
     assert workflow["on"]["push"]["tags"] == ["v*"]
     assert workflow["permissions"] == {"contents": "read"}
@@ -28,13 +34,35 @@ def check() -> None:
             assert "gh release edit" not in run
             if "gh release create" in run:
                 creates.append(name)
-                assert all(flag in run for flag in ("--draft", "--latest=false", "--verify-tag"))
+                assert {"--draft", "--latest=false", "--verify-tag"} <= set(run.split())
+                assert "--draft=" not in run
+            if "cargo build" in run:
+                assert "--locked" in run.split()
+            if "uses" in step and "upload-artifact" in step["uses"]:
+                assert step["with"]["overwrite"] == "true"
     assert writes == creates == ["draft-release"]
     draft = jobs["draft-release"]
     assert set(draft["needs"]) == {"metadata", "build", "macos"}
     assert draft["if"] == "startsWith(github.ref, 'refs/tags/v')"
-    print("Release YAML and draft safeguards passed.")
+    # The job runs only after its needs pass, unless its own condition or steps ignore failures.
+    for job in jobs.values():
+        assert not any("continue-on-error" in item for item in (job, *job["steps"]))
+    green = [step for step in jobs["metadata"]["steps"]
+             if step.get("run") == "python3 scripts/require-green-main.py"]
+    assert len(green) == 1 and green[0]["if"] == draft["if"]
+    assert jobs["build"]["needs"] == jobs["macos"]["needs"] == "metadata"
+    runs = [step["run"] for step in draft["steps"] if "run" in step]
+    assert runs[0] == 'python3 scripts/package-release.py verify "$VERSION"' and len(runs) == 2
+    assert {step["uses"].split("@")[0] for step in draft["steps"] if "uses" in step} <= DRAFT_ACTIONS
+    assert re.findall(r"\b(gh) (\w+)", runs[1]) == DRAFT_GH
+    assert not re.search(r"--method|-X|--field|--raw-field|--input|\s-[fF]\b|\bgit\b|\bcurl\b", runs[1])
+    targets = {item["target"] for item in jobs["build"]["strategy"]["matrix"]["include"]}
+    targets |= set(re.findall(r"[a-z0-9_]+-apple-darwin", jobs["macos"]["steps"][-2]["run"]))
+    packaged = re.search(r"^TARGETS = \((.*?)^\)", (ROOT / "scripts/package-release.py").read_text(),
+                         re.DOTALL | re.MULTILINE)
+    assert targets == set(re.findall(r'"([^"]+)"', packaged[1])), targets
 
 
 if __name__ == "__main__":
-    check()
+    check(WORKFLOW.read_text())
+    print("Release YAML and draft safeguards passed.")

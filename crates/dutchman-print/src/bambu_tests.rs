@@ -1699,8 +1699,20 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
                 _ => fake.hold_login.store(true, Ordering::SeqCst),
             }
             let c = control_client(&fake);
+            // None of these faults can publish; exercise the full budget in virtual time.
+            // A held login already uses up the four seconds in the first status read.
+            let held = fault == "deadline";
+            if held {
+                tokio::time::pause();
+            }
+            // The deadline can drop the operation before it pauses, so resume only a paused clock.
+            let paused = std::sync::atomic::AtomicBool::new(held);
             let operation = async {
                 let live = c.snapshot().await;
+                if !held {
+                    tokio::time::pause();
+                    paused.store(true, Ordering::SeqCst);
+                }
                 c.command(
                     json!({"print":{"command":action}}),
                     "Test cube",
@@ -1735,6 +1747,9 @@ async fn connection_login_and_pre_publish_deadline_leave_controls_not_sent() {
             }
             assert!(fake.commands.lock().await.is_empty(), "{fault}/{action}");
             c.shutdown().await;
+            if paused.load(Ordering::SeqCst) {
+                tokio::time::resume();
+            }
         }
     }
 }
@@ -1758,6 +1773,8 @@ async fn control_connection_failures_are_not_sent_and_status_is_offline() {
             c.options = MqttOptions::new("synthetic-dns", "invalid\0name", 8883);
         }
         assert_eq!(c.snapshot().await.state, PrinterState::Offline);
+        // The endpoint is unusable; advance command budgets without wall-clock waits.
+        tokio::time::pause();
         for command in ["stop", "pause", "resume"] {
             let result = c
                 .command(
@@ -1775,10 +1792,13 @@ async fn control_connection_failures_are_not_sent_and_status_is_offline() {
         }
         assert!(fake.commands.lock().await.is_empty());
         c.shutdown().await;
+        tokio::time::resume();
     }
 }
 
-#[tokio::test]
+// Nothing may connect, so no socket can race the paused clock, and Tokio does not
+// advance it while a DNS lookup is running.
+#[tokio::test(start_paused = true)]
 async fn reserved_dns_failure_leaves_controls_not_sent_and_status_offline() {
     let fake = Fake::new().await;
     let mut cfg = config(&fake);

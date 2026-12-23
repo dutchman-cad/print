@@ -13,12 +13,15 @@ mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 
-#[path = "helpers/moonraker.rs"]
-mod farm_moonraker;
-use farm_moonraker::stalled_reply;
 #[cfg(unix)]
 #[path = "helpers/farm_load.rs"]
 mod farm_load;
+#[path = "helpers/moonraker.rs"]
+mod farm_moonraker;
+use farm_moonraker::stalled_reply;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
@@ -137,17 +140,7 @@ fn digest_ok(header: Option<&str>, method: &Method, path: &str, username: &str) 
                 .as_str(),
             )
 }
-struct Broken;
-impl hyper::body::Body for Broken {
-    type Data = Bytes;
-    type Error = std::io::Error;
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
-        std::task::Poll::Ready(Some(Err(std::io::Error::other("lost reply"))))
-    }
-}
+use synthetic_server::Broken;
 async fn handle(
     State(shared): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
@@ -282,7 +275,7 @@ if m.lost { return Response::builder().status(200).body(Body::new(Broken)).unwra
 }
 impl Fake {
     async fn new() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         Self::with_listener(listener).await
     }
     async fn with_listener(listener: tokio::net::TcpListener) -> Self {
@@ -1230,9 +1223,10 @@ async fn monitor_sees_activity_between_client_reads_and_stops_without_clearance(
     b.monitor();
     b.clear("test").await.unwrap();
     fake.shared.machine.lock().await.state = "BUSY".into();
-    // Let the monitor register its timer before advancing the full cadence.
+    // Let the monitor register its timer before advancing the full cadence. Tokio rounds
+    // timers up to the next millisecond, so exactly two seconds would not reach it.
     tokio::task::yield_now().await;
-    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    tokio::time::advance(std::time::Duration::from_millis(2002)).await;
     fake.shared.polled.notified().await;
     // The monitor holds a strong reference until fresh() has observed BUSY.
     let began = std::time::Instant::now();
@@ -2153,7 +2147,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
@@ -2561,7 +2555,7 @@ async fn proxy_failures_ignore_no_proxy_and_leave_direct_stop_available() {
             machine.id = 41;
             machine.name = "External cube.gcode".into();
         }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         let address = listener.local_addr().unwrap();
         let (entered, accepted) = tokio::sync::oneshot::channel();
         let (release, released) = tokio::sync::oneshot::channel();
@@ -2672,42 +2666,45 @@ mod stalled_save;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_disk_stop_cancel_and_start_boundaries() {
-    for action in ["stop", "cancel", "start"] {
-        for file in ["jobs.new", "queue.new", "history-pending.new"] {
-            // History is asynchronous audit data, not a Start authorization save.
-            if action == "start" && file == "history-pending.new" {
-                continue;
-            }
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let path = slicer_input(dir.path());
-            stalled_save::exercise(
-                Arc::new(concurrent::QueuePreparation(Arc::new(
-                    Printers::new(f.config())
-                        .unwrap()
-                        .with_store(dir.path().join("jobs.json")),
-                ))),
-                dir.path(),
-                &std::fs::read(path).unwrap(),
-                file,
-                action,
-            )
-            .await;
-            let m = f.shared.machine.lock().await;
-            let starts = m
-                .records
-                .iter()
-                .filter(|r| r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
-                .count();
-            let stops = m
-                .records
-                .iter()
-                .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
-                .count();
-            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
-            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, file: &'static str| async move {
+        // History is asynchronous audit data, not a Start authorization save.
+        if action == "start" && file == "history-pending.new" {
+            return;
         }
-    }
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = slicer_input(dir.path());
+        stalled_save::exercise(
+            Arc::new(concurrent::QueuePreparation(Arc::new(
+                Printers::new(f.config())
+                    .unwrap()
+                    .with_store(dir.path().join("jobs.json")),
+            ))),
+            dir.path(),
+            &std::fs::read(path).unwrap(),
+            file,
+            action,
+        )
+        .await;
+        let m = f.shared.machine.lock().await;
+        let starts = m
+            .records
+            .iter()
+            .filter(|r| r.method == Method::POST && r.path.starts_with("/api/v1/files/"))
+            .count();
+        let stops = m
+            .records
+            .iter()
+            .filter(|r| r.method == Method::DELETE && r.path.starts_with("/api/v1/job/"))
+            .count();
+        assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+        assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    };
+    futures_util::future::join_all(["stop", "cancel", "start"].into_iter().flat_map(|action| {
+        ["jobs.new", "queue.new", "history-pending.new"].map(|file| case(action, file))
+    }))
+    .await;
 }
 
 #[tokio::test]

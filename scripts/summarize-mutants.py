@@ -19,7 +19,10 @@ def main():
         for shard in range(int(count)):
             artifact = root / f'{prefix}-{shard}'
             status = artifact / 'mutants-exit-code.txt'
-            if not status.is_file() or status.read_text().strip() not in ('0', '2', '3'):
+            code = status.read_text().strip() if status.is_file() else None
+            if code == '4':
+                errors.append(f'{prefix} shard {shard}: unmutated baseline failed; no mutations were tested. See its job log.')
+            elif code not in ('0', '2', '3'):
                 errors.append(f'{prefix} shard {shard} failed or did not finish. See its job log.')
             for name, lines in outcomes.items():
                 source = artifact / 'mutants.out' / f'{name}.txt'
