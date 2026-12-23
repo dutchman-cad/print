@@ -435,6 +435,8 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--username`, `--password` | PrusaLink login instead of an API key; `--password` is also the optional Duet machine password, for either Duet kind |
 | `--serial`, `--access-code` | Bambu serial number and LAN access code |
 | `--cert-sha256` or `--ca-file` | Bambu trust; leave both out to read the fingerprint later |
+| `--read-certificate` | Bambu only: read the certificate from the printer now and ask whether to trust it (see [Read a Bambu certificate](#read-a-bambu-certificate-during-init)) |
+| `--accept-certificate SHA256` | With `--read-certificate`: trust the certificate only if it has this fingerprint; required without a terminal |
 | `--profile` | Elegoo `centauri` or `resin` |
 | `--nozzle-diameter` | PrusaLink fallback, Duet (either kind), or Repetier-Server installed nozzle, in millimetres |
 | `--storage` | PrusaLink storage path name, such as `local` or `usb`; omit for automatic selection |
@@ -458,10 +460,11 @@ Flags can end up in your shell history; on a shared computer, answer the questio
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
-`init` never contacts the printer, the network, or the slicer, and does not check that the
-slicer or the preset names exist. Its last lines name the next commands: `printers` to read
+`init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
+give `--read-certificate` or answer yes to that question. It never runs the slicer, and does not
+check that the slicer or the preset names exist. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
-`--cert-sha256` or `--ca-file`, the file loads only for `fingerprint` until you add one, and
+a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
 written as monitoring only, without a slicer.
 
@@ -553,6 +556,31 @@ Profile names affect slicing only when it is enabled. Started jobs progress with
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
+### Read a Bambu certificate during init
+
+Print talks to a Bambu printer only after you trust its certificate. On a terminal, `init` asks
+for a fingerprint you already checked, then whether to read the certificate from the printer
+now or later. `--read-certificate` skips both questions and reads it.
+
+1. `init` opens a TLS connection to the printer and reads the certificate, with the same time
+   limit as the `fingerprint` command. It sends no access code, login, or command.
+2. It shows the SHA-256 fingerprint, subject, issuer, and validity dates. Accepting them trusts
+   whatever answered at that address, so compare the fingerprint independently first (see
+   [Bambu Lab LAN control](#bambu-lab-lan-control-experimental)).
+3. Only a yes writes `cert_sha256`. After a no, `init` writes the file without it and names the
+   `fingerprint` command; `init --add` writes nothing.
+4. Just before writing, `init` reads the certificate once more. If it changed, nothing is written.
+
+If the printer cannot be reached, nothing is written and the message says what to check. Ctrl-C
+also writes nothing.
+
+A script gives the fingerprint it expects. Without `--accept-certificate`, or when it does not
+match, nothing is written and the message shows the printer's fingerprint:
+
+```sh
+dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-code CODE --read-certificate --accept-certificate SHA256
+```
+
 ### Add another printer
 
 `init --add` asks the same questions, or takes the same flags, and appends one `[[printers]]`
@@ -576,8 +604,9 @@ checked with the loader before it replaces the file. Restart `serve` afterwards.
 - the file has no table for the printer's slicer. A file with one `[slicer]` table for another
   slicer needs `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not
   rewrite your file;
-- a Bambu printer has neither `--cert-sha256` nor `--ca-file` (not supported yet). Write it to
-  its own file with `init --output`, run `fingerprint` there, then add it with `--cert-sha256`;
+- a Bambu printer has no trusted certificate (not supported yet). Use `--read-certificate`,
+  `--cert-sha256`, or `--ca-file`;
+- a certificate read with `--read-certificate` is not accepted, or the printer cannot be reached;
 - the file lists printers as `printers = [...]`, or it has two tables for the same slicer and
   there is no terminal to ask which one to use.
 
@@ -1804,7 +1833,9 @@ checks the exact certificate and its TLS handshake signature. A replacement cert
 requires an explicit new trust decision. Monitoring always verifies configured trust.
 No vendor CA is bundled: this avoids assuming permission to redistribute a CA from community sources.
 
-To read a certificate before enrolling its pin, run
+To set up a printer in one go, use `init --read-certificate`
+([how it works](#read-a-bambu-certificate-during-init)). To read the certificate of a printer
+already in the config before enrolling its pin, run
 `dutchman-print --config config.toml fingerprint bambu [--json]` (omit the brackets).
 It connects once to that printer's configured TLS port, sends no MQTT login or access
 code, and prints SHA-256, subject, issuer, and validity dates. Compare the fingerprint
@@ -3049,7 +3080,8 @@ characters become spaces, except newlines in multiline messages. Short plain mes
 are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init`, `queue`, and `service-file`) cannot fail because the global config file is missing.
-Not every class applies to every command: for example, `init` contacts no printer.
+Not every class applies to every command: for example, `init` contacts no
+printer unless you ask it to read a Bambu certificate.
 
 Success means the requested command completed, rather than that a physical print
 finished. Listing can succeed with offline printers in its report. Declining an

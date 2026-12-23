@@ -74,7 +74,8 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         csv: bool,
     },
-    /// Write a config for one printer, or add one with --add. Contacts nothing.
+    /// Write a config for one printer, or add one with --add. Contacts nothing, except to
+    /// read a Bambu printer's certificate when you ask for it.
     Init(Box<dutchman_print::init::Flags>),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {
@@ -353,15 +354,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         if *json {
             output(&report)?;
         } else {
-            println!(
-                "SHA-256: {}\nSubject: {}\nIssuer: {}\nValid from: {}\nValid until: {}\n{}",
-                report.cert_sha256,
-                report.subject,
-                report.issuer,
-                report.not_before,
-                report.not_after,
-                report.instruction
-            );
+            println!("{}", report.text());
         }
         return Ok(());
     }
