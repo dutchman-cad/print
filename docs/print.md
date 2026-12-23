@@ -607,13 +607,21 @@ does not begin.
 
 Estimates come from the slicer's own G-code comments: time, filament length in mm, weight
 in g, and layer count when present. Unavailable values remain absent in JSON and display
-as `unavailable` on the command line. A plate PNG or G-code PNG thumbnail is kept for the
-preview route. Only the first and last 256 KiB of G-code are inspected for comments and
-thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
+as `unavailable` on the command line. A plate PNG or a G-code thumbnail is kept for the
+preview route, which always serves PNG. Only the first and last 256 KiB of G-code are inspected
+for comments and thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
 5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
 corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
 plate preview path is inspected; malformed G-code thumbnails do not hide later valid
 thumbnails. PNG recognition checks the signature without decoding pixels.
+
+Thumbnails in text and binary G-code may be PNG or QOI, the kind that PrusaSlicer profiles for the
+MINI and other newer Prusa printers write; Print turns QOI into PNG. The usable thumbnail with the
+most pixels is kept, whichever kind it is. A PNG that is cut off or damaged is used only when there
+is nothing better. A 3MF's plate PNG comes before the thumbnails in its G-code. QOI pictures are
+read up to 4,096 pixels a side and about 4 MiB unpacked: 1,000 by 1,000 pixels with transparency.
+JPG thumbnails are not supported yet; in the slicer, choose PNG or QOI for G-code thumbnails. QOI
+has been tested with made-up pictures only, not yet with a real slicer's file.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
