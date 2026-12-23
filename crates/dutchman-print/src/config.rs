@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+const CONFIG_FILE: &str = "config.toml";
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 pub const MAX_PRINTERS: usize = 64;
 
@@ -730,7 +731,7 @@ pub fn default_path() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-    base.map(|base| base.join("dutchman-print/config.toml"))
+    base.map(|base| base.join("dutchman-print").join(CONFIG_FILE))
         .ok_or_else(|| "Cannot find your config folder. Set --config FILE.".into())
 }
 

@@ -1078,6 +1078,61 @@ service after a crash; run the `Start-ScheduledTask` line again.
 For a password, add `DUTCHMAN_PRINT_PASSWORD` under "Edit environment variables for your
 account" in Windows settings, then log off and on. Do not put it in the task's arguments.
 
+## Move, back up or remove an install
+
+Print keeps everything in two places:
+
+- **The config file**, `config.toml` unless you chose another with `--config`. It can hold printer
+  passwords, API keys and access codes.
+- **The data folder**, the one you pass as `--data-dir`. It holds your jobs, queue, history and
+  safety records, including the private designs in them. [Saved service state](#saved-service-state)
+  lists every file. Without `--data-dir` it is in the system's temporary folder, which a restart
+  can empty, so choose a permanent folder first.
+
+Stopping Print doesn't stop a print that is running on the printer.
+
+### Back up
+
+1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown). Let any
+   other Print command finish too. A copy made while Print runs can mix old and new files.
+2. Copy the config file and the whole data folder.
+3. Copy the slicer profiles, certificates and keys that your config names, if they are stored
+   somewhere else. A service password set through the environment isn't in any of these files.
+4. Keep the backup where only you can read it.
+
+### Move to another computer
+
+1. Make a backup as above. On the old computer, also turn off automatic starting. Never let two
+   computers control the same printer.
+2. Install Print and your slicer on the new computer.
+3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
+   paths in the config file. The command line finds its jobs by the config file's path, so with a new
+   path it starts with an empty job list. If a prepared job can't be used after the move, prepare it
+   again.
+4. Start Print and read the status of each printer.
+5. Look at each bed, then confirm that it is clear. Print asks again after every restart.
+
+Print never sends Start again by itself. It compares unfinished jobs with what the printer reports,
+and a start it isn't sure about waits for you to check. Confirmations you asked for before the move no
+longer work; ask for new ones.
+
+### Go back to an older version
+
+Make a backup first. An older version ignores saved fields it doesn't know and can drop them when it
+saves. If it refuses a file, go back to the newer version or restore the backup.
+
+### Remove Print
+
+1. Check that no print you still want to follow is running. Removing Print neither stops a print nor
+   deletes files on the printer; see [Stop a printer and clean staged files](#stop-a-printer-and-clean-staged-files).
+2. Stop the service, wait until it has exited, and remove its automatic start entry.
+3. Delete the program and any integration you installed.
+4. Delete the config file and the data folder only if you no longer need the passwords, jobs, queue and
+   history in them.
+
+Don't delete `safety.json`, `confirmations.json` or lock files such as `serve.lock` to repair an
+install; see [Damaged private state](#damaged-private-state).
+
 ## Server settings and hardening
 
 | Option | Environment | Default |
