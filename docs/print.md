@@ -938,16 +938,17 @@ they have not been tested on every system. Change the paths to match yours befor
 
 Before you install one:
 
-1. Put `dutchman-print` in a permanent place, and give the slicer `path` in your config in
-   full. Background programs often get a shorter `PATH` than your terminal.
-2. Keep the config private: `chmod 600` on Linux and macOS, or a folder only your account can
+1. Put `dutchman-print` in a permanent place, and give the slicer `path` in your config file
+   in full. Background programs often get a shorter `PATH` than your terminal.
+2. Keep the config file private: `chmod 600` on Linux and macOS, or a folder only your account can
    read on Windows. Printer keys and passwords belong in that file, never on the command line,
    where other programs can see them.
 3. Run the same `serve` command once in a terminal and fix anything it reports. Press Ctrl-C to
    stop it; only one server can use a data folder.
 
 Each example uses a permanent data folder. The default one is in the system temporary folder,
-which a reboot can empty.
+which a restart can empty. [Move, back up or remove an install](#move-back-up-or-remove-an-install)
+says what the data folder and config file hold.
 
 **Stopping the service does not stop a print.** The printer carries on without it. The
 service finishes requests it is already answering, such as a confirmed Stop, and exits within
@@ -1086,23 +1087,25 @@ Print keeps everything in two places:
   passwords, API keys and access codes.
 - **The data folder**, the one you pass as `--data-dir`. It holds your jobs, queue, history and
   safety records, including the private designs in them. [Saved service state](#saved-service-state)
-  lists every file. Without `--data-dir` it is in the system's temporary folder, which a restart
-  can empty, so choose a permanent folder first.
-
-Stopping Print doesn't stop a print that is running on the printer.
+  lists every file. Without `--data-dir` or `DUTCHMAN_PRINT_DATA` it is in the system temporary
+  folder, which a restart can empty, so choose a permanent folder first.
 
 ### Back up
 
-1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown). Let any
-   other Print command finish too. A copy made while Print runs can mix old and new files.
+1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown).
+   Stopping it doesn't stop a print that is running on the printer. Let any other Print command
+   finish too. A copy made while Print runs can mix old and new files.
 2. Copy the config file and the whole data folder.
-3. Copy the slicer profiles, certificates and keys that your config names, if they are stored
-   somewhere else. A service password set through the environment isn't in any of these files.
+3. Copy the slicer profiles, certificates and keys that your config file names, if they are stored
+   somewhere else. A service password set through the environment isn't in the config
+   file or data folder, even if you keep it in `serve.env` or the plist from the
+   [background examples](#run-the-service-in-the-background).
 4. Keep the backup where only you can read it.
 
 ### Move to another computer
 
-1. Make a backup as above. On the old computer, also turn off automatic starting. Never let two
+1. Make a backup as above. On the old computer, also turn off
+   [automatic starting](#run-the-service-in-the-background). Never let two
    computers control the same printer.
 2. Install Print and your slicer on the new computer.
 3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
@@ -1112,9 +1115,9 @@ Stopping Print doesn't stop a print that is running on the printer.
 4. Start Print and read the status of each printer.
 5. Look at each bed, then confirm that it is clear. Print asks again after every restart.
 
-Print never sends Start again by itself. It compares unfinished jobs with what the printer reports,
-and a start it isn't sure about waits for you to check. Confirmations you asked for before the move no
-longer work; ask for new ones.
+A move counts as a restart: Print never sends Start again by itself, and confirmations you asked
+for before the move no longer work. [Run the service in the background](#run-the-service-in-the-background)
+says what else to expect after a restart.
 
 ### Go back to an older version
 
@@ -1125,7 +1128,8 @@ saves. If it refuses a file, go back to the newer version or restore the backup.
 
 1. Check that no print you still want to follow is running. Removing Print neither stops a print nor
    deletes files on the printer; see [Stop a printer and clean staged files](#stop-a-printer-and-clean-staged-files).
-2. Stop the service, wait until it has exited, and remove its automatic start entry.
+2. Stop the service, wait until it has exited, and remove its
+   [automatic start entry](#run-the-service-in-the-background).
 3. Delete the program and any integration you installed.
 4. Delete the config file and the data folder only if you no longer need the passwords, jobs, queue and
    history in them.

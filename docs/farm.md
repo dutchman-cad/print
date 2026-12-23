@@ -94,7 +94,8 @@ It prints one line per printer, such as `Shelf MINI: idle`.
 
 ## Run the service
 
-The queue needs the running service:
+The queue needs the running service. This starts it by hand; to start it automatically, see
+[Run the service in the background](print.md#run-the-service-in-the-background):
 
 ```sh
 export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
