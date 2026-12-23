@@ -2243,6 +2243,24 @@ impl Backend for Printers {
             Ok(printers.into_values().collect())
         })
     }
+    fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        let profile = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        if let Some(client) = self.sdcp.get(printer) {
+            return Err(client.refusal("prepare"));
+        }
+        if let Some(client) = self.snapmaker.get(printer) {
+            return Err(client.refusal());
+        }
+        self.slicers
+            .get(printer)
+            .ok_or(Error::NotFound)?
+            .check_stl(profile, options)
+            .map_err(Error::Refused)
+    }
     fn prepare<'a>(
         &'a self,
         id: &'a str,

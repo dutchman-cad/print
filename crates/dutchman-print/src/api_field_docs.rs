@@ -52,6 +52,7 @@ fn estimate() -> crate::backend::Estimate {
         filament_mm: Some(0.5),
         filament_g: Some(0.5),
         layers: Some(1),
+        note: Some("synthetic".into()),
         preview: Some("preview.png".into()),
     }
 }

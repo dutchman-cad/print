@@ -993,6 +993,9 @@ impl Backend for Safety {
     fn check_control(&self, printer: &str) -> Result<(), Error> {
         self.inner.check_control(printer)
     }
+    fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        self.inner.check_stl(printer, options)
+    }
 
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {

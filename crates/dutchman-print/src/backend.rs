@@ -145,6 +145,9 @@ pub struct Estimate {
     pub filament_g: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<u64>,
+    /// What was assumed about the model, for the person reviewing the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     // Local paths stay in the companion; the API serves the preview separately.
     #[serde(skip)]
     pub preview: Option<PathBuf>,
@@ -165,6 +168,10 @@ pub struct Job {
 
 /// Stable report order for backends supporting every machine action.
 pub const ALL_CONTROLS: &[&str] = &["start", "pause", "resume", "cancel", "stop", "clear"];
+
+pub(crate) fn stl_needs_slicing() -> Error {
+    Error::Refused("STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file.".into())
+}
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
@@ -242,6 +249,11 @@ pub trait Backend: Send + Sync {
                 .find(|p| p.id == id)
                 .ok_or(Error::NotFound)
         })
+    }
+    /// Whether an STL can be prepared for this printer. An STL carries no print settings, so
+    /// it needs a slicer and presets for everything a 3MF project could supply.
+    fn check_stl(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
+        Err(stl_needs_slicing())
     }
     fn prepare<'a>(
         &'a self,

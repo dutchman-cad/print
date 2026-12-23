@@ -16,7 +16,7 @@ each step links to [print.md](print.md) (the companion guide) or [print-api.md](
 
 ## What Print does for a farm
 
-Print keeps one list of your printers and prepares 3MF files with your own slicer.
+Print keeps one list of your printers and prepares 3MF and STL files with your own slicer.
 It holds prepared jobs in arrival order and suggests which idle printer can take each job.
 It records finished jobs and bed checks in a history.
 
@@ -136,7 +136,7 @@ The full description is [Print farm queue](print.md#print-farm-queue); the route
 
 ### 1. Prepare and queue a job
 
-`queue add` uploads the 3MF and slices it with the presets of the printer named in
+`queue add` uploads the 3MF or STL and slices it with the presets of the printer named in
 `--printer`. It then appends the prepared job to the queue:
 
 ```sh
@@ -400,7 +400,7 @@ SolidCraft's print plugin uses the service's job API, as do the queue commands a
 The standalone job commands keep separate state, as explained under [Monitor](#4-monitor).
 This section describes the Plugin API; for the plugin itself, see [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
-- The host sends the 3MF as a raw body with `Content-Type: model/3mf`.
+- The host sends the 3MF as a raw body with `Content-Type: model/3mf`. An STL uses `model/stl`.
 - For each machine action, the plugin's read step fetches a challenge from
   `POST /api/v1/confirmations` and returns its summary for the host's own confirmation
   dialog. Only after the person approves does the host attach a fresh `Plugin-Confirmation`

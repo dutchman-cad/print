@@ -1,8 +1,107 @@
-//! Bounded 3MF checks before job preparation.
+//! Bounded 3MF and STL checks before job preparation.
+
+mod stl;
 
 use dutchman_serve::upload::{unzip, ZipLimits};
 use std::fs::{self, File};
 use std::path::Path;
+
+pub use stl::fuzz_stl;
+
+/// The model files Print accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelKind {
+    ThreeMf,
+    Stl,
+}
+
+impl ModelKind {
+    /// The kind a file name claims. The contents are checked separately.
+    pub fn from_name(path: &Path) -> Option<Self> {
+        let ending = path.extension()?;
+        [Self::ThreeMf, Self::Stl]
+            .into_iter()
+            .find(|kind| ending.eq_ignore_ascii_case(kind.ending()))
+    }
+    /// The kind of model kept in a job folder.
+    pub(crate) fn stored(folder: &Path) -> Self {
+        let kept = |kind: Self| folder.join(kind.file_name()).is_file();
+        if !kept(Self::ThreeMf) && kept(Self::Stl) {
+            Self::Stl
+        } else {
+            Self::ThreeMf
+        }
+    }
+    fn ending(self) -> &'static str {
+        match self {
+            Self::ThreeMf => "3mf",
+            Self::Stl => "stl",
+        }
+    }
+    /// The name of the model inside a job folder.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::ThreeMf => "input.3mf",
+            Self::Stl => "input.stl",
+        }
+    }
+    /// How messages name this kind.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThreeMf => "3MF",
+            Self::Stl => "STL",
+        }
+    }
+    /// The label with its article.
+    pub fn a_label(self) -> &'static str {
+        match self {
+            Self::ThreeMf => "a 3MF",
+            Self::Stl => "an STL",
+        }
+    }
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Self::ThreeMf => "model/3mf",
+            Self::Stl => "model/stl",
+        }
+    }
+}
+
+/// Checks that the contents are a sound model of the kind its name claims.
+/// `scratch` must be a new folder in the private job directory.
+pub fn check_model(
+    kind: ModelKind,
+    path: &Path,
+    scratch: &Path,
+    limits: ZipLimits,
+) -> Result<(), String> {
+    check_model_for_service(kind, path, scratch, limits).map_err(|error| error.message)
+}
+
+pub(crate) fn check_model_for_service(
+    kind: ModelKind,
+    path: &Path,
+    scratch: &Path,
+    limits: ZipLimits,
+) -> Result<(), CheckError> {
+    match kind {
+        ModelKind::ThreeMf => check_3mf_for_service(path, scratch, limits).map_err(|error| {
+            if !error.storage && check_stl(path).is_ok() {
+                "This is an STL, not a 3MF. Name it .stl, or send it as model/stl.".into()
+            } else {
+                error
+            }
+        }),
+        ModelKind::Stl => check_stl(path),
+    }
+}
+
+fn check_stl(path: &Path) -> Result<(), CheckError> {
+    let unreadable = |_| storage("Cannot read the STL file.");
+    let file = File::open(path).map_err(unreadable)?;
+    let len = file.metadata().map_err(unreadable)?.len();
+    stl::check(std::io::BufReader::with_capacity(64 << 10, file), len)
+}
 
 /// Checks a 3MF using the same path, entry, and expanded byte limits as project uploads.
 /// `scratch` must be a new folder in the private job directory.
