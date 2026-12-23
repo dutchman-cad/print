@@ -854,13 +854,13 @@ the pending Start from being sent.
 | `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
-| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
+| Logs (standard error, and `serve --log-file`) | Actions, diagnostics and failures | No log file unless you ask for [one](#log-file); an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
 
 The table includes CLI files and temporary files that may disappear before a directory listing.
 `*` denotes a generated name or archive entry; external slicers may also create their own
 scratch files inside the job folder. Explicit CLI output destinations (such as `init`
 configuration and `check --out` reports) are user-selected paths, not automatic
-data-folder state. Logs go to standard error, not a data-folder file.
+data-folder state. Logs go to standard error, and to a file only with `serve --log-file`.
 
 Printing progress and an offline printer do not by themselves cause periodic state
 saves. Finished jobs can add history records. Expiry skips printing, paused and
@@ -1100,6 +1100,8 @@ up to six seconds to exit and configure any service manager to wait at least ten
 before forcibly killing it.
 CLI commands also close their connections after saving state.
 
+`serve --log-file PATH` also keeps the service's messages in a file; see [Log file](#log-file).
+
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
 except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
@@ -1228,6 +1230,7 @@ Start. A Start already sent can still have reached the printer; the next start o
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
+With `--log-file`, the last messages then get up to a quarter of a second to reach the file.
 
 On Windows, Ctrl-C, Ctrl-Break, console window close, logoff, and system shutdown
 request the same graceful shutdown. Each listener registers independently; an unavailable
@@ -1307,6 +1310,7 @@ dutchman-print --data-dir ~/print-data service-file --output dutchman-print.serv
 |---|---|
 | `--for` | `systemd` (Linux), `launchd` (macOS), or `windows-task`; defaults to this system |
 | `--listen ADDRESS` | Address for `serve`; defaults to `DUTCHMAN_PRINT_LISTEN`, then `127.0.0.1:8730` |
+| `--log-file PATH` | Keep the service's messages in this file; see [Log file](#log-file) |
 | `--output FILE` | File to write; otherwise standard output |
 | `--force` | Replace an existing file |
 
@@ -1323,6 +1327,16 @@ go to standard error, for you to run. None of them needs an administrator comman
 | systemd | Copy to `~/.config/systemd/user/`, `systemctl --user daemon-reload`, `systemctl --user enable --now dutchman-print.service` | `journalctl --user -u dutchman-print.service -f` | `systemctl --user disable --now dutchman-print.service`, then delete the file |
 | launchd | Copy to `~/Library/LaunchAgents/`, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dutchman-print.plist` | `tail -f ~/Library/Logs/dutchman-print.log` | `launchctl bootout gui/$(id -u)/dutchman-print`, then delete the file |
 | Windows task | `schtasks /Create /TN dutchman-print /XML "dutchman-print.xml"`, `schtasks /Run /TN dutchman-print` | Print's window; `schtasks /Query /TN dutchman-print /V /FO LIST` | Ctrl-C in Print's window, then `schtasks /Delete /TN dutchman-print` |
+
+With `--log-file`, the file gets that option with the full path, and the commands show how to
+read it:
+
+- systemd: `tail -F PATH`. The journal has the same messages.
+- launchd: `tail -F PATH`. The plist then has no `StandardOutPath` or `StandardErrorPath`, so
+  each message is stored once and the size stays limited; launchd's own file never stops
+  growing. If Print refuses its options, nothing is stored: run the command in a terminal.
+- Windows task: `Get-Content -LiteralPath 'PATH' -Encoding UTF8 -Tail 100` in PowerShell.
+  Without `--log-file`, messages are lost when Print's window closes.
 
 On Linux the service stops when you sign out unless you run `loginctl enable-linger`, which
 some systems restrict. On Windows, Print runs in a window: stop it with Ctrl-C there and wait
@@ -1352,6 +1366,45 @@ If you use `DUTCHMAN_PRINT_PASSWORD`, give it to the service yourself:
 Other variables set in your terminal do not reach the service either. For
 `DUTCHMAN_PRINT_USER` and `DUTCHMAN_PRINT_PUBLIC_ORIGIN`, add `--user` or `--public-origin`
 after `serve` in the file; `service-file` reminds you when one is set.
+
+### Log file
+
+`serve` writes its messages to its window. To keep them, name a file:
+
+```sh
+dutchman-print --data-dir ~/print-data serve --log-file ~/print-data/print.log
+```
+
+Each message still goes to the window, and to the file as one line that starts with the time
+in UTC.
+
+- **Private values.** Keys, passwords, access codes, serial numbers, and printer addresses from
+  the config, and the service password, become `[redacted]`. Values shorter than four
+  characters are hidden only as whole words. Printer ids and job ids stay.
+- **Who can read it.** Only your account on Linux and macOS (mode `0600`). On Windows the file
+  has the same access rules as its folder, so choose a folder only you can read.
+- **Size.** At 5 MB the file is renamed to `PATH.1`, replacing the older one, and a new file
+  starts. There are never more than these two. A restart adds to the same file.
+- **Problems with the file.** A full disk, a removed folder, or a slow drive never delays Stop,
+  Cancel, or a save, and never ends the service. Print leaves out what it cannot save, says so
+  once in its window, and writes how many messages were not saved when the file works again.
+- **Stop.** `action=stop` means the printer confirmed it. `action=stop-not-confirmed` means it
+  did not: look at the printer.
+- **Refused paths.** `serve` ends before it contacts a printer if the path is a folder, a link,
+  or Print's config. In the data folder the name must end in `.log`, and subfolders are
+  refused, because Print keeps its own files there. `PATH.1` must not be a folder or a link.
+
+If the config cannot be used, the file only says so: run `dutchman-print config-check` for the
+reason.
+
+#### What to attach to a bug report
+
+1. The log file, and `PATH.1` if the problem is older. Read them first and remove anything you
+   do not want to share, such as printer ids.
+2. The Print version (`--version`) and the output of `dutchman-print config-check`.
+3. What you did, what the printer did, and the time, with your time zone.
+
+Never attach the config file or the data folder: they hold keys, job names, and your models.
 
 ### Linux: systemd user unit
 
