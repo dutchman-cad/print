@@ -39,6 +39,7 @@ mod console_echo;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;
+pub mod find;
 pub mod history;
 mod history_pending;
 pub mod init;

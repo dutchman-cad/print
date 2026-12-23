@@ -80,7 +80,10 @@ Print refuses group and other permissions on Unix, including write or execute pe
 To create a config for your first printer, run `dutchman-print init`.
 It asks questions on a terminal and contacts nothing. To add each further printer, run
 [`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
-[print.md](print.md); the slicer rules (named `[slicers.<name>]` tables, which kind each
+[print.md](print.md). To look up addresses, run
+[`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
+printers that announce themselves, marks those already in the config, and shows the `init --add`
+command for the rest. The slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
 [Config](print.md#config).
 

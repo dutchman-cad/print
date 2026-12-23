@@ -27,6 +27,10 @@ Not released yet. Tested against simulated printers.
 
    For each further printer, run `dutchman-print init --add`.
 
+   Don't know the address? `dutchman-print find` lists OctoPrint and Moonraker printers that
+   [announce themselves](docs/print.md#find-printers-on-your-network), with the `init` command
+   for each. For other printers, use the address on the printer's screen.
+
 3. Run `dutchman-print config-check` to check the file without contacting anything, then check
    that Print can read the printer:
 
