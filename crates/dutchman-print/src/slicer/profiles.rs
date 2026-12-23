@@ -11,6 +11,9 @@ use crate::config::{Config, Printer};
 
 /// Follows a name that preparation could not choose by.
 pub(crate) const DUPLICATE: &str = "  (more than one preset has this name; rename one)";
+/// The same for a name only built-in presets have, which cannot be renamed.
+pub(crate) const DUPLICATE_BUILT_IN: &str =
+    "  (more than one preset has this name; preparation cannot choose)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -326,10 +329,21 @@ fn listed_name(preset: &str) -> Option<String> {
     Some(clean(preset)).filter(|shown| !shown.is_empty() && shown.len() <= 256)
 }
 
+/// The data folder `init` offers names from. Vendor bundles are read once, for all three kinds.
+pub(crate) struct Offer {
+    root: PathBuf,
+    orca: bool,
+    installed: Option<vendor::Installed>,
+}
+
 /// The names of one kind that `init` offers.
 pub(crate) struct Installed {
     pub(crate) folder: String,
+    /// Every preset file that could hold a name of this kind was read.
+    pub(crate) complete: bool,
     pub(crate) names: Vec<InstalledName>,
+    /// Old names, each with the built-in preset that has it now.
+    pub(crate) renamed: Vec<(String, String)>,
 }
 
 pub(crate) struct InstalledName {
@@ -337,31 +351,63 @@ pub(crate) struct InstalledName {
     pub(crate) raw: String,
     pub(crate) shown: String,
     pub(crate) duplicate: bool,
+    /// A preset the user saved has this name.
+    pub(crate) own: bool,
+    /// A built-in filament that PrusaSlicer lists as enabled, or as not enabled.
+    pub(crate) enabled: Option<bool>,
 }
 
-/// The presets `profiles` would list for a slicer whose config names none of them. `name` is
-/// its `[slicers.<name>]` table, or `slicer`.
-pub(crate) fn installed(
-    name: &str,
-    slicer: &SlicerConfig,
-    kind: Kind,
-) -> Result<Installed, String> {
-    let root = data_root(name, slicer)?;
-    let names = listed(&root, slicer.kind == "orcaslicer", kind, None)?
-        .into_iter()
-        .filter(|(_, found)| !found.base)
-        .filter_map(|(raw, found)| {
-            Some(InstalledName {
-                shown: listed_name(&raw)?,
-                raw,
-                duplicate: found.count > 1,
-            })
+impl Offer {
+    /// `name` is the slicer's `[slicers.<name>]` table, or `slicer`.
+    pub(crate) fn open(name: &str, slicer: &SlicerConfig) -> Result<Self, String> {
+        let root = data_root(name, slicer)?;
+        let orca = slicer.kind == "orcaslicer";
+        let installed = (!orca).then(|| vendor::read(&root));
+        Ok(Self {
+            root,
+            orca,
+            installed,
         })
-        .collect();
-    Ok(Installed {
-        folder: crate::terminal_line(&root.display().to_string()),
-        names,
-    })
+    }
+
+    /// The presets `profiles` would list for a slicer whose config names none of them.
+    pub(crate) fn presets(&self, kind: Kind) -> Result<Installed, String> {
+        let installed = self.installed.as_ref();
+        let enabled = installed
+            .filter(|_| kind == Kind::Filament)
+            .and_then(|installed| installed.enabled_filaments.as_ref());
+        let names = listed(&self.root, self.orca, kind, installed)?
+            .into_iter()
+            .filter(|(_, found)| !found.base)
+            .filter_map(|(raw, found)| {
+                Some(InstalledName {
+                    shown: listed_name(&raw)?,
+                    duplicate: found.count > 1,
+                    own: found.own,
+                    enabled: enabled
+                        .filter(|_| !found.own)
+                        .map(|enabled| enabled.contains(&raw)),
+                    raw,
+                })
+            })
+            .collect();
+        // A linked preset folder is skipped, so the user's own names are then not known.
+        let linked = !self.orca
+            && std::fs::symlink_metadata(self.root.join(kind.name()))
+                .is_ok_and(|m| m.file_type().is_symlink());
+        let renamed = installed
+            .iter()
+            .flat_map(|installed| &installed.renamed)
+            .filter(|renamed| renamed.kind == kind)
+            .map(|renamed| (renamed.old.clone(), renamed.new.clone()))
+            .collect();
+        Ok(Installed {
+            folder: crate::terminal_line(&self.root.display().to_string()),
+            complete: !linked && installed.is_none_or(|installed| installed.complete),
+            names,
+            renamed,
+        })
+    }
 }
 
 /// The folder preparation would use, found without running the slicer.
@@ -508,7 +554,7 @@ impl Report {
                         text.push_str(if preset.own {
                             DUPLICATE
                         } else {
-                            "  (more than one preset has this name; preparation cannot choose)"
+                            DUPLICATE_BUILT_IN
                         });
                     }
                     text.push('\n');

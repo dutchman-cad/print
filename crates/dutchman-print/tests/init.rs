@@ -1037,6 +1037,9 @@ fn installed_presets_change_nothing_without_a_terminal() {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("Installed here.ini"), "").unwrap();
         }
+        let vendor = home.join(base).join("PrusaSlicer/vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(vendor.join("Acme.ini"), "[printer:Acme One]\n").unwrap();
     }
     assert_eq!(run(), before);
 }

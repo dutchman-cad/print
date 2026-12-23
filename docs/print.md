@@ -478,10 +478,21 @@ On a terminal, `init` lists the installed PrusaSlicer or OrcaSlicer presets at e
 question. They are the names [`profiles`](#preset-names) lists, read the same way:
 
 - Answer with a number from the list or with a name. An empty answer takes the name in brackets.
-- At most 20 names are shown at once. When there are more, type part of a name to see the names
-  that contain it, in upper or lower case. To use exactly what you typed instead, type it again.
-- A name that is not in the list is accepted after a warning, because PrusaSlicer system presets
-  are not listed yet. A name that more than one preset has is marked; rename one of them.
+- Your own presets come first, then the filaments enabled in PrusaSlicer. When there are more
+  than 20 names, only your own and the enabled ones are listed, if they number 20 or fewer, or
+  else only your own. Otherwise none are listed and `init` asks for part of the name.
+- Type part of a name to search all of them. With several words, the name must contain each one,
+  in any order and in upper or lower case. Each search starts from the whole list, so add words
+  to narrow it. To use exactly what you typed instead, type it again.
+- `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- `init` does not check which presets go together: a listed print or filament preset may not
+  fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
+- An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
+- A name that is not in the list can still be used. `init` says either that it is not among the
+  installed presets, or, when not every preset could be read, that it could not be checked.
+  With more than 20 names, type it a second time to use it.
+- A name that more than one preset has is marked, because preparation cannot choose between
+  them.
 - A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
   in the slicer first.
 - Without a data folder, or when it cannot be read or has no presets to list, `init` says why

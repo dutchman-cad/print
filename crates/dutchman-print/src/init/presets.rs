@@ -3,7 +3,9 @@
 //! decides which names are allowed.
 
 use super::{slicer_title, Ask};
-use crate::slicer::profiles::{self, Installed, InstalledName, Kind, DUPLICATE};
+use crate::slicer::profiles::{
+    Installed, InstalledName, Kind, Offer, DUPLICATE, DUPLICATE_BUILT_IN,
+};
 use crate::slicer::Config;
 
 /// How many names are shown at once.
@@ -13,6 +15,7 @@ pub(super) struct Presets<'a> {
     /// The slicer's name as `profiles` has it: a `[slicers.<name>]` table, or `slicer`.
     table: &'a str,
     slicer: &'a Config,
+    offer: Option<Offer>,
     /// The last reason for not showing a list, so it is not repeated for the next question.
     reason: Option<String>,
 }
@@ -22,6 +25,7 @@ impl<'a> Presets<'a> {
         Self {
             table,
             slicer,
+            offer: None,
             reason: None,
         }
     }
@@ -34,7 +38,7 @@ impl<'a> Presets<'a> {
         prompt: &str,
         default: &str,
     ) -> Result<Option<String>, String> {
-        let reason = match profiles::installed(self.table, self.slicer, kind) {
+        let reason = match self.read(kind) {
             Ok(found) if !found.names.is_empty() => {
                 return self.choose(ask, kind, prompt, default, &found).map(Some);
             }
@@ -42,10 +46,10 @@ impl<'a> Presets<'a> {
                 "No {} presets to choose from in {}, so type the name.{}",
                 kind.name(),
                 found.folder,
-                if self.lists_system_presets() {
+                if found.complete {
                     ""
                 } else {
-                    " PrusaSlicer system presets are not listed yet."
+                    " Not every preset could be read; after init, `dutchman-print profiles` says why."
                 }
             ),
             Err(err) => crate::terminal_line(&format!(
@@ -59,8 +63,12 @@ impl<'a> Presets<'a> {
         Ok(None)
     }
 
-    fn lists_system_presets(&self) -> bool {
-        self.slicer.kind == "orcaslicer"
+    fn read(&mut self, kind: Kind) -> Result<Installed, String> {
+        let offer = match self.offer.take() {
+            Some(offer) => offer,
+            None => Offer::open(self.table, self.slicer)?,
+        };
+        self.offer.insert(offer).presets(kind)
     }
 
     fn choose(
@@ -71,39 +79,75 @@ impl<'a> Presets<'a> {
         default: &str,
         found: &Installed,
     ) -> Result<String, String> {
-        let all: Vec<&InstalledName> = found.names.iter().collect();
+        // The user's own first, then enabled ones, otherwise by name.
+        let mut all: Vec<&InstalledName> = found.names.iter().collect();
+        all.sort_by_key(|preset| match (preset.own, preset.enabled) {
+            (true, _) => 0,
+            (false, Some(true)) => 1,
+            (false, None) => 2,
+            (false, Some(false)) => 3,
+        });
         ask.say(&format!(
             "Installed {} presets in {}{}:",
             kind.name(),
             found.folder,
-            if self.lists_system_presets() {
+            if found.complete {
                 ""
             } else {
-                " (system presets are not listed yet)"
+                " (not every preset could be read)"
             }
         ))?;
-        show(ask, &all)?;
-        let mut view = all.clone();
+        // The names that have a number.
+        let mut view = preview(&all);
+        show(ask, &view)?;
+        if view.len() < all.len() {
+            ask.say(&if view.is_empty() {
+                format!(
+                    "{} {} presets. Type part of the name to list the matching ones.",
+                    all.len(),
+                    kind.name()
+                )
+            } else {
+                format!(
+                    "{} more. Type part of a name to search all {}.",
+                    all.len().saturating_sub(view.len()),
+                    all.len()
+                )
+            })?;
+        }
         // An answer that was not taken as a name; giving it again uses it as typed.
         let mut last: Option<String> = None;
+        // The answer already said not to be in the list.
+        let mut unlisted: Option<String> = None;
         loop {
             let answer = ask.line(&format!("{prompt} (number or name) [{default}]: "))?;
+            let again = last.as_ref() == Some(&answer);
             if answer.is_empty() {
-                match exact(&all, default) {
-                    Some(preset) => self.note_duplicate(ask, kind, preset)?,
-                    None => self.warn(ask, default)?,
+                if let Some(preset) = exact(&all, default) {
+                    self.note_duplicate(ask, kind, preset)?;
+                    return Ok(default.to_owned());
                 }
+                let newer = newer(&all, found, default);
+                if !again && !newer.is_empty() {
+                    offer_newer(ask, default, &newer, "press Enter again to keep it")?;
+                    view = newer;
+                    last = Some(answer);
+                    continue;
+                }
+                ask.say(&format!(
+                    "{} It is used as it is.",
+                    self.not_listed(kind, found, default)
+                ))?;
                 return Ok(default.to_owned());
             }
             let shown = crate::terminal_line(&answer);
-            let again = last.as_ref() == Some(&answer);
             let digits = answer.bytes().all(|b| b.is_ascii_digit());
             let numbered = answer
                 .parse::<usize>()
                 .ok()
                 .filter(|_| digits)
                 .and_then(|n| n.checked_sub(1))
-                .and_then(|i| view.iter().take(SHOWN).nth(i))
+                .and_then(|i| view.get(i))
                 .copied();
             if let Some(preset) = numbered.or_else(|| exact(&all, &answer)) {
                 if crate::backend::validate_profile_name(&preset.raw).is_ok() {
@@ -120,46 +164,83 @@ impl<'a> Presets<'a> {
                     continue;
                 }
             }
-            if !again && all.len() > SHOWN {
-                let part = answer.to_lowercase();
-                let matching: Vec<_> = all
-                    .iter()
-                    .copied()
-                    .filter(|preset| preset.shown.to_lowercase().contains(&part))
-                    .collect();
-                if !matching.is_empty() {
-                    ask.say(&format!(
-                        "Names with \"{shown}\" in them (to use exactly \"{shown}\", type it again):"
-                    ))?;
-                    show(ask, &matching)?;
-                    view = matching;
+            if !again {
+                let newer = newer(&all, found, &answer);
+                if !newer.is_empty() {
+                    offer_newer(ask, &answer, &newer, "type the old name again to keep it")?;
+                    view = newer;
                     last = Some(answer);
                     continue;
                 }
             }
-            if !again && digits {
+            if !again && all.len() > SHOWN {
+                let matching = matching(&all, &answer);
+                if !matching.is_empty() {
+                    ask.say(&format!(
+                        "Names matching \"{shown}\" (to use exactly \"{shown}\", type it again):"
+                    ))?;
+                    view = preview(&matching);
+                    show(ask, &view)?;
+                    if view.len() < matching.len() {
+                        ask.say(&if view.is_empty() {
+                            format!(
+                                "{} names match. Add another word to narrow the list.",
+                                matching.len()
+                            )
+                        } else {
+                            format!(
+                                "{} more match. Add another word to narrow the list.",
+                                matching.len().saturating_sub(view.len())
+                            )
+                        })?;
+                    }
+                    last = Some(answer);
+                    continue;
+                }
+            }
+            if !again && digits && !view.is_empty() {
                 ask.say(&format!(
                     "Choose a number from 1 to {}, or type a name. If the preset is named \"{shown}\", type it again.",
-                    view.len().min(SHOWN)
+                    view.len()
                 ))?;
                 last = Some(answer);
                 continue;
             }
-            self.warn(ask, &answer)?;
+            // In a long list a miss is likely a mistyped search, so it is not used at once.
+            if !again && all.len() > SHOWN {
+                ask.say(&format!(
+                    "{} To use it anyway, type it again, or type other words to search.",
+                    self.not_listed(kind, found, &answer)
+                ))?;
+                unlisted = Some(answer.clone());
+                last = Some(answer);
+                continue;
+            }
+            if unlisted.as_ref() != Some(&answer) {
+                ask.say(&format!(
+                    "{} It is used as it is.",
+                    self.not_listed(kind, found, &answer)
+                ))?;
+            }
             return Ok(answer);
         }
     }
 
-    fn warn(&self, ask: &mut dyn Ask, name: &str) -> Result<(), String> {
-        ask.say(&format!(
-            "\"{}\" could not be found in the list, and is used as it is. {}",
-            crate::terminal_line(name),
-            if self.lists_system_presets() {
-                "Check its spelling in OrcaSlicer before the first job."
-            } else {
-                "If it is not a PrusaSlicer system preset, check its spelling before the first job."
-            }
-        ))
+    /// Says that no listed preset has this name, and how sure that is.
+    fn not_listed(&self, kind: Kind, found: &Installed, name: &str) -> String {
+        let name = crate::terminal_line(name);
+        let app = slicer_title(&self.slicer.kind);
+        if found.complete {
+            format!(
+                "\"{name}\" is not among the {} presets in {}. Check its spelling in {app}.",
+                kind.name(),
+                found.folder
+            )
+        } else {
+            format!(
+                "\"{name}\" could not be checked: it was not found, but not every preset could be read. Check its spelling in {app}."
+            )
+        }
     }
 
     fn note_duplicate(
@@ -171,11 +252,18 @@ impl<'a> Presets<'a> {
         if !preset.duplicate {
             return Ok(());
         }
+        let app = slicer_title(&self.slicer.kind);
+        let fix = if preset.own {
+            format!("Rename one in {app} before the first job.")
+        } else {
+            format!(
+                "Before the first job, save a copy under a new name in {app} and use that name."
+            )
+        };
         ask.say(&format!(
-            "More than one {} preset is named \"{}\", so Print cannot tell them apart. Rename one in {} before the first job.",
+            "More than one {} preset is named \"{}\", so Print cannot tell them apart. {fix}",
             kind.name(),
-            preset.shown,
-            slicer_title(&self.slicer.kind)
+            preset.shown
         ))
     }
 }
@@ -188,15 +276,87 @@ fn exact<'a>(all: &[&'a InstalledName], name: &str) -> Option<&'a InstalledName>
         .copied()
 }
 
-fn show(ask: &mut dyn Ask, names: &[&InstalledName]) -> Result<(), String> {
-    for (index, preset) in names.iter().take(SHOWN).enumerate() {
-        let mark = if preset.duplicate { DUPLICATE } else { "" };
-        ask.say(&format!("{:>3}. {}{mark}", index + 1, preset.shown))?;
+/// The listed presets that had `old` as their name.
+fn newer<'a>(all: &[&'a InstalledName], found: &Installed, old: &str) -> Vec<&'a InstalledName> {
+    found
+        .renamed
+        .iter()
+        .filter(|(was, _)| was == old)
+        .filter_map(|(_, new)| all.iter().find(|preset| preset.raw == *new).copied())
+        .take(SHOWN)
+        .collect()
+}
+
+fn offer_newer(
+    ask: &mut dyn Ask,
+    old: &str,
+    newer: &[&InstalledName],
+    keep: &str,
+) -> Result<(), String> {
+    ask.say(&format!(
+        "\"{}\" is an old name. Choose the new one by its number, or {keep}.",
+        crate::terminal_line(old)
+    ))?;
+    show(ask, newer)
+}
+
+/// The names that have every word of `search` in them, in upper or lower case.
+fn matching<'a>(all: &[&'a InstalledName], search: &str) -> Vec<&'a InstalledName> {
+    let search = search.to_lowercase();
+    all.iter()
+        .copied()
+        .filter(|preset| {
+            let name = preset.shown.to_lowercase();
+            search.split_whitespace().all(|word| name.contains(word))
+        })
+        .collect()
+}
+
+/// What to list of `names`: all of a short list; of a long one the user's own and the enabled
+/// presets, or only their own, where those are few. Otherwise none, not an arbitrary part.
+fn preview<'a>(names: &[&'a InstalledName]) -> Vec<&'a InstalledName> {
+    if names.len() <= SHOWN {
+        return names.to_vec();
     }
-    if names.len() > SHOWN {
+    let only = |keep: fn(&InstalledName) -> bool| -> Vec<&'a InstalledName> {
+        names
+            .iter()
+            .copied()
+            .filter(|preset| keep(preset))
+            .collect()
+    };
+    let first = only(|preset| preset.own || preset.enabled == Some(true));
+    if !first.is_empty() && first.len() <= SHOWN {
+        return first;
+    }
+    let own = only(|preset| preset.own);
+    if own.len() <= SHOWN {
+        own
+    } else {
+        Vec::new()
+    }
+}
+
+/// Numbers the names. A mark is added only where it tells some of them from the others.
+fn show(ask: &mut dyn Ask, names: &[&InstalledName]) -> Result<(), String> {
+    let mixed = names.iter().any(|preset| !preset.own);
+    let some_enabled = names.iter().any(|preset| preset.enabled != Some(false));
+    for (index, preset) in names.iter().enumerate() {
+        let own = if preset.own && mixed { "  (own)" } else { "" };
+        let off = if preset.enabled == Some(false) && some_enabled {
+            "  (not enabled)"
+        } else {
+            ""
+        };
+        let twice = match (preset.duplicate, preset.own) {
+            (false, _) => "",
+            (true, true) => DUPLICATE,
+            (true, false) => DUPLICATE_BUILT_IN,
+        };
         ask.say(&format!(
-            "Showing {SHOWN} of {}. Type part of a name to narrow the list.",
-            names.len()
+            "{:>3}. {}{own}{off}{twice}",
+            index.saturating_add(1),
+            preset.shown
         ))?;
     }
     Ok(())
@@ -290,8 +450,9 @@ mod tests {
             assert_eq!(got, name);
             assert!(shown.contains("  1. Blue PLA\n  2. Default\n  3. Red PLA\n"));
             assert!(shown.contains("Filament preset (number or name) [Default]: "));
-            assert!(shown.contains("system presets are not listed yet"));
-            assert!(!shown.contains("could not be found"), "{shown}");
+            // No bundle was read, so the list may lack built-in names.
+            assert!(shown.contains("(not every preset could be read)"));
+            assert!(!shown.contains("was not found"), "{shown}");
         }
     }
 
@@ -308,7 +469,7 @@ mod tests {
         ] {
             let (got, shown) = picked(&slicer, &[answer]);
             assert_eq!(got, name);
-            assert_eq!(shown.matches("could not be found").count(), 1, "{shown}");
+            assert_eq!(shown.matches("could not be checked").count(), 1, "{shown}");
             assert!(!shown.contains('\u{1b}'));
         }
         for number in ["0", "2"] {
@@ -320,33 +481,103 @@ mod tests {
         }
     }
 
+    /// A PrusaSlicer folder with one vendor bundle, so every preset is read.
+    fn bundle(root: &Path, text: &str) {
+        write(&root.join("vendor/Acme.ini"), text);
+    }
+
+    /// `count` filament sections named `Brand 01` and so on.
+    fn brands(count: usize) -> String {
+        (1..=count)
+            .map(|n| format!("[filament:Brand {n:02}]\n"))
+            .collect()
+    }
+
     #[test]
-    fn a_long_list_is_narrowed_by_part_of_a_name() {
+    fn a_long_list_shows_no_arbitrary_part_and_is_narrowed_by_words() {
         let dir = tempfile::tempdir().unwrap();
-        let names: Vec<_> = (1..=30).map(|n| format!("Brand {n:02}")).collect();
-        let mut all: Vec<_> = names.iter().map(String::as_str).collect();
-        all.extend(["Zed PETG", "Zed PLA"]);
-        prusa(dir.path(), "filament", &all);
+        bundle(
+            dir.path(),
+            &format!("{}[filament:Zed PETG]\n[filament:Zed PLA]\n", brands(30)),
+        );
         let slicer = slicer("prusaslicer", dir.path());
 
         let (got, shown) = picked(&slicer, &["zed", "2"]);
         assert_eq!(got, "Zed PLA");
-        assert!(shown.contains(" 20. Brand 20\nShowing 20 of 32."));
-        assert!(!shown.contains("Brand 21"));
+        assert!(shown.contains("32 filament presets. Type part of the name"));
+        assert!(!shown.contains("Brand"), "{shown}");
         assert!(shown.contains("  1. Zed PETG\n  2. Zed PLA\n"));
 
-        // Still too many, then a search of the whole list again, then a name not shown.
-        let (got, shown) = picked(&slicer, &["brand", "petg", "Brand 29"]);
+        // Still too many, then every word must be in the name, in any order.
+        let (got, shown) = picked(&slicer, &["brand", "PLA zed", "1"]);
+        assert_eq!(got, "Zed PLA");
+        assert!(
+            shown.contains("30 names match. Add another word"),
+            "{shown}"
+        );
+        assert!(shown.contains("  1. Zed PLA\nFilament preset"), "{shown}");
+        let (got, _) = picked(&slicer, &["brand", "Brand 29"]);
         assert_eq!(got, "Brand 29");
-        assert!(shown.contains("Showing 20 of 30."));
-        assert!(!shown.contains("could not be found"));
 
-        // A system preset whose name is part of a listed one can still be given.
+        // Part of a listed name can still be given as it is.
         let (got, shown) = picked(&slicer, &["Zed", "Zed"]);
         assert_eq!(got, "Zed");
-        assert_eq!(shown.matches("could not be found").count(), 1);
-        let (got, _) = picked(&slicer, &["Nothing like it"]);
+        assert_eq!(shown.matches("is not among").count(), 1, "{shown}");
+
+        // A search that matches nothing is not taken at once, and is warned about once.
+        let (got, shown) = picked(&slicer, &["Nothing like it", "zed", "1"]);
+        assert_eq!(got, "Zed PETG");
+        assert!(shown.contains("\"Nothing like it\" is not among the filament presets in "));
+        let (got, shown) = picked(&slicer, &["Nothing like it", "Nothing like it"]);
         assert_eq!(got, "Nothing like it");
+        assert_eq!(shown.matches("is not among").count(), 1, "{shown}");
+    }
+
+    #[test]
+    fn own_and_enabled_presets_come_first_and_are_marked_where_it_helps() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle(dir.path(), &brands(30));
+        prusa(dir.path(), "filament", &["My PLA"]);
+        write(
+            &dir.path().join("PrusaSlicer.ini"),
+            "[filaments]\nBrand 25 = 1\n",
+        );
+        let slicer = slicer("prusaslicer", dir.path());
+        let (got, shown) = picked(&slicer, &["2"]);
+        assert_eq!(got, "Brand 25");
+        assert!(
+            shown.contains("  1. My PLA  (own)\n  2. Brand 25\n29 more."),
+            "{shown}"
+        );
+        // Only not-enabled names match, so saying so would not help to choose.
+        let (got, shown) = picked(&slicer, &["brand 30", "1"]);
+        assert_eq!(got, "Brand 30");
+        assert!(shown.contains("  1. Brand 30\n"), "{shown}");
+        let (_, shown) = picked(&slicer, &["brand 2", "1"]);
+        assert!(
+            shown.contains("  1. Brand 25\n  2. Brand 02  (not enabled)\n"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn an_old_name_offers_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle(
+            dir.path(),
+            "[filament:New PLA]\nrenamed_from = \"Old PLA\";Default\n",
+        );
+        let slicer = slicer("prusaslicer", dir.path());
+        for answers in [["Old PLA", "1"], ["", "1"]] {
+            let (got, shown) = picked(&slicer, &answers);
+            assert_eq!(got, "New PLA");
+            assert!(shown.contains("is an old name."), "{shown}");
+        }
+        for (answers, name) in [(["Old PLA", "Old PLA"], "Old PLA"), (["", ""], "Default")] {
+            let (got, shown) = picked(&slicer, &answers);
+            assert_eq!(got, name);
+            assert_eq!(shown.matches("is not among").count(), 1, "{shown}");
+        }
     }
 
     #[test]
