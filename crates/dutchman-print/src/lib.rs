@@ -19,10 +19,20 @@
     )
 )]
 
+/// Writes one line to standard error. Unlike `eprintln!`, a failed write is ignored, so a
+/// closed log pipe cannot stop an action, a Stop or the service.
+macro_rules! log_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 pub mod backend;
 pub mod bambu;
 pub mod check;
 pub mod config;
+pub mod config_check;
 pub mod confirmation;
 pub mod duet;
 pub mod elegoo_sdcp;
@@ -30,6 +40,7 @@ pub mod error_reply;
 pub mod history;
 mod history_pending;
 pub mod init;
+mod log_limit;
 pub mod moonraker;
 pub mod octoprint;
 pub mod printers;
@@ -164,9 +175,10 @@ pub fn log_action(action: &str, job: &backend::Job) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    eprintln!(
+    log_line!(
         "time={time} printer={} job={} action={action}",
-        job.printer, job.id
+        job.printer,
+        job.id
     );
 }
 
@@ -209,7 +221,7 @@ pub fn log_clear(printer: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    eprintln!("time={time} printer={printer} job=- action=clear");
+    log_line!("time={time} printer={printer} job=- action=clear");
 }
 
 #[doc(hidden)]

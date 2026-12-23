@@ -146,7 +146,7 @@ fn add_uploads_before_queueing_and_requires_job_id() {
     ];
     let (out, requests) = exchange(&args, &[(200, "{\"id\":\"job\"}"), (200, "{}")]);
     assert_eq!(out.status.code(), Some(0));
-    assert!(requests[0].starts_with("POST /api/v1/jobs?printer=a%2Fb "));
+    assert!(requests[0].starts_with("POST /api/v1/jobs?printer=a%2Fb&name=model%2E3mf "));
     assert!(requests[0].contains("model/3mf"));
     assert!(requests[0].ends_with("synthetic model"));
     let body: serde_json::Value =
@@ -473,4 +473,22 @@ fn dispatch_does_not_repeat_was_not_sent() {
     ] {
         dispatch_does_not_repeat_not_sent_message(message);
     }
+}
+
+#[test]
+fn add_names_the_job_after_the_file() {
+    // A job named "input.3mf" left the Start question unable to say which part it was.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Lid & gear.3MF");
+    std::fs::write(&file, b"synthetic model").unwrap();
+    let (out, requests) = exchange(
+        &["add", file.to_str().unwrap(), "--printer", "p"],
+        &[(200, "{\"id\":\"job\"}"), (200, "{}")],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        requests[0].starts_with("POST /api/v1/jobs?printer=p&name=Lid%20%26%20gear%2E3MF "),
+        "{}",
+        requests[0]
+    );
 }

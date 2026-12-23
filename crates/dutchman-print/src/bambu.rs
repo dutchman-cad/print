@@ -167,7 +167,7 @@ impl ServerCertVerifier for Identity {
     }
 }
 
-fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
     use std::io::Read as _;
     let provider = crate::tls_provider();
     let ca = if let Some(path) = &p.ca_file {
@@ -899,7 +899,7 @@ impl Client {
                 }
             }
         };
-        eprintln!("Bambu command is pending. Waiting for fresh status; do not repeat the command.");
+        log_line!("Bambu command is pending. Waiting for fresh status; do not repeat the command.");
         let deadline =
             Duration::from_secs(if matches!(command.as_str(), "project_file" | "stop") {
                 25

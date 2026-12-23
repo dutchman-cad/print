@@ -73,10 +73,26 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         csv: bool,
     },
-    /// Write a config for one printer, asking on a terminal. Contacts nothing.
+    /// Write a config for one printer, or add one with --add. Contacts nothing.
     Init(Box<dutchman_print::init::Flags>),
+    /// Check the config without contacting a printer or starting a program.
+    ConfigCheck {
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// List the preset names installed for each configured slicer. Runs no slicer.
+    Profiles {
+        /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
+        #[arg(long, value_name = "NAME")]
+        slicer: Option<String>,
+        /// List only one kind of preset.
+        #[arg(long, value_enum)]
+        kind: Option<dutchman_print::slicer::profiles::Kind>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List printers.
     Printers {
         #[arg(long)]
@@ -284,7 +300,9 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         }
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
-            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
+            Some(
+                "check" | "config-check" | "history" | "printers" | "profiles" | "fingerprint",
+            ) => values.any(|v| v == "--json"),
             _ => false,
         };
     }
@@ -313,6 +331,9 @@ async fn run(args: Args) -> Result<(), CliError> {
             }
         }
         return Ok(());
+    }
+    if let Command::ConfigCheck { json } = args.command {
+        return config_check(args.config, json);
     }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
@@ -350,6 +371,20 @@ async fn run(args: Args) -> Result<(), CliError> {
         return dutchman_print::service_file::run(flags, &path, &data_dir).map_err(Into::into);
     }
     let config = config::Config::load(&path)?;
+    if let Command::Profiles { slicer, kind, json } = &args.command {
+        let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
+        if *json {
+            output(&report)?;
+        } else {
+            print!("{}", report.text());
+        }
+        if report.failed() {
+            return Err(
+                "Some presets could not be listed. Fix the problem shown in the list.".into(),
+            );
+        }
+        return Ok(());
+    }
     let _save_health = dutchman_print::save_health::SaveHealth::register(&data_dir);
     if let Command::Check {
         printer,
@@ -460,8 +495,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    dutchman_serve::prepare_data_dir(&data_dir)
-        .map_err(|_| "Cannot use the private data folder.")?;
+    dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
     if let Command::Serve {
         listen,
         user,
@@ -481,7 +515,10 @@ async fn run(args: Args) -> Result<(), CliError> {
             .await
             .map_err(|err| format!("Cannot listen on {listen}: {err}"))?;
         if login.is_none() && !listen.ip().is_loopback() {
-            eprintln!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password");
+            {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr(), "dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password");
+            }
         }
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
@@ -496,7 +533,13 @@ async fn run(args: Args) -> Result<(), CliError> {
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        eprintln!("dutchman-print: listening on http://{address}");
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "dutchman-print: listening on http://{address}"
+            );
+        }
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|err| err.to_string().into());
@@ -523,8 +566,33 @@ async fn run(args: Args) -> Result<(), CliError> {
     jobs_saved?;
     result
 }
+fn config_check(config: Option<PathBuf>, json: bool) -> Result<(), CliError> {
+    use dutchman_print::config_check::{check, ChosenBy};
+    // Clap merges the flag and the variable, so look for the flag itself.
+    let flag = std::env::args_os().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "--config" || arg.starts_with("--config=")
+    });
+    let (path, chosen_by) = match config {
+        Some(path) if flag => (path, ChosenBy::Flag),
+        Some(path) => (path, ChosenBy::Environment),
+        None => (config::default_path()?, ChosenBy::Default),
+    };
+    let report = check(&path, chosen_by);
+    if json {
+        output(&report)?;
+    } else {
+        print!("{}", report.summary());
+    }
+    if report.ok {
+        Ok(())
+    } else {
+        Err("Fix the config problems listed by config-check, then run it again.".into())
+    }
+}
 fn server_lock(data: &Path) -> Result<Lock, String> {
-    let path = data.join("serve.lock");
+    const SERVICE_LOCK_FILE: &str = "serve.lock";
+    let path = data.join(SERVICE_LOCK_FILE);
     Lock::take(path).ok_or_else(|| {
         "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
     })
@@ -611,6 +679,15 @@ async fn confirm_action(
         .consume(backend, &challenge.id, &intent, None, WallClock.now())
         .await?;
     Ok(true)
+}
+
+/// Why the data folder cannot be used; a missing one is usually a place the user cannot write.
+fn data_dir_refusal(data: &std::path::Path) -> &'static str {
+    if data.symlink_metadata().is_ok() {
+        "Cannot use the private data folder."
+    } else {
+        "Cannot create the data folder. Choose a folder you can write to with --data-dir."
+    }
 }
 
 async fn command(
@@ -785,8 +862,10 @@ async fn command(
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Init(_)
+            | Command::ConfigCheck { .. }
             | Command::Queue(_)
             | Command::Printers { .. }
+            | Command::Profiles { .. }
             | Command::Serve { .. }
             | Command::ServiceFile(_)
             | Command::Fingerprint { .. } => {}
@@ -874,7 +953,7 @@ async fn prepare_cli(
     });
     prepared
 }
-/// Starts listening for Ctrl-C and termination now, and finishes when either arrives.
+/// Registers platform stop signals now, and finishes when any arrives.
 fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
@@ -895,13 +974,20 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     }
     #[cfg(windows)]
     {
-        let interrupt = tokio::signal::windows::ctrl_c().ok();
+        use tokio::signal::windows;
+        // Register every handler before returning the future, even if another fails.
+        let interrupt = windows::ctrl_c().ok();
+        let quit = windows::ctrl_break().ok();
+        let close = windows::ctrl_close().ok();
+        let logoff = windows::ctrl_logoff().ok();
+        let shutdown = windows::ctrl_shutdown().ok();
         async move {
-            match interrupt {
-                Some(mut interrupt) => {
-                    interrupt.recv().await;
-                }
-                None => std::future::pending::<()>().await,
+            tokio::select! {
+                () = registered_stop_event(interrupt.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(quit.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(close.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(logoff.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(shutdown.map(|mut s| async move { s.recv().await })) => {}
             }
         }
     }
@@ -910,6 +996,17 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
+// Failed registrations and closed streams must not request a shutdown themselves.
+#[cfg(any(windows, test))]
+async fn registered_stop_event(event: Option<impl std::future::Future<Output = Option<()>>>) {
+    if let Some(event) = event {
+        if event.await.is_some() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 fn hardening_storage(
     dir: &Path,
     max: u64,
@@ -1048,7 +1145,7 @@ async fn real_command(
         }
         return Ok(());
     }
-    dutchman_serve::prepare_data_dir(data).map_err(|_| "Cannot use the private data folder.")?;
+    dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
     if let Command::Serve {
         listen,
         user,
@@ -1064,7 +1161,13 @@ async fn real_command(
             .filter(|v| !v.is_empty())
             .map(|password| (user, password));
         if login.is_none() && !listen.ip().is_loopback() {
-            eprintln!("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
+            {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions"
+                );
+            }
         }
         let listener = tokio::net::TcpListener::bind(listen)
             .await
@@ -1084,7 +1187,13 @@ async fn real_command(
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        eprintln!("dutchman-print: listening on http://{address}");
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "dutchman-print: listening on http://{address}"
+            );
+        }
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
@@ -1117,6 +1226,37 @@ mod ipv6;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_stop_event_registration_leaves_each_other_event_working() {
+        // Model each of the five Windows registrations failing in turn.
+        for failed in 0..5 {
+            for active in (0..5).filter(|active| *active != failed) {
+                let mut senders = Vec::new();
+                let mut listeners = Vec::new();
+                for slot in 0..5 {
+                    let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+                    senders.push(sender);
+                    let event = (slot != failed).then_some(async move { receiver.await.ok() });
+                    listeners.push(Box::pin(registered_stop_event(event)));
+                }
+                let mut arrival = Box::pin(futures_util::future::select_all(listeners));
+                // A failed registration alone must leave shutdown pending.
+                assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
+                senders.into_iter().nth(active).unwrap().send(()).unwrap();
+                let (_, winner, _) = tokio::time::timeout(Duration::from_secs(10), arrival)
+                    .await
+                    .unwrap();
+                assert_eq!(winner, active);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_stop_event_does_not_request_shutdown() {
+        let mut arrival = Box::pin(registered_stop_event(Some(async { None })));
+        assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
+    }
+
     #[tokio::test]
     async fn printer_text_explains_bed_check_after_stop_and_started_cancel() {
         for action in ["stop", "cancel"] {

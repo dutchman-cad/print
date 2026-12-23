@@ -177,7 +177,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!(
+                log_line!(
                     "Duet {action} is pending. Waiting for fresh status; do not repeat the command."
                 );
                 pending = true;
@@ -291,7 +291,7 @@ impl Printers {
             if fresh.status.as_deref() == Some("processing") {
                 client.gcode("M25").await?;
             }
-            eprintln!("Pause before Stop is pending. Waiting for fresh status; do not repeat the command.");
+            log_line!("Pause before Stop is pending. Waiting for fresh status; do not repeat the command.");
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 if let Ok(Ok(live)) = timeout_at(deadline, client.snapshot()).await {
@@ -324,7 +324,7 @@ impl Printers {
                 error
             }
         })?;
-        eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
+        log_line!("Stop is pending. Waiting for fresh status; do not repeat the command.");
         let deadline = Instant::now() + Duration::from_secs(25);
         loop {
             if let Ok(Ok(live)) = timeout_at(deadline, client.snapshot()).await {
