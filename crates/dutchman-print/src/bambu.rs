@@ -1293,6 +1293,22 @@ pub struct Fingerprint {
     pub instruction: &'static str,
 }
 
+impl Fingerprint {
+    /// The report as lines for a terminal. The certificate is not trusted, so neither is its text.
+    pub fn text(&self) -> String {
+        let shown = crate::terminal_line;
+        format!(
+            "SHA-256: {}\nSubject: {}\nIssuer: {}\nValid from: {}\nValid until: {}\n{}",
+            self.cert_sha256,
+            shown(&self.subject),
+            shown(&self.issuer),
+            shown(&self.not_before),
+            shown(&self.not_after),
+            self.instruction
+        )
+    }
+}
+
 /// Performs one bounded TLS handshake. The certificate is observed, not trusted.
 pub async fn fingerprint(p: &crate::config::Printer) -> Result<Fingerprint, String> {
     validate_enrollment(p, true)?;
