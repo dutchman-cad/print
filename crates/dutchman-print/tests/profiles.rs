@@ -489,3 +489,27 @@ fn prusa_empty_vendor_folder_says_what_to_do_and_checks_nothing() {
     assert_eq!(slicer["not_found"], serde_json::json!([]));
     assert_eq!(slicer["not_checked"].as_array().unwrap().len(), 3);
 }
+
+/// Vendor bundles and slicer presets belong to their publishers. Tests write invented ones
+/// when they run, so the crate holds no preset file.
+#[test]
+fn the_crate_holds_no_slicer_preset_file() {
+    let mut folders = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+                continue;
+            }
+            seen += 1;
+            let preset = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ini") || e.eq_ignore_ascii_case("json"));
+            assert!(!preset, "Remove {}: write it in the test.", path.display());
+        }
+    }
+    assert!(seen > 0);
+}
