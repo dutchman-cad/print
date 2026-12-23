@@ -22,8 +22,8 @@ RUST_NOTICES = "RUST-LIBRARY-NOTICES.html"
 
 def names(target: str, version: str) -> tuple[str, str, str]:
     """The folder inside the archive, the executable, and the archive file."""
-    if target not in TARGETS or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("Use a supported target and an X.Y.Z version.")
+    if target not in TARGETS or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?", version):
+        raise ValueError("Use a supported target and an X.Y.Z or X.Y.Z-rc.N version, with N from 1.")
     name = f"dutchman-print-{version}-{target}"
     if "windows" in target:
         return name, "dutchman-print.exe", name + ".zip"

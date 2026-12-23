@@ -55,8 +55,16 @@ class ReleaseTests(unittest.TestCase):
         (self.root / "CHANGELOG.md").write_text("# Changelog\n\n## 0.1.0\n## 0.0.9\n")
         self.assertEqual(changelog.release("0.1.0", root=self.root), "## 0.1.0\n")
 
+    def test_a_candidate_reads_fragments_and_never_records_them(self):
+        before = {p: p.read_bytes() for p in self.root.rglob("*.md")}
+        section = changelog.release("0.1.0-rc.12", "2026-10-28", self.root)
+        self.assertTrue(section.startswith("## 0.1.0-rc.12 (2026-10-28)\n\n### Docs\n\n- First.\n"))
+        with self.assertRaisesRegex(ValueError, "without --write"):
+            changelog.release("0.1.0-rc.12", "2026-10-28", self.root, write=True)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob("*.md")})
+
     def test_bad_version_date_fragment_and_empty_input(self):
-        for version in ("v0.1.0", "../0.1.0", "0.1", "0.1.0\n"):
+        for version in ("v0.1.0", "../0.1.0", "0.1", "0.1.0\n", "0.1.0-rc.1\n", "0.1.0-rc.0x"):
             with self.assertRaises(ValueError):
                 changelog.release(version, root=self.root)
         with self.assertRaises(ValueError):
@@ -110,6 +118,25 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(archive.with_name(archive.name + ".sha256").read_text(),
                                  f"{digest}  {archive.name}\n")
 
+    def test_a_candidate_archive_folder_and_checksum_carry_the_full_version(self):
+        for item in ("README.md", "LICENSE", "NOTICE", "release-notes.md"):
+            (self.root / item).write_text(f"Synthetic {item}\n")
+        for target in packaging.TARGETS:
+            name, binary, filename = packaging.names(target, "0.1.0-rc.1")
+            self.assertEqual(name, f"dutchman-print-0.1.0-rc.1-{target}")
+            path = self.root / "target" / target / "release" / binary
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"synthetic binary\n")
+            for notices in (packaging.NOTICES, packaging.RUST_NOTICES):
+                (path.parent / notices).write_text("Synthetic texts\n")
+            archive = packaging.package(target, "0.1.0-rc.1", self.root)
+            self.assertEqual(archive.name, filename)
+            self.assertTrue(all(member.startswith(f"{name}/") for member in packaging.contents(archive)))
+            self.assertTrue(archive.with_name(filename + ".sha256").read_text().endswith(f"  {filename}\n"))
+        packaging.verify("0.1.0-rc.1", self.root)
+        with self.assertRaisesRegex(ValueError, "is missing"):
+            packaging.verify("0.1.0", self.root)
+
     def test_package_refuses_a_binary_without_its_license_texts(self):
         for item in ("README.md", "LICENSE", "NOTICE", "release-notes.md"):
             (self.root / item).write_text(f"Synthetic {item}\n")
@@ -127,6 +154,9 @@ class ReleaseTests(unittest.TestCase):
             packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
         with self.assertRaises(ValueError):
             packaging.package(packaging.TARGETS[0], "../oops", self.root)
+        for version in ("0.1.0-rc", "0.1.0-rc.0", "0.1.0-rc.0x", "0.1.0-beta.1", "0.1.0-rc.1\n"):
+            with self.subTest(version), self.assertRaisesRegex(ValueError, "X.Y.Z-rc.N"):
+                packaging.names(packaging.TARGETS[0], version)
 
 
 if __name__ == "__main__":

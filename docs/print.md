@@ -3083,13 +3083,23 @@ trying a change without building it; they are test builds, not releases. For exa
 `gh run download <run-id> -R dutchman-cad/print -n dutchman-print-Linux-X64`.
 
 The `Release drafts` workflow builds on pushed `v*` tags and through `workflow_dispatch`.
-The tag must match the workspace version in `Cargo.toml` (for example, `v0.1.0`). A manual
+The tag must exactly match the workspace version in `Cargo.toml` (for example, `v0.1.0`). A manual
 run on a branch only keeps build artifacts; a run on an existing version tag also creates
 a draft. The workflow never creates a tag, publishes a release, or marks one as latest.
 An existing draft or published release for that tag is refused, rather than replaced.
-A tag also needs a completely green CI run on `main` for its commit. Pre-release versions such
-as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
-jobs; no draft is created until every archive has its checksum, its files, and an executable program.
+A tag also needs a completely green CI run on `main` for its commit. If one target fails, rerun
+the failed jobs; no draft is created until every archive has its checksum, its files, and an
+executable program.
+
+A release candidate uses `X.Y.Z-rc.N`, with `N` counting from 1; other pre-release forms are not
+supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft never is.
+
+1. On `main`, set the version in `Cargo.toml` to `0.1.0-rc.1`, and update `Cargo.lock` to match.
+2. When CI is green on that commit, tag it `v0.1.0-rc.1` and push the tag.
+3. For the next candidate or the final `0.1.0`, change the version again and tag the new commit.
+
+The version is changed for each candidate so that `dutchman-print --version`, the archive names,
+the folder inside each archive, and the notes all name the candidate that was tested.
 
 Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
 `RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
@@ -3104,8 +3114,9 @@ names the crate if one has no license expression, no license text, or a license 
 the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
 license, or its exact version with the reason, to the lists at the top of the script.
 
-Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
-`CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
+Print notes with `python3 scripts/changelog.py release X.Y.Z` (or `X.Y.Z-rc.N`). This leaves
+fragments and `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its
+fragments. `--write` refuses a candidate, so its fragments remain for the final release.
 `--date YYYY-MM-DD` overrides the date; draft builds use the tagged commit's date when
 assembling fragments. If a version section already exists, it supplies the notes instead.
 After hardware testing, check the archives, checksums, and notes, then publish manually
