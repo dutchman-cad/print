@@ -5,6 +5,8 @@ use std::time::Duration;
 
 /// Longer than the four seconds a confirmed Stop or Cancel has to go out.
 const DRAIN: Duration = Duration::from_secs(5);
+// Windows console close/logoff/shutdown may force exit before this budget ends.
+// Keep the drain budget for confirmed machine actions; it is not an OS guarantee.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(6);
 
 pub async fn serve_until(
