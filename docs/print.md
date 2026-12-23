@@ -347,8 +347,9 @@ dutchman-print resume workbench
 more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
 and, for printers Print slices for, the slicer (PrusaSlicer or OrcaSlicer) and its printer,
-print, and filament preset names. Keys, passwords, and access codes are hidden as you type
-on Linux and macOS; on Windows they show. Every answer also has a flag, for scripts:
+print, and filament preset names. Keys, passwords, and access codes are hidden as you type.
+If your terminal cannot hide them, `init` says so before it asks. Every answer also has a
+flag, for scripts:
 
 ```sh
 dutchman-print init --kind prusalink --url http://192.168.1.30 --api-key KEY --name "Workbench MINI"
