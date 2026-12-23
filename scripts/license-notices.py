@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write THIRD-PARTY-NOTICES.txt: the license texts of the crates inside a Print binary."""
+"""Write the license texts of the crates and the Rust standard library inside a Print binary."""
 
 import argparse
 import json
@@ -11,6 +11,9 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = "dutchman-print"
 FILENAME = "THIRD-PARTY-NOTICES.txt"
+# The standard library is linked in too, but cargo metadata does not list it. Its texts come from
+# the toolchain that built the binary, unchanged.
+RUST_FILENAME = "RUST-LIBRARY-NOTICES.html"
 # Licenses whose terms the archive meets by carrying their text. Review a new one before adding it.
 ALLOWED = {"Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"}
 # Reviewed crates published without a license text, by exact version so an update is reviewed again.
@@ -166,7 +169,8 @@ def notices(metadata: dict, target: str) -> str:
     parts = [f"Third-party notices for Dutchman Print, {target}\n\n"
              "This program contains the crates below. Each lists its license, its source\n"
              "repository, and the numbers of its license and notice texts, which follow the\n"
-             "list. Identical texts appear once.", *entries]
+             "list. Identical texts appear once. The Rust standard library's notices are in\n"
+             f"{RUST_FILENAME}.", *entries]
     parts += [f"{RULE}\nText {number}\n{RULE}\n\n{text}" for text, number in numbers.items()]
     return "\n\n".join(parts) + "\n"
 
@@ -179,18 +183,35 @@ def cargo_metadata(target: str) -> dict:
     return json.loads(result.stdout)
 
 
+def rust_notices(sysroot: Path | None = None) -> bytes:
+    """The standard library's copyright page, as the Rust toolchain ships it."""
+    if sysroot is None:
+        result = subprocess.run(["rustc", "--print", "sysroot"], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+        if result.returncode:
+            raise ValueError("rustc --print sysroot failed; its message is above.")
+        sysroot = Path(result.stdout.strip())
+    path = sysroot / "share/doc/rust/COPYRIGHT-library.html"
+    data = path.read_bytes() if path.is_file() else b""
+    if not data.strip():
+        raise ValueError(f"The Rust toolchain has no standard library notices at {path}.")
+    return data
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", help="Rust target the binary is built for")
     parser.add_argument("--metadata", type=Path, help="Saved cargo metadata output, instead of running it")
+    parser.add_argument("--sysroot", type=Path, help="Rust toolchain folder, instead of asking rustc")
     parser.add_argument("--output", type=Path, help=f"Default: target/<target>/release/{FILENAME}")
     args = parser.parse_args()
     output = args.output or ROOT / "target" / args.target / "release" / FILENAME
     try:
         metadata = json.loads(args.metadata.read_bytes()) if args.metadata else cargo_metadata(args.target)
         content = notices(metadata, args.target)
+        rust = rust_notices(args.sysroot)
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(content.encode())
+        output.with_name(RUST_FILENAME).write_bytes(rust)
     except (OSError, ValueError, KeyError) as error:
         print(f"License notices: {error}", file=sys.stderr)
         sys.exit(1)

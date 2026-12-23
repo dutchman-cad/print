@@ -152,6 +152,7 @@ class Archives(Folder):
             path.write_bytes(b"synthetic binary\n")
             path.chmod(0o644)
             (path.parent / packaging.NOTICES).write_text(f"Synthetic texts for {target}\n")
+            (path.parent / packaging.RUST_NOTICES).write_text("Synthetic library texts\n")
             packaging.package(target, "0.1.0", self.root)
         self.linux = self.archive(packaging.TARGETS[0])
 
@@ -195,6 +196,10 @@ class Archives(Folder):
 
     def test_an_archive_without_the_license_texts_is_refused(self):
         self.rewrite(skip="THIRD-PARTY-NOTICES.txt")
+        self.refused("missing, extra, or empty files")
+
+    def test_an_archive_without_the_standard_library_texts_is_refused(self):
+        self.rewrite(skip="RUST-LIBRARY-NOTICES.html")
         self.refused("missing, extra, or empty files")
 
     def test_a_missing_checksum_archive_or_extra_file_is_refused(self):

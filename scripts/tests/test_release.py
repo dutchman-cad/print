@@ -91,10 +91,11 @@ class ReleaseTests(unittest.TestCase):
                 path.write_bytes(b"synthetic binary\n")
                 path.chmod(0o755)
                 (path.parent / packaging.NOTICES).write_text(f"Synthetic texts for {target}\n")
+                (path.parent / packaging.RUST_NOTICES).write_text("Synthetic library texts\n")
                 archive = packaging.package(target, "0.1.0", self.root)
                 prefix = f"dutchman-print-0.1.0-{target}/"
                 expected = {prefix + p for p in (binary, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md",
-                                                 "THIRD-PARTY-NOTICES.txt")}
+                                                 "THIRD-PARTY-NOTICES.txt", "RUST-LIBRARY-NOTICES.html")}
                 if archive.suffix == ".zip":
                     with zipfile.ZipFile(archive) as contents:
                         self.assertEqual(set(contents.namelist()), expected)
@@ -116,6 +117,9 @@ class ReleaseTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_bytes(b"synthetic binary\n")
         with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*THIRD-PARTY-NOTICES.txt"):
+            packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
+        (path.parent / packaging.NOTICES).write_text("Synthetic texts\n")
+        with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*RUST-LIBRARY-NOTICES.html"):
             packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
 
     def test_package_refuses_missing_inputs_and_invalid_version(self):

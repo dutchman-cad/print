@@ -162,10 +162,14 @@ class LicenseNotices(unittest.TestCase):
         self.crate("one")
         saved, output = self.root / "metadata.json", self.root / "out/THIRD-PARTY-NOTICES.txt"
         command = [sys.executable, str(SCRIPT), "synthetic-target", "--metadata", str(saved),
-                   "--output", str(output)]
+                   "--output", str(output), "--sysroot", str(self.root / "rust")]
+        page = self.root / "rust/share/doc/rust/COPYRIGHT-library.html"
+        page.parent.mkdir(parents=True)
+        page.write_bytes(b"<p>Library words</p>\r\n")
         saved.write_text(json.dumps(self.metadata()))
         subprocess.run(command, check=True, capture_output=True)
         self.assertEqual(output.read_bytes(), self.notices().encode())
+        self.assertEqual(output.with_name("RUST-LIBRARY-NOTICES.html").read_bytes(), page.read_bytes())
         output.unlink()
         self.crate("copyleft", "GPL-3.0-only")
         saved.write_text(json.dumps(self.metadata()))
@@ -173,6 +177,15 @@ class LicenseNotices(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("copyleft 1.0.0: GPL-3.0-only", result.stderr)
         self.assertFalse(output.exists())
+
+    def test_a_toolchain_without_library_notices_is_refused(self):
+        page = self.root / "share/doc/rust/COPYRIGHT-library.html"
+        with self.assertRaisesRegex(ValueError, "no standard library notices"):
+            licenses.rust_notices(self.root)
+        page.parent.mkdir(parents=True)
+        page.write_text(" \n")
+        with self.assertRaisesRegex(ValueError, "no standard library notices"):
+            licenses.rust_notices(self.root)
 
 
 if __name__ == "__main__":
