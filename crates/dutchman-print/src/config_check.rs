@@ -81,14 +81,16 @@ pub fn check(path: &Path, chosen_by: ChosenBy, slicer: bool) -> Report {
             if let Some(items) = &mut report.slicer_checks {
                 if let Some(config) = Config::load_unvalidated(path) {
                     let private = config.private_values();
-                    *items = presence::check(&configured_slicers(&config), &[], &|text| {
-                        redacted(&private, text)
-                    });
+                    // Which printers would slice is not known, so nothing counts as unused.
+                    let slicers = configured_slicers(&config);
+                    *items = presence::check(&slicers, None, &[], &|text| redacted(&private, text));
                 }
             }
         }
     }
-    report.ok = report.problems.is_empty() && report.count(Outcome::Missing) == 0;
+    report.ok = report.problems.is_empty()
+        && report.count(Outcome::Missing) == 0
+        && report.count(Outcome::Refused) == 0;
     report
 }
 
@@ -209,7 +211,12 @@ fn inspect(config: &Config, report: &mut Report) {
         });
     }
     if let Some(items) = &mut report.slicer_checks {
-        *items = presence::check(&slicers, &jobs, &public);
+        let sliced_only: Vec<&Printer> = config
+            .printers
+            .iter()
+            .filter(|printer| config.sliced_only(printer))
+            .collect();
+        *items = presence::check(&slicers, Some(&jobs), &sliced_only, &public);
     }
 }
 

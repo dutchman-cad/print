@@ -85,6 +85,9 @@ fn both(root: &Path, text: &str, code: i32) -> Value {
             "found" => "Found: ",
             "missing" => "Missing: ",
             "cannot_tell" => "Cannot tell: ",
+            "refused" => "Refused: ",
+            "note" => "Note: ",
+            "not_needed" => "Nothing to check: ",
             other => panic!("{other}"),
         };
         let key = item["key"].as_str().unwrap();
@@ -219,42 +222,148 @@ fn orca_presets_found_missing_and_refused() {
     says(&report, "printer_profile", "slicers.main.datadir");
     says(&report, "print_profile", "\"Lost parent\"");
 
-    // Two presets with one name, or a damaged file: something is there, so it isn't missing.
+    // Two presets with one name, or a damaged file: preparation is certain to refuse.
     write(&data.join("user/1/process/p.json"), "{\"name\":\"Fine\"}");
     write(&data.join("user/1/filament/broken.json"), "{");
-    let report = both(root.path(), &config_text(""), 0);
+    let report = both(root.path(), &config_text(""), 1);
+    assert_eq!(report["problems"], serde_json::json!([]));
     assert_eq!(results(&report, "printer_profile"), ["found"]);
-    assert_eq!(results(&report, "print_profile"), ["cannot_tell"]);
-    assert_eq!(results(&report, "filament_profile"), ["cannot_tell"]);
+    assert_eq!(results(&report, "print_profile"), ["refused"]);
+    assert_eq!(results(&report, "filament_profile"), ["refused"]);
     says(&report, "print_profile", "is ambiguous");
     says(&report, "filament_profile", "Cannot read Orca preset JSON");
 }
 
 #[test]
-fn prusa_names_that_are_no_user_preset_are_never_missing() {
+fn orca_parent_chains_that_go_in_a_circle_are_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let slicer = program(root.path().join("slicer"));
+    let data = root.path().join("presets");
+    write(
+        &data.join("user/1/machine/a.json"),
+        "{\"name\":\"A\",\"inherits\":\"B\"}",
+    );
+    write(
+        &data.join("user/1/machine/b.json"),
+        "{\"name\":\"B\",\"inherits\":\"A\"}",
+    );
+    write(&data.join("user/1/process/p.json"), "{\"name\":\"Fine\"}");
+    write(
+        &data.join("user/1/filament/f.json"),
+        "{\"name\":\"PLA\",\"inherits\":7}",
+    );
+    let config_text = text(
+        root.path(),
+        "orcaslicer",
+        &slicer,
+        &printer("bench", ["A", "Fine", "PLA"]),
+    );
+    let report = both(root.path(), &config_text, 1);
+    assert_eq!(results(&report, "printer_profile"), ["refused"]);
+    assert_eq!(results(&report, "print_profile"), ["found"]);
+    assert_eq!(results(&report, "filament_profile"), ["refused"]);
+    says(&report, "printer_profile", "has cyclic inheritance");
+    says(
+        &report,
+        "filament_profile",
+        "inheritance is not supported yet",
+    );
+}
+
+#[test]
+fn prusa_names_are_judged_by_the_profiles_listing() {
     let root = tempfile::tempdir().unwrap();
     let slicer = program(root.path().join("slicer"));
     let data = root.path().join("presets");
     write(&data.join("printer/My MINI.ini"), "");
     write(&data.join("filament/My PLA.ini"), "");
-    let printers = printer("bench", ["My MINI", "System print", "My PLA"]);
+    let printers = printer("bench", ["My MINI", "Old print", "My PLA"])
+        + &printer("other", ["Built in", "Gone print", "My PLA"]);
     let config_text = text(root.path(), "prusaslicer", &slicer, &printers);
+
+    // Without a vendor bundle a name may be built in.
     let report = both(root.path(), &config_text, 0);
-    assert_eq!(results(&report, "printer_profile"), ["found"]);
-    assert_eq!(results(&report, "print_profile"), ["cannot_tell"]);
-    assert_eq!(results(&report, "filament_profile"), ["found"]);
-    says(&report, "print_profile", "print_profile of printer bench");
-    let out = run(
-        root.path(),
-        &root.path().join("config.toml"),
-        &["config-check", "--slicer"],
+    assert_eq!(
+        results(&report, "printer_profile"),
+        ["found", "cannot_tell"]
     );
+    assert_eq!(results(&report, "print_profile"), ["cannot_tell"; 2]);
+    says(&report, "print_profile", "could not read");
+
+    write(
+        &data.join("vendor/Synthetic.ini"),
+        "[printer:Built in]\n[print:New print]\nrenamed_from = \"Old print\"\n",
+    );
+    let report = both(root.path(), &config_text, 1);
+    assert_eq!(results(&report, "printer_profile"), ["found", "found"]);
+    assert_eq!(
+        results(&report, "print_profile"),
+        ["cannot_tell", "missing"]
+    );
+    assert_eq!(results(&report, "filament_profile"), ["found", "found"]);
+    says(&report, "print_profile", "\"New print\"");
+    says(&report, "print_profile", "print_profile of printer other");
+
+    let without = text(
+        root.path(),
+        "prusaslicer",
+        &slicer,
+        &printer("bench", ["My MINI", "Old print", "My PLA"]),
+    );
+    let path = config(root.path(), &without);
+    let report = both(root.path(), &without, 0);
+    assert_eq!(results(&report, "print_profile"), ["cannot_tell"]);
+    let out = run(root.path(), &path, &["config-check", "--slicer"]);
     let shown = String::from_utf8(out.stdout).unwrap();
     assert!(
         shown.contains("but 1 of the slicer checks cannot tell"),
         "{shown}"
     );
     assert!(!shown.contains("Everything needed is there"), "{shown}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_prusa_preset_is_not_called_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let slicer = program(root.path().join("slicer"));
+    let data = root.path().join("presets");
+    write(&data.join("vendor/Synthetic.ini"), "[printer:Built in]\n");
+    write(&root.path().join("outside/Linked.ini"), "");
+    std::fs::create_dir(data.join("filament")).unwrap();
+    std::os::unix::fs::symlink(
+        root.path().join("outside/Linked.ini"),
+        data.join("filament/Linked.ini"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(root.path().join("outside"), data.join("print")).unwrap();
+    let config_text = text(
+        root.path(),
+        "prusaslicer",
+        &slicer,
+        &printer("bench", ["Built in", "Linked", "Linked"]),
+    );
+    let report = both(root.path(), &config_text, 0);
+    assert_eq!(results(&report, "print_profile"), ["cannot_tell"]);
+    assert_eq!(results(&report, "filament_profile"), ["cannot_tell"]);
+    says(&report, "filament_profile", "are not followed");
+    let path = root.path().join("config.toml");
+    let out = run(root.path(), &path, &["profiles"]);
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(shown.contains("are not followed"), "{shown}");
+}
+
+#[test]
+fn a_printer_for_sliced_files_has_nothing_to_check() {
+    let root = tempfile::tempdir().unwrap();
+    let config_text = format!(
+        "[backend]\nkind = \"simulated\"\n{}slicer = \"none\"\n",
+        PRINTER
+    );
+    let report = both(root.path(), &config_text, 0);
+    assert_eq!(report["slicer_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(results(&report, "slicer"), ["not_needed"]);
+    says(&report, "slicer", "already sliced files");
 }
 
 #[test]
@@ -277,15 +386,17 @@ fn program_missing_not_executable_or_not_used() {
     let path = config(root.path(), &idle);
     let out = run(root.path(), &path, &["config-check"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let report = both(root.path(), &idle, 1);
+    let report = both(root.path(), &idle, 0);
     assert_eq!(report["slicer_checks"].as_array().unwrap().len(), 1);
+    assert_eq!(results(&report, "slicer.path"), ["note"]);
+    says(&report, "slicer.path", "No printer uses this slicer");
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         write(&absent, "");
         std::fs::set_permissions(&absent, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let report = both(root.path(), &idle, 1);
+        let report = both(root.path(), &idle, 0);
         says(&report, "slicer.path", "not executable");
     }
 }

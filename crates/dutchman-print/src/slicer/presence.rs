@@ -1,13 +1,12 @@
 //! Whether each slicer's program, presets and Cura files are where preparation looks for them.
 //! Uses preparation's own lookups. Starts no program and writes nothing.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
 
 use super::cura::FileState;
-use super::profiles::{self, Kind};
+use super::profiles::{self, Kind, Listed};
 use super::{CatalogEntry, Config, LookupError};
 use crate::config::Printer;
 
@@ -20,7 +19,13 @@ const MAX_SETTINGS: usize = 32;
 pub enum Outcome {
     Found,
     Missing,
+    /// It is there, and preparing a job would refuse it.
+    Refused,
     CannotTell,
+    /// Missing, for a slicer that no printer uses.
+    Note,
+    /// A printer that takes only already sliced files.
+    NotNeeded,
 }
 
 #[derive(Serialize)]
@@ -42,7 +47,10 @@ impl Item {
         let mut line = String::from(match self.result {
             Outcome::Found => "Found: ",
             Outcome::Missing => "Missing: ",
+            Outcome::Refused => "Refused: ",
             Outcome::CannotTell => "Cannot tell: ",
+            Outcome::Note => "Note: ",
+            Outcome::NotNeeded => "Nothing to check: ",
         });
         if let Some(printer) = &self.printer {
             line.push_str(&format!("printer {printer}, "));
@@ -59,11 +67,13 @@ impl Item {
     }
 }
 
-/// `jobs` are the printers that slice, each with its slicer. `public` hides private config
-/// values; everything that comes from the config or the disk goes through it.
+/// `jobs` are the printers that slice, each with its slicer; `None` when the config was
+/// refused, so that is not known. `public` hides private config values; everything that comes
+/// from the config or the disk goes through it.
 pub(crate) fn check(
     slicers: &[(Option<&String>, &Config)],
-    jobs: &[(&Printer, &Config)],
+    jobs: Option<&[(&Printer, &Config)]>,
+    sliced_only: &[&Printer],
     public: &dyn Fn(&str) -> String,
 ) -> Vec<Item> {
     let mut items = Vec::new();
@@ -78,20 +88,42 @@ pub(crate) fn check(
             config: slicer,
             public,
         };
+        let printers: Vec<&Printer> = jobs
+            .into_iter()
+            .flatten()
+            .filter(|(_, chosen)| std::ptr::eq(*chosen, *slicer))
+            .map(|(printer, _)| *printer)
+            .collect();
+        let first = items.len();
         let program = one.program();
         let installed = program.result == Outcome::Found;
         items.push(program);
         if slicer.kind == "cura" {
             one.cura_files(&mut items);
-            continue;
+        } else {
+            one.presets(&printers, installed, &mut items);
         }
-        let printers: Vec<&Printer> = jobs
-            .iter()
-            .filter(|(_, chosen)| std::ptr::eq(*chosen, *slicer))
-            .map(|(printer, _)| *printer)
-            .collect();
-        one.presets(&printers, installed, &mut items);
+        // No job needs a slicer that no printer uses, so nothing missing there is a problem.
+        if jobs.is_some() && printers.is_empty() {
+            for item in items.iter_mut().skip(first) {
+                if item.result == Outcome::Missing {
+                    item.result = Outcome::Note;
+                    item.message = item
+                        .message
+                        .take()
+                        .map(|message| format!("No printer uses this slicer. {message}"));
+                }
+            }
+        }
     }
+    items.extend(sliced_only.iter().map(|printer| Item {
+        slicer: "none".into(),
+        printer: Some(public(&printer.id)),
+        key: "slicer".into(),
+        value: Some("none".into()),
+        result: Outcome::NotNeeded,
+        message: Some("This printer takes only already sliced files.".into()),
+    }));
     items
 }
 
@@ -103,15 +135,25 @@ struct Slicer<'a> {
     public: &'a dyn Fn(&str) -> String,
 }
 
+/// One kind's presets, or the result and reason when they cannot be searched.
+type Catalog = Result<Orca, (Outcome, String)>;
+
+/// Where one slicer's preset names are looked up.
+enum Source {
+    /// Why nothing can be looked up.
+    Unknown(String),
+    /// Read once for each kind, however many printers use it.
+    Orca(Vec<(Kind, Catalog)>),
+    /// The listing `profiles` shows.
+    Prusa(Box<profiles::SlicerReport>),
+}
+
 /// The presets of one kind that preparation would choose from.
-enum Names {
-    Orca {
-        catalog: Vec<CatalogEntry>,
-        category: &'static str,
-        searched: String,
-        total_bytes: usize,
-    },
-    PrusaUser(HashSet<String>),
+struct Orca {
+    catalog: Vec<CatalogEntry>,
+    category: &'static str,
+    searched: String,
+    total_bytes: usize,
 }
 
 impl Slicer<'_> {
@@ -185,37 +227,26 @@ impl Slicer<'_> {
     }
 
     fn presets(&self, printers: &[&Printer], installed: bool, items: &mut Vec<Item>) {
-        // Without a data folder setting, the folder depends on which program is installed.
-        let root = if installed || self.config.datadir.is_some() {
-            profiles::data_folder(self.name, self.config)
-        } else {
-            Err(format!(
-                "The preset folder depends on the program, which was not found. Fix {}.path first.",
-                self.key
-            ))
-        };
-        // Read each kind once, however many printers use it.
-        let kinds: Vec<_> = Kind::ALL
-            .into_iter()
-            .filter(|kind| printers.iter().any(|p| kind.configured(p).is_some()))
-            .map(|kind| {
-                let names = root
-                    .as_ref()
-                    .map_err(String::clone)
-                    .and_then(|root| self.names(root, kind));
-                (kind, names)
-            })
-            .collect();
+        if printers.is_empty() {
+            return;
+        }
+        let source = self.source(printers, installed);
         for printer in printers {
-            for (kind, names) in &kinds {
+            for kind in Kind::ALL {
                 let Some(wanted) = kind.configured(printer) else {
                     continue;
                 };
                 let id = (self.public)(&printer.id);
                 let key = format!("{}_profile", kind.name());
-                let (result, message) = match names {
-                    Ok(names) => self.preset(names, wanted, &format!("{key} of printer {id}")),
-                    Err(reason) => (Outcome::CannotTell, (self.public)(reason)),
+                let setting = format!("{key} of printer {id}");
+                let (result, message) = match &source {
+                    Source::Unknown(reason) => (Outcome::CannotTell, (self.public)(reason)),
+                    Source::Orca(kinds) => match kinds.iter().find(|(of, _)| *of == kind) {
+                        Some((_, Ok(names))) => self.orca(names, wanted, &setting),
+                        Some((_, Err((result, reason)))) => (*result, (self.public)(reason)),
+                        None => (Outcome::CannotTell, String::new()),
+                    },
+                    Source::Prusa(report) => self.prusa(report.listed(kind, &printer.id), &setting),
                 };
                 items.push(Item {
                     slicer: self.label.clone(),
@@ -229,45 +260,56 @@ impl Slicer<'_> {
         }
     }
 
-    fn names(&self, root: &Path, kind: Kind) -> Result<Names, String> {
-        if self.config.kind != "orcaslicer" {
-            let names = profiles::prusa_names(root, kind)?;
-            return Ok(Names::PrusaUser(
-                names.into_iter().map(|(name, _)| name).collect(),
+    fn source(&self, printers: &[&Printer], installed: bool) -> Source {
+        // Without a data folder setting, the folder depends on which program is installed.
+        if !installed && self.config.datadir.is_none() {
+            return Source::Unknown(format!(
+                "The preset folder depends on the program, which was not found. Fix {}.path first.",
+                self.key
             ));
         }
+        if self.config.kind != "orcaslicer" {
+            let report = profiles::report(self.name, self.config, printers, None);
+            return Source::Prusa(Box::new(report));
+        }
+        let root = match profiles::data_folder(self.name, self.config) {
+            Ok(root) => root,
+            Err(reason) => return Source::Unknown(reason),
+        };
+        Source::Orca(
+            Kind::ALL
+                .into_iter()
+                .filter(|kind| printers.iter().any(|p| kind.configured(p).is_some()))
+                .map(|kind| (kind, self.catalog(&root, kind)))
+                .collect(),
+        )
+    }
+
+    fn catalog(&self, root: &Path, kind: Kind) -> Catalog {
         let category = kind.orca_category();
         let searched = super::searched(root, category);
         let mut total_bytes = 0;
-        let catalog = super::catalog(root, category, &mut total_bytes, &searched)?;
-        Ok(Names::Orca {
-            catalog,
-            category,
-            searched,
-            total_bytes,
-        })
-    }
-
-    fn preset(&self, names: &Names, wanted: &str, setting: &str) -> (Outcome, String) {
-        let (catalog, category, searched, total_bytes) = match names {
-            Names::PrusaUser(names) if names.contains(wanted) => {
-                return (Outcome::Found, String::new());
-            }
-            Names::PrusaUser(_) => {
-                return (
-                    Outcome::CannotTell,
-                    format!("This is not a user preset, but it may be a PrusaSlicer system preset, which Print cannot list. Look for it in PrusaSlicer; if it is not there, change {setting}."),
-                );
-            }
-            Names::Orca {
+        match super::catalog(root, category, &mut total_bytes, &searched) {
+            Ok(catalog) => Ok(Orca {
                 catalog,
                 category,
                 searched,
                 total_bytes,
-            } => (catalog, category, searched, *total_bytes),
-        };
+            }),
+            Err(message) => Err(refusal(message)),
+        }
+    }
+
+    fn orca(&self, names: &Orca, wanted: &str, setting: &str) -> (Outcome, String) {
         let datadir = format!("{}.datadir", self.key);
-        let refused = match super::resolve(catalog, category, wanted, searched, total_bytes) {
+        let found = super::resolve(
+            &names.catalog,
+            names.category,
+            wanted,
+            &names.searched,
+            names.total_bytes,
+        );
+        let error = match found {
             // A merged preset is written to the job's folder instead.
             Ok(found) if found.merged.is_some() => return (Outcome::Found, String::new()),
             Ok(found) => match super::refuse_semicolon(&found.path) {
@@ -288,12 +330,48 @@ impl Slicer<'_> {
             }
             Err(LookupError::Refused(message)) => message,
         };
+        let (result, message) = refusal(error);
+        (result, (self.public)(&message))
+    }
+
+    fn prusa(&self, listed: Result<Listed<'_>, &str>, setting: &str) -> (Outcome, String) {
+        let datadir = format!("{}.datadir", self.key);
+        match listed {
+            Err(reason) => (Outcome::CannotTell, (self.public)(reason)),
+            Ok(Listed::Present) => (Outcome::Found, String::new()),
+            Ok(Listed::NotFound) => (
+                Outcome::Missing,
+                format!("No PrusaSlicer preset has this name. Run `dutchman-print profiles` to list the names and change {setting}, or set {datadir} to the slicer's data folder."),
+            ),
+            Ok(Listed::NotChecked { renamed_to, linked }) => {
+                let message = if !renamed_to.is_empty() {
+                    let new: Vec<_> = renamed_to.iter().map(|name| (self.public)(name)).collect();
+                    format!(
+                        "This is an old name of a built-in preset. Set {setting} to \"{}\".",
+                        new.join("\" or \"")
+                    )
+                } else if linked {
+                    format!("Links in your preset folder are not followed, so it may be there. Look for it in PrusaSlicer; if it is not there, change {setting}.")
+                } else {
+                    format!("It may be a built-in preset that Print could not read. Run `dutchman-print profiles` to see why, or change {setting}.")
+                };
+                (Outcome::CannotTell, message)
+            }
+        }
+    }
+}
+
+/// A preset lookup that failed for more than a missing name, in preparation's own words.
+fn refusal(message: String) -> (Outcome, String) {
+    if super::unreadable(&message) {
         (
             Outcome::CannotTell,
-            format!(
-                "The preset is there, but a job would be refused: {}",
-                (self.public)(&refused)
-            ),
+            format!("The presets cannot all be read. {message}"),
+        )
+    } else {
+        (
+            Outcome::Refused,
+            format!("A job would be refused: {message}"),
         )
     }
 }

@@ -690,6 +690,21 @@ fn refuse_semicolon(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an Orca lookup failed because a file or folder could not be read, so that what a
+/// job would find is not known. Every other failure is in what was read. These are the
+/// openings of the messages `catalog` and `read_preset` give for a failed read.
+fn unreadable(message: &str) -> bool {
+    [
+        "Cannot search Orca presets in ",
+        "Cannot list Orca presets: ",
+        "Cannot check Orca preset: ",
+        "Cannot open Orca preset: ",
+        "Cannot read Orca preset: ",
+    ]
+    .iter()
+    .any(|start| message.starts_with(start))
+}
+
 /// The folders an Orca preset is looked for in, for messages.
 fn searched(root: &Path, category: &str) -> String {
     format!(

@@ -52,7 +52,7 @@ pub struct Report {
 }
 
 #[derive(Serialize)]
-struct SlicerReport {
+pub(super) struct SlicerReport {
     name: String,
     kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +106,39 @@ struct Configured {
     /// Built-in presets that list this name as an old one of theirs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     renamed_to: Vec<String>,
+    /// A link that was not followed may be this preset.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    linked: bool,
+}
+
+/// What the listing knows about one printer's configured preset.
+pub(super) enum Listed<'a> {
+    Present,
+    NotFound,
+    NotChecked {
+        renamed_to: &'a [String],
+        linked: bool,
+    },
+}
+
+impl SlicerReport {
+    /// `Err` says why this slicer's presets could not be listed.
+    pub(super) fn listed(&self, kind: Kind, printer: &str) -> Result<Listed<'_>, &str> {
+        if let Some(error) = &self.error {
+            return Err(error);
+        }
+        let this = |of: &&Configured| of.kind == kind && of.printers.iter().any(|p| p == printer);
+        Ok(if self.not_found.iter().any(|of| this(&of)) {
+            Listed::NotFound
+        } else if let Some(of) = self.not_checked.iter().find(this) {
+            Listed::NotChecked {
+                renamed_to: &of.renamed_to,
+                linked: of.linked,
+            }
+        } else {
+            Listed::Present
+        })
+    }
 }
 
 /// A note about the listing itself. No printer is involved, so it isn't a not-sent message.
@@ -150,6 +183,27 @@ pub fn list(config: &Config, slicer: Option<&str>, kind: Option<Kind>) -> Result
 }
 
 fn one(config: &Config, name: &str, slicer: &SlicerConfig, kind: Option<Kind>) -> SlicerReport {
+    // The printers preparation would send to this slicer.
+    let printers: Vec<&Printer> = config
+        .printers
+        .iter()
+        .filter(|printer| !crate::config::sliceless(printer))
+        .filter(|printer| {
+            config
+                .slicer_for(printer)
+                .is_ok_and(|selected| std::ptr::eq(selected, slicer))
+        })
+        .collect();
+    report(name, slicer, &printers, kind)
+}
+
+/// The listing of one slicer, with the configured names of these printers looked up in it.
+pub(super) fn report(
+    name: &str,
+    slicer: &SlicerConfig,
+    printers: &[&Printer],
+    kind: Option<Kind>,
+) -> SlicerReport {
     let mut report = SlicerReport {
         name: clean(name),
         kind: slicer.kind.clone(),
@@ -173,18 +227,7 @@ fn one(config: &Config, name: &str, slicer: &SlicerConfig, kind: Option<Kind>) -
         }
         _ => (),
     }
-    // The printers preparation would send to this slicer.
-    let printers: Vec<&Printer> = config
-        .printers
-        .iter()
-        .filter(|printer| !crate::config::sliceless(printer))
-        .filter(|printer| {
-            config
-                .slicer_for(printer)
-                .is_ok_and(|selected| std::ptr::eq(selected, slicer))
-        })
-        .collect();
-    if let Err(error) = fill(&mut report, name, slicer, &printers, kind) {
+    if let Err(error) = fill(&mut report, name, slicer, printers, kind) {
         report.error = Some(crate::terminal_line(&error));
         report.presets.clear();
         report.not_found.clear();
@@ -208,13 +251,15 @@ fn fill(
         if only.is_some_and(|only| only != kind) {
             continue;
         }
+        // Links among the user's own PrusaSlicer presets, which are not followed.
+        let mut links = Links::default();
         // Name, whether it is a base preset, and whether it is built in.
         let listed: Vec<(String, bool, bool)> = if orca {
             orca_names(&root, kind)?
         } else {
-            let own = prusa_names(&root, kind)?
-                .into_iter()
-                .map(|(name, base)| (name, base, false));
+            let (names, unread) = prusa_names(&root, kind)?;
+            links = unread;
+            let own = names.into_iter().map(|(name, base)| (name, base, false));
             let built_in = installed
                 .iter()
                 .flat_map(|installed| &installed.presets)
@@ -274,8 +319,9 @@ fn fill(
                 .filter(|new| new.len() <= 256)
                 .take(8)
                 .collect();
+            let linked = links.folder || links.names.iter().any(|name| name == preset);
             // Whether PrusaSlicer still accepts an old name is not known.
-            let list = if complete && renamed_to.is_empty() {
+            let list = if complete && renamed_to.is_empty() && !linked {
                 &mut report.not_found
             } else {
                 &mut report.not_checked
@@ -285,6 +331,7 @@ fn fill(
                 name: clean(preset),
                 printers,
                 renamed_to,
+                linked,
             });
         }
     }
@@ -363,7 +410,7 @@ pub(super) fn data_folder(name: &str, slicer: &SlicerConfig) -> Result<PathBuf, 
 fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool, bool)>, String> {
     let category = kind.orca_category();
     let searched = super::searched(root, category);
-    Ok(super::catalog(root, category, &mut 0, &searched)?
+    Ok(super::catalog(root, category, &mut 0, &searched)
         .into_iter()
         .map(|entry| {
             let built_in = entry.path.starts_with(root.join("system"));
@@ -372,12 +419,25 @@ fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool, bool)>, Stri
         .collect())
 }
 
+#[derive(Default)]
+struct Links {
+    /// The whole preset folder is a link.
+    folder: bool,
+    /// Names of `.ini` links in it.
+    names: Vec<String>,
+}
+
+/// Name and whether it is a base preset.
+type OwnNames = Vec<(String, bool)>;
+
 /// User presets are `.ini` files named after the preset. Their contents are never read.
-pub(super) fn prusa_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
+fn prusa_names(root: &Path, kind: Kind) -> Result<(OwnNames, Links), String> {
     let folder = root.join(kind.name());
     let mut names = Vec::new();
+    let mut links = Links::default();
     if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Ok(names);
+        links.folder = true;
+        return Ok((names, links));
     }
     let failed = |e: std::io::Error| {
         format!(
@@ -387,7 +447,7 @@ pub(super) fn prusa_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>
     };
     let entries = match std::fs::read_dir(&folder) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(names),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((names, links)),
         Err(e) => return Err(failed(e)),
     };
     for (index, entry) in entries.enumerate() {
@@ -399,18 +459,23 @@ pub(super) fn prusa_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>
         }
         let entry = entry.map_err(failed)?;
         let path = entry.path();
-        if !entry.file_type().map_err(failed)?.is_file()
-            || path
-                .extension()
-                .is_none_or(|e| !e.eq_ignore_ascii_case("ini"))
+        if path
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("ini"))
         {
             continue;
         }
-        if let Some(name) = path.file_stem().and_then(|name| name.to_str()) {
+        let file_type = entry.file_type().map_err(failed)?;
+        let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if file_type.is_file() {
             names.push((name.to_string(), false));
+        } else if file_type.is_symlink() {
+            links.names.push(name.to_string());
         }
     }
-    Ok(names)
+    Ok((names, links))
 }
 
 fn clean(value: &str) -> String {
@@ -487,6 +552,11 @@ impl Report {
                         missing.name,
                         missing.printers.join(", ")
                     ));
+                    if missing.linked {
+                        text.push_str(
+                            "      Links in your preset folder are not followed, so it may be there.\n",
+                        );
+                    }
                     if !missing.renamed_to.is_empty() {
                         text.push_str(&format!(
                             "      This is an old name. Set the {} preset to \"{}\".\n",

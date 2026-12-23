@@ -454,7 +454,8 @@ folder is reported with the setting to change.
   presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
   data folder are not listed. A name that more than one preset has is marked, also when one
   is yours and one is built in: preparation can give PrusaSlicer only the name.
-  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  Symbolic links are skipped; a configured name that may be one of your presets behind a link is
+  shown as not checked. A bundle over 32 MiB, bundles over 128 MiB together, or more
   than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
   most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
   found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
@@ -579,19 +580,23 @@ same report as `config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
 `config-check --slicer` also looks for everything your slicers need: each slicer's program, even
 when no printer uses that slicer; the presets of every printer that slices; and Cura's definition
 and settings files, which must be valid JSON and at most 64 MiB together. It looks where preparing
-a job looks, and still starts no program, contacts no printer, and writes nothing. Each item gets
-one line:
+a job looks, and still starts no program, contacts no printer, and writes nothing. PrusaSlicer
+preset names are looked up in the same list that `profiles` shows. Each item gets one line:
 
-| Result | Meaning |
-|---|---|
-| `Found` | It is there. |
-| `Missing` | It is not there, or a Cura file is not valid JSON or too large. The line names the setting to change. The exit status is 1. |
-| `Cannot tell` | Print cannot be sure, and the line says why: a PrusaSlicer name that is not one of your own presets (it may be a system preset), two OrcaSlicer presets with the same name, or a file or folder that cannot be read. This alone does not change the exit status. |
+| Result | Meaning | Exit status |
+|---|---|---|
+| `Found` | It is there. | |
+| `Missing` | It is not there, or a Cura file is not valid JSON or too large. A PrusaSlicer name is missing only when every vendor bundle could be read. | 1 |
+| `Refused` | It is there, and preparing a job would refuse it: two OrcaSlicer presets with one name, a damaged preset file, or a parent chain that is broken or goes in a circle. | 1 |
+| `Cannot tell` | Print cannot know, and the line says why: an old PrusaSlicer name (with the new one), a name that may be in a vendor bundle or behind a link that was not read, or a file or folder that cannot be read. | unchanged |
+| `Note` | Something is missing for a slicer that no printer uses. | unchanged |
+| `Nothing to check` | A printer with `slicer = "none"`, which takes only already sliced files. | unchanged |
 
-With `--json`, the items are in `slicer_checks`, each with `slicer`, `printer` (null for programs
-and Cura files), `key`, `value`, `result` (`found`, `missing`, or `cannot_tell`), and `message`
-(null when found). When the config itself is refused, presets are not checked, but programs and
-Cura files are if the file can be read as TOML.
+A parent preset that is not there is shown as `Missing`, with its name. With `--json`, the items
+are in `slicer_checks`, each with `slicer`, `printer` (null for programs and Cura files), `key`,
+`value`, `result` (`found`, `missing`, `refused`, `cannot_tell`, `note`, or `not_needed`), and
+`message` (null when found). When the config itself is refused, presets are not checked, but
+programs and Cura files are if the file can be read as TOML.
 
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
