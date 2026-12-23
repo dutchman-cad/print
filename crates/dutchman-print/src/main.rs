@@ -751,7 +751,7 @@ async fn command(
                 if confirm(&challenge.summary, yes).map_err(dutchman_print::backend::Error::Refused)? {
                     let observed = confirmations.consume(backend, &challenge.id, &intent, None, WallClock.now()).await?;
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
-                    let name = observed.job_name.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
+                    let name = observed.job_name.as_deref().unwrap_or_default();
                     output(&backend.stop(&printer, identity, name, observed.job_path.as_deref()).await?).map_err(dutchman_print::backend::Error::Failed)?;
                 } else {
                     output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;

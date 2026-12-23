@@ -1963,3 +1963,31 @@ async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
         assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
     }
 }
+
+#[tokio::test]
+async fn stop_reaches_a_live_file_while_busy_but_not_after_an_emergency_stop() {
+    let f = Fake::new().await;
+    f.external("busy").await;
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "busy").await;
+    assert_eq!(f.commands().await, vec!["M25", "M0"]);
+
+    let f = Fake::new().await;
+    f.external("halted").await;
+    let safety = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    let intent = dutchman_print::confirmation::Intent {
+        action: "stop".into(),
+        printer: "test".into(),
+        job: None,
+    };
+    let refusal = dutchman_print::confirmation::Confirmations::new(None)
+        .issue(&safety, intent, Duration::ZERO, Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refusal, Error::NotSent(ref message)
+            if message == "No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(f.commands().await.is_empty());
+}

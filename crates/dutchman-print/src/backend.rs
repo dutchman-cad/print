@@ -96,6 +96,36 @@ pub struct Printer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bed_temperature: Option<f64>,
 }
+impl Printer {
+    /// Whether Stop can name a job that may still be running. A printer can be busy or in
+    /// error with a live job, but some keep the last job's identity after it ended.
+    pub(crate) fn has_live_job(&self) -> bool {
+        let ended = || {
+            // Bambu and Elegoo end states, Elegoo activities that are not a print, and a
+            // Duet emergency stop.
+            matches!(
+                self.detail.as_deref().and_then(|d| d.split("; ").next()),
+                Some(
+                    "IDLE"
+                        | "FINISH"
+                        | "FAILED"
+                        | "STOPPED"
+                        | "COMPLETED"
+                        | "FILE_TRANSFERRING"
+                        | "EXPOSURE_TESTING"
+                        | "DEVICES_TESTING"
+                        | "halted"
+                )
+            )
+        };
+        self.job_id.is_some()
+            && match self.state {
+                PrinterState::Printing | PrinterState::Paused | PrinterState::Attention => true,
+                PrinterState::Busy | PrinterState::Error => !ended(),
+                PrinterState::Idle | PrinterState::Offline => false,
+            }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Options {
@@ -248,6 +278,7 @@ pub trait Backend: Send + Sync {
     fn start<'a>(&'a self, job: &'a str) -> Reply<'a, Job>;
     fn cancel<'a>(&'a self, job: &'a str) -> Reply<'a, Job>;
     /// Stop exactly the freshly confirmed live execution, including external jobs.
+    /// `_name` is empty when the printer reports no name; the identity still has to match.
     fn stop<'a>(
         &'a self,
         _printer: &'a str,

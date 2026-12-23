@@ -3765,3 +3765,37 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
         }
     }
 }
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_or_in_error() {
+    for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]
+    {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "printing".into();
+            m.history_state = "in_progress".into();
+            m.webhook = webhook.into();
+            m.active = active;
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        let ready = async {
+            // The printer becomes ready again only after it has taken the cancel.
+            while f.commands().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            f.shared.machine.lock().await.webhook = "ready".into();
+        };
+        tokio::join!(
+            controls::confirmed_stop_while(&app, "test", reported),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(60), ready)
+                    .await
+                    .unwrap();
+            }
+        );
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    }
+}

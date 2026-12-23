@@ -2481,3 +2481,26 @@ async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
         }
     }
 }
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_or_unnamed() {
+    for (state, reported, change) in [
+        ("Transferring file to SD", "busy", None),
+        (
+            "Printing",
+            "printing",
+            Some(("/job/file/display".into(), Some(json!("x".repeat(300))))),
+        ),
+    ] {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = Some("external.gcode".into());
+            m.state = state.into();
+            m.optional = change;
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        controls::confirmed_stop_while(&app, "test", reported).await;
+        assert_eq!(f.commands().await, vec![json!({"command":"cancel"})]);
+    }
+}

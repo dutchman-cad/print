@@ -43,8 +43,12 @@ Background reconnects do not extend the status read deadline.
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
 stopping the live job, including work started at the printer or by another program.
 `--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
-acknowledgement. It is available for printing, paused or attention states where the
-printer's `controls` includes `stop`.
+acknowledgement. It is available for a live job in the printing, paused, attention, busy or
+error state where the printer's `controls` includes `stop`. The printer has to report which
+job it is. If it does not report the job's name, the question says the name is not known.
+With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
+use its own controls. A job that goes from busy to printing after you were asked counts as
+changed: nothing is sent, and you confirm again.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|

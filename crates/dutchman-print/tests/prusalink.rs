@@ -3076,3 +3076,61 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
         }
     }
 }
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_in_error_or_unnamed() {
+    for (state, reported, change) in [
+        ("BUSY", "busy", ("/job", Some(json!({"id":41})))),
+        ("ERROR", "error", ("/job", Some(json!({"id":41})))),
+        ("PRINTING", "printing", ("/file/name", None)),
+    ] {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.state = state.into();
+            m.id = 41;
+            m.name = "External cube.gcode".into();
+            m.optional = Some((change.0.into(), change.1));
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        controls::confirmed_stop_while(&app, "test", reported).await;
+        let m = f.shared.machine.lock().await;
+        let deletes: Vec<_> = m
+            .records
+            .iter()
+            .filter(|r| r.method == Method::DELETE)
+            .map(|r| r.path.as_str())
+            .collect();
+        assert_eq!(deletes, ["/api/v1/job/41"], "{state}");
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_a_job_print_started_when_its_name_is_missing() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let backend = f.backend(dir.path()).await;
+    backend.clear("test").await.unwrap();
+    backend.start("one").await.unwrap();
+    f.shared.machine.lock().await.optional = Some(("/file/name".into(), None));
+    let live = backend.printer("test").await.unwrap();
+    assert_eq!(live.job_name, None);
+    let identity = live.job_id.unwrap();
+    // A name that no longer matches the reviewed one is still a changed job.
+    assert!(matches!(
+        backend
+            .stop("test", &identity, "reviewed.gcode", None)
+            .await,
+        Err(dutchman_print::backend::Error::NotSent(_))
+    ));
+    let stopped = backend.stop("test", &identity, "", None).await.unwrap();
+    assert_eq!(stopped.state, PrinterState::Idle);
+    let path = format!("/api/v1/job/{identity}");
+    let m = f.shared.machine.lock().await;
+    let sent = m
+        .records
+        .iter()
+        .filter(|r| r.method == Method::DELETE && r.path == path)
+        .count();
+    assert_eq!(sent, 1);
+}
