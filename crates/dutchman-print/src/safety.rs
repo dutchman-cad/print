@@ -2153,8 +2153,17 @@ mod tests {
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
-    async fn changed_review_during_file_read_refuses_without_consuming_or_saving() {
+    #[test]
+    fn changed_review_during_file_read_refuses_without_consuming_or_saving() {
+        // One thread serves all file access, so the test can hold it back.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(changed_review_during_file_read());
+    }
+    async fn changed_review_during_file_read() {
         for field in ["printer", "path", "hash"] {
             let (dir, safety, backend) = prepared(&["one"]).await;
             let store = dir.path().join("saved.json");
@@ -2170,7 +2179,10 @@ mod tests {
             let saved = tokio::fs::read(&store).await.unwrap();
             // Uncontended backend/state locks complete immediately. The first
             // pending point is the asynchronous reviewed-file open, after the
-            // review snapshot and before the final review comparison.
+            // review snapshot and before the final review comparison. The open
+            // waits for the file thread, so a busy machine cannot let Start run on.
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let hold = tokio::task::spawn_blocking(move || held.recv());
             backend.release.add_permits(1);
             let mut start = Box::pin(safety.start("job0"));
             assert!(std::future::poll_fn(|cx| {
@@ -2187,6 +2199,8 @@ mod tests {
                     _ => review.hash = "different".into(),
                 }
             }
+            release.send(()).unwrap();
+            hold.await.unwrap().unwrap();
             assert!(matches!(start.await, Err(Error::Refused(message))
                 if message == "Prepared job changed. Prepare and review the job again."));
             assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
