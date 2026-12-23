@@ -169,7 +169,8 @@ async fn exercise() {
                 break record.received;
             }
             drop(m);
-            tokio::task::yield_now().await;
+            // Looking without a pause would take the processor from the Stop it waits for.
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
