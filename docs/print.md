@@ -800,6 +800,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 ```sh
 dutchman-print find
 dutchman-print find --seconds 10 --json
+dutchman-print find --identify
 ```
 
 ```text
@@ -814,18 +815,41 @@ port, such as a web server in front of it, is not recognized.
 
 **What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
 224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
-an address or port that an answer left out. It never connects to, signs in to, or commands a
-device. `init` runs the same search only when you answer yes to its question; `serve` never
-searches.
+an address or port that an answer left out. Without `--identify` it never connects to a device.
+With or without it, `find` never signs in to or commands one. `init` searches only when you answer
+yes to its question; `serve` never searches.
 
 | Printer | Announced as | Found when |
 |---|---|---|
 | OctoPrint | `_octoprint._tcp` | its bundled Discovery plugin is on |
 | Klipper with Moonraker | `_moonraker._tcp` | `moonraker.conf` has a `[zeroconf]` section |
+| PrusaLink | `_http._tcp` | you add `--identify` |
+| Duet without a single-board computer | `_http._tcp` | you add `--identify`, and it answers without a login |
 
-Finding other kinds is not supported yet: PrusaLink, Duet, Repetier-Server, Snapmaker, Bambu, and
-Elegoo. Read the address on the printer's screen and give it to `init`. If a printer listed as
-`moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`.
+**PrusaLink and Duet.** Routers, TVs, and office printers also announce a web page as `_http._tcp`,
+so that announcement alone is not enough. `find` only says how many such devices answered.
+`find --identify` then sends each of them at most two plain `GET` requests, without a key:
+
+| Request | Recognized by |
+|---|---|
+| `/api/version` | PrusaLink: status 401 with a Digest sign-in challenge whose realm is `Printer API` or names Prusa |
+| `/rr_model?key=state&flags=d99v` | Duet: status 200 with a `state` object that holds a known [status](#duet-reprapfirmware-standalone) |
+
+The second request is sent only when the first got a different answer. Requests go only to private or
+link-local IPv4 addresses, or unique local IPv6 addresses, that the device itself answered from.
+HTTPS pages and printers already in the config are not asked. Redirects are not followed. Each
+request has two seconds, at most 16 KiB of headers and 16 KiB of body are read, at most 8 requests
+run at once, and at most 32 are sent in total. This adds up to about ten seconds to the search. A
+device with an unclear answer is counted but not listed.
+
+`--identify` has been tested with simulated devices only, not yet with a real PrusaLink or Duet
+printer; the [hardware checklist](hardware-checklist.md#find-printers-with---identify) says what to
+check. Your printer's address on its screen always works.
+
+Finding other kinds is not supported yet: Duet with a single-board computer, Repetier-Server,
+Snapmaker, Bambu, and Elegoo. Read the address on the printer's screen and give it to `init`. If a
+printer listed as `moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`. If one listed as `duet`
+has a single-board computer, use `--kind duet-sbc`.
 
 - **Nothing found.** Guest networks and other subnets hide printers, and so can a firewall on this
   computer. The address on the printer's screen works without `find`.
@@ -839,6 +863,7 @@ Elegoo. Read the address on the printer's screen and give it to `init`. If a pri
 | Option | Meaning |
 |---|---|
 | `--seconds` | How long to listen, from 1 to 30; 4 by default |
+| `--identify` | Also check devices with a web page for PrusaLink and Duet, as described above |
 | `--json` | Write one JSON document instead of text |
 
 The JSON has `printers`, `more` (whether more than the 64 listed printers answered), and `notes`
@@ -848,9 +873,9 @@ is not an error: the exit code is 0.
 
 ### Look for printers during init
 
-On a terminal, when the kind is `octoprint` or `moonraker` and you gave no `--url`, `init` asks
-"Look for printers on this network?". The default is no. After a yes it runs the same four-second
-search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
+On a terminal, when the kind is `octoprint`, `moonraker`, `prusalink`, or `duet` and you gave no
+`--url`, `init` asks "Look for printers on this network?". The default is no. After a yes it runs
+the same four-second search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
 
 ```text
 OctoPrint printers that answered:
@@ -860,7 +885,11 @@ Any device can announce any name. Check the address on the printer's screen befo
 Printer (number) [2]:
 ```
 
-Choosing a printer fills in its address only. `init` shows that address, does not connect to it,
+For `prusalink` and `duet`, a yes also sends each device with a web page the one `GET` request for
+that kind, without a key, as `find --identify` does. `init` says so before it asks. For `octoprint`
+and `moonraker` it connects to nothing.
+
+Choosing a printer fills in its address only. `init` shows that address, does not sign in to it,
 and asks every other question as usual. With `--add`, a printer already in the file is marked with
 its id. When no printer of that kind answers, or the search fails, `init` says so and asks you to
 type the address. Without a terminal, `init` never searches.
@@ -2496,7 +2525,7 @@ Controls: `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 This backend uses the standalone RepRapFirmware HTTP interface (`rr_` requests) of a Duet
 board running without a single-board computer. For an attached SBC running Duet Software
 Framework, use the [SBC variant](#duet-with-sbc-duet-software-framework). Configure the
-address explicitly; there is no discovery. HTTP is the board's own interface; HTTPS is accepted only through a gateway you configure, which must
+address explicitly; [`find --identify`](#find-printers-on-your-network) can look it up. HTTP is the board's own interface; HTTPS is accepted only through a gateway you configure, which must
 present a certificate trusted by the system, for the configured hostname. Redirects and
 certificate exceptions are refused. Keep HTTP on a trusted local network.
 

@@ -74,7 +74,7 @@ fn run(
         shown: String::new(),
     };
     let searches = Cell::new(0);
-    let counted = || {
+    let counted = |_: &str| {
         searches.set(searches.get() + 1);
         search()
     };
@@ -253,9 +253,51 @@ fn nothing_is_searched_without_a_yes() {
 }
 
 #[test]
+fn a_kind_behind_a_web_page_says_what_is_sent_and_asks_first() {
+    for (kind, title, target) in [
+        ("prusalink", "PrusaLink", "/api/version"),
+        ("duet", "Duet", "/rr_model?key=state"),
+    ] {
+        let flags = Flags {
+            kind: Some(kind.into()),
+            name: Some("Bench".into()),
+            nozzle_diameter: Some(0.4),
+            ..Flags::default()
+        };
+        let asked = Cell::new(0);
+        let search = |wanted: &str| {
+            asked.set(asked.get() + 1);
+            assert_eq!(wanted, kind);
+            report(vec![
+                found("octoprint", "Other", Some("http://192.0.2.1")),
+                found(kind, "Mine", Some("http://192.0.2.2")),
+            ])
+        };
+        for (answer, searches) in [("", 0), ("no", 0), ("yes", 1)] {
+            asked.set(0);
+            let mut script = Script {
+                answers: [answer, "1"].into(),
+                shown: String::new(),
+            };
+            // The script ends after the address, which is all this test is about.
+            let _ = build_with(&flags, Some(&mut script), None, &read_certificate, &search);
+            assert_eq!(asked.get(), searches, "{kind} {answer}");
+            let (before, _) = script.shown.split_once("Look for printers").unwrap();
+            assert!(before.contains(target), "{before}");
+            assert!(before.contains("without a key"), "{before}");
+            let listed = format!("{title} printers that answered:\n  1. http://192.0.2.2  Mine\n");
+            assert_eq!(script.shown.contains(&listed), searches == 1);
+            assert!(!script.shown.contains("Other"));
+        }
+        assert!(super::what_was_sent(kind).contains("plain GET requests without a key"));
+    }
+    assert!(super::what_was_sent("octoprint").contains("has not connected"));
+}
+
+#[test]
 fn without_a_terminal_nothing_is_searched() {
     let searches = Cell::new(0);
-    let search = || {
+    let search = |_: &str| {
         searches.set(searches.get() + 1);
         report(Vec::new())
     };
@@ -274,7 +316,7 @@ fn adding_marks_a_printer_that_is_already_in_the_file() {
         text: text.into(),
         config: crate::config::Config::from_text(text, None).unwrap(),
     };
-    let search = || {
+    let search = |_: &str| {
         let mut known = found("octoprint", "Bench", Some("http://192.0.2.10"));
         known.configured = Some("bench".into());
         let mut report = report(vec![known])?;
