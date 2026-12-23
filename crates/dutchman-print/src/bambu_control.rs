@@ -112,7 +112,11 @@ pub(super) fn check_materials(
     let setting = |key: &str| -> Result<Option<String>, Error> {
         let mut found: Option<String> = None;
         let mut record = |value: &str| -> Result<(), Error> {
-            if value.len() > 128 || value.chars().any(char::is_control) {
+            if value.len() > 128
+                || value
+                    .chars()
+                    .any(|c| c.is_control() || crate::find::invisible(c))
+            {
                 return Err(refuse(
                     "The sliced nozzle setting could not be read. Prepare again.",
                 ));
