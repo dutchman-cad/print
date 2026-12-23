@@ -488,9 +488,9 @@ data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives th
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
 JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `profiles`, `find`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
-and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
-subcommand. Successful responses retain their command-specific fields. Failures return
+`printers`, `profiles`, `find`, `history` (including `--summary`), `check`, `fingerprint`, and every
+`queue` subcommand with `--json`, and always to `print`, `status`, `cancel`, `stop`, `pause`, and
+`resume`. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
 value is `false`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
@@ -533,7 +533,8 @@ establishes that nothing was sent. An omitted field does not establish delivery;
 read fresh status to reconcile an uncertain outcome, and never automatically repeat Start.
 
 Declining an interactive confirmation returns JSON `null` and status 0 without acting;
-`print` returns the prepared job instead. If saving fails after the command acted, stdout
+`print` returns the prepared job instead, and `queue dispatch` without `--json` says that nothing
+was started. If saving fails after the command acted, stdout
 has the command's result, stderr has the error, and the exit status is 1.
 Help and version requests print plain text and exit 0, even alongside `--json`.
 
@@ -2852,6 +2853,22 @@ dutchman-print queue remove ENTRY_ID
 dutchman-print queue remove ENTRY_ID --unstarted-copies
 ```
 
+Queue commands print text. With `--json`, before or after the subcommand, they print the
+server's reply as one JSON document instead; use that in scripts.
+
+- `list` shows each entry's position (the number `move` takes), part, target, state, estimated
+  time, and id, then the number of entries and their total time. The state is `waiting`,
+  `needs a bed check on` a printer, or `may have been started, check the printer`. A last refusal
+  is shown below the entry. Long part names are cut to the terminal's width, and in a narrow
+  window an entry takes two lines. Nothing is cut when the output goes to a file or a pipe.
+- `proposals` shows which part would go to which printer, with the exact `queue dispatch`
+  command. If a printer only needs its bed checked, the command includes `--bed-clear`.
+- `add`, `move`, `remove`, and `dispatch` say in one line what happened. A failed or
+  [uncertain](#words-used-here) dispatch prints its full message on stderr and exits with 1.
+
+`list` contacts no printer, so a bed check comes from the last status read; `proposals` reads
+every printer first. Control characters in names are shown as spaces.
+
 `add` uploads through the existing preparation route using `--printer`'s presets;
 The queued job is named after the file (`bracket.3mf`), so its Start question says which
 part it is. `--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
@@ -2865,7 +2882,7 @@ of printers sharing presets before confirming.
 `--copies` queues the part 1 to 100 times (default 1) from one upload and one slicing run.
 Each copy is its own entry with its own tracked job, so each needs its own Start review and
 bed check, is started at most once, and gets its own history record. Either all copies are
-added or none, also after a failed save or a restart. `list` numbers them in `copy.label`, for
+added or none, also after a failed save or a restart. `list` numbers them (`copy.label` in JSON), for
 example `bracket.3mf, 3 of 20`; the numbers stay when other copies leave the queue. The copies
 share their files, which are deleted when no queued or tracked job needs them. A copy that goes
 to a different printer is prepared for that printer first, as described above.
@@ -2898,7 +2915,7 @@ After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
 Successful dispatch removes the entry and returns the tracked job. A refusal leaves
-it queued with a reason, visible in queue list JSON. Requesting proposals clears a previous refusal when that entry has a compatible ready printer
+it queued with a reason, visible in `queue list`. Requesting proposals clears a previous refusal when that entry has a compatible ready printer
 available in FIFO order. Old reasons never prevent matching. A confirmed dispatch
 also clears the old reason before attempting Start; a new refusal replaces it.
 An explicit backend refusal before sending reports

@@ -254,11 +254,11 @@ pub fn router_with_shutdown(
         .route("/healthz", get(health))
         .route(
             "/api/v1/queue",
-            get(queue::list)
+            get(queue::list_request)
                 .post(queue::add)
                 .layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/api/v1/queue/proposals", get(queue::proposals))
+        .route("/api/v1/queue/proposals", get(queue::proposals_request))
         .route(
             "/api/v1/queue/{id}",
             axum::routing::delete(queue::remove_request),

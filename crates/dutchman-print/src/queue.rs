@@ -1,6 +1,6 @@
 //! Durable FIFO proposals and explicitly confirmed dispatch. No background dispatch.
 use super::*;
-use crate::backend::{JobState, Printer, PrinterState};
+use crate::backend::{JobState, JobSummary, Printer, PrinterState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -47,6 +47,30 @@ pub(super) struct Proposal {
     id: String,
     printer: Option<String>,
     reason: Option<String>,
+}
+#[derive(Deserialize)]
+pub(super) struct View {
+    #[serde(default)]
+    details: bool,
+}
+/// What `?details=true` adds, so that a reader needs no request per entry.
+#[derive(Default, Serialize)]
+pub(super) struct Details {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    estimate_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bed_check: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maybe_started: Option<bool>,
+}
+#[derive(Serialize)]
+pub(super) struct Detailed<T> {
+    #[serde(flatten)]
+    row: T,
+    #[serde(flatten)]
+    details: Details,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,6 +125,114 @@ async fn save(app: &App, entries: &[Entry]) -> Result<(), Problem> {
 }
 pub(super) async fn list(State(app): State<Shared>) -> Json<Vec<Entry>> {
     Json(app.queue.lock().await.clone())
+}
+pub(super) async fn list_request(State(app): State<Shared>, Query(view): Query<View>) -> Response {
+    let Json(entries) = list(State(app.clone())).await;
+    if !view.details {
+        return Json(entries).into_response();
+    }
+    let details = describe(&app, &entries).await;
+    Json(detailed(entries, details)).into_response()
+}
+fn detailed<T>(rows: Vec<T>, details: Vec<Details>) -> Vec<Detailed<T>> {
+    rows.into_iter()
+        .zip(details)
+        .map(|(row, details)| Detailed { row, details })
+        .collect()
+}
+/// Names, estimates and bed checks for these entries, in order. Reads no printer and holds no
+/// queue lock. What is missing or slow to read is left out; it never fails the list.
+async fn describe(app: &App, entries: &[Entry]) -> Vec<Details> {
+    const WAIT: Duration = Duration::from_secs(2);
+    let ids: Vec<&str> = entries
+        .iter()
+        .flat_map(|e| std::iter::once(&e.job).chain(&e.prepared))
+        .map(String::as_str)
+        .collect();
+    let jobs = tokio::time::timeout(WAIT, app.backend.job_summaries(&ids))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    let checks = tokio::time::timeout(WAIT, bed_checks(app, entries, &jobs))
+        .await
+        .unwrap_or_default();
+    entries
+        .iter()
+        .map(|entry| {
+            // The job prepared for the reviewed printer knows its own print time.
+            let known = [entry.prepared.as_ref(), Some(&entry.job)];
+            let known = || known.into_iter().flatten().filter_map(|id| jobs.get(id));
+            Details {
+                name: entry
+                    .copy
+                    .as_ref()
+                    .map(|copy| copy.label.clone())
+                    .or_else(|| known().next().map(|job| job.name.clone())),
+                estimate_seconds: known().find_map(|job| job.seconds),
+                bed_check: checks.get(&entry.id).cloned(),
+                maybe_started: entry.attempted.then_some(true),
+            }
+        })
+        .collect()
+}
+/// The printer whose bed check would let an entry be proposed, by entry id. As in matching,
+/// printers that can take a job go to their earliest entry first. Each printer that needs a
+/// check is then named only for the entry that would get it, so its dispatch is accepted.
+async fn bed_checks(
+    app: &App,
+    entries: &[Entry],
+    jobs: &HashMap<String, JobSummary>,
+) -> HashMap<String, String> {
+    let mut checks = HashMap::new();
+    let reserved: HashSet<&str> = entries
+        .iter()
+        .filter(|entry| entry.attempted)
+        .filter_map(|entry| Some(jobs.get(entry.prepared.as_ref()?)?.printer.as_str()))
+        .collect();
+    let (mut waiting, mut ready): (Vec<_>, Vec<_>) = app
+        .backend
+        .beds()
+        .await
+        .into_iter()
+        .filter(|(id, _)| {
+            !reserved.contains(id.as_str()) && app.backend.check_action(id, "start").is_ok()
+        })
+        .partition(|(_, needs_check)| *needs_check);
+    let saved = app.saved.lock().await;
+    for entry in entries.iter().filter(|entry| !entry.attempted) {
+        if waiting.is_empty() {
+            break;
+        }
+        let Some(source) = jobs.get(&entry.job).filter(|job| job.ready) else {
+            continue;
+        };
+        let Some(saved) = saved.get(&entry.job) else {
+            continue;
+        };
+        let bound = entry.prepared.as_ref();
+        let fits = |(printer, _): &(String, bool)| {
+            (entry.target == "any" || entry.target == *printer)
+                && bound.is_none_or(|id| jobs.get(id).is_some_and(|job| job.printer == *printer))
+                && presets_match(app, entry, saved, &source.printer, printer)
+        };
+        if let Some(index) = ready.iter().position(fits) {
+            ready.remove(index);
+            continue;
+        }
+        let mut first = None;
+        waiting.retain(|bed| {
+            let taken = fits(bed);
+            if taken && first.is_none() {
+                first = Some(bed.0.clone());
+            }
+            !taken
+        });
+        if let Some(printer) = first {
+            checks.insert(entry.id.clone(), printer);
+        }
+    }
+    checks
 }
 pub(super) async fn add(
     State(app): State<Shared>,
@@ -372,14 +504,22 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
     if job.state != JobState::Ready {
         return false;
     }
-    let Some((source_kind, source)) = app.backend.queue_profile(&job.printer) else {
-        return false;
-    };
-    let Some((kind, target)) = app.backend.queue_profile(&printer.id) else {
-        return false;
-    };
     let saved = app.saved.lock().await;
     let Some(saved) = saved.get(&entry.job) else {
+        return false;
+    };
+    presets_match(app, entry, saved, &job.printer, &printer.id)
+}
+// The printer must have the kind and presets this job was prepared with.
+fn presets_match(app: &App, entry: &Entry, saved: &Saved, source: &str, printer: &str) -> bool {
+    // Cura has files instead of preset names, so equal names alone do not match two printers.
+    if app.backend.queue_setup(source) != app.backend.queue_setup(printer) {
+        return false;
+    }
+    let Some((source_kind, source)) = app.backend.queue_profile(source) else {
+        return false;
+    };
+    let Some((kind, target)) = app.backend.queue_profile(printer) else {
         return false;
     };
     let profile = saved
@@ -388,7 +528,6 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
         .as_ref()
         .or(source.printer_profile.as_ref());
     source_kind == kind
-        && app.backend.queue_setup(&job.printer) == app.backend.queue_setup(&printer.id)
         && profile == target.printer_profile.as_ref()
         && saved
             .options
@@ -513,6 +652,33 @@ pub(super) async fn proposals(State(app): State<Shared>) -> Result<Json<Vec<Prop
     let proposals = proposals?;
     clear_ready_reasons(&app, &mut entries, &proposals).await;
     Ok(Json(proposals))
+}
+pub(super) async fn proposals_request(
+    State(app): State<Shared>,
+    Query(view): Query<View>,
+) -> Result<Response, Problem> {
+    let Json(proposals) = proposals(State(app.clone())).await?;
+    if !view.details {
+        return Ok(Json(proposals).into_response());
+    }
+    // Matching just read every printer, so the bed checks below are as fresh as the proposals.
+    let entries = app.queue.lock().await.clone();
+    let mut known: HashMap<String, Details> = entries
+        .iter()
+        .map(|entry| entry.id.clone())
+        .zip(describe(&app, &entries).await)
+        .collect();
+    let details = proposals
+        .iter()
+        .map(|proposal| {
+            let mut details = known.remove(&proposal.id).unwrap_or_default();
+            if proposal.printer.is_some() {
+                details.bed_check = None;
+            }
+            details
+        })
+        .collect();
+    Ok(Json(detailed(proposals, details)).into_response())
 }
 pub(super) async fn challenge(
     State(app): State<Shared>,
@@ -1993,6 +2159,19 @@ mod field_docs {
                 }),
             },
             "### Queue entry fields",
+        );
+    }
+
+    #[test]
+    fn detail_fields_are_documented() {
+        assert_fields(
+            &super::Details {
+                name: Some("bracket.3mf, 3 of 20".into()),
+                estimate_seconds: Some(4200),
+                bed_check: Some("workbench".into()),
+                maybe_started: Some(true),
+            },
+            "### Queue details",
         );
     }
 

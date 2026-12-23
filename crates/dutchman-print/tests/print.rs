@@ -2430,7 +2430,7 @@ async fn farm_queue_cli_round_trip_uses_the_server_and_human_confirmation() {
         let url = url.to_string();
         tokio::task::spawn_blocking(move || {
             Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-                .args(["queue", "--server", &url])
+                .args(["queue", "--json", "--server", &url])
                 .args(args)
                 .env_remove("DUTCHMAN_PRINT_PASSWORD")
                 .stdin(Stdio::null())
@@ -6305,6 +6305,7 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
                 &config,
                 &[
                     "queue",
+                    "--json",
                     "--server",
                     &server,
                     "dispatch",
@@ -6709,6 +6710,7 @@ async fn binary_queue_controls_match_api_delivery_errors() {
                 tokio::task::spawn_blocking(move || {
                     let mut args = vec![
                         "queue",
+                        "--json",
                         "--server",
                         &server,
                         "dispatch",

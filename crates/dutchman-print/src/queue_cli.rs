@@ -7,12 +7,20 @@ use hyper::{Method, Request, Uri};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
 
+mod text;
+
+const SERVER: &str = "http://127.0.0.1:8730";
+const USER: &str = "dutchman";
+
 #[derive(Args)]
 pub(super) struct Flags {
-    #[arg(long, default_value = "http://127.0.0.1:8730")]
+    #[arg(long, default_value = SERVER)]
     server: String,
-    #[arg(long, default_value = "dutchman")]
+    #[arg(long, default_value = USER)]
     user: String,
+    /// Print the server's reply as JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -34,7 +42,9 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
         copies: u8,
     },
+    /// Show the queue in order: position, part, target, state, estimated time and entry id.
     List,
+    /// Take an entry out of the queue. This stops no print.
     Remove {
         id: String,
         /// Remove every copy queued with this entry, except those that may have been started.
@@ -42,11 +52,10 @@ enum Command {
         unstarted_copies: bool,
     },
     /// Move an entry to a zero-based position.
-    Move {
-        id: String,
-        position: usize,
-    },
+    Move { id: String, position: usize },
+    /// Show which part would go to which printer, and the command that dispatches it.
     Proposals,
+    /// Review and start one entry on a printer.
     Dispatch {
         id: String,
         #[arg(long)]
@@ -207,21 +216,59 @@ impl Client {
         .await
     }
 }
+/// Write readable text. A reader that closed the pipe early, such as `head`, is not an error.
+fn show(text: &str) -> Result<(), CliError> {
+    use std::io::Write as _;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err("Cannot write the result. Read the queue before another dispatch.".into())
+        }
+        _ => Ok(()),
+    }
+}
 pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
+    let json = flags.json;
+    let command = text::command(
+        (flags.server != SERVER).then_some(flags.server.as_str()),
+        (flags.user != USER).then_some(flags.user.as_str()),
+    );
+    // Only the text form asks for names, estimates and bed checks: `--json` stays the plain reply.
+    let details = if json { "" } else { "?details=true" };
+    let declined = || -> Result<(), CliError> {
+        if json {
+            output(&Value::Null).map_err(Into::into)
+        } else {
+            show(text::declined())
+        }
+    };
     let client = Client {
         server: flags.server,
         user: flags.user,
     };
-    let result = match flags.command {
+    let (result, readable) = match flags.command {
         Command::List => {
-            client
-                .json(Method::GET, "/api/v1/queue", Value::Null, false)
-                .await?
+            let path = format!("/api/v1/queue{details}");
+            let reply = client.json(Method::GET, &path, Value::Null, false).await?;
+            if json {
+                (reply, String::new())
+            } else {
+                let readable = text::list(&reply, text::terminal_width())?;
+                (reply, readable)
+            }
         }
         Command::Proposals => {
-            client
-                .json(Method::GET, "/api/v1/queue/proposals", Value::Null, false)
-                .await?
+            let path = format!("/api/v1/queue/proposals{details}");
+            let reply = client.json(Method::GET, &path, Value::Null, false).await?;
+            if json {
+                (reply, String::new())
+            } else {
+                let readable = text::proposals(&reply, &command)?;
+                (reply, readable)
+            }
         }
         Command::Remove {
             id,
@@ -232,24 +279,28 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             } else {
                 ""
             };
-            client
+            let reply = client
                 .json(
                     Method::DELETE,
                     &format!("/api/v1/queue/{}{query}", segment(&id)),
                     Value::Null,
                     false,
                 )
-                .await?
+                .await?;
+            let readable = text::removed(&id, &reply, unstarted_copies);
+            (reply, readable)
         }
         Command::Move { id, position } => {
-            client
+            let reply = client
                 .json(
                     Method::POST,
                     &format!("/api/v1/queue/{}/move", segment(&id)),
                     json!({"position":position}),
                     false,
                 )
-                .await?
+                .await?;
+            let readable = text::moved(&id, position, &reply);
+            (reply, readable)
         }
         Command::Add {
             file,
@@ -294,9 +345,11 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     fields.insert("copies".into(), copies.into());
                 }
             }
-            client
+            let reply = client
                 .json(Method::POST, "/api/v1/queue", entry, false)
-                .await?
+                .await?;
+            let readable = text::added(&job, &reply, &target, &command);
+            (reply, readable)
         }
         Command::Dispatch {
             id,
@@ -321,7 +374,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     eprintln!("{}", dutchman_print::terminal_text(summary));
                 }
                 if !confirm(summary, yes)? {
-                    return output(&Value::Null).map_err(Into::into);
+                    return declined();
                 }
                 client.json(Method::POST, &format!("/api/v1/printers/{}/clear", segment(&printer)), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?;
             }
@@ -342,12 +395,18 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                 eprintln!("{}", dutchman_print::terminal_text(summary));
             }
             if !confirm(summary, yes)? {
-                return output(&Value::Null).map_err(Into::into);
+                return declined();
             }
-            client.json(Method::POST, &format!("{path}/dispatch"), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?
+            let job = client.json(Method::POST, &format!("{path}/dispatch"), json!({"confirmation":challenge.get("id").ok_or("Cannot read the confirmation id.")?}), true).await?;
+            let readable = text::dispatched(&job);
+            (job, readable)
         }
     };
-    output(&result).map_err(Into::into)
+    if json {
+        output(&result).map_err(Into::into)
+    } else {
+        show(&readable)
+    }
 }
 
 /// Read public health with the same response cap and deadline as queue reads.

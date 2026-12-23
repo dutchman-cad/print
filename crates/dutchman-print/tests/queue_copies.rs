@@ -479,3 +479,121 @@ async fn files_saved_without_the_copy_fields_still_work() {
     assert_eq!(farm.dispatch(&entry, "demo").await.0, StatusCode::OK);
     assert!(farm.queue().await.is_empty());
 }
+
+#[tokio::test]
+async fn details_name_every_part_and_leave_the_plain_reply_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let farm = Farm::new(dir.path());
+    let added = farm.add(2).await;
+    let single = farm.upload().await;
+    let body = json!({"job":single,"target":"any"});
+    assert_eq!(
+        farm.post("/api/v1/queue", body).await.0,
+        StatusCode::CREATED
+    );
+    let plain = farm.queue().await;
+    assert_eq!(plain[..2], added[..]);
+    let detailed = farm.get("/api/v1/queue?details=true").await;
+    let names: Vec<_> = detailed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| text(e, "name"))
+        .collect();
+    assert_eq!(
+        names,
+        ["bracket.3mf, 1 of 2", "bracket.3mf, 2 of 2", "bracket.3mf"]
+    );
+    for (entry, plain) in detailed.as_array().unwrap().iter().zip(&plain) {
+        let job = farm
+            .get(&format!("/api/v1/jobs/{}", text(entry, "job")))
+            .await;
+        assert_eq!(
+            entry.get("estimate_seconds"),
+            job["estimate"].get("seconds")
+        );
+        // Everything else is the plain entry.
+        let mut entry = entry.as_object().unwrap().clone();
+        for field in ["name", "estimate_seconds", "bed_check"] {
+            entry.remove(field);
+        }
+        assert_eq!(Value::Object(entry), *plain);
+        for field in ["name", "estimate_seconds", "bed_check", "maybe_started"] {
+            assert!(plain.get(field).is_none());
+        }
+    }
+    let (status, _) = farm
+        .send(
+            Request::get("/api/v1/queue?details=maybe")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_named_bed_check_makes_that_dispatch_possible() {
+    let dir = tempfile::tempdir().unwrap();
+    let farm = Farm::new(dir.path());
+    farm.add(2).await;
+    let proposals = farm.get("/api/v1/queue/proposals?details=true").await;
+    assert_eq!(proposals[0]["name"], "bracket.3mf, 1 of 2");
+    assert_eq!(proposals[0]["bed_check"], "demo");
+    assert!(proposals[0]["printer"].is_null());
+    // Whichever printer is cleared next takes the first copy, so the second names none yet.
+    assert!(proposals[1].get("bed_check").is_none());
+    let list = farm.get("/api/v1/queue?details=true").await;
+    assert_eq!(list[0]["bed_check"], "demo");
+
+    farm.clear("demo").await;
+    let list = farm.get("/api/v1/queue?details=true").await;
+    assert!(list[0].get("bed_check").is_none());
+    assert_eq!(list[1]["bed_check"], "second");
+    let proposals = farm.get("/api/v1/queue/proposals?details=true").await;
+    assert_eq!(proposals[0]["printer"], "demo");
+    assert!(proposals[0].get("bed_check").is_none());
+    assert_eq!(proposals[1]["bed_check"], "second");
+    assert_eq!(farm.dispatch(&list[0], "demo").await.0, StatusCode::OK);
+    farm.clear("second").await;
+    assert_eq!(farm.dispatch(&list[1], "second").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_uncertain_dispatch_is_marked_in_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let farm = Farm::start(dir.path(), UNCERTAIN, Arc::default(), 0);
+    let added = farm.add(1).await;
+    farm.clear("demo").await;
+    assert_ne!(farm.dispatch(&added[0], "demo").await.0, StatusCode::OK);
+    for path in ["/api/v1/queue", "/api/v1/queue/proposals"] {
+        let rows = farm.get(&format!("{path}?details=true")).await;
+        assert_eq!(rows[0]["maybe_started"], true, "{path}");
+        assert!(rows[0].get("bed_check").is_none(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_full_queue_with_missing_jobs_is_listed_quickly() {
+    let dir = tempfile::tempdir().unwrap();
+    let waiting: Vec<_> = (0..4998)
+        .map(|n| {
+            json!({"id":format!("{n:032x}"),"job":format!("{:032x}", n + 10_000),"target":"any",
+                   "profile":null,"kind":null,"reason":null,"prepared":null,"attempted":false})
+        })
+        .collect();
+    std::fs::write(
+        dir.path().join("queue.json"),
+        serde_json::to_vec(&waiting).unwrap(),
+    )
+    .unwrap();
+    let farm = Farm::new(dir.path());
+    farm.add(2).await;
+    let started = std::time::Instant::now();
+    let rows = farm.get("/api/v1/queue?details=true").await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 5000);
+    assert_eq!(rows[..4998], waiting[..], "a missing job adds no field");
+    assert_eq!(rows[4999]["name"], "bracket.3mf, 2 of 2");
+}
