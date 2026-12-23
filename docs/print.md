@@ -59,7 +59,7 @@ there is no print for Stop to act on: the refusal says so, and you use the print
 | [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Cancels the matching history execution and filename. |
 | [Bambu](#bambu-lab-lan-control-experimental) | With `lan_control = true`, stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
 | [Bambu](#bambu-lab-lan-control-experimental), control disabled | Refuses printer Stop while `lan_control = false`, the default. Use the printer's own controls. |
-| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first (also during a tool change or resume) and confirms the pause, then sends `M0` for the matching file. An already paused job gets only `M0`. If the pause is not confirmed in time, as while heating, the message says so: confirm Stop again once it shows paused. |
+| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first and confirms the pause, then sends `M0` for the matching file. An already paused job gets only `M0`. |
 | [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. See the linked section for reconnect checks. |
 | [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuses printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
 | PrusaLink, reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |
@@ -67,6 +67,10 @@ there is no print for Stop to act on: the refusal says so, and you use the print
 | Bambu and Elegoo resin, send budget expires first | Reports not sent and sends nothing later, including after reconnect, even while the reply receiver remains alive. |
 | Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
+
+A Duet is also paused first during a tool change or a resume. If it does not report paused in
+time, as while heating, the message says that the pause was sent and may still take effect:
+confirm Stop again once it shows paused, or use the printer's own control.
 
 Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
 A timeout sends nothing.
