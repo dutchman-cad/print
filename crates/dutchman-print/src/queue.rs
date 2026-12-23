@@ -771,6 +771,9 @@ pub(super) async fn challenge(
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
         let preparation = async {
             tokio::fs::create_dir(&dir).await.map_err(internal)?;
+            tokio::fs::write(dir.join(super::job_folders::MARKER), b"")
+                .await
+                .map_err(internal)?;
             let source = crate::job_dir(&app.config.storage.data_dir, &files).map_err(internal)?;
             let model = crate::upload::ModelKind::stored(&source);
             if model == crate::upload::ModelKind::Stl {

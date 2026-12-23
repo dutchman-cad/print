@@ -1536,6 +1536,9 @@ impl Backend for Safety {
     fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
         self.inner.job_summaries(ids)
     }
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        self.inner.waiting_jobs(ids)
+    }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         self.inner.job_printer(id)
     }

@@ -3842,3 +3842,36 @@ async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
     sliced::setup_change_refuses_start(f.config()).await;
     assert!(f.commands().await.is_empty());
 }
+
+#[tokio::test]
+async fn listing_waiting_jobs_contacts_no_printer() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap();
+    let app = dutchman_print::router(std::sync::Arc::new(backend), settings);
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(upload).await.unwrap().status(), 201);
+    // The service's own printer watch may read in between, so one quiet round is enough.
+    let mut quiet = false;
+    for _ in 0..5 {
+        let before = f.shared.machine.lock().await.records.len();
+        let list = axum::http::Request::get("/api/v1/jobs")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(list).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let listing: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listing["jobs"].as_array().unwrap().len(), 1, "{listing}");
+        quiet |= f.shared.machine.lock().await.records.len() == before;
+    }
+    assert!(quiet, "Listing read the printer every time.");
+}

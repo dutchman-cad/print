@@ -24,14 +24,32 @@ pub(super) struct Flags {
     #[command(subcommand)]
     command: Command,
 }
+#[derive(Args)]
+pub(super) struct JobsFlags {
+    #[arg(long, default_value = SERVER)]
+    server: String,
+    #[arg(long, default_value = USER)]
+    user: String,
+    /// Print the server's reply as JSON instead of text.
+    #[arg(long)]
+    json: bool,
+    /// Only the jobs prepared for this printer.
+    #[arg(long)]
+    printer: Option<String>,
+}
 #[derive(Subcommand)]
 enum Command {
     /// Upload and prepare a 3MF, an STL, or an already sliced file, then append it to the queue.
+    /// With --job, append a job the service already has.
     Add {
-        file: PathBuf,
+        #[arg(required_unless_present = "job", conflicts_with = "job")]
+        file: Option<PathBuf>,
         /// Printer whose presets are used for the initial preparation.
+        #[arg(long, required_unless_present = "job", conflicts_with = "job")]
+        printer: Option<String>,
+        /// Queue a waiting job by its id, as `dutchman-print jobs` lists it.
         #[arg(long)]
-        printer: String,
+        job: Option<String>,
         /// Printer that may print it, or any. Without this, a model may go to any matching
         /// printer, and an already sliced file goes to --printer.
         #[arg(long)]
@@ -41,7 +59,7 @@ enum Command {
         #[arg(long)]
         kind: Option<String>,
         /// The plate to print from an already sliced 3MF with several, for Bambu printers.
-        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "job")]
         plate: Option<u32>,
         /// Queue this many copies, 1 to 100, from one upload. Each copy is its own entry.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
@@ -305,62 +323,83 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
         Command::Add {
             file,
             printer,
+            job: stored,
             target,
             profile,
             kind,
             plate,
             copies,
         } => {
-            use tokio::io::AsyncReadExt as _;
-            // Any other unknown name is sent as a 3MF, and the server says what is wrong with it.
-            let refused = dutchman_print::upload::refused_name(&file, "");
-            if !refused.is_empty() {
-                return Err(refused.into());
-            }
-            let name = job_name(&file);
-            // The server checks the contents against the type sent here.
-            let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
-            if model == ModelKind::Gcode {
-                // Refused here as well as by the server, so that nothing is uploaded first.
-                if target.as_ref().is_some_and(|target| *target != printer) {
-                    return Err(format!(
-                        "This file is already sliced, so it can only be queued for the printer it was added for. Use --target {printer}, or leave --target out."
-                    )
-                    .into());
-                }
-                if profile.is_some() {
-                    return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
-                }
-            }
-            if plate.is_some() && model != ModelKind::ThreeMf {
-                return Err("A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out --plate.".into());
-            }
-            let plate = plate.map_or_else(String::new, |plate| format!("&plate={plate}"));
-            let label = model.label();
-            let mut bytes = Vec::new();
-            tokio::fs::File::open(file)
-                .await
-                .map_err(|_| format!("Cannot open the {label} file."))?
-                .take((200 << 20) + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| format!("Cannot read the {label} file."))?;
-            if bytes.len() > 200 << 20 {
-                return Err(format!("Choose {} file of at most 200 MiB.", model.a_label()).into());
-            }
-            let job = client
-                .request(
-                    Method::POST,
-                    &format!(
-                        "/api/v1/jobs?printer={}&name={}{plate}",
-                        segment(&printer),
-                        segment(&name)
-                    ),
-                    bytes,
-                    Some(model),
-                    false,
-                )
-                .await?;
+            let (job, printer) = if let Some(id) = stored {
+                let path = format!("/api/v1/jobs/{}", segment(&id));
+                let job = client.json(Method::GET, &path, Value::Null, false).await?;
+                let printer = job
+                    .get("printer")
+                    .and_then(Value::as_str)
+                    .ok_or("Cannot read the job's printer.")?
+                    .to_owned();
+                (job, printer)
+            } else {
+                // clap asks for both without --job.
+                let (Some(file), Some(printer)) = (file, printer) else {
+                    return Err("Choose a file and --printer, or --job.".into());
+                };
+                let job = {
+                    use tokio::io::AsyncReadExt as _;
+                    // Any other unknown name is sent as a 3MF, and the server says what is wrong with it.
+                    let refused = dutchman_print::upload::refused_name(&file, "");
+                    if !refused.is_empty() {
+                        return Err(refused.into());
+                    }
+                    let name = job_name(&file);
+                    // The server checks the contents against the type sent here.
+                    let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
+                    if model == ModelKind::Gcode {
+                        // Refused here as well as by the server, so that nothing is uploaded first.
+                        if target.as_ref().is_some_and(|target| *target != printer) {
+                            return Err(format!(
+                            "This file is already sliced, so it can only be queued for the printer it was added for. Use --target {printer}, or leave --target out."
+                        )
+                        .into());
+                        }
+                        if profile.is_some() {
+                            return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
+                        }
+                    }
+                    if plate.is_some() && model != ModelKind::ThreeMf {
+                        return Err("A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out --plate.".into());
+                    }
+                    let plate = plate.map_or_else(String::new, |plate| format!("&plate={plate}"));
+                    let label = model.label();
+                    let mut bytes = Vec::new();
+                    tokio::fs::File::open(file)
+                        .await
+                        .map_err(|_| format!("Cannot open the {label} file."))?
+                        .take((200 << 20) + 1)
+                        .read_to_end(&mut bytes)
+                        .await
+                        .map_err(|_| format!("Cannot read the {label} file."))?;
+                    if bytes.len() > 200 << 20 {
+                        return Err(
+                            format!("Choose {} file of at most 200 MiB.", model.a_label()).into(),
+                        );
+                    }
+                    client
+                        .request(
+                            Method::POST,
+                            &format!(
+                                "/api/v1/jobs?printer={}&name={}{plate}",
+                                segment(&printer),
+                                segment(&name)
+                            ),
+                            bytes,
+                            Some(model),
+                            false,
+                        )
+                        .await?
+                };
+                (job, printer)
+            };
             // Only the server can tell whether a 3MF is already sliced for its printer.
             let sliced = job.pointer("/estimate/sliced") == Some(&Value::Bool(true));
             let target = target.unwrap_or_else(|| {
@@ -438,6 +477,37 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
     } else {
         show(&readable)
     }
+}
+
+/// The running service's jobs that wait for a person.
+pub(super) async fn jobs(flags: JobsFlags) -> Result<(), CliError> {
+    let command = text::command(
+        (flags.server != SERVER).then_some(flags.server.as_str()),
+        (flags.user != USER).then_some(flags.user.as_str()),
+    );
+    let client = Client {
+        server: flags.server,
+        user: flags.user,
+    };
+    let path = flags.printer.as_ref().map_or_else(
+        || "/api/v1/jobs".into(),
+        |printer| format!("/api/v1/jobs?printer={}", segment(printer)),
+    );
+    let reply = client.json(Method::GET, &path, Value::Null, false).await?;
+    if flags.json {
+        return output(&reply).map_err(Into::into);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    show(&text::jobs(
+        &reply,
+        flags.printer.as_deref(),
+        now,
+        text::terminal_width(),
+        &command,
+    )?)
 }
 
 /// Read public health with the same response cap and deadline as queue reads.
