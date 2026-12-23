@@ -527,6 +527,12 @@ flag, and answers with defaults use them. A flag the chosen kind does not use is
 Everyone on the computer can see a running command's flags, and flags can end up in your shell
 history. Give a key, password, or access code with `--secret-stdin`, or answer the questions
 instead; the file or program it comes from should be readable by you only.
+`--secret-stdin` takes no value, and a mistake next to a secret flag is reported without
+repeating your arguments.
+
+Stopping `init` with Ctrl-C (on Linux and macOS also by closing the terminal or with `kill`)
+puts typing back to normal, removes a half-written file, and says whether the file was written.
+Pausing a hidden question with Ctrl-Z and continuing with `fg` keeps your typing hidden.
 
 `init` creates the file's folder if needed and refuses to replace an existing file unless
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
@@ -1403,8 +1409,18 @@ The agent starts when you log in. `launchctl bootout gui/$(id -u)/dutchman-print
 launchd starts it again after a crash or an error, and keeps trying: if it does not come up, read
 the log file, which grows until you delete it.
 
-For a password, add an `EnvironmentVariables` dictionary containing `DUTCHMAN_PRINT_PASSWORD` to
-the plist, and keep the plist at `chmod 600`.
+For a password, do not put it in the plist. Write a script only you can read (`chmod 600`):
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='your password'
+exec "$HOME/bin/dutchman-print" \
+  --config "$HOME/Library/Application Support/dutchman-print/config.toml" \
+  serve --listen 127.0.0.1:8730 \
+  --data-dir "$HOME/Library/Application Support/dutchman-print/data"
+```
+
+In the plist, replace the entries in `ProgramArguments` with `<string>/bin/sh</string>` and a
+`<string>` holding the script's full path. Then load the agent again.
 
 ### Windows: Task Scheduler
 
