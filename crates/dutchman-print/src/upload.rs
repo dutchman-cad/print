@@ -76,6 +76,19 @@ impl ModelKind {
     }
 }
 
+/// Why binary G-code is refused. Its commands are packed in ways Print cannot read yet, so they
+/// cannot be checked.
+pub const BINARY_GCODE: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
+
+/// The refusal for a file name that Print does not take: `otherwise`, unless it names binary
+/// G-code, which needs its own way out.
+pub fn refused_name(path: &Path, otherwise: &'static str) -> &'static str {
+    match path.extension() {
+        Some(ending) if ending.eq_ignore_ascii_case("bgcode") => BINARY_GCODE,
+        _ => otherwise,
+    }
+}
+
 const ENDINGS: [&str; 4] = [".gcode.3mf", ".3mf", ".stl", ".gcode"];
 
 /// Splits a file name before the ending that says what it holds, so that shortening the name
