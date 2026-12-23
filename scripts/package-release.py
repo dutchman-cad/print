@@ -16,6 +16,9 @@ TARGETS = (
     "x86_64-pc-windows-msvc",
 )
 
+NOTICES = "THIRD-PARTY-NOTICES.txt"
+RUST_NOTICES = "RUST-LIBRARY-NOTICES.html"
+
 
 def names(target: str, version: str) -> tuple[str, str, str]:
     """The folder inside the archive, the executable, and the archive file."""
@@ -37,7 +40,9 @@ def checksum_line(archive: Path) -> bytes:
 
 def package(target: str, version: str, root: Path = Path(".")) -> Path:
     name, binary, filename = names(target, version)
-    files = [(root / "target" / target / "release" / binary, binary)]
+    built = root / "target" / target / "release"
+    # scripts/license-notices.py writes the notices beside the binary they belong to.
+    files = [(built / binary, binary), (built / NOTICES, NOTICES), (built / RUST_NOTICES, RUST_NOTICES)]
     files += [(root / item, item) for item in ("README.md", "LICENSE", "NOTICE")]
     files.append((root / "release-notes.md", "CHANGELOG.md"))
     for path, _ in files:
@@ -91,7 +96,8 @@ def verify(version: str, root: Path = Path(".")) -> None:
             members = contents(archive)
         except (tarfile.TarError, zipfile.BadZipFile, EOFError) as error:
             raise ValueError(f"{archive.name}: cannot be read: {error}") from error
-        wanted = {f"{name}/{item}" for item in (binary, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md")}
+        wanted = {f"{name}/{item}" for item in
+                  (binary, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md", NOTICES, RUST_NOTICES)}
         if set(members) != wanted or not all(data for _, data in members.values()):
             raise ValueError(f"{archive.name}: has missing, extra, or empty files.")
         if members[f"{name}/CHANGELOG.md"][1] != notes:

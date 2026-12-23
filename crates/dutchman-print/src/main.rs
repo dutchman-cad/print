@@ -488,9 +488,12 @@ async fn run(args: Args) -> Result<(), CliError> {
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
+        // Listen for signals before announcing the service, so one sent right away still
+        // drains a confirmed Stop and shuts down cleanly.
+        let stop = stop_listener();
         eprintln!("dutchman-print: listening on http://{address}");
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
-        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
+        let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|err| err.to_string().into());
     }
     let state = state_path(&data_dir, &path)?;
@@ -884,7 +887,19 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
             tokio::select! { () = arrival(interrupt) => {} () = arrival(terminate) => {} }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let interrupt = tokio::signal::windows::ctrl_c().ok();
+        async move {
+            match interrupt {
+                Some(mut interrupt) => {
+                    interrupt.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     async {
         let _ = tokio::signal::ctrl_c().await;
     }
@@ -900,24 +915,6 @@ fn hardening_storage(
         )
     })
 }
-async fn stopped() {
-    let interrupt = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! { () = interrupt => {} () = terminate => {} }
-}
-
 async fn real_commands(
     cmd: Command,
     config: config::Config,
@@ -1078,9 +1075,12 @@ async fn real_command(
         let address = listener
             .local_addr()
             .map_err(|_| "Cannot read the listening address.")?;
+        // Listen for signals before announcing the service, so one sent right away still
+        // drains a confirmed Stop and shuts down cleanly.
+        let stop = stop_listener();
         eprintln!("dutchman-print: listening on http://{address}");
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
-        let result = serve_until(listener, app, safety.as_ref(), stopped()).await;
+        let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
     }
     backend.restore(state).await?;

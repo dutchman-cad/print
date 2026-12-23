@@ -98,9 +98,12 @@ class ReleaseTests(unittest.TestCase):
                 path.parent.mkdir(parents=True)
                 path.write_bytes(b"synthetic binary\n")
                 path.chmod(0o755)
+                (path.parent / packaging.NOTICES).write_text(f"Synthetic texts for {target}\n")
+                (path.parent / packaging.RUST_NOTICES).write_text("Synthetic library texts\n")
                 archive = packaging.package(target, "0.1.0", self.root)
                 prefix = f"dutchman-print-0.1.0-{target}/"
-                expected = {prefix + p for p in (binary, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md")}
+                expected = {prefix + p for p in (binary, "README.md", "LICENSE", "NOTICE", "CHANGELOG.md",
+                                                 "THIRD-PARTY-NOTICES.txt", "RUST-LIBRARY-NOTICES.html")}
                 if archive.suffix == ".zip":
                     with zipfile.ZipFile(archive) as contents:
                         self.assertEqual(set(contents.namelist()), expected)
@@ -124,6 +127,8 @@ class ReleaseTests(unittest.TestCase):
             path = self.root / "target" / target / "release" / binary
             path.parent.mkdir(parents=True)
             path.write_bytes(b"synthetic binary\n")
+            for notices in (packaging.NOTICES, packaging.RUST_NOTICES):
+                (path.parent / notices).write_text("Synthetic texts\n")
             archive = packaging.package(target, "0.1.0-rc.1", self.root)
             self.assertEqual(archive.name, filename)
             self.assertTrue(all(member.startswith(f"{name}/") for member in packaging.contents(archive)))
@@ -131,6 +136,18 @@ class ReleaseTests(unittest.TestCase):
         packaging.verify("0.1.0-rc.1", self.root)
         with self.assertRaisesRegex(ValueError, "is missing"):
             packaging.verify("0.1.0", self.root)
+
+    def test_package_refuses_a_binary_without_its_license_texts(self):
+        for item in ("README.md", "LICENSE", "NOTICE", "release-notes.md"):
+            (self.root / item).write_text(f"Synthetic {item}\n")
+        path = self.root / "target" / packaging.TARGETS[0] / "release/dutchman-print"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"synthetic binary\n")
+        with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*THIRD-PARTY-NOTICES.txt"):
+            packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
+        (path.parent / packaging.NOTICES).write_text("Synthetic texts\n")
+        with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*RUST-LIBRARY-NOTICES.html"):
+            packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
 
     def test_package_refuses_missing_inputs_and_invalid_version(self):
         with self.assertRaises(ValueError):
