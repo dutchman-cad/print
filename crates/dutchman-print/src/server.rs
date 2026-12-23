@@ -873,8 +873,11 @@ async fn create_in(
                         .file_name()
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
                 );
-                model = ModelKind::from_name(std::path::Path::new(&name))
-                    .ok_or_else(|| bad("Choose one .3mf, .stl, or text .gcode file."))?;
+                let named = std::path::Path::new(&name);
+                model = ModelKind::from_name(named).ok_or_else(|| {
+                    let other = "Choose one .3mf, .stl, or text .gcode file.";
+                    bad(crate::upload::refused_name(named, other))
+                })?;
                 path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;

@@ -3,7 +3,7 @@
 use std::io::BufRead;
 
 use super::comments::{Refusal, Scan};
-use super::{storage, CheckError};
+use super::{storage, CheckError, BINARY_GCODE};
 
 /// Checks that these bytes are text G-code that may be sent, never the binary kind. Freshly sliced
 /// files pass the same check as uploads. The error has no message when they are not text at all.
@@ -89,7 +89,7 @@ fn refused_character(refusal: Refusal) -> CheckError {
 }
 
 fn binary() -> CheckError {
-    "This is not text G-code. Binary G-code is not supported yet: turn it off in the slicer's printer settings and export the file again.".into()
+    BINARY_GCODE.into()
 }
 
 #[cfg(test)]

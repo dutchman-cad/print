@@ -312,6 +312,11 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             copies,
         } => {
             use tokio::io::AsyncReadExt as _;
+            // Any other unknown name is sent as a 3MF, and the server says what is wrong with it.
+            let refused = dutchman_print::upload::refused_name(&file, "");
+            if !refused.is_empty() {
+                return Err(refused.into());
+            }
             let name = job_name(&file);
             // The server checks the contents against the type sent here.
             let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
