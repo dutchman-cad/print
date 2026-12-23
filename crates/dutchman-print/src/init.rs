@@ -39,6 +39,10 @@ pub struct Flags {
     /// Bambu LAN access code.
     #[arg(long)]
     pub access_code: Option<String>,
+    /// Read the API key, password, or access code from standard input, so that it is not
+    /// visible in the process list or your shell history.
+    #[arg(long)]
+    pub secret_stdin: bool,
     /// Bambu certificate fingerprint, 64 hexadecimal digits.
     #[arg(long)]
     pub cert_sha256: Option<String>,
@@ -328,7 +332,7 @@ fn finish_answer(answer: &str) -> Result<String, String> {
 }
 
 /// Runs `init`: asks on a terminal, otherwise takes flags only, then writes the file.
-pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
+pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     use std::io::IsTerminal as _;
     let path = match flags.output.clone().or(config) {
         Some(path) => path,
@@ -348,8 +352,15 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else {
         None
     };
+    let interactive = std::io::stdin().is_terminal();
+    if flags.secret_stdin {
+        if interactive {
+            return Err("Pipe the secret into --secret-stdin, or leave the flag out and init asks for it without showing it. Nothing was written.".into());
+        }
+        secret_from(&mut flags, std::io::stdin().lock())?;
+    }
     let mut terminal = Terminal::new();
-    let ask: Option<&mut dyn Ask> = if std::io::stdin().is_terminal() {
+    let ask: Option<&mut dyn Ask> = if interactive {
         Some(&mut terminal)
     } else {
         None
@@ -1180,6 +1191,61 @@ fn certificate(
     }
     answers.cert_sha256 = Some(seen.cert_sha256);
     Ok(Some(printer))
+}
+
+/// Fills in the one secret this printer kind uses. Messages never repeat what was read.
+fn secret_from(flags: &mut Flags, input: impl std::io::Read) -> Result<(), String> {
+    let kind = kind_by_name(
+        &flags
+            .kind
+            .as_deref()
+            .ok_or_else(|| missing("kind"))?
+            .to_ascii_lowercase(),
+    )?;
+    let (secret, flag) = match kind.name {
+        "prusalink" if flags.username.is_some() => (&mut flags.password, "password"),
+        "prusalink" | "octoprint" | "moonraker" | "snapmaker-u1" | "repetier" => {
+            (&mut flags.api_key, "api-key")
+        }
+        "duet" | "duet-sbc" => (&mut flags.password, "password"),
+        "bambu" => (&mut flags.access_code, "access-code"),
+        name => {
+            return Err(format!(
+                "A {name} printer needs no key, password, or access code. Leave out --secret-stdin. Nothing was written."
+            ))
+        }
+    };
+    if secret.is_some() {
+        return Err(format!(
+            "Use either --{flag} or --secret-stdin, not both. Nothing was written."
+        ));
+    }
+    let mut bytes = Vec::new();
+    // Two more bytes for a line ending.
+    input
+        .take(MAX_ANSWER + 3)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read the secret from standard input. Nothing was written.")?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| "The secret on standard input is not plain text. Nothing was written.")?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.is_empty() {
+        return Err(
+            "Standard input held no secret. Pipe it into init --secret-stdin. Nothing was written."
+                .into(),
+        );
+    }
+    if line.len() as u64 > MAX_ANSWER {
+        return Err(format!(
+            "The secret on standard input is longer than {MAX_ANSWER} bytes. Nothing was written."
+        ));
+    }
+    if line.contains(['\n', '\r']) {
+        return Err("Standard input held more than one line. Pipe only the secret into init --secret-stdin. Nothing was written.".into());
+    }
+    *secret = Some(line.to_owned());
+    Ok(())
 }
 
 fn secrets(
@@ -2333,6 +2399,77 @@ mod tests {
         assert!(crate::config::Config::from_text(&setup.text, None).is_err());
         let config = crate::config::Config::from_text(&setup.text, Some("a1")).unwrap();
         assert!(!config.printers[0].lan_control);
+    }
+
+    #[test]
+    fn a_piped_secret_goes_to_the_field_its_kind_uses() {
+        for (kind, username, field) in [
+            ("prusalink", None, "api_key"),
+            ("PrusaLink", Some("workshop"), "password"),
+            ("octoprint", None, "api_key"),
+            ("moonraker", None, "api_key"),
+            ("snapmaker-u1", None, "api_key"),
+            ("repetier", None, "api_key"),
+            ("duet", None, "password"),
+            ("duet-sbc", None, "password"),
+            ("bambu", None, "access_code"),
+        ] {
+            for ending in ["", "\n", "\r\n"] {
+                let mut flags = Flags {
+                    kind: Some(kind.into()),
+                    username: username.map(String::from),
+                    ..Flags::default()
+                };
+                let input = format!("synthetic secret{ending}");
+                secret_from(&mut flags, input.as_bytes()).unwrap();
+                let found: Vec<_> = [
+                    ("api_key", &flags.api_key),
+                    ("password", &flags.password),
+                    ("access_code", &flags.access_code),
+                ]
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value.clone()?)))
+                .collect();
+                assert_eq!(found, [(field, "synthetic secret".to_owned())], "{kind}");
+                let error = secret_from(&mut flags, input.as_bytes()).unwrap_err();
+                assert!(error.contains("not both"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_piped_secret_is_refused_without_repeating_it() {
+        let longest = "x".repeat(MAX_ANSWER as usize);
+        let bambu = |bytes: &[u8]| {
+            let mut flags = Flags {
+                kind: Some("bambu".into()),
+                ..Flags::default()
+            };
+            secret_from(&mut flags, bytes).map(|()| flags.access_code.unwrap())
+        };
+        assert_eq!(
+            bambu(format!("{longest}\r\n").as_bytes()),
+            Ok(longest.clone())
+        );
+        for (bytes, message) in [
+            (b"".to_vec(), "held no secret"),
+            (b"\n".to_vec(), "held no secret"),
+            (b"synthetic\nother\n".to_vec(), "more than one line"),
+            (b"synthetic\xff".to_vec(), "not plain text"),
+            (format!("{longest}x").into_bytes(), "longer than"),
+        ] {
+            let error = bambu(&bytes).unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert!(error.contains("Nothing was written."), "{error}");
+            assert!(!error.contains("synthetic") && !error.contains("xxx"));
+        }
+        for kind in [None, Some("simulated"), Some("elegoo-sdcp")] {
+            let mut flags = Flags {
+                kind: kind.map(String::from),
+                ..Flags::default()
+            };
+            assert!(secret_from(&mut flags, b"synthetic".as_slice()).is_err());
+        }
     }
 
     fn synthetic_certificate(digit: &str) -> Fingerprint {

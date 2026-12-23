@@ -935,3 +935,31 @@ fn add_refusals_leave_the_file_untouched() {
     assert!(text(&out.stderr).contains("without --add"));
     assert!(!path.exists());
 }
+
+#[test]
+fn a_piped_secret_reaches_only_the_file() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .args(["init", "--kind", "octoprint", "--url", "http://127.0.0.1:9"])
+        .args(["--secret-stdin", "--output"])
+        .arg(&path)
+        .env_remove("DUTCHMAN_PRINT_CONFIG")
+        .env("HOME", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{SECRET}").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains(SECRET));
+    assert!(!text(&out.stderr).contains(SECRET));
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.printers[0].api_key.as_deref(), Some(SECRET));
+    assert_private(&path);
+}

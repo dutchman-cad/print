@@ -426,8 +426,8 @@ If your terminal cannot hide them, `init` says so before it asks. Every answer a
 flag, for scripts:
 
 ```sh
-dutchman-print init --kind prusalink --url http://192.168.1.30 --api-key KEY --name "Workbench MINI"
-dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-code CODE --output bambu.toml
+dutchman-print init --kind prusalink --url http://192.168.1.30 --secret-stdin --name "Workbench MINI" < key.txt
+dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-stdin --output bambu.toml < code.txt
 ```
 
 | Flag | Answer |
@@ -438,6 +438,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--api-key` | PrusaLink, OctoPrint, Repetier-Server, and Moonraker or Snapmaker U1 (optional there) |
 | `--username`, `--password` | PrusaLink login instead of an API key; `--password` is also the optional Duet machine password, for either Duet kind |
 | `--serial`, `--access-code` | Bambu serial number and LAN access code |
+| `--secret-stdin` | Read the API key, password, or access code from standard input instead of a flag: one line, at most 4,096 bytes. With `--username` it is the PrusaLink password |
 | `--cert-sha256` or `--ca-file` | Bambu trust; leave both out to read the fingerprint later |
 | `--read-certificate` | Bambu only: read the certificate from the printer now and ask whether to trust it (see [Read a Bambu certificate](#read-a-bambu-certificate-during-init)) |
 | `--accept-certificate SHA256` | With `--read-certificate`: trust the certificate only if it has this fingerprint; required without a terminal |
@@ -458,7 +459,9 @@ names with names installed in the selected slicer before slicing.
 
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
-Flags can end up in your shell history; on a shared computer, answer the questions instead.
+Everyone on the computer can see a running command's flags, and flags can end up in your shell
+history. Give a key, password, or access code with `--secret-stdin`, or answer the questions
+instead; the file or program it comes from should be readable by you only.
 
 `init` creates the file's folder if needed and refuses to replace an existing file unless
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
@@ -583,7 +586,7 @@ A script gives the fingerprint it expects. Without `--accept-certificate`, or wh
 match, nothing is written and the message shows the printer's fingerprint:
 
 ```sh
-dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-code CODE --read-certificate --accept-certificate SHA256
+dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-stdin --read-certificate --accept-certificate SHA256 < code.txt
 ```
 
 ### Find printers on your network
@@ -1604,7 +1607,7 @@ upload; free space never resolves an ambiguous choice. No storage name is assume
 
 `init` accepts `--storage` and `--nozzle-diameter` and asks optional questions for both.
 For a Pi, for example: `dutchman-print init --kind prusalink --url http://prusalink.local
---username workshop --password PASSWORD --nozzle-diameter 0.4 --storage local` (on one line).
+--username workshop --nozzle-diameter 0.4 --storage local --secret-stdin < password.txt` (on one line).
 Select the installed MK3S presets rather than accepting the MINI preset defaults.
 
 Use either `api_key` (`X-Api-Key`) or both `username` and `password` (HTTP Digest), never
