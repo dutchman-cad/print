@@ -3091,10 +3091,18 @@ A tag also needs a completely green CI run on `main` for its commit. Pre-release
 as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
 jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
-changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
+Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+`RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+`THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
+license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
+from `Cargo.lock` and the crates' own folders before the archive is packed. It also copies the
+Rust standard library's notices from the toolchain into `RUST-LIBRARY-NOTICES.html`. The build stops and
+names the crate if one has no license expression, no license text, or a license that is not on
+the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
+license, or its exact version with the reason, to the lists at the top of the script.
 
 Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
 `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
