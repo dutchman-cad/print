@@ -501,7 +501,7 @@ not queued is removed after an hour.
 
 `jobs` takes `--server`, `--user`, and `DUTCHMAN_PRINT_PASSWORD` like the `queue` commands, and
 `--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
-list jobs that `dutchman-print print` prepared: those belong to the command line.
+list jobs that the `print` command prepared: those belong to the command line.
 
 ## Commands
 
@@ -882,6 +882,7 @@ the pending Start from being sent.
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
 | `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
 | `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
 | Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
