@@ -40,6 +40,9 @@ enum Command {
         profile: Option<String>,
         #[arg(long)]
         kind: Option<String>,
+        /// The plate to print from an already sliced 3MF with several, for Bambu printers.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        plate: Option<u32>,
         /// Queue this many copies, 1 to 100, from one upload. Each copy is its own entry.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
         copies: u8,
@@ -305,6 +308,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             target,
             profile,
             kind,
+            plate,
             copies,
         } => {
             use tokio::io::AsyncReadExt as _;
@@ -323,6 +327,10 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
                 }
             }
+            if plate.is_some() && model != ModelKind::ThreeMf {
+                return Err("A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out --plate.".into());
+            }
+            let plate = plate.map_or_else(String::new, |plate| format!("&plate={plate}"));
             let label = model.label();
             let mut bytes = Vec::new();
             tokio::fs::File::open(file)
@@ -339,7 +347,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                 .request(
                     Method::POST,
                     &format!(
-                        "/api/v1/jobs?printer={}&name={}",
+                        "/api/v1/jobs?printer={}&name={}{plate}",
                         segment(&printer),
                         segment(&name)
                     ),

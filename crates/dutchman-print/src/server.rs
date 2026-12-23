@@ -746,7 +746,7 @@ fn job_field(
 ) -> Result<(), Problem> {
     if !matches!(
         key.as_str(),
-        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name"
+        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate"
     ) || fields.contains_key(&key)
     {
         return Err(bad("Use each documented job field once."));
@@ -923,6 +923,11 @@ async fn create_in(
         printer_profile: fields.remove("printer_profile"),
         print_profile: fields.remove("print_profile"),
         filament_profile: fields.remove("filament_profile"),
+        plate: fields
+            .remove("plate")
+            .map(|value| crate::sliced::plate_field(&value))
+            .transpose()
+            .map_err(bad)?,
     };
     match model {
         ModelKind::ThreeMf => Ok(()),

@@ -23,20 +23,33 @@ pub(super) fn finish(
     kind: OutputKind,
     orca: bool,
 ) -> Result<Prepared> {
+    finish_plate(input, gcode, archive, kind, orca, 1)
+}
+
+/// As `finish`, with the plate to read from an archive. Fresh slicer output is always plate 1.
+fn finish_plate(
+    input: &Path,
+    gcode: &Path,
+    archive: &Path,
+    kind: OutputKind,
+    orca: bool,
+    number: u32,
+) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     let preview = folder.join("preview.png");
     let mut have_preview = false;
     if orca {
         let mut zip = open_zip(archive)?;
         {
+            let name = format!("Metadata/plate_{number}.gcode");
             let plate = zip
-                .by_name("Metadata/plate_1.gcode")
-                .map_err(|_| "Slicer 3MF has no Metadata/plate_1.gcode.")?;
+                .by_name(&name)
+                .map_err(|_| format!("Slicer 3MF has no {name}."))?;
             copy_bounded(plate, gcode, MAX_GCODE)?;
         }
         // Preview metadata is optional. Check the declared size before decompression,
         // and cap actual output independently (ZIP sizes are untrusted).
-        if let Ok(png) = zip.by_name("Metadata/plate_1.png") {
+        if let Ok(png) = zip.by_name(&format!("Metadata/plate_{number}.png")) {
             if png.size() <= MAX_PNG {
                 have_preview = copy_bounded(png, &preview, MAX_PNG).is_ok()
                     && png_file(&preview).unwrap_or(false);
@@ -86,6 +99,7 @@ pub(super) fn finish(
             archive.into()
         },
         estimate,
+        plate: number,
     })
 }
 
@@ -95,7 +109,8 @@ pub(crate) fn sliced(
     input: &Path,
     kind: OutputKind,
     model: &str,
-    plates: usize,
+    plate: u32,
+    plate_note: &str,
 ) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     // Text G-code is printed from the kept file. A 3MF's plate is extracted beside it.
@@ -105,14 +120,16 @@ pub(crate) fn sliced(
     } else {
         &extracted
     };
-    let mut prepared = finish(input, gcode, input, kind, kind == OutputKind::ThreeMf)?;
+    let orca = kind == OutputKind::ThreeMf;
+    let mut prepared = finish_plate(input, gcode, input, kind, orca, plate)?;
     let named = printer_model(&comment_regions(gcode)?);
     prepared.estimate.sliced = true;
-    prepared.estimate.note = Some(sliced_note(kind, named.as_deref(), model, plates));
+    let note = sliced_note(kind, named.as_deref(), model) + plate_note;
+    prepared.estimate.note = Some(note);
     Ok(prepared)
 }
 
-fn sliced_note(kind: OutputKind, named: Option<&str>, model: &str, plates: usize) -> String {
+fn sliced_note(kind: OutputKind, named: Option<&str>, model: &str) -> String {
     let mut note = String::from("This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's ");
     note.push_str(if kind == OutputKind::Gcode {
         "model, build volume, or material."
@@ -124,11 +141,6 @@ fn sliced_note(kind: OutputKind, named: Option<&str>, model: &str, plates: usize
         note.push_str(&format!(
             " The file names the printer model '{named}'; this printer is configured as '{}'.",
             crate::terminal_line(model)
-        ));
-    }
-    if plates > 1 {
-        note.push_str(&format!(
-            " The file has {plates} sliced plates; only plate 1 is printed."
         ));
     }
     note

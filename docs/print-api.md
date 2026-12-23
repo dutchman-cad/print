@@ -89,6 +89,7 @@ preserving the `.3mf`, `.stl`, or `.gcode` ending; stored inputs use companion-b
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
+| `plate` | number as text | No | Plate of an already sliced 3MF to print, a whole number from 1. Bambu printers only |
 
 Each supplied field is nonempty plain UTF-8 text, at most 256 bytes, with no control
 characters. Duplicate and unknown fields are refused with 400. Preparing a job never starts
@@ -118,6 +119,13 @@ the file does not fit the printer's nozzle or tool, has no nozzle diameter, or c
 fields. `estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
 confirmation say what was not checked. See
 [Already sliced files](print.md#already-sliced-files).
+
+A sliced 3MF can hold several plates. `plate` chooses one. Without it, a file with one sliced plate
+prints that plate, whatever its number, and a file with several prints plate 1. `estimate.note`, and
+so the summary of the Start confirmation, names the plate. The job keeps its plate for its queue
+copies and after a restart. It returns 409 when the file has no such plate, or has several and no
+plate 1, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
+for a Bambu printer. It returns 400 when `plate` is not a whole number from 1.
 
 ## Printer JSON
 
@@ -1054,6 +1062,7 @@ does not say so, it adds “Nothing happened at the printer.”
 
 | Message or template | What it tells you |
 |---|---|
+| A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number. | Check `sent` |
 | Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
 | Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | Nothing was sent |
 | Cannot build the Bambu command. Review the start profile. | Nothing was sent |
@@ -1247,6 +1256,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The tracked job changed. Read fresh status before another action. | Nothing was sent |
 | The uploaded file differs from the reviewed file. Check its stored name, location, type, and size. | Check `sent` |
 | The uploaded file differs from the reviewed file. Prepare and review the job again. | Check `sent` |
+| This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
 | This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
@@ -1262,6 +1272,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Uploaded file metadata differs from the reviewed name or size. Prepare again. | Check `sent` |
 | Uploaded model differs from the reviewed name or size. Prepare again. | Check `sent` |
 | Use a sliced .gcode.3mf basename and at most 200 MiB of prepared bytes. | Check `sent` |
+| Use a whole number from 1 in the plate field, such as 2. | Check `sent` |
 | Use plain filament names of at most 128 bytes. | Check `sent` |
 | Use text G-code. Binary G-code support is not established for this printer. | Check `sent` |
 | Use text plate G-code in the sliced 3MF. | Check `sent` |

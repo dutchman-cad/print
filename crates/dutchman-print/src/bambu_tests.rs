@@ -115,7 +115,7 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
     c.snapshot().await;
     // The fixture's first report omits print_error, so readiness is unknown.
     assert!(c
-        .upload("test.gcode.3mf", b"x")
+        .upload("test.gcode.3mf", b"x", 1)
         .await
         .unwrap_err()
         .to_string()
@@ -132,7 +132,7 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
         };
         state(&c, expected, wire).await;
         assert!(c
-            .upload("test.gcode.3mf", b"x")
+            .upload("test.gcode.3mf", b"x", 1)
             .await
             .unwrap_err()
             .to_string()
@@ -143,14 +143,14 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
         .unwrap();
     state(&c, PrinterState::Error, "IDLE").await;
     assert!(c
-        .upload("test.gcode.3mf", b"x")
+        .upload("test.gcode.3mf", b"x", 1)
         .await
         .unwrap_err()
         .to_string()
         .contains("readiness"));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(c
-        .upload("test.gcode.3mf", b"x")
+        .upload("test.gcode.3mf", b"x", 1)
         .await
         .unwrap_err()
         .to_string()

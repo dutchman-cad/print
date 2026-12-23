@@ -356,7 +356,7 @@ already sliced. Print keeps it as it is and runs no slicer. Which file to use de
 | Printer kind | File |
 |---|---|
 | PrusaLink, OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
-| Bambu | A sliced `.gcode.3mf` or `.3mf` with a sliced plate 1 |
+| Bambu | A sliced `.gcode.3mf` or `.3mf` |
 | Elegoo SDCP, Snapmaker 2.0, J1, Artisan | None; Print only monitors these |
 
 ```sh
@@ -380,8 +380,19 @@ comments. Print refuses:
 **Print does not compare the file with the printer's model, build volume, or material.** The
 estimate and the Start question say so. When the file names a printer model, they show it
 beside the configured one; compare the two before you confirm. For a Bambu printer, the material
-is compared with the loaded filament, but only before Start. When a 3MF has several sliced plates,
-only plate 1 prints.
+is compared with the loaded filament, but only before Start.
+
+**Plates.** For a Bambu printer, `--plate N` on `print`, `check --prepare`, and `queue add`, or the
+`plate` field of an upload, chooses the plate of a sliced 3MF:
+
+```sh
+dutchman-print print set.gcode.3mf --printer workbench --plate 2
+```
+
+Without it, a file with one sliced plate prints that plate, whatever its number. A file with several
+prints plate 1, and is refused when it has no plate 1; the refusal lists its plates. The estimate and
+the Start question name the plate. The job keeps it for its queue copies and after a restart. A plate
+number is refused for every other file and printer.
 
 For other printers, a sliced 3MF is treated as a project and sliced again. In the queue, an already
 sliced file stays with [the printer it was added for](#print-farm-queue).

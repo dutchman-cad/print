@@ -134,6 +134,8 @@ pub enum OutputKind {
 pub struct Prepared {
     pub path: PathBuf,
     pub estimate: Estimate,
+    /// The plate of a 3MF that was read, which is the plate to start.
+    pub plate: u32,
 }
 
 pub struct Slicer {

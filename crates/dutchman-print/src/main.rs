@@ -56,6 +56,9 @@ enum Command {
         printer: String,
         #[arg(long)]
         prepare: Option<PathBuf>,
+        /// The plate to prepare from an already sliced 3MF, for Bambu printers.
+        #[arg(long, requires = "prepare", value_parser = clap::value_parser!(u32).range(1..))]
+        plate: Option<u32>,
         #[arg(long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -123,6 +126,9 @@ enum Command {
         print_profile: Option<String>,
         #[arg(long)]
         filament_profile: Option<String>,
+        /// The plate to print from an already sliced 3MF with several, for Bambu printers.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        plate: Option<u32>,
         /// Acknowledge the checked, clear bed in this run.
         #[arg(long)]
         bed_clear: bool,
@@ -399,6 +405,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Check {
         printer,
         prepare,
+        plate,
         out,
         json,
     } = args.command
@@ -433,7 +440,10 @@ async fn run(args: Args) -> Result<(), CliError> {
                     &id,
                     &file,
                     &printer,
-                    Options::default(),
+                    Options {
+                        plate,
+                        ..Options::default()
+                    },
                     &dir,
                 )
                 .await;
@@ -743,6 +753,7 @@ async fn command(
                 printer_profile,
                 print_profile,
                 filament_profile,
+                plate,
                 bed_clear,
                 yes,
                 json,
@@ -764,6 +775,7 @@ async fn command(
                         printer_profile,
                         print_profile,
                         filament_profile,
+                        plate,
                     },
                     &dir,
                 )
@@ -1406,6 +1418,7 @@ mod tests {
                 command: Command::Check {
                     printer: "missing".into(),
                     prepare: None,
+                    plate: None,
                     out: None,
                     json: false,
                 },
@@ -1496,6 +1509,7 @@ mod tests {
             Command::Check {
                 printer: "demo".into(),
                 prepare: None,
+                plate: None,
                 out: None,
                 json: false,
             },

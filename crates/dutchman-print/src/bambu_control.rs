@@ -76,11 +76,16 @@ fn entry(
     }
     Ok(bytes)
 }
+/// The G-code of one plate, as the archive and the start command name it.
+fn plate_path(plate: u32) -> String {
+    format!("Metadata/plate_{plate}.gcode")
+}
 /// Validate slicer-written requirements against the merged, live machine report.
 pub(super) fn check_materials(
     config: &crate::config::Printer,
     bytes: &[u8],
     fields: &serde_json::Map<String, Value>,
+    plate: u32,
 ) -> Result<(), Error> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|_| refuse("Choose a sliced 3MF archive."))?;
@@ -93,7 +98,7 @@ pub(super) fn check_materials(
         1 << 20,
     )?)
     .map_err(|_| refuse("Cannot read sliced settings. Prepare again."))?;
-    let gcode = entry(&mut zip, "Metadata/plate_1.gcode", 64 << 20)?;
+    let gcode = entry(&mut zip, &plate_path(plate), 64 << 20)?;
     let text = std::str::from_utf8(&gcode)
         .map_err(|_| refuse("Use text plate G-code in the sliced 3MF."))?;
     let scalar = |v: &Value| -> Option<String> {
@@ -212,6 +217,7 @@ pub(crate) fn start_payload(
     filename: &str,
     name: &str,
     bytes: &[u8],
+    plate: u32,
 ) -> Result<Value, Error> {
     config.start_profile.validate().map_err(Error::Refused)?;
     let p = &config.start_profile;
@@ -220,7 +226,7 @@ pub(crate) fn start_payload(
     if zip.len() > 4096 {
         return Err(refuse("Sliced 3MF has too many entries."));
     }
-    let gcode = entry(&mut zip, "Metadata/plate_1.gcode", 64 << 20)?;
+    let gcode = entry(&mut zip, &plate_path(plate), 64 << 20)?;
     let settings = entry(&mut zip, "Metadata/project_settings.config", 1 << 20)?;
     let settings: Value = serde_json::from_slice(&settings)
         .map_err(|_| refuse("Cannot read sliced filament settings. Prepare again."))?;
@@ -296,7 +302,7 @@ pub(crate) fn start_payload(
     } else {
         format!("file:///sdcard/{filename}")
     };
-    let mut print = json!({"command":"project_file", "param":"Metadata/plate_1.gcode", "project_id":"0", "profile_id":"0", "task_id":"0", "subtask_id":"0", "subtask_name":name, "url":url, "md5":md5, "timelapse":false, "bed_type":"auto", "flow_cali":p.flow_cali, "vibration_cali":p.vibration_cali, "layer_inspect":p.layer_inspect, "use_ams":use_ams, "ams_mapping":mapping});
+    let mut print = json!({"command":"project_file", "param":plate_path(plate), "project_id":"0", "profile_id":"0", "task_id":"0", "subtask_id":"0", "subtask_name":name, "url":url, "md5":md5, "timelapse":false, "bed_type":"auto", "flow_cali":p.flow_cali, "vibration_cali":p.vibration_cali, "layer_inspect":p.layer_inspect, "use_ams":use_ams, "ams_mapping":mapping});
     print
         .as_object_mut()
         .ok_or(Error::Unavailable)?
@@ -349,10 +355,14 @@ mod tests {
             zip.finish().unwrap().into_inner()
         };
         let settings = json!({"filament_type":["PLA"],"nozzle_diameter":["0.4"],"nozzle_type":"hardened_steel"});
-        assert!(check_materials(&config, &make(settings.clone(), "G1 X0"), &fields).is_ok());
-        assert!(
-            check_materials(&config, &make(settings, "; nozzle_diameter = 0.2"), &fields).is_err()
-        );
+        assert!(check_materials(&config, &make(settings.clone(), "G1 X0"), &fields, 1).is_ok());
+        assert!(check_materials(
+            &config,
+            &make(settings, "; nozzle_diameter = 0.2"),
+            &fields,
+            1
+        )
+        .is_err());
         for diameter in [
             Value::Null,
             json!([]),
@@ -366,11 +376,12 @@ mod tests {
                     json!({"filament_type":["PLA"],"nozzle_diameter":diameter}),
                     "G1 X0"
                 ),
-                &fields
+                &fields,
+                1
             )
             .is_err());
         }
-        assert!(check_materials(&config, &archive(json!(["PLA"])), &fields).is_err());
+        assert!(check_materials(&config, &archive(json!(["PLA"])), &fields, 1).is_err());
         let mut missing = fields;
         missing.remove("external_tray");
         assert!(check_materials(
@@ -379,7 +390,8 @@ mod tests {
                 json!({"filament_type":["PLA"],"nozzle_diameter":0.4}),
                 "G1 X0"
             ),
-            &missing
+            &missing,
+            1
         )
         .is_err());
     }
@@ -391,7 +403,7 @@ mod tests {
             config.start_profile.archive_url = archive_url.into();
             let bytes = archive(json!(["PLA"]));
             let payload =
-                |stem: &str| start_payload(&config, &format!("{stem}.gcode.3mf"), stem, &bytes);
+                |stem: &str| start_payload(&config, &format!("{stem}.gcode.3mf"), stem, &bytes, 1);
             let mut copy = payload("dutchman-old").unwrap();
             crate::printers::rename(&mut copy, "old", "new");
             assert_eq!(copy, payload("dutchman-new").unwrap());
@@ -402,14 +414,15 @@ mod tests {
     fn exact_default_and_all_disputed_options() {
         let mut config = crate::config::Printer::default();
         let bytes = archive(json!(["PLA"]));
-        let payload = start_payload(&config, "job.gcode.3mf", "job", &bytes).unwrap();
+        let payload = start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).unwrap();
         assert_eq!(
             payload,
             json!({"print":{"command":"project_file", "param":"Metadata/plate_1.gcode", "project_id":"0", "profile_id":"0", "task_id":"0", "subtask_id":"0", "subtask_name":"job", "url":"file:///sdcard/job.gcode.3mf", "md5":"ff52cbe2fe33af1fa1cdbd00107358b0", "timelapse":false, "bed_type":"auto", "bed_leveling":true, "flow_cali":false, "vibration_cali":false, "layer_inspect":false, "use_ams":false, "ams_mapping":""}})
         );
         config.ams_mapping.insert("1".into(), 3);
         assert_eq!(
-            start_payload(&config, "job.gcode.3mf", "job", &bytes).unwrap()["print"]["ams_mapping"],
+            start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).unwrap()["print"]
+                ["ams_mapping"],
             json!([3])
         );
         config.start_profile.archive_url = "ftp".into();
@@ -436,42 +449,44 @@ mod tests {
             print.insert(key.into(), value);
         }
         assert_eq!(
-            start_payload(&config, "job.gcode.3mf", "job", &bytes).unwrap(),
+            start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).unwrap(),
             expected
         );
         config.start_profile.name = "unknown".into();
-        assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes).is_err());
+        assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).is_err());
     }
     #[test]
     fn every_missing_filament_is_named() {
         let mut config = crate::config::Printer::default();
         let bytes = archive(json!(["PLA", "PETG", "ABS"]));
-        let error = start_payload(&config, "job.gcode.3mf", "job", &bytes)
+        let error = start_payload(&config, "job.gcode.3mf", "job", &bytes, 1)
             .unwrap_err()
             .to_string();
         for name in ["filament 1 (PLA)", "filament 2 (PETG)", "filament 3 (ABS)"] {
             assert!(error.contains(name));
         }
         config.ams_mapping.insert("1".into(), 3);
-        let error = start_payload(&config, "job.gcode.3mf", "job", &bytes)
+        let error = start_payload(&config, "job.gcode.3mf", "job", &bytes, 1)
             .unwrap_err()
             .to_string();
         assert!(!error.contains("filament 1 (PLA)"));
         config.ams_mapping.insert("2".into(), 0);
         config.ams_mapping.insert("3".into(), 1);
         assert_eq!(
-            start_payload(&config, "job.gcode.3mf", "job", &bytes).unwrap()["print"]["ams_mapping"],
+            start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).unwrap()["print"]
+                ["ams_mapping"],
             json!([3, 0, 1])
         );
         config.start_profile.ams_convention = "right-aligned-five".into();
         assert_eq!(
-            start_payload(&config, "job.gcode.3mf", "job", &bytes).unwrap()["print"]["ams_mapping"],
+            start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).unwrap()["print"]
+                ["ams_mapping"],
             json!([-1, -1, 3, 0, 1])
         );
         config.ams_mapping.insert("1".into(), 7);
-        assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes).is_err());
+        assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).is_err());
         config.start_profile.ams_convention = "per-filament".into();
-        assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes).is_ok());
+        assert!(start_payload(&config, "job.gcode.3mf", "job", &bytes, 1).is_ok());
     }
     fn raw_archive(settings: &[u8], gcode: &[u8]) -> Vec<u8> {
         use std::io::Write as _;
@@ -497,7 +512,7 @@ mod tests {
     #[test]
     fn archive_and_start_metadata_refusals() {
         let config = crate::config::Printer::default();
-        let start = |bytes: &[u8]| start_payload(&config, "job.gcode.3mf", "job", bytes);
+        let start = |bytes: &[u8]| start_payload(&config, "job.gcode.3mf", "job", bytes, 1);
         refusal(start(b"invalid zip"), "Choose a sliced 3MF archive.");
         refusal(
             start(&raw_archive(b"{", b"G1")),
@@ -544,7 +559,7 @@ mod tests {
         let bytes = zip.finish().unwrap().into_inner();
         refusal(start(&bytes), "Sliced 3MF has too many entries.");
         refusal(
-            check_materials(&config, &bytes, &serde_json::Map::new()),
+            check_materials(&config, &bytes, &serde_json::Map::new(), 1),
             "Sliced 3MF has too many entries.",
         );
     }
@@ -561,18 +576,19 @@ mod tests {
                 config,
                 &raw_archive(settings.to_string().as_bytes(), gcode),
                 &fields,
+                1,
             )
         };
         refusal(
-            check_materials(&config, b"bad", &fields),
+            check_materials(&config, b"bad", &fields, 1),
             "Choose a sliced 3MF archive.",
         );
         refusal(
-            check_materials(&config, &raw_archive(b"{", b""), &fields),
+            check_materials(&config, &raw_archive(b"{", b""), &fields, 1),
             "Cannot read sliced settings. Prepare again.",
         );
         refusal(
-            check_materials(&config, &raw_archive(b"{}", &[255]), &fields),
+            check_materials(&config, &raw_archive(b"{}", &[255]), &fields, 1),
             "Use text plate G-code in the sliced 3MF.",
         );
         for value in [json!("x".repeat(129)), json!("0.4\n")] {
@@ -638,7 +654,7 @@ mod tests {
         let at = damaged.windows(9).position(|w| w == b"UNDAMAGED").unwrap();
         damaged[at] = b'X';
         refusal(
-            check_materials(&config, &damaged, &serde_json::Map::new()),
+            check_materials(&config, &damaged, &serde_json::Map::new(), 1),
             "Cannot read sliced 3MF metadata.",
         );
         // The directory claims ten bytes; the reader stops there and the checksum refuses it.
@@ -653,7 +669,7 @@ mod tests {
             understated[place..place + 4].copy_from_slice(&10u32.to_le_bytes());
         }
         refusal(
-            check_materials(&config, &understated, &serde_json::Map::new()),
+            check_materials(&config, &understated, &serde_json::Map::new(), 1),
             "Cannot read sliced 3MF metadata.",
         );
     }
@@ -664,8 +680,7 @@ mod tests {
             check_materials(
                 &crate::config::Printer::default(),
                 &raw_archive(br#"{"nozzle_diameter":"0.4"}"#, b""),
-                &serde_json::Map::new(),
-            ),
+                &serde_json::Map::new(), 1),
             "Sliced nozzle diameter 0.4 mm differs from installed nozzle diameter unknown mm. Fit a matching nozzle or prepare again.",
         );
     }

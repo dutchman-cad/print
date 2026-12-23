@@ -39,6 +39,7 @@ fn printer() -> crate::backend::Printer {
 
 fn options() -> crate::backend::Options {
     crate::backend::Options {
+        plate: Some(1),
         printer_profile: Some("synthetic".into()),
         print_profile: Some("synthetic".into()),
         filament_profile: Some("synthetic".into()),
