@@ -283,8 +283,8 @@ read-only checks pass.
 - [ ] Delta reports: start the server and read `curl -s "$API/printers"` every 30 seconds for
   10 minutes while the printer is idle. Pass: it never reads `offline`. Save the reads.
 - [ ] Prepare without starting: `dutchman-print print cube.3mf --printer a1 --json >
-  a1-03-prepare.json`. Pass: a `ready` job with an estimate. If OrcaSlicer exits with status
-  205 about `G92 E0`, follow the fix in the [guide](print.md#slicer) and record it.
+  a1-03-prepare.json`. Pass: a `ready` job with an estimate. If it is refused, see
+  [what OrcaSlicer needs](print.md#what-orcaslicers-command-line-needs) and record it.
 
 ### Monitoring a print started elsewhere
 
