@@ -1008,10 +1008,17 @@ and are not jobs. The default output is a table; `--json` prints the same figure
 the unchanged keys `ended` and `unresolved_after_restart`:
 
 ```text
-PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
-bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
-TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS  ESTIMATED FILAMENT (DONE JOBS)
+bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1           41.5 g from 2 of 2 jobs
+TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1           41.5 g from 2 of 2 jobs
 ```
+
+The last column adds the filament that the slicer estimated for jobs that finished as `done`,
+and says how many of those jobs had a value: `41.5 g from 12 of 15 jobs`. It is an estimate,
+not a measurement. Failed, stopped, cancelled and unresolved jobs used an unknown amount and are left out,
+so real use can be higher. A missing, zero or implausible value (over 1,000,000 g) is not counted. The column is `-`
+when no job finished as `done`. In `--json` the fields are `estimated_filament_g` and
+`filament_jobs`.
 
 `history --csv` writes the records matching the usual filters (`--limit` still defaults to
 100) as CSV with a header row and one column per record field: `printer`, `printer_kind`,
@@ -1021,6 +1028,12 @@ are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps
 stored, and `estimate` holds its JSON text. CSV and JSON retain the outcome codes:
 `ended` means [unresolved](#words-used-here) and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
 `--summary`. Without an output flag, history uses readable text.
+
+Names come from uploaded files, and a spreadsheet can run a cell that starts with `=`, `+`,
+`-`, `@`, a tab or a carriage return as a formula. Text cells that start that way, also after
+leading spaces, get a single quote (`'`) in front: `=part` is written as `'=part`. Numbers
+and timestamps never change. A script that needs the exact names should read
+`history --json`, which adds no quote. `GET /api/v1/history?format=csv` writes the same cells.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
 size in bytes (the input file for simulation), source input label when known, estimates,
