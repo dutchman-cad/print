@@ -4,6 +4,7 @@ pub(crate) mod cura;
 #[doc(hidden)]
 pub mod output;
 pub mod profiles;
+mod vendor;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

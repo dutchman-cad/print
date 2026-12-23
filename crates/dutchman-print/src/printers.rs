@@ -2737,7 +2737,7 @@ pub(crate) fn rename(value: &mut Value, old: &str, new: &str) {
     }
 }
 
-const CURA_NOZZLE: &str = "CuraEngine did not write the nozzle diameter, so it cannot be checked. Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files. Then prepare again.";
+pub(crate) const CURA_NOZZLE: &str = "CuraEngine did not write the nozzle diameter, so it cannot be checked. Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files. Then prepare again.";
 
 // PrusaSlicer's text output includes the resolved printer setting in its comments.
 fn check_nozzle(bytes: &[u8], info: &Value) -> Result<(), Error> {
