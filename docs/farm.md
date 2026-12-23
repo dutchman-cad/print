@@ -61,7 +61,7 @@ url = "http://mini.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 
 [[printers]]
 kind = "moonraker"

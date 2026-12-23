@@ -274,7 +274,7 @@ fn fill(
                 .filter(|new| new.len() <= 256)
                 .take(8)
                 .collect();
-            // Whether PrusaSlicer still accepts an old name is not known.
+            // An old name is found, but PrusaSlicer 2.9.8 does not slice with it.
             let list = if complete && renamed_to.is_empty() {
                 &mut report.not_found
             } else {
