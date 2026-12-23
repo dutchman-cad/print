@@ -1,5 +1,6 @@
-//! `init`: writes a commented config for one printer. It never contacts a printer, the
-//! network, or a slicer; it only writes the file after the config loader accepts it.
+//! `init`: writes a commented config for one printer, or with `--add` appends one printer to a
+//! config. It never contacts a printer, the network, or a slicer; it only writes the file after
+//! the config loader accepts it.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -75,12 +76,15 @@ pub struct Flags {
     /// Printer model, as free text.
     #[arg(long)]
     pub model: Option<String>,
-    /// File to write (default: the config path other commands read).
+    /// File to write, or to add to with --add (default: the config path other commands read).
     #[arg(long)]
     pub output: Option<PathBuf>,
     /// Replace an existing file.
     #[arg(long)]
     pub force: bool,
+    /// Add a printer to an existing file, leaving what is in it unchanged.
+    #[arg(long)]
+    pub add: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -318,31 +322,52 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         Some(path) => path,
         None => crate::config::default_path()?,
     };
-    if !flags.force && std::fs::symlink_metadata(&path).is_ok() {
+    if flags.add && flags.force {
+        return Err("Use either --add or --force, not both. Nothing was written.".into());
+    }
+    if !flags.add && !flags.force && std::fs::symlink_metadata(&path).is_ok() {
         return Err(format!(
-            "{} already exists. Use --force to replace it.",
+            "{} already exists. Use --add to add a printer to it, or --force to replace it.",
             path.display()
         ));
     }
+    let existing = if flags.add {
+        Some(Existing::read(&path)?)
+    } else {
+        None
+    };
     let mut terminal = Terminal::new();
     let ask: Option<&mut dyn Ask> = if std::io::stdin().is_terminal() {
         Some(&mut terminal)
     } else {
         None
     };
-    let setup = build(&flags, ask)?;
-    write(&path, &setup.text, flags.force)?;
+    let setup = build_onto(&flags, ask, existing.as_ref())?;
+    match &existing {
+        Some(existing) => existing.replace(&path, &setup.text)?,
+        None => write(&path, &setup.text, flags.force)?,
+    }
     let config = if crate::config::default_path().ok().as_deref() == Some(path.as_path()) {
         String::new()
     } else {
         format!(" --config {}", shell_path(&path))
     };
-    println!(
-        "Wrote {} for {} ({}).",
-        path.display(),
-        setup.name,
-        setup.kind
-    );
+    if existing.is_some() {
+        println!(
+            "Added {} ({}) to {}.",
+            setup.name,
+            setup.kind,
+            path.display()
+        );
+        println!("If serve is running, restart it so it reads the new printer.");
+    } else {
+        println!(
+            "Wrote {} for {} ({}).",
+            path.display(),
+            setup.name,
+            setup.kind
+        );
+    }
     if setup.kind == "simulated" {
         println!("The simulated printer contacts nothing.");
     } else {
@@ -361,6 +386,206 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     println!("Then start the job API for the SolidCraft plugin:");
     println!("  dutchman-print{config} serve");
     Ok(())
+}
+
+/// The config `--add` appends to, as it was when read.
+struct Existing {
+    /// The file itself, so a link to it stays a link.
+    target: PathBuf,
+    text: String,
+    config: crate::config::Config,
+}
+
+impl Existing {
+    fn read(path: &Path) -> Result<Self, String> {
+        let shown = path.display();
+        if std::fs::symlink_metadata(path)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(format!(
+                "{shown} does not exist. Run init without --add to create it."
+            ));
+        }
+        let again = "Fix that, then run init --add again. Nothing was written.";
+        // The loader's own file checks come first: it refuses exposed secrets unread.
+        crate::config::Config::load(path).map_err(|err| format!("{err} {again}"))?;
+        let cannot = |err: std::io::Error| format!("Cannot read {shown}: {err}. {again}");
+        let target = std::fs::canonicalize(path).map_err(cannot)?;
+        let text = String::from_utf8(read_bounded(&target).map_err(cannot)?)
+            .map_err(|_| format!("Config must be UTF-8 TOML. {again}"))?;
+        let config = crate::config::Config::from_text(&text, None)
+            .map_err(|err| format!("{err} {again}"))?;
+        Ok(Self {
+            target,
+            text,
+            config,
+        })
+    }
+
+    /// Puts `text` in place whole, with the file's mode, unless the file changed since `read`.
+    fn replace(&self, path: &Path, text: &str) -> Result<(), String> {
+        let shown = path.display();
+        let changed = || {
+            format!(
+                "{shown} changed while init was running, so it was not replaced. Run init --add again."
+            )
+        };
+        let staged = staged_path(&self.target);
+        let result = write_new(&staged, text).and_then(|()| {
+            #[cfg(unix)]
+            std::fs::set_permissions(&staged, std::fs::metadata(&self.target)?.permissions())?;
+            if read_bounded(&self.target)? != self.text.as_bytes() {
+                return Ok(false);
+            }
+            std::fs::rename(&staged, &self.target)?;
+            Ok(true)
+        });
+        if !matches!(result, Ok(true)) {
+            let _ = std::fs::remove_file(&staged);
+        }
+        match result {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(changed()),
+            Err(err) => Err(format!("Cannot write {shown}: {err}")),
+        }
+    }
+
+    /// The first of `base`, `base 2`, and so on that no printer is named.
+    fn free_name(&self, base: &str) -> String {
+        let mut name = base.to_owned();
+        for n in 2..=self.config.printers.len() + 1 {
+            if !self.has_name(&name) {
+                break;
+            }
+            name = format!("{base} {n}");
+        }
+        name
+    }
+
+    /// The first of `base`, `base-2`, and so on that no printer uses as its id.
+    fn free_id(&self, base: &str) -> String {
+        let mut id = base.to_owned();
+        let stem: String = base.chars().take(60).collect();
+        for n in 2..=self.config.printers.len() + 1 {
+            if !self.has_id(&id) {
+                break;
+            }
+            id = format!("{stem}-{n}");
+        }
+        id
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        let name = name.trim().to_lowercase();
+        self.config
+            .printers
+            .iter()
+            .any(|p| p.name.trim().to_lowercase() == name)
+    }
+
+    fn has_id(&self, id: &str) -> bool {
+        self.config.printers.iter().any(|p| p.id == id)
+    }
+
+    /// Refuses, before more questions, a printer this file's backend cannot hold.
+    fn check_kind(&self, kind: &Kind) -> Result<(), String> {
+        if self.config.printers.len() >= crate::config::MAX_PRINTERS {
+            return Err("This file already has 64 printers, the most a config holds. Write another file with init --output FILE.".into());
+        }
+        match (self.config.backend.kind == "simulated", kind.name == "simulated") {
+            (true, false) => Err("This file uses the simulated backend, which cannot hold a real printer. Create a separate file with init --output FILE.".into()),
+            (false, true) => Err("This file holds real printers, so a simulated one cannot be added. Create a separate file with init --output FILE.".into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn has_slicer(&self, kind: &str) -> bool {
+        self.config
+            .slicer
+            .iter()
+            .chain(self.config.slicers.values())
+            .any(|s| s.kind == kind)
+    }
+
+    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand.
+    fn slicer_table(
+        &self,
+        slicer: &str,
+        session: &mut Session<'_>,
+    ) -> Result<Option<String>, String> {
+        let title = slicer_title(slicer);
+        if let Some(table) = &self.config.slicer {
+            if table.kind == slicer {
+                return Ok(None);
+            }
+            let other = &table.kind;
+            return Err(format!(
+                "This printer needs {title}, but the file's one [slicer] table is for {other}. To keep both, rename [slicer] to [slicers.{other}], add [slicers.{slicer}] with kind = \"{slicer}\", and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again. Nothing was written."
+            ));
+        }
+        let names: Vec<&String> = self
+            .config
+            .slicers
+            .iter()
+            .filter(|(_, s)| s.kind == slicer)
+            .map(|(name, _)| name)
+            .collect();
+        match names.as_slice() {
+            [] => {
+                let table = if self.config.slicers.is_empty() {
+                    "[slicer]".to_owned()
+                } else {
+                    format!("[slicers.{slicer}]")
+                };
+                Err(format!(
+                    "This printer needs {title}, and the file has no table for it. Add {table} with kind = \"{slicer}\", then run init --add again. Nothing was written."
+                ))
+            }
+            [name] => Ok(Some((*name).clone())),
+            _ => {
+                let Some(ask) = session.ask.as_deref_mut() else {
+                    return Err(format!(
+                        "The file has more than one {title} table, and choosing one with a flag is not supported yet. Run init --add on a terminal. Nothing was written."
+                    ));
+                };
+                let listed: Vec<_> = names.iter().map(|n| crate::terminal_line(n)).collect();
+                ask.say(&format!(
+                    "{title} tables in the file: {}",
+                    listed.join(", ")
+                ))?;
+                loop {
+                    let answer = ask.line("Slicer table name: ")?;
+                    if let Some(name) = names.iter().find(|n| ***n == answer) {
+                        return Ok(Some((*name).clone()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(crate::config::MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// `original` unchanged, then a blank line and `block` in the file's line endings.
+fn append(original: &str, block: &str) -> String {
+    let end = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut text = original.to_owned();
+    if !text.ends_with('\n') {
+        text.push_str(end);
+    }
+    text.push_str(end);
+    text.push_str(&block.replace('\n', end));
+    text
 }
 
 fn shell_path(path: &Path) -> String {
@@ -402,6 +627,8 @@ struct Answers {
     storage: Option<String>,
     slug: Option<String>,
     slicer: Option<&'static str>,
+    /// The existing file's slicer table that `--add` names in the printer.
+    slicer_table: Option<String>,
     profiles: Option<[String; 3]>,
     id: String,
     name: String,
@@ -608,6 +835,15 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
 
 /// Gathers answers from flags and, when `ask` is given, questions; returns checked config text.
 pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> {
+    build_onto(flags, ask, None)
+}
+
+/// `build`, or with `existing` the same file with one printer appended.
+fn build_onto(
+    flags: &Flags,
+    ask: Option<&mut dyn Ask>,
+    existing: Option<&Existing>,
+) -> Result<Setup, String> {
     let mut session = Session { ask };
     let kind = match &flags.kind {
         Some(name) => kind_by_name(&name.to_ascii_lowercase())?,
@@ -622,6 +858,9 @@ pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> 
         }
     };
     check_flags(flags, kind)?;
+    if let Some(existing) = existing {
+        existing.check_kind(kind)?;
+    }
     let mut answers = Answers {
         port: flags.port,
         ..Answers::default()
@@ -669,6 +908,11 @@ pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> 
         Address::None => {}
     }
     secrets(flags, kind, &mut session, &mut answers)?;
+    let needs_trust =
+        kind.name == "bambu" && answers.cert_sha256.is_none() && answers.ca_file.is_none();
+    if needs_trust && existing.is_some() {
+        return Err("Adding a Bambu printer without --cert-sha256 or --ca-file is not supported yet, because other commands could not load the file. Write it to its own file with init --output FILE, read its fingerprint with fingerprint, then run init --add with --cert-sha256. Nothing was written.".into());
+    }
     if kind.name == "repetier" {
         answers.slug = Some(session.required(
             flags.slug.as_ref(),
@@ -706,18 +950,32 @@ pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> 
     } else {
         kind.model
     };
+    let default_name = match existing {
+        Some(existing) => existing.free_name(default_name),
+        None => default_name.to_owned(),
+    };
     answers.name = session.required(
         flags.name.as_ref(),
         "name",
         "Printer name, shown in lists",
-        Some(default_name),
+        Some(&default_name),
     )?;
+    if existing.is_some_and(|e| e.has_name(&answers.name)) {
+        return Err("The file already has a printer with that name. Run init --add again with another name (--name). Nothing was written.".into());
+    }
+    let mut default_id = slug(&answers.name);
+    if let Some(existing) = existing {
+        default_id = existing.free_id(&default_id);
+    }
     answers.id = session.required(
         flags.id.as_ref(),
         "id",
         "Printer id, used in commands",
-        Some(&slug(&answers.name)),
+        Some(&default_id),
     )?;
+    if existing.is_some_and(|e| e.has_id(&answers.id)) {
+        return Err("The file already has a printer with that id. Run init --add again with another id (--id). Nothing was written.".into());
+    }
     answers.model = session.required(
         flags.model.as_ref(),
         "model",
@@ -725,11 +983,20 @@ pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> 
         Some(kind.model),
     )?;
     if kind.slicing != Slicing::None {
-        slicing(flags, kind, &mut session, &mut answers)?;
+        slicing(flags, kind, &mut session, &mut answers, existing)?;
     }
-    let text = render(kind, &answers);
-    let needs_trust =
-        kind.name == "bambu" && answers.cert_sha256.is_none() && answers.ca_file.is_none();
+    let text = match existing {
+        Some(existing) => {
+            let mut block = Text(String::new());
+            printer_table(&mut block, kind, &answers);
+            let text = append(&existing.text, &block.0);
+            if text.parse::<toml::Table>().is_err() {
+                return Err("A [[printers]] table cannot be added to this file, which lists printers as printers = [...]. Rewrite that list as [[printers]] tables, then run init --add again. Nothing was written.".into());
+            }
+            text
+        }
+        None => render(kind, &answers),
+    };
     let enrollment = needs_trust.then_some(answers.id.as_str());
     crate::config::Config::from_text(&text, enrollment)
         .map_err(|err| format!("{err} No file was written."))?;
@@ -873,7 +1140,13 @@ fn slicing(
     kind: &Kind,
     session: &mut Session<'_>,
     answers: &mut Answers,
+    existing: Option<&Existing>,
 ) -> Result<(), String> {
+    // With a file to add to, offer the slicer it already has.
+    let usual = match existing {
+        Some(e) if e.has_slicer("orcaslicer") && !e.has_slicer("prusaslicer") => "orcaslicer",
+        _ => "prusaslicer",
+    };
     let fixed = match kind.slicing {
         Slicing::Prusa => Some("prusaslicer"),
         Slicing::Orca => Some("orcaslicer"),
@@ -898,18 +1171,21 @@ fn slicing(
         }
         (None, Some(s)) if s == "orcaslicer" => "orcaslicer",
         (None, Some(_)) => "prusaslicer",
-        (None, None) if session.ask.is_none() => "prusaslicer",
+        (None, None) if session.ask.is_none() => usual,
         (None, None) => {
             session.say("  1. prusaslicer  PrusaSlicer")?;
             session.say("  2. orcaslicer   OrcaSlicer")?;
             session.choose(
                 "Installed slicer (number or name)",
                 &["prusaslicer", "orcaslicer"],
-                Some(0),
+                Some(usize::from(usual == "orcaslicer")),
             )?
         }
     };
     answers.slicer = Some(slicer);
+    if let Some(existing) = existing {
+        answers.slicer_table = existing.slicer_table(slicer, session)?;
+    }
     let defaults = profile_defaults(slicer);
     session.say(&format!(
         "Enter the exact preset names from {}. {}",
@@ -1083,10 +1359,19 @@ fn render(kind: &Kind, a: &Answers) -> String {
         t.line("timeout_seconds = 600");
     }
     t.line("");
+    printer_table(&mut t, kind, a);
+    t.0
+}
+
+fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
     t.line("[[printers]]");
     if kind.name != "simulated" {
         t.comment(kind.about);
         t.string("kind", kind.name);
+    }
+    if let Some(name) = &a.slicer_table {
+        t.comment("The [slicers.<name>] table that slices for this printer.");
+        t.string("slicer", name);
     }
     t.comment("Short id for commands, such as dutchman-print pause <id>. Use letters,\ndigits, hyphens, and underscores.");
     t.string("id", &a.id);
@@ -1094,7 +1379,7 @@ fn render(kind: &Kind, a: &Answers) -> String {
     t.string("name", &a.name);
     t.comment("Printer model, as free text.");
     t.string("model", &a.model);
-    printer_fields(&mut t, kind, a);
+    printer_fields(t, kind, a);
     if let (Some(slicer), Some([printer, print, filament])) = (a.slicer, &a.profiles) {
         t.comment(&format!(
             "Slicer presets, by their exact names in {}.\n{}\n\
@@ -1107,7 +1392,6 @@ fn render(kind: &Kind, a: &Answers) -> String {
         t.string("print_profile", print);
         t.string("filament_profile", filament);
     }
-    t.0
 }
 
 fn printer_fields(t: &mut Text, kind: &Kind, a: &Answers) {
@@ -1308,15 +1592,19 @@ pub fn write(path: &Path, text: &str, force: bool) -> Result<(), String> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(format!("{shown} is a folder. Choose a file with --output."));
     }
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".init-{}", std::process::id()));
-    let staged = path.with_file_name(name);
+    let staged = staged_path(path);
     let result = write_new(&staged, text).and_then(|()| std::fs::rename(&staged, path));
     if let Err(err) = result {
         let _ = std::fs::remove_file(&staged);
         return Err(format!("Cannot write {shown}: {err}"));
     }
     Ok(())
+}
+
+fn staged_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".init-{}", std::process::id()));
+    path.with_file_name(name)
 }
 
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
@@ -1369,6 +1657,26 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_read_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "[backend]\nkind = \"simulated\"\n";
+        write_new(&path, original).unwrap();
+        let existing = Existing::read(&path).unwrap();
+        let edited = "[backend]\nkind = \"simulated\"\n# edited\n";
+        std::fs::write(&path, edited).unwrap();
+        assert_eq!(
+            existing.replace(&path, "replacement").unwrap_err(),
+            format!(
+                "{} changed while init was running, so it was not replaced. Run init --add again.",
+                path.display()
+            )
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        assert!(!staged_path(&existing.target).exists());
     }
 
     // Exercise the real stdin/stderr adapter in an isolated test process, so

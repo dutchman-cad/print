@@ -25,6 +25,8 @@ Not released yet. Tested against simulated printers.
    dutchman-print init
    ```
 
+   For each further printer, run `dutchman-print init --add`.
+
 3. Check that Print can read the printer:
 
    ```sh
