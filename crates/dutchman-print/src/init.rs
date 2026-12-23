@@ -240,7 +240,7 @@ impl Ask for Terminal {
     }
 
     fn secret(&mut self, prompt: &str) -> Result<String, String> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(quiet) = EchoOff::new() {
             let answer = self.line(prompt);
             drop(quiet);
@@ -253,6 +253,9 @@ impl Ask for Terminal {
         self.line(prompt)
     }
 }
+
+#[cfg(windows)]
+use crate::console_echo::EchoOff;
 
 /// Hides typed characters until dropped, and restores them if Ctrl-C ends the program first.
 #[cfg(unix)]
@@ -1459,7 +1462,7 @@ mod tests {
                         .count(),
                     1
                 );
-                assert!(stderr.contains("First secret: Second secret: "));
+                assert!(stderr.contains("including secrets.\nFirst secret: Second secret: "));
             }
         }
     }

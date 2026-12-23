@@ -24,6 +24,8 @@ pub mod bambu;
 pub mod check;
 pub mod config;
 pub mod confirmation;
+#[cfg(any(windows, test))]
+mod console_echo;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;

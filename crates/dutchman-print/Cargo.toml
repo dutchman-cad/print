@@ -41,6 +41,9 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.5", features = ["termios", "fs", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
+
 [dev-dependencies]
 tokio = { version = "1.47", features = ["test-util"] }
 bytes = "1"
