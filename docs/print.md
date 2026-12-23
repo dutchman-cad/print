@@ -257,7 +257,7 @@ Cura runs `slice -j <definition> -j <settings> ... -o <output> -l <input>`
 in the private job folder. Files are loaded in order; later settings override earlier
 ones. Paths resolve from Dutchman's working folder and must name existing files.
 At most 32 settings files are accepted. Do not set `datadir` for Cura. Install any inherited
-definitions required by your files.
+definitions required by your files; [`config-check --slicer`](#commands) names one that is missing.
 
 A printer whose slicer is Cura takes no `printer_profile`, `print_profile`, or
 `filament_profile`; the config is refused if one is set, and so is a job that names one. Every
@@ -586,14 +586,23 @@ preset names are looked up in the same list that `profiles` shows. Each item get
 | Result | Meaning | Exit status |
 |---|---|---|
 | `Found` | It is there. | |
-| `Missing` | It is not there, or a Cura file is not valid JSON or too large. A PrusaSlicer name is missing only when every vendor bundle could be read. | 1 |
-| `Refused` | It is there, and preparing a job would refuse it: two OrcaSlicer presets with one name, a damaged preset file, or a parent chain that is broken or goes in a circle. | 1 |
-| `Cannot tell` | Print cannot know, and the line says why: an old PrusaSlicer name (with the new one), a name that may be in a vendor bundle or behind a link that was not read, or a file or folder that cannot be read. | unchanged |
-| `Note` | Something is missing for a slicer that no printer uses. | unchanged |
+| `Missing` | It is not there, or a Cura file is not valid JSON or takes the configured files over 64 MiB. A PrusaSlicer name is missing only when every vendor bundle could be read. | 1 |
+| `Refused` | It is there, and preparing a job would refuse it: two OrcaSlicer presets with one name, a damaged preset file, or a parent chain that is broken or goes in a circle. Also Cura definitions that inherit from each other in a circle, which no job can use, and Cura files that exceed 256 files or 64 MiB with everything they inherit, which jobs for a real printer refuse. | 1 |
+| `Cannot tell` | Print cannot know, and the line says why: an old PrusaSlicer name (with the new one), a name that may be in a vendor bundle or behind a link that was not read, a Cura definition that the program may find in a folder Print does not know, or a file or folder that cannot be read. | unchanged |
+| `Note` | Something is missing or refused for a slicer that no printer uses. | unchanged |
 | `Nothing to check` | A printer with `slicer = "none"`, which takes only already sliced files. | unchanged |
 
-A parent preset that is not there is shown as `Missing`, with its name. With `--json`, the items
-are in `slicer_checks`, each with `slicer`, `printer` (null for programs and Cura files), `key`,
+A parent preset that is not there is shown as `Missing`, with its name.
+
+For Cura, the check follows `inherits` and the extruder definitions in `machine_extruder_trains`
+as preparing a job does: next to the file that names them, then in the `CURA_ENGINE_SEARCH_PATH`
+folders. Run it with the same `CURA_ENGINE_SEARCH_PATH` as `serve`. Inherited definitions get a
+line only when something is wrong. One that is not there is `Missing`, with the folders searched
+and the setting to change. It is `Cannot tell` when `path` is a script, which may give the engine
+other folders, or when two folders have a file with the same name and only one of them leads to
+the problem.
+
+With `--json`, the items are in `slicer_checks`, each with `slicer`, `printer` (null for programs and Cura files), `key`,
 `value`, `result` (`found`, `missing`, `refused`, `cannot_tell`, `note`, or `not_needed`), and
 `message` (null when found). When the config itself is refused, presets are not checked, but
 programs and Cura files are if the file can be read as TOML.

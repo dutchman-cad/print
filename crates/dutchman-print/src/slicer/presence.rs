@@ -1,6 +1,8 @@
 //! Whether each slicer's program, presets and Cura files are where preparation looks for them.
 //! Uses preparation's own lookups. Starts no program and writes nothing.
 
+mod cura_parents;
+
 use std::path::Path;
 
 use serde::Serialize;
@@ -22,7 +24,7 @@ pub enum Outcome {
     /// It is there, and preparing a job would refuse it.
     Refused,
     CannotTell,
-    /// Missing, for a slicer that no printer uses.
+    /// Missing or refused, for a slicer that no printer uses.
     Note,
     /// A printer that takes only already sliced files.
     NotNeeded,
@@ -103,10 +105,10 @@ pub(crate) fn check(
         } else {
             one.presets(&printers, installed, &mut items);
         }
-        // No job needs a slicer that no printer uses, so nothing missing there is a problem.
+        // No job needs a slicer that no printer uses, so nothing wrong there is a problem.
         if jobs.is_some() && printers.is_empty() {
             for item in items.iter_mut().skip(first) {
-                if item.result == Outcome::Missing {
+                if matches!(item.result, Outcome::Missing | Outcome::Refused) {
                     item.result = Outcome::Note;
                     item.message = item
                         .message
@@ -201,7 +203,19 @@ impl Slicer<'_> {
         if self.config.settings.len() > MAX_SETTINGS {
             return;
         }
+        let mut usable = Config {
+            definition: None,
+            settings: Vec::new(),
+            ..self.config.clone()
+        };
         for (key, path, state) in super::cura::configured_files(self.config) {
+            if matches!(state, FileState::Found | FileState::NotJson) {
+                if key == "definition" {
+                    usable.definition = Some(path.to_path_buf());
+                } else {
+                    usable.settings.push(path.to_path_buf());
+                }
+            }
             let setting = format!("{}.{key}", self.key);
             let (result, message) = match state {
                 FileState::Found => (Outcome::Found, String::new()),
@@ -224,6 +238,7 @@ impl Slicer<'_> {
             };
             items.push(self.item(key, Some(path), result, message));
         }
+        self.cura_parents(&usable, items);
     }
 
     fn presets(&self, printers: &[&Printer], installed: bool, items: &mut Vec<Item>) {

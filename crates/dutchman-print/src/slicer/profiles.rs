@@ -412,7 +412,7 @@ pub(super) fn data_folder(name: &str, slicer: &SlicerConfig) -> Result<PathBuf, 
 fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool, bool)>, String> {
     let category = kind.orca_category();
     let searched = super::searched(root, category);
-    Ok(super::catalog(root, category, &mut 0, &searched)
+    Ok(super::catalog(root, category, &mut 0, &searched)?
         .into_iter()
         .map(|entry| {
             let built_in = entry.path.starts_with(root.join("system"));

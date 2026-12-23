@@ -66,6 +66,20 @@ fn files(folder: &Path, found: &mut Vec<PathBuf>) {
 /// Runs both forms, checks that they agree, that nothing was written or started and that
 /// every item not found has a message, and returns the JSON report.
 fn both(root: &Path, text: &str, code: i32) -> Value {
+    both_with(root, text, code, &[])
+}
+
+/// `both` with these folders in CURA_ENGINE_SEARCH_PATH.
+fn both_with(root: &Path, text: &str, code: i32, search: &[&Path]) -> Value {
+    let run = |root: &Path, path: &Path, args: &[&str]| {
+        let mut command = cli(root, path);
+        command.args(args).env_remove("CURA_ENGINE_SEARCH_PATH");
+        if !search.is_empty() {
+            let folders = std::env::join_paths(search).unwrap();
+            command.env("CURA_ENGINE_SEARCH_PATH", folders);
+        }
+        command.output().unwrap()
+    };
     let path = config(root, text);
     let (mut before, mut after) = (Vec::new(), Vec::new());
     files(root, &mut before);
@@ -501,4 +515,202 @@ fn private_values_reused_as_names_are_hidden() {
     for private in ["SyntheticApiKey123", "127.0.0.1"] {
         assert!(!shown.contains(private), "{private} in {shown}");
     }
+}
+
+/// A definition with this parent, and one file for the engine that is not a script.
+struct Cura {
+    root: tempfile::TempDir,
+    text: String,
+}
+
+impl Cura {
+    fn new(parent: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let engine = program(root.path().join("engine"));
+        write(&engine, "synthetic binary");
+        let settings = root.path().join("quality.json");
+        write(&settings, "{}");
+        let definition = root.path().join("own/printer.def.json");
+        let text = cura(&engine, &definition, &settings);
+        let made = Self { root, text };
+        made.inherits("own/printer", parent);
+        made
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn inherits(&self, name: &str, parent: &str) {
+        let text = format!("{{\"inherits\": \"{parent}\"}}");
+        write(&self.path(&format!("{name}.def.json")), &text);
+    }
+
+    fn ends(&self, name: &str) {
+        write(&self.path(&format!("{name}.def.json")), "{}");
+    }
+
+    fn check(&self, code: i32, search: &[&str]) -> Value {
+        let folders: Vec<_> = search.iter().map(|name| self.path(name)).collect();
+        let folders: Vec<_> = folders.iter().map(PathBuf::as_path).collect();
+        both_with(self.root.path(), &self.text, code, &folders)
+    }
+}
+
+#[test]
+fn cura_parents_beside_the_file_and_in_a_search_folder_are_found() {
+    let c = Cura::new("middle");
+    c.inherits("own/middle", "base");
+    c.ends("own/base");
+    let report = c.check(0, &[]);
+    assert_eq!(report["slicer_checks"].as_array().unwrap().len(), 4);
+    assert_eq!(results(&report, ".definition"), ["found"]);
+
+    // The last parent moves to another folder, which only the search path names.
+    std::fs::remove_file(c.path("own/base.def.json")).unwrap();
+    c.ends("shared/base");
+    let report = c.check(1, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "missing"]);
+    let report = c.check(0, &["empty", "shared"]);
+    assert_eq!(results(&report, ".definition"), ["found"]);
+}
+
+#[test]
+fn a_missing_cura_parent_is_named_with_the_folders_and_the_setting() {
+    let c = Cura::new("middle");
+    c.inherits("own/middle", "Lost base");
+    let report = c.check(1, &["shared"]);
+    assert_eq!(report["problems"], serde_json::json!([]));
+    assert_eq!(results(&report, ".definition"), ["found", "missing"]);
+    assert_eq!(
+        items(&report, ".definition")[1]["value"],
+        "Lost base.def.json"
+    );
+    for part in ["own", "shared"] {
+        says(&report, ".definition", &c.path(part).display().to_string());
+    }
+    let from = c.path("own/middle.def.json").display().to_string();
+    says(&report, ".definition", &format!("{from} inherits from"));
+    says(&report, ".definition", "set slicers.engine.definition");
+
+    // A folder without access may have it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let closed = c.path("closed");
+        std::fs::create_dir(&closed).unwrap();
+        let mode = |mode| std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        // Root is never refused, so there is nothing to see then.
+        let refused = std::fs::read_dir(&closed).is_err();
+        let path = config(c.root.path(), &c.text);
+        let out = cli(c.root.path(), &path)
+            .args(["config-check", "--slicer", "--json"])
+            .env("CURA_ENGINE_SEARCH_PATH", &closed)
+            .output();
+        mode(0o700).unwrap();
+        if refused {
+            let report = json(out.unwrap());
+            assert_eq!(results(&report, ".definition"), ["found", "cannot_tell"]);
+            says(&report, ".definition", "no access");
+        }
+    }
+
+    // Without a printer that slices, no job needs it.
+    let idle = c.text.replace("slice = true", "slice = false");
+    let report = both(c.root.path(), &idle, 0);
+    assert_eq!(results(&report, ".definition"), ["found", "note"]);
+}
+
+#[test]
+fn a_cura_parent_that_a_script_may_supply_is_not_called_missing() {
+    let c = Cura::new("base");
+    program(c.path("engine"));
+    let report = c.check(0, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "cannot_tell"]);
+    says(&report, ".definition", "The program is a script");
+    assert!(!c.path("engine.started").exists());
+}
+
+#[test]
+fn cura_extruder_definitions_and_parents_of_settings_are_checked() {
+    let c = Cura::new("base");
+    write(
+        &c.path("own/base.def.json"),
+        r#"{"metadata": {"machine_extruder_trains": {"0": "left", "1": "right"}}}"#,
+    );
+    c.ends("own/left");
+    write(&c.path("quality.json"), r#"{"inherits": "other"}"#);
+    let report = c.check(1, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "missing"]);
+    assert_eq!(items(&report, ".definition")[1]["value"], "right.def.json");
+    says(&report, ".definition", "names this extruder definition");
+    assert_eq!(results(&report, ".settings"), ["found", "missing"]);
+    says(&report, ".settings", "set slicers.engine.settings");
+
+    c.ends("own/right");
+    c.ends("other");
+    c.check(0, &[]);
+    write(&c.path("own/right.def.json"), "not JSON");
+    let report = c.check(1, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "missing"]);
+    says(&report, ".definition", "not valid JSON");
+}
+
+#[test]
+fn circular_cura_parents_are_refused() {
+    let c = Cura::new("a");
+    c.inherits("own/a", "b");
+    c.inherits("own/b", "a");
+    let report = c.check(1, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "refused"]);
+    says(&report, ".definition", "has cyclic inheritance");
+    let [a, b] = ["a", "b"].map(|n| c.path(&format!("own/{n}.def.json")).display().to_string());
+    says(&report, ".definition", &format!("{a}, {b}, {a}"));
+
+    // A second file with the same name may be the one the program uses.
+    c.ends("shared/a");
+    let report = c.check(0, &["shared"]);
+    assert_eq!(results(&report, ".definition"), ["found", "cannot_tell"]);
+    says(&report, ".definition", "may have cyclic inheritance");
+
+    // The same folder twice is still one file.
+    let report = c.check(1, &["own", "own/../own"]);
+    assert!(results(&report, ".definition").contains(&"refused".to_owned()));
+}
+
+#[test]
+fn missing_after_a_choice_between_two_cura_files_is_uncertain() {
+    let c = Cura::new("base");
+    c.ends("own/base");
+    c.inherits("shared/base", "gone");
+    let report = c.check(0, &["shared"]);
+    assert_eq!(results(&report, ".definition"), ["found", "cannot_tell"]);
+    says(&report, ".definition", "Print does not know which one");
+}
+
+#[test]
+fn too_many_or_too_large_cura_parents_are_refused_in_preparations_words() {
+    let limit = "exceed 256 files or 64 MiB with their inherited definitions";
+    let c = Cura::new("d0");
+    for i in 0..300 {
+        c.inherits(&format!("own/d{i}"), &format!("d{}", i + 1));
+    }
+    c.ends("own/d300");
+    let report = c.check(1, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "refused"]);
+    says(&report, ".definition", limit);
+
+    // Each file is small enough; together they are not.
+    let c = Cura::new("half");
+    let half = c.path("own/half.def.json");
+    let text = format!("{{\"inherits\": \"rest\"}}{}", " ".repeat(33 << 20));
+    write(&half, &text);
+    write(&c.path("own/rest.def.json"), &text);
+    let report = c.check(1, &[]);
+    assert_eq!(results(&report, ".definition"), ["found", "refused"]);
+    says(&report, ".definition", limit);
+    std::fs::remove_file(c.path("own/rest.def.json")).unwrap();
+    c.ends("own/rest");
+    c.check(0, &[]);
 }
