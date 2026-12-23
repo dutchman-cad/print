@@ -1933,7 +1933,8 @@ mod tests {
                 &flags,
                 kind_by_name("moonraker").unwrap(),
                 &mut Session { ask: None },
-                &mut Answers::default()
+                &mut Answers::default(),
+                None,
             )
             .unwrap_err(),
             "Set --slicer to prusaslicer or orcaslicer."
