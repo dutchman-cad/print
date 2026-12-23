@@ -85,9 +85,14 @@ struct Configured {
     printers: Vec<String>,
 }
 
-const PRUSA_NOTE: &str = "PrusaSlicer system presets are not listed yet; these are user presets.";
-const CURA_NOTE: &str =
-    "Cura uses settings files, not preset names. Set slicer.definition and slicer.settings.";
+/// A note about the listing itself. No printer is involved, so it isn't a not-sent message.
+fn note(kind: &str) -> &'static str {
+    if kind == "cura" {
+        "Cura uses settings files, not preset names. Set slicer.definition and slicer.settings."
+    } else {
+        "PrusaSlicer system presets are not listed yet; these are user presets."
+    }
+}
 
 /// Lists the presets of every configured slicer, or of the one named.
 pub fn list(config: &Config, slicer: Option<&str>, kind: Option<Kind>) -> Result<Report, String> {
@@ -135,10 +140,10 @@ fn one(config: &Config, name: &str, slicer: &SlicerConfig, kind: Option<Kind>) -
     };
     match slicer.kind.as_str() {
         "cura" => {
-            report.note = Some(CURA_NOTE);
+            report.note = Some(note("cura"));
             return report;
         }
-        "prusaslicer" => report.note = Some(PRUSA_NOTE),
+        "prusaslicer" => report.note = Some(note("prusaslicer")),
         _ => (),
     }
     // The printers preparation would send to this slicer.
@@ -372,7 +377,7 @@ impl Report {
                     ));
                 }
             }
-            if slicer.note != Some(CURA_NOTE)
+            if slicer.note != Some(note("cura"))
                 && slicer.presets.is_empty()
                 && slicer.not_found.is_empty()
                 && slicer.not_checked.is_empty()
