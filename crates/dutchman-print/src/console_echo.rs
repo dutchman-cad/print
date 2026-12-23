@@ -57,7 +57,7 @@ async fn restore_after(
 }
 
 #[cfg(windows)]
-pub(crate) use windows::EchoOff;
+pub(crate) use windows::{watch, EchoOff};
 
 #[cfg(windows)]
 mod windows {
@@ -110,11 +110,30 @@ mod windows {
                     tokio::select! { _ = interrupt.recv() => {} _ = end.recv() => {} }
                 };
                 restore_after(stop, console, saved).await;
-                let _ = writeln!(io::stderr(), "\nStopped. No file was written.");
-                std::process::exit(130);
+                crate::private_write::stop(130);
             });
             true
         })
+    }
+
+    /// Stops through `private_write` on Ctrl-C or Ctrl-Break, for a write that follows no
+    /// hidden question.
+    pub(crate) fn watch() {
+        static WATCHING: std::sync::Once = std::sync::Once::new();
+        WATCHING.call_once(|| {
+            use tokio::signal::windows::{ctrl_break, ctrl_c};
+            let (Ok(runtime), Ok(mut interrupt), Ok(mut end)) = (
+                tokio::runtime::Handle::try_current(),
+                ctrl_c(),
+                ctrl_break(),
+            ) else {
+                return;
+            };
+            runtime.spawn(async move {
+                tokio::select! { _ = interrupt.recv() => {} _ = end.recv() => {} }
+                crate::private_write::stop(130);
+            });
+        });
     }
 
     #[cfg(test)]

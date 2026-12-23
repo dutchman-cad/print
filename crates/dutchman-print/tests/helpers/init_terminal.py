@@ -53,8 +53,6 @@ try:
             read(0.1)
         used = found + len(prompt)
         if answer is None:
-            # Let the runtime register its Ctrl-C listener before sending it.
-            time.sleep(0.2)
             child.send_signal(signal.SIGINT)
         else:
             os.write(master, answer.encode() + b'\n')
