@@ -1256,10 +1256,7 @@ async fn stop(
         .job_id
         .as_deref()
         .ok_or_else(|| bad("Read a live job before stopping."))?;
-    let name = observed
-        .job_name
-        .as_deref()
-        .ok_or_else(|| bad("Read a live job before stopping."))?;
+    let name = observed.job_name.as_deref().unwrap_or_default();
     if unreadable {
         // Save nothing: that would replace the files someone has to repair.
         let stopped = app

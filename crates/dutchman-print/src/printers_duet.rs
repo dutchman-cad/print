@@ -277,10 +277,10 @@ impl Printers {
         use tokio::time::{sleep, timeout_at, Instant};
         let fresh = client.snapshot().await.map_err(before_send)?;
         if fresh.file.as_deref() != Some(identity)
-            || fresh.printer.job_name.as_deref() != Some(name)
+            || fresh.printer.job_name.as_deref().unwrap_or_default() != name
             || !matches!(
                 fresh.status.as_deref(),
-                Some("processing" | "paused" | "pausing")
+                Some("processing" | "paused" | "pausing" | "busy")
             )
         {
             return Err(Error::NotSent(
@@ -288,7 +288,7 @@ impl Printers {
             ));
         }
         if fresh.status.as_deref() != Some("paused") {
-            if fresh.status.as_deref() == Some("processing") {
+            if matches!(fresh.status.as_deref(), Some("processing" | "busy")) {
                 client.gcode("M25").await?;
             }
             log_line!("Pause before Stop is pending. Waiting for fresh status; do not repeat the command.");

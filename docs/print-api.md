@@ -729,8 +729,9 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
-live name, and optional live file path must still match.
+For cancel, Stop, pause, and resume, progress and detail may advance; live identity, live name,
+and optional live file path must still match. The state must match too, except for Stop: the same
+job can still be stopped after it goes from heating to printing, or pauses.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report [`sent: false`](#how-the-service-knows-nothing-was-sent) in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -742,7 +743,12 @@ challenges and reused header values also return 409 with
 `This confirmation is no longer available. Ask for a new confirmation.` Issuance can refuse with
 `This action is not possible now. Read fresh status and check bed clearance.`,
 `This job has no saved review. Prepare and review the job again.`, or `Resolve Bambu alerts before starting: {detail}.`
-(the last message includes the safe alert detail). Obtain a new challenge and confirmation;
+(the last message includes the safe alert detail). A Stop review with no live job to name
+returns 409 with `"sent": false` and one of
+`No print job is running on this printer. Nothing was sent.`,
+`This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.`, or
+`The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.`
+Obtain a new challenge and confirmation;
 never automatically repeat Start after an [uncertain](print.md#words-used-here) result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
@@ -1134,6 +1140,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | No matching live job for this command. Read status to reconcile the printer. | Nothing was sent |
 | No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
 | No matching tracked job. Read status to reconcile the printer. | Nothing was sent |
+| No print job is running on this printer. Nothing was sent. | Nothing was sent |
 | No printing module is installed, so this machine is not a printer right now. | Check `sent` |
 | Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Nothing was sent |
 | OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | Check `sent` |
@@ -1252,6 +1259,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The printer has no active job. Read fresh status before another action. | Nothing was sent |
 | The printer is busy or its readiness is unknown. Check printer status before starting. | Check `sent` |
 | The file has no nozzle diameter, so it cannot be checked. In the slicer's start G-code, add the comment line ; nozzle_diameter = 0.4, with the size the file is sliced for. Then export the file again. | Check `sent` |
+| The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls. | Nothing was sent |
 | The printer reports a different mainboard than mainboard_id. Check the configured host. | Check `sent` |
 | The proposed printer changed. Ask for a new queue confirmation. | Check `sent` |
 | The right-aligned-five convention supports at most four filaments and slots 0–3. | Check `sent` |
@@ -1277,9 +1285,9 @@ does not say so, it adds “Nothing happened at the printer.”
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
 | This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
-| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
+| This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls. | Nothing was sent |
 | This printer does not support this action. Choose a supported control. | Check `sent` |
 | This printer does not support {action}. Choose a supported control. | Nothing was sent |
 | This sliced 3MF has several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: {plates}. | Check `sent` |
@@ -1340,8 +1348,11 @@ bambu_ftps.rs e6507e0ad34758d7f11d72fe6685a05dd7afd14bc4992c29edbe593dc9904d65
 bambu_ftps.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 bambu_ftps.rs fec6d95dc68fcfb3e5f4324efb255287a7a256ba1fbcbb10f5f5012492ad048c
 confirmation.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
+confirmation.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 confirmation.rs 458f7ad60b0054a8038e21172dd4ed12d44f8d99850633db42e72fb381219e72
+confirmation.rs 96de41ddb35495fe35803e0911c7181e254dca16aa848a282bc94ddae52c808f
 confirmation.rs a723aaf9a565c131bcaca64bcf9481a3ec70c5ddeb428c888508d274aaa6a77f
+confirmation.rs c493038b05118257194551abbbca1c8e1b83beb1cb7b8b7e020bc51a6ea0093e
 confirmation.rs f68fc5345a35bd6328c8b8c60c152d89c6f4332bfae1206e697bab9f22c448e4
 duet.rs 113be0e7003398a62e3790bddf8f6f91319d7698a11c93089f3da636cadc676d
 duet.rs 4b7d58ac66e2d2b023322609f9392c8b3d79e0f821283c2ed54c21d88a1ff877
@@ -1605,7 +1616,9 @@ end-not-sent-boundaries -->
 `POST /api/v1/printers/{id}/stop` stops the freshly challenged live execution, including
 work started from a printer screen or another client. Request a `stop` challenge without
 `job`; show its summary including the live name, identity, state and progress. Stop is
-available in printing, paused and attention, requires no bed acknowledgement, and withdraws
+available in printing, paused, attention, busy and error when `job_id` names a live job. The
+summary says when the job's name is not known. An identity kept from a job that already ended
+is not a live job. Stop requires no bed acknowledgement, and withdraws
 clearance even if its result is [uncertain](print.md#words-used-here). Identity or name replacement refuses the
 command; progress changes are allowed. The backend rechecks the identity before sending.
 Success returns fresh Printer JSON and updates a matching tracked job to its confirmed
