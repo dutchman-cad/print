@@ -17,7 +17,8 @@ Build `dutchman-print` from this checkout with Rust 1.89 or newer:
 cargo build --locked -p dutchman-print
 ```
 
-It is not released yet; testing uses simulated printers. Put the executable beside
+It is not released yet; testing uses simulated printers. Packages for Homebrew, winget, Scoop,
+and Arch Linux come with a later release; there are none to install yet. Put the executable beside
 `dutchman` or on `PATH` to use `dutchman printers` and `dutchman print`.
 Before relying on a printer, work through the [hardware checklist](hardware-checklist.md).
 
@@ -2312,6 +2313,39 @@ fragments. `--write` refuses a candidate, so its fragments remain for the final 
 assembling fragments. If a version section already exists, it supplies the notes instead.
 After hardware testing, check the archives, checksums, and notes, then publish manually
 on GitHub. Publishing is never a workflow step.
+
+### Package managers
+
+`scripts/package-managers.py` writes the Homebrew formula, winget manifests, Scoop manifest, and
+Arch package for a final release. It only writes files: a person publishes them, after the
+release itself is published. Do not add an install command to the guide before its package exists.
+
+1. Check out the release tag, download the checksums, and write the packages into a new folder:
+
+   ```sh
+   gh release download vX.Y.Z -R dutchman-cad/print -p '*.sha256' -D target/checksums
+   python3 scripts/package-managers.py X.Y.Z target/checksums target/packages
+   ```
+
+   A release candidate, or a missing, repeated, or unknown checksum, is refused and nothing is
+   written. The checksums can also be in one file.
+2. Try each package on its own system, and check that `dutchman-print --version` names the
+   release and that nothing runs in the background after installing.
+3. Publish each one from your own account:
+
+| Package manager | Try it | Publish it |
+|---|---|---|
+| Homebrew | In a local tap: `brew audit --strict --formula`, `brew install`, `brew test`, then `brew services start dutchman-print` and `stop` | Commit `homebrew/Formula/dutchman-print.rb` to `Formula/` in `dutchman-cad/homebrew-tap` |
+| winget | `winget validate --manifest FOLDER`, then `winget install --manifest FOLDER` | Open a pull request in `microsoft/winget-pkgs` with the `winget/manifests` folders |
+| Scoop | `scoop install PATH\dutchman-print.json` | Commit `scoop/bucket/dutchman-print.json` to `bucket/` in `dutchman-cad/scoop-bucket` |
+| Arch | In `arch/`: `makepkg --printsrcinfo` matches `.SRCINFO`, then `makepkg -si` | Push `PKGBUILD`, `.SRCINFO`, and `dutchman-print-bin.install` to the AUR repository `dutchman-print-bin` |
+
+No package starts Print by itself. Homebrew can run it with `brew services start dutchman-print`,
+without `sudo`. The others point to `dutchman-print service-file`, so publish them only for a
+release that has that command. On Windows, the packages name Microsoft's Visual C++ runtime,
+which the program needs: winget installs it, and Scoop suggests it.
+
+### Release checks
 
 CI checks the changelog, script tests, and release YAML without building release binaries:
 

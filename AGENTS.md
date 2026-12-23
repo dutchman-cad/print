@@ -19,6 +19,7 @@ installed slicers.
 | `changelog.d/` | Unreleased changes; one fragment per change. |
 | `scripts/changelog.py` | Changelog validation and assembly. |
 | `scripts/license-notices.py` | License texts of the crates in a release, and which licenses are allowed. |
+| `scripts/package-managers.py` | Homebrew, winget, Scoop, and Arch packages for a published release. |
 | `scripts/ci-scope.py` | Which CI jobs a pull request needs. |
 | `scripts/require-green-main.py` | Stops a release whose commit is not green on main. |
 
