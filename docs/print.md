@@ -49,6 +49,8 @@ job it is. If it does not report the job's name, the question says the name is n
 With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
 use its own controls. Your confirmation still counts if the same job goes from busy to printing
 in the meantime. If another job is running by then, nothing is sent, and you confirm again.
+While a Duet is cancelling, simulating, starting or updating, or OctoPrint is copying a file,
+there is no print for Stop to act on: the refusal says so, and you use the printer's own controls.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
@@ -57,7 +59,7 @@ in the meantime. If another job is running by then, nothing is sent, and you con
 | [Moonraker](#moonraker-klipper), [Snapmaker U1](#snapmaker-u1) | Cancels the matching history execution and filename. |
 | [Bambu](#bambu-lab-lan-control-experimental) | With `lan_control = true`, stops the matching subtask and start time over MQTT; reconnect never replays a sent command. |
 | [Bambu](#bambu-lab-lan-control-experimental), control disabled | Refuses printer Stop while `lan_control = false`, the default. Use the printer's own controls. |
-| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first and confirms the pause, then sends `M0` for the matching file. An already paused job gets only `M0`. |
+| [Duet](#duet-reprapfirmware-standalone), including DSF | Pauses a running job first (also during a tool change or resume) and confirms the pause, then sends `M0` for the matching file. An already paused job gets only `M0`. If the pause is not confirmed in time, as while heating, the message says so: confirm Stop again once it shows paused. |
 | [Elegoo resin](#elegoo-sdcp) | Sends command 130 for the matching task and filename; requires STOPPED for that task. See the linked section for reconnect checks. |
 | [Repetier-Server](#repetier-server), [Elegoo Centauri](#elegoo-sdcp), [Snapmaker 2.0, J1 and Artisan](#snapmaker-20-and-j1artisan) | Refuses printer Stop. Use Cancel for tracked Repetier work; stop external work or monitoring-only printers through their own controls. |
 | PrusaLink, reconnect | A replacement connection uses the original four-second send budget; expiry sends nothing, and a reconnect in time sends Stop once. |
@@ -1756,9 +1758,10 @@ status and never causes a second Start. See the [G-code reference](https://docs.
 Pause sends `M25` and resume `M24`, only for the live file this companion started. Cancel
 and printer Stop use `M0`, which cancels only a paused job: a running job is first paused
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
-sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
-to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
+sent once. Start and cancel wait up to 25 seconds for matching status, and pause and resume up
+to 10 seconds. `M0` must go out within four seconds of confirming Stop or Cancel, so the wait
+for that pause ends there; if the pause is not confirmed, `M0` is [not sent](#words-used-here),
+and the pause may still take effect. Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked

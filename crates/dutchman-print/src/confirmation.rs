@@ -91,16 +91,6 @@ fn storage_error() -> Error {
             .into(),
     )
 }
-/// Why a printer has no job that Stop could name. Said before anything is sent.
-fn nothing_to_stop(printer: &Printer) -> Error {
-    if printer.state == PrinterState::Offline {
-        Error::NotSent("The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.".into())
-    } else if printer.state == PrinterState::Idle || printer.job_id.is_some() {
-        Error::NotSent("No print job is running on this printer. Nothing was sent.".into())
-    } else {
-        Error::NotSent("This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.".into())
-    }
-}
 fn refused() -> Error {
     Error::NotSent("This confirmation is no longer available. Ask for a new confirmation.".into())
 }
@@ -274,7 +264,7 @@ impl Confirmations {
             }
             "stop" => {
                 if job.is_none() && !printer.has_live_job() {
-                    return Err(nothing_to_stop(&printer));
+                    return Err(printer.nothing_to_stop());
                 }
                 job.is_none()
             }

@@ -23,11 +23,14 @@ impl Printers {
         self.check_action(printer, "stop")?;
         let mut guard = self.stop_machine(printer).await?;
         let live = self.read_printer(printer, false).await?;
-        if live.job_id.as_deref() != Some(identity)
-            || live.job_name.as_deref().unwrap_or_default() != name
-            || live.job_path.as_deref() != job_path
-            || !live.has_live_job()
-        {
+        let same = live.job_id.as_deref() == Some(identity)
+            && live.job_name.as_deref().unwrap_or_default() == name
+            && live.job_path.as_deref() == job_path;
+        // The reviewed job is gone, or it is the same one and no longer a running print.
+        if live.job_id.is_none() || same && !live.has_live_job() {
+            return Err(live.nothing_to_stop());
+        }
+        if !same {
             return Err(Error::NotSent(
                 "The live job changed. Read fresh status and confirm Stop again.".into(),
             ));

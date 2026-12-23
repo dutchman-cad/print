@@ -118,14 +118,58 @@ impl Printer {
                 )
             )
         };
+        // Moonraker keeps the last execution's id after it ended in error.
+        let over = || {
+            self.detail
+                .as_deref()
+                .is_some_and(|d| d.split("; ").any(|part| part == JOB_ENDED))
+        };
         self.job_id.is_some()
+            && self.not_a_print().is_none()
             && match self.state {
                 PrinterState::Printing | PrinterState::Paused | PrinterState::Attention => true,
-                PrinterState::Busy | PrinterState::Error => !ended(),
+                // PrusaLink ERROR stays here: the job may still be held by the printer, and
+                // Stop names it by its id, so it cannot reach another job.
+                PrinterState::Busy | PrinterState::Error => !ended() && !over(),
                 PrinterState::Idle | PrinterState::Offline => false,
             }
     }
+    /// What the printer is doing instead, when it reports something Stop cannot act on as a
+    /// print: a Duet that is already cancelling or is not running the file, or an OctoPrint
+    /// file transfer.
+    pub(crate) fn not_a_print(&self) -> Option<Error> {
+        let busy = matches!(self.state, PrinterState::Busy | PrinterState::Error);
+        Some(match self.detail.as_deref()?.split("; ").next()? {
+            "cancelling" => Error::NotSent("The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls.".into()),
+            "simulating" => Error::NotSent("The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls.".into()),
+            "starting" => Error::NotSent("The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls.".into()),
+            "updating" => Error::NotSent("The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status.".into()),
+            "Sending file to SD"
+            | "Starting to send file to SD"
+            | "Transferring file to SD"
+            | "Transferring file to printer"
+                if busy =>
+            {
+                Error::NotSent("The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to.".into())
+            }
+            _ => return None,
+        })
+    }
+    /// Why this printer has no job that Stop could name. Said before anything is sent.
+    pub(crate) fn nothing_to_stop(&self) -> Error {
+        if self.state == PrinterState::Offline {
+            Error::NotSent("The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.".into())
+        } else if let Some(reason) = self.not_a_print() {
+            reason
+        } else if self.state == PrinterState::Idle || self.job_id.is_some() {
+            Error::NotSent("No print job is running on this printer. Nothing was sent.".into())
+        } else {
+            Error::NotSent("This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.".into())
+        }
+    }
 }
+/// Marks a status detail whose job id belongs to an execution that is over.
+pub(crate) const JOB_ENDED: &str = "job ended";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Options {

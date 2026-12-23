@@ -3801,6 +3801,47 @@ async fn stop_reaches_a_live_job_while_busy_or_in_error() {
 }
 
 #[tokio::test]
+async fn stop_after_a_print_ended_in_error_says_no_job_is_running() {
+    for ended in ["error", "klippy_shutdown"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "error".into();
+            m.history_state = ended.into();
+        }
+        let live = b.printer("test").await.unwrap();
+        assert_eq!(live.state, PrinterState::Error);
+        let error = b
+            .stop("test", "E123", "external.gcode", live.job_path.as_deref())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m == "No print job is running on this printer. Nothing was sent."),
+            "{ended}: {error}"
+        );
+        assert!(f.commands().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_an_error_state_whose_history_is_still_in_progress() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "error".into();
+        m.history_state = "in_progress".into();
+    }
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "error").await;
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
 async fn stop_confirmed_twice_at_once_sends_one_command() {
     let f = Fake::new().await;
     let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));

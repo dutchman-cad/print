@@ -22,7 +22,7 @@ use axum::{
     Router,
 };
 use dutchman_print::{
-    backend::{Backend, JobState, Options, PrinterState},
+    backend::{Backend, Error, JobState, Options, PrinterState},
     config::Config,
     octoprint::Client,
     printers::Printers,
@@ -1586,7 +1586,6 @@ async fn file_history_caps_and_missing_identity_refuse_fresh_status() {
 
 #[tokio::test]
 async fn review_refusals_and_invalid_upload_send_no_machine_commands() {
-    use dutchman_print::backend::Error;
     let fake = Fake::new().await;
     let client = Client::new(fake.config().printers.remove(0)).unwrap();
     let snapshot = client.snapshot().await.unwrap();
@@ -2483,15 +2482,37 @@ async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
 }
 
 #[tokio::test]
-async fn stop_reaches_a_live_job_while_busy_or_unnamed() {
-    for (state, reported, change) in [
-        ("Transferring file to SD", "busy", None),
-        (
-            "Printing",
-            "printing",
-            Some(("/job/file/display".into(), Some(json!("x".repeat(300))))),
-        ),
-    ] {
+async fn a_file_transfer_is_not_offered_as_a_print_to_stop() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = Some("external.gcode".into());
+        m.state = "Transferring file to SD".into();
+    }
+    let b = Printers::new(f.config()).unwrap();
+    let error = b
+        .stop(
+            "test",
+            "local/external.gcode",
+            "external.gcode",
+            Some("external.gcode"),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::NotSent(ref m) if m.contains("copying a file") && m.contains("Nothing was sent")),
+        "{error}"
+    );
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_unnamed() {
+    for (state, reported, change) in [(
+        "Printing",
+        "printing",
+        Some(("/job/file/display".into(), Some(json!("x".repeat(300))))),
+    )] {
         let f = Fake::new().await;
         {
             let mut m = f.shared.machine.lock().await;

@@ -3106,6 +3106,25 @@ async fn stop_reaches_a_live_job_while_busy_in_error_or_unnamed() {
 }
 
 #[tokio::test]
+async fn stop_for_a_job_that_is_gone_says_nothing_was_sent() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "ERROR".into();
+        m.id = 41;
+        m.optional = Some(("/job".into(), None));
+    }
+    let b = Printers::new(f.config()).unwrap();
+    let error = b.stop("test", "41", "gone.gcode", None).await.unwrap_err();
+    assert!(
+        matches!(error, dutchman_print::backend::Error::NotSent(ref m) if m.contains("Nothing was sent")),
+        "{error}"
+    );
+    let m = f.shared.machine.lock().await;
+    assert!(m.records.iter().all(|r| r.method != Method::DELETE));
+}
+
+#[tokio::test]
 async fn stop_reaches_a_job_print_started_when_its_name_is_missing() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
