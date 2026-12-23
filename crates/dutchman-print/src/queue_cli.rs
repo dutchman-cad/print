@@ -51,6 +51,25 @@ enum Command {
         yes: bool,
     },
 }
+
+/// The file's name as the job name, so the Start question says which part it is. Cut to the
+/// service's 256-byte field limit, keeping the `.3mf` ending.
+fn job_name(file: &std::path::Path) -> String {
+    let full = file.file_name().unwrap_or_default().to_string_lossy();
+    let (stem, ending) = full
+        .len()
+        .checked_sub(4)
+        .and_then(|at| full.split_at_checked(at))
+        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"))
+        .unwrap_or((&full, ""));
+    let mut name = dutchman_serve::upload::safe_name(stem);
+    while name.len() > 252 {
+        name.pop();
+    }
+    name.push_str(ending);
+    name
+}
+
 fn segment(text: &str) -> String {
     text.bytes()
         .map(|b| {
@@ -229,6 +248,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             kind,
         } => {
             use tokio::io::AsyncReadExt as _;
+            let name = job_name(&file);
             let mut bytes = Vec::new();
             tokio::fs::File::open(file)
                 .await
@@ -243,7 +263,11 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             let job = client
                 .request(
                     Method::POST,
-                    &format!("/api/v1/jobs?printer={}", segment(&printer)),
+                    &format!(
+                        "/api/v1/jobs?printer={}&name={}",
+                        segment(&printer),
+                        segment(&name)
+                    ),
                     bytes,
                     true,
                     false,
@@ -374,5 +398,21 @@ mod coverage_tests {
             "Queue request timed out. Read status before another dispatch."
         );
         server.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::job_name;
+    use std::path::Path;
+
+    #[test]
+    fn job_names_fit_the_field_limit_and_keep_their_ending() {
+        let long = format!("{}.3mf", "\u{4e00}".repeat(100));
+        let name = job_name(Path::new(&long));
+        assert_eq!(name, format!("{}.3mf", "\u{4e00}".repeat(84)));
+        assert_eq!(name.len(), 256);
+        assert_eq!(job_name(Path::new("a\tb.3mf")), "a_b.3mf");
+        assert_eq!(job_name(Path::new("part")), "part");
     }
 }

@@ -455,8 +455,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    dutchman_serve::prepare_data_dir(&data_dir)
-        .map_err(|_| "Cannot use the private data folder.")?;
+    dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
     if let Command::Serve {
         listen,
         user,
@@ -615,6 +614,15 @@ async fn confirm_action(
         .consume(backend, &challenge.id, &intent, None, WallClock.now())
         .await?;
     Ok(true)
+}
+
+/// Why the data folder cannot be used; a missing one is usually a place the user cannot write.
+fn data_dir_refusal(data: &std::path::Path) -> &'static str {
+    if data.symlink_metadata().is_ok() {
+        "Cannot use the private data folder."
+    } else {
+        "Cannot create the data folder. Choose a folder you can write to with --data-dir."
+    }
 }
 
 async fn command(
@@ -1051,7 +1059,7 @@ async fn real_command(
         }
         return Ok(());
     }
-    dutchman_serve::prepare_data_dir(data).map_err(|_| "Cannot use the private data folder.")?;
+    dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
     if let Command::Serve {
         listen,
         user,

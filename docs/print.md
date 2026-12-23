@@ -2337,7 +2337,8 @@ dutchman-print queue remove ENTRY_ID
 ```
 
 `add` uploads through the existing preparation route using `--printer`'s presets;
-`--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
+The queued job is named after the file (`bracket.3mf`), so its Start question says which
+part it is. `--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.
 A different printer gets a separate preparation and tracked job before Start review,
