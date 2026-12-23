@@ -4,6 +4,7 @@ pub(crate) mod cura;
 pub(crate) mod orca;
 #[doc(hidden)]
 pub mod output;
+mod placement;
 pub mod profiles;
 mod vendor;
 
@@ -329,15 +330,19 @@ impl Slicer {
                 last_lines(&err)
             ));
         }
-        let (mut prepared, plates) = tokio::task::spawn_blocking(move || {
+        let (mut prepared, plates, raised) = tokio::task::spawn_blocking(move || {
+            let raised = (model == ModelKind::ThreeMf)
+                .then(|| placement::note(&input))
+                .flatten();
             if !orca {
-                return output::finish(&input, &gcode, &archive, kind, false).map(|p| (p, 1));
+                return output::finish(&input, &gcode, &archive, kind, false)
+                    .map(|prepared| (prepared, 1, raised));
             }
             // The first plate can be empty, and then has no G-code.
             let plates = output::sliced_plates(&archive)?;
             let plate = plates.first().copied().unwrap_or(1);
             output::finish_plate(&input, &gcode, &archive, kind, true, plate)
-                .map(|prepared| (prepared, plates.len()))
+                .map(|prepared| (prepared, plates.len(), raised))
         })
         .await
         .map_err(|_| "Cannot read slicer output.".to_string())??;
@@ -347,6 +352,7 @@ impl Slicer {
         for note in [
             (plates > 1).then(|| orca::plates_note(plates, prepared.plate)),
             newer.then(|| orca::NEWER_NOTE.into()),
+            raised,
         ]
         .into_iter()
         .flatten()
