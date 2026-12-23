@@ -310,6 +310,9 @@ impl Simulated {
 }
 
 impl Backend for Simulated {
+    fn queue_setup(&self, printer: &str) -> Option<String> {
+        self.slicers.get(printer)?.setup()
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         let p = self.printers.iter().find(|p| p.id == printer)?;
         Some((
@@ -466,6 +469,13 @@ impl Backend for Simulated {
                 .find(|p| p.id == printer)
                 .ok_or(Error::NotFound)?;
             let estimate = if let Some(slicer) = self.slicers.get(printer) {
+                if slicer.setup().is_some()
+                    && (options.printer_profile.is_some()
+                        || options.print_profile.is_some()
+                        || options.filament_profile.is_some())
+                {
+                    return Err(Error::Refused(crate::slicer::CURA_NAMES.into()));
+                }
                 slicer
                     .prepare(input, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
