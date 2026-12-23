@@ -112,7 +112,7 @@ bytes, or the contents do not match the declared type. The upload size limit is 
 
 An already sliced file is kept as it is and passes the same checks as a freshly sliced one. Dutchman
 Print takes text G-code for printers that are sent text G-code, and a sliced 3MF, sent as an
-ordinary 3MF, for Bambu printers. It returns 400 for binary G-code, characters other than ASCII, a file
+ordinary 3MF, for Bambu printers. It returns 400 for binary G-code (by its contents, or by a `.bgcode` name in a form), characters other than ASCII, a file
 without G-code commands, or contents that do not match the declared type. It returns 409 when
 the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
 fields. `estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start

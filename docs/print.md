@@ -369,7 +369,10 @@ The file passes the same checks as one that Print sliced itself, including the n
 a Snapmaker U1, and every check before a Bambu Start. Time and filament come from the file's own
 comments. Print refuses:
 
-- Binary G-code (`.bgcode`), which is not supported yet. Turn it off in the slicer's printer settings.
+- Binary G-code (`.bgcode`), which is not supported yet. PrusaSlicer exports it by default for
+  many Prusa printers, including the MINI. Print cannot read the commands inside, so it cannot
+  check them. In PrusaSlicer, open Preferences, turn off "Use binary G-code when the printer
+  supports it", slice again, and export the `.gcode` file.
 - G-code with characters other than plain ASCII, with the line to correct.
 - A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
   G-code, add the comment line `; nozzle_diameter = 0.4` with the size the file is sliced for,

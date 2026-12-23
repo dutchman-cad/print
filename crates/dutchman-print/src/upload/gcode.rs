@@ -2,7 +2,7 @@
 
 use std::io::BufRead;
 
-use super::{storage, CheckError};
+use super::{storage, CheckError, BINARY_GCODE};
 
 /// Whether these bytes hold only the plain text that printers are sent.
 fn plain(bytes: &[u8]) -> bool {
@@ -89,7 +89,7 @@ pub(super) fn check(mut reader: impl BufRead) -> Result<(), CheckError> {
 }
 
 fn binary() -> CheckError {
-    "This is not text G-code. Binary G-code is not supported yet: turn it off in the slicer's printer settings and export the file again.".into()
+    BINARY_GCODE.into()
 }
 
 #[cfg(test)]

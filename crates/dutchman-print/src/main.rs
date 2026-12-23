@@ -903,8 +903,10 @@ async fn prepare_cli(
     use dutchman_print::backend::Error;
     options.validate().map_err(Error::Refused)?;
     let settings = dutchman_print::StorageConfig::default();
-    let model = ModelKind::from_name(file)
-        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, or text .gcode file.".into()))?;
+    let model = ModelKind::from_name(file).ok_or_else(|| {
+        let other = "Choose a .3mf, .stl, or text .gcode file.";
+        Error::Refused(dutchman_print::upload::refused_name(file, other).into())
+    })?;
     match model {
         ModelKind::ThreeMf => {}
         ModelKind::Stl => backend.check_stl(printer, &options)?,

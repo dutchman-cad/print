@@ -13,7 +13,7 @@ use tower::ServiceExt as _;
 const GCODE: &str = "; estimated printing time (normal mode) = 1m\n; filament used [mm] = 120\nG1 X0\n; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
 const NOTE: &str = "This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's model, build volume, or material. The file names the printer model 'Example MK9'; this printer is configured as 'Example'.";
 const PRESETS: &str = "This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model.";
-const NOT_TEXT: &str = "This is not text G-code. Binary G-code is not supported yet: turn it off in the slicer's printer settings and export the file again.";
+const NOT_TEXT: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 const IS_ZIP: &str =
     "This is a zip file, not text G-code. If it is a 3MF, name it .3mf, or send it as model/3mf.";
 const IS_STL: &str = "This is an STL, not G-code. Name it .stl, or send it as model/stl.";
@@ -381,4 +381,52 @@ async fn a_sliced_queue_entry_survives_a_restart_with_its_printer() {
     let proposals = reply(&app, request, 200).await;
     assert_eq!(proposals[0]["id"], entry["id"]);
     assert_eq!(proposals[0]["printer"], Value::Null);
+}
+
+/// A made-up binary G-code file: the file header and nothing else that Print reads.
+const BGCODE: &[u8] = b"GCDE\x01\0\0\0\x01\0";
+
+#[tokio::test]
+async fn binary_gcode_is_refused_by_name_and_by_content_with_how_to_export_text() {
+    for name in ["part.bgcode", "Part.BGCODE", "part.gcode"] {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join(name);
+        std::fs::write(&file, BGCODE).unwrap();
+        let file = file.to_str().unwrap();
+        for args in [
+            vec!["print", file, "--printer", "demo", "--json"],
+            vec!["check", "demo", "--prepare", file],
+        ] {
+            let out = cli(root.path(), CONFIG, &args);
+            assert!(!out.status.success(), "{name}");
+            assert!(stderr(&out).contains(NOT_TEXT), "{}", stderr(&out));
+        }
+        assert!(no_job_folders(&root.path().join("data")), "{name}");
+
+        let server = tempfile::tempdir().unwrap();
+        let app = app(server.path(), CONFIG, 1 << 20);
+        let error = reply(&app, form(name, "", BGCODE), 400).await;
+        assert_eq!(error, json!({ "error": NOT_TEXT }), "{name}");
+        assert!(no_job_folders(server.path()), "{name}");
+    }
+    let server = tempfile::tempdir().unwrap();
+    let app = app(server.path(), CONFIG, 1 << 20);
+    let error = reply(&app, raw("text/x.gcode", "", BGCODE.into()), 400).await;
+    assert_eq!(error, json!({ "error": NOT_TEXT }));
+    assert!(no_job_folders(server.path()));
+}
+
+#[test]
+fn queue_add_refuses_binary_gcode_before_anything_is_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("part.bgcode");
+    std::fs::write(&file, BGCODE).unwrap();
+    let file = file.to_str().unwrap();
+    // No server is running, so a request would fail with another message.
+    let out = cli(
+        root.path(),
+        CONFIG,
+        &["queue", "add", file, "--printer", "demo"],
+    );
+    assert_eq!(stderr(&out), format!("dutchman-print: {NOT_TEXT}\n"));
 }
