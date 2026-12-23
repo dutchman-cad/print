@@ -24,6 +24,7 @@ const NOT_A_3MF: &str =
 const NOT_AN_STL: &str =
     "This is text G-code, not an STL. Name it .gcode, or send it as text/x.gcode.";
 const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced file, or set a slicer for this printer in the configuration.";
+const PLATE_ONLY: &str = "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.";
 const QUEUE: &str =
     "This file is already sliced, so it can only be queued for the printer it was added for.";
 const CONFIG: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\n";
@@ -404,4 +405,48 @@ async fn a_sliced_queue_entry_survives_a_restart_with_its_printer() {
     let proposals = reply(&app, request, 200).await;
     assert_eq!(proposals[0]["id"], entry["id"]);
     assert_eq!(proposals[0]["printer"], Value::Null);
+}
+
+#[test]
+fn a_plate_is_refused_for_text_gcode_and_other_printers() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("part.gcode"), GCODE).unwrap();
+    std::fs::write(root.path().join("part.3mf"), archive()).unwrap();
+    for file in ["part.gcode", "part.3mf"] {
+        let output = cli(
+            root.path(),
+            CONFIG,
+            &["print", file, "--printer", "demo", "--plate", "2", "--json"],
+        );
+        assert!(!output.status.success(), "{file}");
+        assert!(stderr(&output).contains(PLATE_ONLY), "{}", stderr(&output));
+    }
+    assert!(no_job_folders(&root.path().join("data")));
+}
+
+#[tokio::test]
+async fn both_upload_forms_refuse_a_plate_that_cannot_be_chosen() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), CONFIG, 1 << 20);
+    for (request, status, message) in [
+        (
+            raw("text/x.gcode", "&plate=1", GCODE.into()),
+            409,
+            PLATE_ONLY,
+        ),
+        (form("part.gcode", "plate", GCODE.as_bytes()), 400, "plate"),
+        (raw("model/3mf", "&plate=1", archive()), 409, PLATE_ONLY),
+        (
+            raw("model/3mf", "&plate=0", archive()),
+            400,
+            "Use a whole number from 1",
+        ),
+    ] {
+        let error = reply(&app, request, status).await;
+        assert!(
+            error["error"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+    assert!(no_job_folders(root.path()));
 }

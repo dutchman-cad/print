@@ -333,6 +333,7 @@ impl Backend for Simulated {
                 print_profile: p.print_profile.clone(),
                 filament_profile: p.filament_profile.clone(),
                 name: None,
+                plate: None,
             },
         ))
     }

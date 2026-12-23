@@ -32,6 +32,9 @@ struct Prepared {
     remote: Option<String>,
     attempted: bool,
     filename: String,
+    /// The plate of the stored 3MF that is checked and started.
+    #[serde(default = "crate::sliced::first_plate")]
+    plate: u32,
     #[serde(default)]
     staged: Option<String>,
     profiles: Value,
@@ -1596,13 +1599,21 @@ impl Printers {
                 .find(|p| p.id == target.job.printer)
                 .ok_or(Error::NotFound)?;
             let name = target.filename.trim_end_matches(".gcode.3mf").to_owned();
-            let payload = crate::bambu::start_payload(profile, &target.filename, &name, &bytes)?;
+            let payload = crate::bambu::start_payload(
+                profile,
+                &target.filename,
+                &name,
+                &bytes,
+                target.plate,
+            )?;
             if target.info != payload {
                 return Err(refuse(
                     "Start configuration changed. Prepare and review again.",
                 ));
             }
-            client.upload(&target.filename, &bytes).await?;
+            client
+                .upload(&target.filename, &bytes, target.plate)
+                .await?;
             target.staged = Some(target.filename.clone());
             self.publish(target).await?;
             client.ready().await?;
@@ -1720,6 +1731,7 @@ impl Backend for Printers {
                 print_profile: p.print_profile.clone(),
                 filament_profile: p.filament_profile.clone(),
                 name: None,
+                plate: None,
             },
         ))
     }
@@ -1884,7 +1896,7 @@ impl Backend for Printers {
                             "Prepared file or printer changed. Prepare and review again.",
                         ));
                     }
-                    client.check_materials(&bytes).await?;
+                    client.check_materials(&bytes, target.plate).await?;
                 } else if target.attempted
                     && (target.remote.is_none() || target.remote != live.job_id)
                 {
@@ -2272,6 +2284,7 @@ impl Backend for Printers {
         if let Some(client) = self.snapmaker.get(printer) {
             return Err(client.refusal());
         }
+        crate::sliced::check_no_plate(options)?;
         self.slicer(printer)?
             .check_stl(profile, options)
             .map_err(Error::Refused)
@@ -2372,6 +2385,7 @@ impl Backend for Printers {
                         &filename,
                         filename.trim_end_matches(".gcode.3mf"),
                         &bytes,
+                        output.plate,
                     )?
                 } else {
                     Value::Null
@@ -2399,6 +2413,7 @@ impl Backend for Printers {
                         remote: None,
                         attempted: false,
                         filename,
+                        plate: output.plate,
                         profiles: self.profiles(printer)?,
                         history: Value::Null,
                         staged: None,
@@ -2500,6 +2515,7 @@ impl Backend for Printers {
                     remote: None,
                     attempted: false,
                     filename,
+                    plate: output.plate,
                     profiles,
                     history: Value::Null,
                     staged: None,
