@@ -749,7 +749,8 @@ async fn create_job(app: &Shared, request: Request) -> Result<Job, Problem> {
     };
     if result.is_err() {
         let _ = app.backend.forget(&id).await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let removed = dir.clone();
+        let _ = tokio::task::spawn_blocking(move || job_folders::remove(&removed)).await;
     }
     folder.keep();
     result
@@ -1405,6 +1406,12 @@ mod coverage_tests {
         fuzz_headers(&[]);
     }
 
+    /// A test keeps its own folder.
+    fn kept(app: &Shared, dir: &tempfile::TempDir) -> Arc<job_folders::Unfinished> {
+        let folder = job_folders::Unfinished::new(app.clone(), "synthetic", dir.path());
+        folder.keep();
+        folder
+    }
     pub(super) fn app(dir: &std::path::Path) -> Shared {
         app_with(dir, Arc::new(crate::backend::coverage_tests::Bare))
     }
@@ -1488,9 +1495,15 @@ mod coverage_tests {
                     "--test\r\nContent-Disposition: form-data; {disposition}\r\n\r\ntruncated"
                 )))
                 .unwrap();
-            let error = create_in(&app, &"a".repeat(32), dir.path(), request)
-                .await
-                .unwrap_err();
+            let error = create_in(
+                &app,
+                &"a".repeat(32),
+                dir.path(),
+                request,
+                &kept(&app, &dir),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error, bad(message));
             assert!(app.saved.lock().await.is_empty());
         }
@@ -1819,9 +1832,15 @@ mod coverage_tests {
                 .body(axum::body::Body::from(body))
                 .unwrap();
             assert_eq!(
-                create_in(&app, &"a".repeat(32), dir.path(), request)
-                    .await
-                    .unwrap_err(),
+                create_in(
+                    &app,
+                    &"a".repeat(32),
+                    dir.path(),
+                    request,
+                    &kept(&app, &dir)
+                )
+                .await
+                .unwrap_err(),
                 bad(message)
             );
             assert!(app.saved.lock().await.is_empty());
