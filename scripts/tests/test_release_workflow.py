@@ -151,6 +151,7 @@ class Archives(Folder):
             path.parent.mkdir(parents=True)
             path.write_bytes(b"synthetic binary\n")
             path.chmod(0o644)
+            (path.parent / packaging.NOTICES).write_text(f"Synthetic texts for {target}\n")
             packaging.package(target, "0.1.0", self.root)
         self.linux = self.archive(packaging.TARGETS[0])
 
@@ -190,6 +191,10 @@ class Archives(Folder):
         self.rewrite(notes=b"Other notes\n")
         self.refused("differs from the release notes")
         self.rewrite(skip="LICENSE")
+        self.refused("missing, extra, or empty files")
+
+    def test_an_archive_without_the_license_texts_is_refused(self):
+        self.rewrite(skip="THIRD-PARTY-NOTICES.txt")
         self.refused("missing, extra, or empty files")
 
     def test_a_missing_checksum_archive_or_extra_file_is_refused(self):
@@ -259,6 +264,10 @@ class Safeguards(unittest.TestCase):
             ("drops a Mac target", "for target in aarch64-apple-darwin x86_64-apple-darwin",
              "for target in aarch64-apple-darwin"),
             ("ignores Cargo.lock", "cargo build --release --locked", "cargo build --release"),
+            ("packs without the license texts",
+             '          python3 scripts/license-notices.py "$TARGET"\n', ""),
+            ("packs a Mac target without the license texts",
+             '            python3 scripts/license-notices.py "$target"\n', ""),
             ("cannot upload again", "          overwrite: true\n", "          overwrite: false\n"),
             ("drafts without the Mac builds", "needs: [metadata, build, macos]",
              "needs: [metadata, build]"),
