@@ -25,6 +25,8 @@ Not released yet. Tested against simulated printers.
    dutchman-print init
    ```
 
+   For each further printer, run `dutchman-print init --add`.
+
 3. Run `dutchman-print config-check` to check the file without contacting anything, then check
    that Print can read the printer:
 

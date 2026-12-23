@@ -73,7 +73,7 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         csv: bool,
     },
-    /// Write a config for one printer, asking on a terminal. Contacts nothing.
+    /// Write a config for one printer, or add one with --add. Contacts nothing.
     Init(Box<dutchman_print::init::Flags>),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {

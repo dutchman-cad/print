@@ -122,7 +122,7 @@ model = "Example printer"
 ```
 
 To write this file for one printer, run `dutchman-print init` (see [Commands](#commands)).
-Repeat `[[printers]]` to add printers. Leave it out for an empty fleet. Unknown backend kinds
+Repeat `[[printers]]`, or run `dutchman-print init --add`, to add printers. Leave it out for an empty fleet. Unknown backend kinds
 are refused with a list of supported kinds. With `kind = "printers"`, each printer's `kind` must be one
 of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapmaker-j1`,
 `duet`, `duet-sbc`, `repetier`, `bambu` or `elegoo-sdcp`; any other kind is refused with that
@@ -343,7 +343,8 @@ dutchman-print resume workbench
 `dutchman printers …` runs `dutchman-print printers …`; `dutchman print …` runs
 `dutchman-print print …`. Other companion commands use `dutchman-print` directly.
 
-`init` writes a commented config for one printer. On a terminal it asks for the printer
+`init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
+more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
 and, for printers Print slices for, the slicer (PrusaSlicer or OrcaSlicer) and its printer,
 print, and filament preset names. Keys, passwords, and access codes are hidden as you type
@@ -372,6 +373,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--name`, `--id`, `--model` | Defaults come from the kind; the id defaults to the name in lower case with hyphens |
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
+| `--add` | Add a printer to an existing file; not with `--force` |
 
 CuraEngine configuration is written by hand using the CuraEngine example above;
 `init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
@@ -476,6 +478,34 @@ Integer divisions round down. These are demonstration values, not slicing result
 Profile names affect slicing only when it is enabled. Started jobs progress with elapsed
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
+
+### Add another printer
+
+`init --add` asks the same questions, or takes the same flags, and appends one `[[printers]]`
+table to an existing config:
+
+```sh
+dutchman-print init --add
+dutchman-print --config farm.toml init --add --kind moonraker --url http://klipper.local:7125
+```
+
+Everything already in the file stays as it was, including comments, order, and line endings,
+and the file keeps its mode. A default name or id that is taken gets a number. When the file
+has `[slicers.<name>]` tables, the new printer names the one it uses. The whole result is
+checked with the loader before it replaces the file. Restart `serve` afterwards.
+
+`--add` writes nothing and says what to do next when:
+
+- the file does not exist or does not load, or it changed while `init` was running;
+- the name or id is already used, or the file already has 64 printers;
+- the printer is simulated and the file holds real printers, or the reverse;
+- the file has no table for the printer's slicer. A file with one `[slicer]` table for another
+  slicer needs `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not
+  rewrite your file;
+- a Bambu printer has neither `--cert-sha256` nor `--ca-file` (not supported yet). Write it to
+  its own file with `init --output`, run `fingerprint` there, then add it with `--cert-sha256`;
+- the file lists printers as `printers = [...]`, or it has two tables for the same slicer and
+  there is no terminal to ask which one to use.
 
 ### Simulated scenarios
 
