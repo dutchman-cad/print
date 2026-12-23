@@ -433,7 +433,7 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 ### Preset names
 
 `dutchman-print profiles` lists the printer, print and filament preset names of each
-configured slicer, marks the printers whose config uses each name, and shows configured names
+configured slicer, marks each as your own or built in, marks the printers whose config uses each name, and shows configured names
 it did not find. It runs no slicer, contacts no printer and prints no preset settings.
 `--slicer NAME` lists one `[slicers.<name>]` table (`slicer` for the `[slicer]` shorthand),
 `--kind printer|print|filament` lists one kind, and `--json` returns the same list.
@@ -443,10 +443,25 @@ folder is reported with the setting to change.
 - OrcaSlicer: user and system presets, with the same lookup limits as above. Base presets that
   only other presets inherit from are left out unless your config names one. A name that more
   than one preset has is marked, because preparation cannot choose between them.
-- PrusaSlicer: user presets only, named after the `.ini` files in the data folder's
-  `printer`, `print` and `filament` subfolders. System presets are not listed yet, so a
-  configured name that is not a user preset may still be a system preset. Symbolic links are
-  skipped, and each folder may hold at most 20,000 entries.
+- PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
+  `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
+  files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
+  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  are left out. Old names are not listed. A configured old name is shown as not checked, with
+  the new name to set. Built-in
+  filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
+  Printer and print presets are all listed, enabled or not, and no compatibility between
+  presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
+  data folder are not listed. A name that more than one preset has is marked, also when one
+  is yours and one is built in: preparation can give PrusaSlicer only the name.
+  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
+  most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
+  found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
+  not finished; the list says so.
+  The bundle section names were checked against the PrusaSlicer 2.9.8 `PrusaResearch.ini`.
+  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote, whether its
+  command line accepts an old name, and which preset it picks when two share a name.
 - Cura: it uses settings files, not preset names.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
