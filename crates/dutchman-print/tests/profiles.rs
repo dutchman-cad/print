@@ -423,6 +423,26 @@ fn prusa_does_not_follow_a_linked_bundle_or_vendor_folder() {
 }
 
 #[test]
+fn a_default_preset_that_is_in_no_file_is_not_called_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("presets");
+    write(
+        &data.join("vendor/Acme.ini"),
+        "[printer:ONE]\n[print:A]\n[filament:PLA]\n",
+    );
+    let config = config(
+        dir.path(),
+        "prusaslicer",
+        &printer("bench", ["ONE", "- default FFF -", "PETG"]),
+    );
+    let slicer = prusa_report(&config);
+    assert_eq!(slicer["not_checked"][0]["name"], "- default FFF -");
+    assert_eq!(slicer["not_checked"].as_array().unwrap().len(), 1);
+    assert_eq!(slicer["not_found"][0]["name"], "PETG");
+    assert_eq!(slicer["not_found"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn prusa_gives_the_new_name_of_a_renamed_preset() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("presets");

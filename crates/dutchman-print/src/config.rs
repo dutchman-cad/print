@@ -521,6 +521,16 @@ impl Config {
     }
 
     fn load_mode(path: &Path, enrollment: Option<&str>) -> Result<Self, String> {
+        Self::from_text(&Self::read_text(path)?, enrollment)
+    }
+
+    /// The parsed config even when `load` refuses its settings, to report on. Never use it to
+    /// reach a printer or start a slicer.
+    pub(crate) fn load_unvalidated(path: &Path) -> Option<Self> {
+        toml::from_str(&Self::read_text(path).ok()?).ok()
+    }
+
+    fn read_text(path: &Path) -> Result<String, String> {
         let file = std::fs::File::open(path).map_err(|err| {
             format!(
                 "Cannot open config {}: {err}. Check --config and file permissions.",
@@ -547,8 +557,7 @@ impl Config {
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Config must be UTF-8 TOML.")?;
-        Self::from_text(text, enrollment)
+        String::from_utf8(bytes).map_err(|_| "Config must be UTF-8 TOML.".into())
     }
 
     /// Parses and validates config text as `load` does, after its file checks. `enrollment`

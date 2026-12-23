@@ -480,7 +480,8 @@ folder is reported with the setting to change.
   presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
   data folder are not listed. A name that more than one preset has is marked, also when one
   is yours and one is built in: preparation can give PrusaSlicer only the name.
-  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  Symbolic links are skipped; a configured name that may be one of your presets behind a link is
+  shown as not checked. A bundle over 32 MiB, bundles over 128 MiB together, or more
   than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
   most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
   found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
@@ -505,6 +506,7 @@ or vendor software; read fresh status and confirm again when the running job cha
 dutchman-print find
 dutchman-print init
 dutchman-print --config config.toml config-check
+dutchman-print --config config.toml config-check --slicer
 dutchman-print --config config.toml printers
 dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
@@ -587,7 +589,9 @@ question. They are the names [`profiles`](#preset-names) lists, read the same wa
   fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
 - An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
 - A name that is not in the list can still be used. `init` says either that it is not among the
-  installed presets, or, when not every preset could be read, that it could not be checked.
+  installed presets or, when that is not certain (not every preset could be read, it may be
+  behind a link, or it is one of PrusaSlicer's `- default …` presets), that it could not be
+  checked.
   With more than 20 names, type it a second time to use it.
 - A name that more than one preset has is marked, because preparation cannot choose between
   them.
@@ -615,8 +619,9 @@ checked with the same loader every other command uses; a refused answer shows th
 message and writes nothing. Credentials go only into the file, never into the output.
 `init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
 give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
-check that the slicer exists, and never refuses a preset name for not being installed; without a
-terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
+check that the slicer exists, and never refuses a preset name for not being installed
+(`config-check --slicer` checks both); without a terminal it does not look for presets at all.
+Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
@@ -631,8 +636,29 @@ can do with each printer and with which slicer, and where each slicer's executab
 shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
 there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
 first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
-data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives the same report as
-`config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+data folder, or Bambu `ca_file`. Preset names are checked only with `--slicer`. `--json` gives the
+same report as `config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+
+`config-check --slicer` also looks for everything your slicers need: each slicer's program, even
+when no printer uses that slicer; the presets of every printer that slices; and Cura's definition
+and settings files, which must be valid JSON and at most 64 MiB together. It looks where preparing
+a job looks, and still starts no program, contacts no printer, and writes nothing. PrusaSlicer
+preset names are looked up in the same list that `profiles` shows. Each item gets one line:
+
+| Result | Meaning | Exit status |
+|---|---|---|
+| `Found` | It is there. | |
+| `Missing` | It is not there, or a Cura file is not valid JSON or too large. A PrusaSlicer name is missing only when every vendor bundle could be read. | 1 |
+| `Refused` | It is there, and preparing a job would refuse it: two OrcaSlicer presets with one name, a damaged preset file, or a parent chain that is broken or goes in a circle. | 1 |
+| `Cannot tell` | Print cannot know, and the line says why: an old PrusaSlicer name (with the new one), a name that may be in a vendor bundle or behind a link that was not read, or a file or folder that cannot be read. | unchanged |
+| `Note` | Something is missing for a slicer that no printer uses. | unchanged |
+| `Nothing to check` | A printer with `slicer = "none"`, which takes only already sliced files. | unchanged |
+
+A parent preset that is not there is shown as `Missing`, with its name. With `--json`, the items
+are in `slicer_checks`, each with `slicer`, `printer` (null for programs and Cura files), `key`,
+`value`, `result` (`found`, `missing`, `refused`, `cannot_tell`, `note`, or `not_needed`), and
+`message` (null when found). When the config itself is refused, presets are not checked, but
+programs and Cura files are if the file can be read as TOML.
 
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
