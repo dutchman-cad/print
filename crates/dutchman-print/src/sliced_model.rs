@@ -266,6 +266,12 @@ mod tests {
                 &["MINI"],
                 "; printer_model = MINI\n",
             ),
+            // What PrusaSlicer's input shaper preset for the MINI writes.
+            (
+                "Original Prusa MINI & MINI+",
+                &["MINI", "MINIIS"],
+                "; printer_model = MINIIS\n",
+            ),
             ("Example S5", &[], ";TARGET_MACHINE.NAME:Example S5\n"),
             ("A9", &[], "; printer_model = \n; printer_model = \"A9\"\n"),
         ] {
@@ -292,6 +298,14 @@ mod tests {
             assert!(error.contains("configured as model \"MINI\""), "{error}");
             assert!(error.ends_with(": sliced_for = [\"MK4\"]"), "{error}");
         }
+        // A longer name is another name, until the person says it is the same machine.
+        let error = compare("MINI", &["MINI"], "; printer_model = MINIIS\n")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            error.ends_with(": sliced_for = [\"MINI\", \"MINIIS\"]"),
+            "{error}"
+        );
         let error = compare("x", &["MINI"], "; printer_model = MK4\n")
             .err()
             .unwrap_or_default();
