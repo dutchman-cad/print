@@ -26,7 +26,7 @@ reported when the person reviewed it. If the printer changed, the action is refu
 Review its fresh status and confirm again. Proposals reserve nothing and start nothing. Nothing retries a start
 automatically, including after a restart.
 
-Print is not released yet and has been tested against simulated printers. Before you rely
+Print has been tested against simulated printers. Before you rely
 on a printer, work through the [hardware checklist](hardware-checklist.md) for its kind,
 one printer at a time.
 
