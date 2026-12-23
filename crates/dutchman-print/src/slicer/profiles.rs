@@ -1,5 +1,5 @@
 //! Preset names installed for the configured slicers, read from their data folders.
-//! No slicer is run and no preset setting leaves this module.
+//! No slicer is run; the one preset setting that leaves this module is a printer's model, for `init`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -465,6 +465,17 @@ impl Offer {
         })
     }
 
+    /// The `printer_model` of a PrusaSlicer printer preset, where its files give one clearly.
+    pub(crate) fn printer_model(&self, preset: &str) -> Option<String> {
+        let (own, links) = prusa_names(&self.root, Kind::Printer).ok()?;
+        // A link is not followed, so an own preset of this name would be missed.
+        if self.orca || links.may_be(preset) {
+            return None;
+        }
+        let own = own.iter().any(|(name, _)| name == preset);
+        super::printer_model::read(&self.root, preset, own)
+    }
+
     /// The presets `profiles` would list for a slicer whose config names none of them.
     pub(crate) fn presets(&self, kind: Kind) -> Result<Installed, String> {
         let installed = self.installed.as_ref();
@@ -594,7 +605,7 @@ impl Links {
 /// Name and whether it is a base preset.
 type OwnNames = Vec<(String, bool)>;
 
-/// User presets are `.ini` files named after the preset. Their contents are never read.
+/// User presets are `.ini` files named after the preset. Listing them never reads their contents.
 fn prusa_names(root: &Path, kind: Kind) -> Result<(OwnNames, Links), String> {
     let folder = root.join(kind.name());
     let mut names = Vec::new();
