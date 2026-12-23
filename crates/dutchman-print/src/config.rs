@@ -19,6 +19,8 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    #[serde(default)]
+    pub slicer_upload: crate::slicer_upload::Section,
 }
 
 #[derive(Clone, Deserialize)]
@@ -430,6 +432,7 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
     }
     if let Ok(table) = text.parse::<toml::Table>() {
         let mut secrets = Vec::new();
+        crate::slicer_upload::private_strings(&table, &mut secrets);
         collect(&toml::Value::Table(table), &mut secrets);
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
         message = redact(message, &secrets, 6);
@@ -465,7 +468,7 @@ pub(crate) fn redact(mut message: String, secrets: &[String], anywhere: usize) -
 }
 
 impl Config {
-    /// Every value in the printers that output and logs must not show, in no order.
+    /// Every configured value that output and logs must not show, in no order.
     pub(crate) fn private_values(&self) -> Vec<String> {
         let mut values = Vec::new();
         for p in &self.printers {
@@ -502,6 +505,7 @@ impl Config {
                 .cloned(),
             );
         }
+        values.extend(self.slicer_upload.keys.values().cloned());
         values.retain(|value| !value.is_empty());
         values
     }
@@ -556,10 +560,12 @@ impl Config {
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         diagnose_printers(text)?;
+        crate::slicer_upload::diagnose(text)?;
         // Parser diagnostics can quote secret values, so do not pass them on.
         let config: Self = toml::from_str(text)
             .map_err(|_| "Cannot read config TOML. Check the printer fields in docs/print.md.")?;
         config.validate_mode(enrollment)?;
+        crate::slicer_upload::validate(&config)?;
         Ok(config)
     }
 

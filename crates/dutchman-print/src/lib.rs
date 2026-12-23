@@ -61,6 +61,7 @@ pub mod service_file;
 pub mod simulated;
 mod sliced;
 pub mod slicer;
+pub mod slicer_upload;
 pub mod snapmaker;
 mod status_detail;
 pub mod upload;

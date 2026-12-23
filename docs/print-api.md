@@ -29,6 +29,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `POST /api/v1/printers/{id}/pause` | Confirmation id in JSON or query; confirmation header | 200, resulting active job object |
 | `POST /api/v1/printers/{id}/resume` | Confirmation id in JSON or query; confirmation header | 200, resulting active job object |
 | `POST /api/v1/printers/{id}/clear` | Confirmation id in JSON or query; confirmation header | 204, bed clearance acknowledged |
+| `GET /slicer/api/version` | A printer's key in `X-Api-Key` | 200, version object for a slicer's Test button; see [Uploads from slicers](#uploads-from-slicers) |
+| `POST /slicer/api/files/local` | A printer's key in `X-Api-Key`; multipart `file` | 201, upload object; the job waits for review |
 
 IDs are opaque strings returned by the server; clients encode them as URL path segments.
 Health responses contain required `service` (string identifying the implementation) and
@@ -48,7 +50,8 @@ For example, `GET /healthz` after a failed save returns:
 The CLI `status --server URL --json` retains this field; text output displays the
 failure time and private storage guidance (see the guide's Save limits section).
 
-Servers may require HTTP Basic authentication on all other routes. A 401 response includes
+Servers may require HTTP Basic authentication on all other routes, except the two
+[slicer routes](#uploads-from-slicers), which take a printer's key instead. A 401 response includes
 `WWW-Authenticate: Basic realm="Dutchman Print", charset="UTF-8"`. Use HTTPS when authentication crosses an untrusted network.
 Responses use `Cache-Control: no-store`. Browser cross-origin reads are not enabled.
 For POST and DELETE requests, cross-site `Sec-Fetch-Site` is refused; an `Origin` must match the
@@ -128,6 +131,49 @@ so the summary of the Start confirmation, names the plate. The job keeps its pla
 copies and after a restart. It returns 409 when the file has no such plate, or has several and no
 plate 1, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
 for a Bambu printer. It returns 400 when `plate` is not a whole number from 1.
+
+## Uploads from slicers
+
+Slicers can upload to an OctoPrint host by themselves. Dutchman Print offers the small part of
+OctoPrint's documented REST API that this needs, for slicers only; other clients use
+`POST /api/v1/jobs`. It is off unless the config turns it on. Setup is in
+[Upload from a slicer](print.md#upload-from-a-slicer). No real slicer has been tried with it yet.
+
+- **Key.** Both routes need exactly one `X-Api-Key` header with the key of one printer. That key
+  replaces HTTP Basic authentication on these two routes, opens no other route, and decides the
+  printer. A missing or wrong key returns 403, also with a correct login.
+- **Off.** Every path under `/slicer` returns 404, after the login check.
+- **Other paths and methods** under `/slicer` return 404, never 405.
+- **Browsers.** The upload follows the same cross-site rules as every other POST.
+
+`GET /slicer/api/version` returns `api`, `server`, and `text`, all strings. `text` starts with
+`OctoPrint`, which slicers look for, and names Dutchman Print.
+
+`POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, or a sliced
+3MF for a Bambu printer. It follows the rules, limits, and errors of an
+[already sliced upload](#prepare-a-job), and the file name becomes the job name. A project that still
+needs slicing, an STL, or a 3MF for a printer that takes text G-code returns 400. Another content
+type returns 415. The answer has a `Location` header with the job's path, and this body:
+
+```json
+{"files":{"local":{"name":"part.gcode","path":"part.gcode","origin":"local","refs":{"resource":"/api/v1/jobs/0123456789abcdef0123456789abcdef"}}},"done":true,"effectiveSelect":false,"effectivePrint":false}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `files.local.name`, `files.local.path` | string | The job's name. Print has no folders |
+| `files.local.origin` | string | Always `local` |
+| `files.local.refs.resource` | string | Path of the job object; reading it needs the login, not the key |
+| `done` | boolean | Always `true`: the job is prepared |
+| `effectiveSelect`, `effectivePrint` | boolean | Always `false`: nothing was selected or started |
+
+**An upload never starts a print.** With `print` or `select` set to anything but `false`, `0`, `no`,
+`off`, or nothing, the upload is refused with 409 and not kept. It is not stored with a note, because
+slicers do not show the answer to an upload that worked, so the person would wait for a print that
+never begins. Other form fields, such as `path`, are ignored.
+
+After a refusal, Print reads the rest of the file for at most a minute before it answers, because a
+slicer sends the whole file first and would otherwise miss the reason. A wrong key is refused at once.
 
 ## Printer JSON
 

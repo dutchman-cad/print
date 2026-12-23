@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::backend::{Backend, Error, Job, Options};
 use crate::confirmation::{Confirmations, Intent};
 use crate::simulated::{Clock, WallClock};
+use crate::slicer_upload::{self, Gate};
 use crate::upload::ModelKind;
 
 /// Upload, storage, expiry, and preparation limits.
@@ -59,6 +60,8 @@ pub struct ServerConfig {
     pub clearance_interval: Duration,
     pub clearance_expiry: Duration,
     pub confirmation_ttl: Duration,
+    /// Keys for uploads from slicers; none turns those routes off.
+    pub slicer_upload: crate::slicer_upload::Keys,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -70,6 +73,7 @@ impl Default for ServerConfig {
             clearance_interval: Duration::from_secs(5),
             clearance_expiry: Duration::from_secs(900),
             confirmation_ttl: Duration::from_secs(60),
+            slicer_upload: Default::default(),
         }
     }
 }
@@ -289,6 +293,8 @@ pub fn router_with_shutdown(
         .route("/api/v1/printers/{id}/pause", post(pause))
         .route("/api/v1/printers/{id}/resume", post(resume))
         .route("/api/v1/printers/{id}/clear", post(clear))
+        .route("/slicer/api/version", get(slicer_routes::version))
+        .route("/slicer/api/files/local", post(slicer_routes::upload))
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
@@ -365,7 +371,14 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         )
             .into_response();
     }
-    if let Some((user, password)) = &app.config.login {
+    let gate = slicer_upload::gate(&app.config.slicer_upload, &mut request);
+    let login = match gate {
+        Gate::Closed(status, message) => return (status, message).into_response(),
+        // A printer's key replaces the login on the two slicer routes, and nowhere else.
+        Gate::Open => None,
+        Gate::Other | Gate::Off => app.config.login.as_ref(),
+    };
+    if let Some((user, password)) = login {
         if !hardening::credentials(request.headers()).is_some_and(|(u, p)| {
             hardening::same(u.as_bytes(), user.as_bytes())
                 & hardening::same(p.as_bytes(), password.as_bytes())
@@ -380,6 +393,13 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             )
                 .into_response();
         }
+    }
+    if matches!(gate, Gate::Off) {
+        return (
+            StatusCode::NOT_FOUND,
+            "Uploads from slicers are turned off. To turn them on, add [slicer_upload] to Print's config; see Upload from a slicer in docs/print.md.",
+        )
+            .into_response();
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -693,6 +713,11 @@ async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<J
     Ok(Json(app.backend.job(&id).await.map_err(backend_error)?))
 }
 async fn create(State(app): State<Shared>, request: Request) -> Result<impl IntoResponse, Problem> {
+    let job = create_job(&app, request).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+/// Receives, checks, and prepares one job. A refused upload leaves nothing behind.
+async fn create_job(app: &App, request: Request) -> Result<Job, Problem> {
     if app.saved.lock().await.len() >= 5000 {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -721,12 +746,12 @@ async fn create(State(app): State<Shared>, request: Request) -> Result<impl Into
     let id = crate::new_job_id().map_err(internal)?;
     let dir = crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?;
     tokio::fs::create_dir(&dir).await.map_err(internal)?;
-    let result = create_in(&app, &id, &dir, request).await;
+    let result = create_in(app, &id, &dir, request).await;
     if result.is_err() {
         let _ = app.backend.forget(&id).await;
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
-    result.map(|job| (StatusCode::CREATED, Json(job)))
+    result
 }
 fn too_big(model: ModelKind) -> Problem {
     (
@@ -802,8 +827,9 @@ async fn create_in(
     app: &App,
     id: &str,
     dir: &std::path::Path,
-    request: Request,
+    mut request: Request,
 ) -> Result<Job, Problem> {
+    let mut slicer = request.extensions_mut().remove::<slicer_upload::Form>();
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -820,6 +846,12 @@ async fn create_in(
         "text/x.gcode" => Some(ModelKind::Gcode),
         _ => None,
     };
+    if slicer.is_some() && content_type != "multipart/form-data" {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send the sliced file as multipart/form-data, in a field named file.".into(),
+        ));
+    }
     // A form names its file later.
     let mut model = raw.unwrap_or(ModelKind::ThreeMf);
     let mut path = dir.join(model.file_name());
@@ -905,11 +937,20 @@ async fn create_in(
                     }
                     bytes.extend_from_slice(&chunk);
                 }
+                if let Some(form) = slicer.as_mut() {
+                    form.field(&key, &bytes);
+                    continue;
+                }
                 let value =
                     String::from_utf8(bytes).map_err(|_| bad("Use plain UTF-8 job fields."))?;
                 job_field(&mut fields, key, value)?;
             }
         }
+    }
+    if let Some(form) = &slicer {
+        form.check_start()
+            .map_err(|message| (StatusCode::CONFLICT, message.into()))?;
+        fields.insert("printer".into(), form.printer.clone());
     }
     let name = fields
         .remove("name")
@@ -932,6 +973,10 @@ async fn create_in(
             .transpose()
             .map_err(bad)?,
     };
+    if slicer.is_some() {
+        let takes_gcode = app.backend.check_gcode(&printer, &options).is_ok();
+        slicer_upload::Form::check_kind(model, takes_gcode).map_err(bad)?;
+    }
     match model {
         ModelKind::ThreeMf => Ok(()),
         ModelKind::Stl => app.backend.check_stl(&printer, &options),
@@ -942,7 +987,11 @@ async fn create_in(
     let scratch = dir.join("check");
     let limits = app.config.storage.zip;
     tokio::task::spawn_blocking(move || {
-        crate::upload::check_model_for_service(model, &checked, &scratch, limits)
+        crate::upload::check_model_for_service(model, &checked, &scratch, limits)?;
+        if slicer.is_some() {
+            slicer_upload::Form::check_sliced(model, &checked)?;
+        }
+        Ok(())
     })
     .await
     .map_err(internal)?
@@ -1308,6 +1357,8 @@ async fn history_summary(
 
 #[path = "queue.rs"]
 mod queue;
+#[path = "slicer_routes.rs"]
+mod slicer_routes;
 
 #[doc(hidden)]
 pub fn fuzz_queue(bytes: &[u8]) {
