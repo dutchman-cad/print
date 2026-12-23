@@ -58,6 +58,8 @@ pub struct ServerConfig {
     pub clearance_interval: Duration,
     pub clearance_expiry: Duration,
     pub confirmation_ttl: Duration,
+    /// Runs a program when a print ends; nothing runs without it.
+    pub notify: Option<crate::notify::Settings>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -69,6 +71,7 @@ impl Default for ServerConfig {
             clearance_interval: Duration::from_secs(5),
             clearance_expiry: Duration::from_secs(900),
             confirmation_ttl: Duration::from_secs(60),
+            notify: None,
         }
     }
 }
@@ -230,6 +233,18 @@ pub fn router_with_shutdown(
             ),
     );
     safety.monitor();
+    let announces = config.notify.is_some();
+    if let Some(settings) = config.notify.clone() {
+        let interval = config
+            .clearance_interval
+            .clamp(Duration::from_secs(2), Duration::from_secs(30));
+        crate::notify::start(
+            settings,
+            config.storage.data_dir.clone(),
+            &backend,
+            interval,
+        );
+    }
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
@@ -249,6 +264,9 @@ pub fn router_with_shutdown(
         queue: Mutex::new(Vec::new()),
     });
     spawn_expiry(&app);
+    if announces {
+        spawn_initialize(&app);
+    }
     let router = Router::new()
         .route("/healthz", get(health))
         .route(
@@ -463,6 +481,20 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         *initialized = true;
     }
     Ok(())
+}
+/// Saved jobs normally load with the first request. Announcing a print that ended while the
+/// service was down cannot wait for one.
+fn spawn_initialize(app: &Shared) {
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Some(app) = weak.upgrade() {
+            if initialize(&app).await.is_ok() {
+                break;
+            }
+            drop(app);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
 }
 fn spawn_expiry(app: &Shared) {
     // Expiry shares queue membership locking, so queued inputs cannot be deleted
