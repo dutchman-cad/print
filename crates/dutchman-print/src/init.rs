@@ -1828,7 +1828,8 @@ fn profile_defaults(kind: &str) -> [&'static str; 3] {
         [
             "Original Prusa MINI & MINI+",
             "0.20mm QUALITY @MINI",
-            "Generic PLA @MINI",
+            // PrusaSlicer 2.9.8 has no "Generic PLA @MINI".
+            "Generic PLA",
         ]
     }
 }
@@ -3163,6 +3164,19 @@ mod tests {
     }
 
     /// `Cargo.toml` and `src/lib.rs` stand in for Cura's files: only their existence is checked.
+    /// The defaults are names that PrusaSlicer 2.9.8 sliced an invented cube with.
+    #[test]
+    fn prusaslicer_defaults_are_presets_it_has() {
+        assert_eq!(
+            profile_defaults("prusaslicer"),
+            [
+                "Original Prusa MINI & MINI+",
+                "0.20mm QUALITY @MINI",
+                "Generic PLA"
+            ]
+        );
+    }
+
     #[test]
     fn interactive_cura_asks_again_for_missing_files_and_no_preset_names() {
         let mut script = Script::new(&[

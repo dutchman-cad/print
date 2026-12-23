@@ -587,6 +587,32 @@ async fn missing_truncated_and_oversized_outputs_are_bounded() {
     }
 }
 
+/// PrusaSlicer 2.9.8 exits with 0 and writes no file for a model outside the bed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slicer_that_writes_nothing_is_quoted_with_the_next_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let input = input(&dir);
+    let script = dir.join("silent-slicer");
+    write_script(
+        &script,
+        "#!/bin/sh\necho 'All objects are outside of the print volume.'\n",
+    );
+    let mut cfg = config(&dir, "prusaslicer");
+    cfg.path = Some(script);
+    let error = Slicer::new(cfg)
+        .unwrap()
+        .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "Cannot read or save slicer output: the slicer wrote no G-code. The model does not fit on the bed of the printer preset. Make it smaller, move it onto the bed in the slicer, or choose a larger printer.\nstdout:\nAll objects are outside of the print volume.\nstderr:\n"
+    );
+}
+
 /// Writes an executable script from a child process, so no other test thread can hold it open
 /// for writing when it is run.
 #[cfg(unix)]
