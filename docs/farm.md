@@ -81,7 +81,8 @@ Print refuses group and other permissions on Unix, including write or execute pe
 To create a config for your first printer, run `dutchman-print init`.
 It asks questions on a terminal and contacts nothing, except to look for printers on
 the network or read a Bambu printer's certificate when you ask for it. To add each further printer, run
-[`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
+[`dutchman-print init --add`](print.md#add-another-printer). For a printer that only gets already sliced files,
+add [`--slicer none`](print.md#set-up-a-printer-without-a-slicer). The key names for each kind are in its section of
 [print.md](print.md). To look up addresses, run
 [`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
 printers that announce themselves, marks those already in the config, and shows the `init --add`

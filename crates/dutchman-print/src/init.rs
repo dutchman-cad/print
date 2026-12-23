@@ -16,6 +16,10 @@ mod search;
 
 mod first_slicer;
 
+mod sliced_only;
+#[cfg(test)]
+mod sliced_only_tests;
+
 const MAX_ANSWER: u64 = 4096;
 
 /// The step CuraEngine users miss, worded as in the refusal `printers::CURA_NOZZLE`.
@@ -80,7 +84,8 @@ pub struct Flags {
     /// Repetier-Server printer slug, from the server's printer settings.
     #[arg(long)]
     pub slug: Option<String>,
-    /// Slicer: prusaslicer, orcaslicer, or cura (not for PrusaLink or Bambu).
+    /// Slicer: prusaslicer, orcaslicer, or cura (not for PrusaLink or Bambu), or none for a
+    /// printer that only gets files that are already sliced.
     #[arg(long)]
     pub slicer: Option<String>,
     /// CuraEngine printer definition JSON file, with --slicer cura.
@@ -389,8 +394,12 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         println!("Next, check that Print can read the printer:");
     }
     println!("  dutchman-print{config} printers");
-    println!("Then start the job API for the SolidCraft plugin:");
-    println!("  dutchman-print{config} serve");
+    if setup.sliced_only {
+        println!("{}", sliced_only::closing(setup.kind, &setup.id, &config));
+    } else {
+        println!("Then start the job API for the SolidCraft plugin:");
+        println!("  dutchman-print{config} serve");
+    }
     if setup.sliced_hint {
         println!(
             "An already sliced file is only accepted if it names this printer's model. To set that name, change model or add sliced_for = [\"NAME\"] for printer {} in {}.",
@@ -742,6 +751,8 @@ pub struct Setup {
     pub added_slicer: Option<String>,
     /// The model is a placeholder, so an already sliced file would be refused.
     pub sliced_hint: bool,
+    /// The printer has no slicer and takes only files that are already sliced.
+    pub sliced_only: bool,
 }
 
 /// Reads a Bambu printer's certificate; tests replace it.
@@ -793,6 +804,8 @@ struct Answers {
     /// Cura's files, checked and absolute, when a slicer table is to be written for them.
     cura: Option<crate::slicer::Config>,
     profiles: Option<[String; 3]>,
+    /// Writes `slicer = "none"` instead of a slicer.
+    sliced_only: bool,
     id: String,
     name: String,
     model: String,
@@ -994,9 +1007,10 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
             ));
         }
         match crate::config::required_slicer(Some(name)) {
+            _ if slicer == sliced_only::NAME => {}
             Some(fixed) if slicer != fixed => {
                 return Err(format!(
-                    "{name} printers need {fixed}. Leave out --slicer or set it to {fixed}."
+                    "{name} printers need {fixed}. Leave out --slicer or set it to {fixed}, or to none if you only add files that are already sliced."
                 ))
             }
             _ if matches!(slicer.as_str(), "prusaslicer" | "orcaslicer" | "cura") => {
@@ -1130,6 +1144,7 @@ fn build_with(
     if let Some(existing) = existing {
         existing.check_kind(kind)?;
     }
+    sliced_only::check(flags, existing)?;
     let mut answers = Answers {
         port: flags.port,
         ..Answers::default()
@@ -1316,6 +1331,7 @@ fn build_with(
         needs_trust,
         read_certificate: answers.read_certificate,
         searched: answers.searched,
+        sliced_only: answers.sliced_only,
         uses_cura: answers.slicer == Some("cura"),
         added_slicer: added_header
             .zip(answers.slicer)
@@ -1587,6 +1603,7 @@ fn slicing(
     answers: &mut Answers,
     existing: Option<&Existing>,
 ) -> Result<(), String> {
+    let offer_none = sliced_only::offered(kind, flags, existing);
     // With a file to add to, offer the slicer it already has.
     let usual = match existing {
         Some(e) if e.has_slicer("prusaslicer") => "prusaslicer",
@@ -1596,6 +1613,10 @@ fn slicing(
     };
     let fixed = crate::config::required_slicer(Some(kind.name));
     let slicer = match (fixed, flags.slicer.as_deref().map(str::to_ascii_lowercase)) {
+        _ if sliced_only::given(flags) => sliced_only::NAME,
+        (Some(fixed), None) if offer_none && session.ask.is_some() => {
+            sliced_only::choose(session, fixed)?
+        }
         // `check_flags` refused any other --slicer.
         (Some(fixed), _) => {
             session.say(&format!(
@@ -1608,14 +1629,18 @@ fn slicing(
             "prusaslicer" => "prusaslicer",
             "orcaslicer" => "orcaslicer",
             "cura" => "cura",
-            _ => return Err("Set --slicer to prusaslicer, orcaslicer, or cura.".into()),
+            _ => return Err("Set --slicer to prusaslicer, orcaslicer, cura, or none.".into()),
         },
         (None, None) if session.ask.is_none() => usual,
         (None, None) => {
             session.say("  1. prusaslicer  PrusaSlicer")?;
             session.say("  2. orcaslicer   OrcaSlicer")?;
             session.say("  3. cura         CuraEngine")?;
-            let names = ["prusaslicer", "orcaslicer", "cura"];
+            let mut names = vec!["prusaslicer", "orcaslicer", "cura"];
+            if offer_none {
+                names.push(sliced_only::NAME);
+                sliced_only::say(session, names.len())?;
+            }
             session.choose(
                 "Installed slicer (number or name)",
                 &names,
@@ -1623,6 +1648,10 @@ fn slicing(
             )?
         }
     };
+    if slicer == sliced_only::NAME {
+        answers.sliced_only = true;
+        return Ok(());
+    }
     check_slicer_flags(flags, slicer)?;
     answers.slicer = Some(slicer);
     if slicer == "cura" {
@@ -2009,6 +2038,9 @@ fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
     if let Some(name) = &a.slicer_table {
         t.comment("The [slicers.<name>] table that slices for this printer.");
         t.string("slicer", name);
+    }
+    if a.sliced_only {
+        sliced_only::write(t);
     }
     t.comment("Short id for commands, such as dutchman-print pause <id>. Use letters,\ndigits, hyphens, and underscores.");
     t.string("id", &a.id);
@@ -2692,7 +2724,7 @@ mod tests {
                 None,
             )
             .unwrap_err(),
-            "Set --slicer to prusaslicer, orcaslicer, or cura."
+            "Set --slicer to prusaslicer, orcaslicer, cura, or none."
         );
     }
 
@@ -2826,6 +2858,7 @@ mod tests {
             "Workbench MINI",
             "",
             "",
+            "", // the slicer
             "",
             "",
             "Prusament PLA",
@@ -2869,6 +2902,7 @@ mod tests {
             "",
             "",
             "",
+            "",
         ]);
         let setup = build(&Flags::default(), Some(&mut script)).unwrap();
         assert_eq!(script.secrets.len(), 3, "key, then the password twice");
@@ -2888,7 +2922,7 @@ mod tests {
             password: Some("test-password".into()),
             ..Flags::default()
         };
-        let mut script = Script::new(&["local", "0.4", "MK3S", "", "", "", "", ""]);
+        let mut script = Script::new(&["local", "0.4", "MK3S", "", "", "", "", "", ""]);
         let setup = build(&flags, Some(&mut script)).unwrap();
         let config = crate::config::Config::from_text(&setup.text, None).unwrap();
         let printer = &config.printers[0];
@@ -2911,6 +2945,7 @@ mod tests {
             "Bench A1",
             "a1",
             "Bambu Lab A1",
+            "", // the slicer
             "",
             "",
             "",
@@ -3026,7 +3061,8 @@ mod tests {
                 reads.set(reads.get() + 1);
                 Ok(synthetic_certificate("a"))
             };
-            let mut script = Script::new(&["", "maybe", "yes", trust, "", "a1", "", "", "", ""]);
+            let mut script =
+                Script::new(&["", "maybe", "yes", trust, "", "a1", "", "", "", "", ""]);
             let setup = build_onto(&bambu_flags(), Some(&mut script), None, &read).unwrap();
             assert!(script.answers.is_empty());
             assert!(setup.read_certificate);
@@ -3066,7 +3102,7 @@ mod tests {
             read_certificate: true,
             ..bambu_flags()
         };
-        let mut script = Script::new(&["yes", "", "", "", "", "", ""]);
+        let mut script = Script::new(&["yes", "", "", "", "", "", "", ""]);
         let error = build_onto(&flags, Some(&mut script), None, &read)
             .err()
             .unwrap();
