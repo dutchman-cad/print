@@ -396,7 +396,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
 }
 
 // Error text must not repeat private values, even when reused as IDs or field names.
-fn private_diagnostic(text: &str, mut message: String) -> String {
+pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
     fn collect(value: &toml::Value, secrets: &mut Vec<String>) {
         match value {
             toml::Value::Table(table) => {
@@ -698,7 +698,7 @@ impl Config {
         match self.slicer_for(printer) {
             Ok(slicer) => slicer.kind != "cura",
             Err(_) => {
-                matches!(printer.kind.as_deref(), Some("prusalink" | "bambu"))
+                required_slicer(printer.kind.as_deref()).is_some()
                     || !self
                         .slicer
                         .iter()
@@ -709,11 +709,7 @@ impl Config {
     }
     /// Resolves an explicit name or the sole compatible slicer.
     pub fn slicer_for(&self, printer: &Printer) -> Result<&crate::slicer::Config, String> {
-        let kind = match printer.kind.as_deref() {
-            Some("prusalink") => Some("prusaslicer"),
-            Some("bambu") => Some("orcaslicer"),
-            _ => None,
-        };
+        let kind = required_slicer(printer.kind.as_deref());
         let selected = if let Some(name) = &printer.slicer {
             self.slicers.get(name).ok_or_else(|| format!(
                 "Printer {} names an unknown slicer. Add [slicers.<name>] or change its slicer name.", printer.id
@@ -743,6 +739,15 @@ impl Config {
             ));
         }
         Ok(selected)
+    }
+}
+
+/// The one slicer kind that works for this printer kind; none when any does.
+pub(crate) fn required_slicer(kind: Option<&str>) -> Option<&'static str> {
+    match kind {
+        Some("prusalink") => Some("prusaslicer"),
+        Some("bambu") => Some("orcaslicer"),
+        _ => None,
     }
 }
 
