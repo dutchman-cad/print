@@ -19,6 +19,7 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    pub notify: Option<crate::notify::Config>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -508,6 +509,9 @@ impl Config {
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         diagnose_printers(text)?;
+        if let Ok(table) = text.parse::<toml::Table>() {
+            crate::notify::diagnose(&table)?;
+        }
         // Parser diagnostics can quote secret values, so do not pass them on.
         let config: Self = toml::from_str(text)
             .map_err(|_| "Cannot read config TOML. Check the printer fields in docs/print.md.")?;
@@ -545,6 +549,9 @@ impl Config {
         }
         if self.backend.slice && self.slicer.is_none() && self.slicers.is_empty() {
             return Err("Set [slicers.<name>] or [slicer] when backend.slice is true.".into());
+        }
+        if let Some(notify) = &self.notify {
+            notify.validate()?;
         }
         let mut ids = HashSet::new();
         for printer in &self.printers {

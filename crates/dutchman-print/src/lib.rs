@@ -45,6 +45,7 @@ mod history_pending;
 pub mod init;
 mod log_limit;
 pub mod moonraker;
+pub mod notify;
 pub mod octoprint;
 pub mod printers;
 mod private_write;
