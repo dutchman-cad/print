@@ -79,8 +79,8 @@ resume_commissioned = false
 Make the file private (`chmod 600 config.toml` on Unix).
 Print refuses group and other permissions on Unix, including write or execute permission.
 To create a config for your first printer, run `dutchman-print init`.
-It asks questions on a terminal and contacts nothing, except to read a Bambu printer's
-certificate when you ask for it. To add each further printer, run
+It asks questions on a terminal and contacts nothing, except to look for printers on
+the network or read a Bambu printer's certificate when you ask for it. To add each further printer, run
 [`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
 [print.md](print.md). To look up addresses, run
 [`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
