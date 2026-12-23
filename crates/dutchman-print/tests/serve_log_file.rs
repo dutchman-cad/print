@@ -128,6 +128,7 @@ async fn messages_reach_the_window_and_the_file_and_a_restart_appends() {
         assert!(seen.contains(&format!("printer={SERIAL}")), "{seen}");
         let saved = std::fs::read_to_string(&log).unwrap();
         assert!(!saved.contains(SERIAL), "{saved}");
+        assert_eq!(saved.matches(" action=stop").count(), restart, "{saved}");
         let last: Vec<_> = saved.lines().rev().take(seen.lines().count()).collect();
         for (saved, seen) in last.iter().rev().zip(seen.lines()) {
             let (time, message) = saved.split_once(' ').unwrap();

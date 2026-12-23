@@ -219,6 +219,23 @@ fn remove_older_than(data_dir: &std::path::Path, keep: std::time::Duration) {
     }
 }
 
+/// Audit a printer Stop after it was sent, or tried. A window that does not take the line, such
+/// as a paused console, holds the caller up only for a moment, so another Stop still goes out.
+pub(crate) async fn log_stop(printer: &str, confirmed: bool) {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let action = if confirmed {
+        "stop"
+    } else {
+        "stop-not-confirmed"
+    };
+    let line = format!("time={time} printer={printer} job=- action={action}");
+    let written = tokio::task::spawn_blocking(move || log_line!("{line}"));
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), written).await;
+}
+
 /// Audit a bed clearance without credentials.
 pub fn log_clear(printer: &str) {
     let time = std::time::SystemTime::now()

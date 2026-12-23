@@ -1288,6 +1288,8 @@ in UTC.
 - **Problems with the file.** A full disk, a removed folder, or a slow drive never delays Stop,
   Cancel, or a save, and never ends the service. Print leaves out what it cannot save, says so
   once in its window, and writes how many messages were not saved when the file works again.
+- **Stop.** `action=stop` means the printer confirmed it. `action=stop-not-confirmed` means it
+  did not: look at the printer.
 - **Refused paths.** `serve` ends before it contacts a printer if the path is a folder, a link,
   or Print's config. In the data folder the name must end in `.log`, and subfolders are
   refused, because Print keeps its own files there. `PATH.1` must not be a folder or a link.
