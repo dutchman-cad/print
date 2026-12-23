@@ -19,13 +19,13 @@
     )
 )]
 
-/// Writes one line to standard error. Unlike `eprintln!`, a failed write is ignored, so a
-/// closed log pipe cannot stop an action, a Stop or the service.
+/// Writes one line to standard error and to the log file, if `serve` has one. Unlike
+/// `eprintln!`, a failed write is ignored, so a closed log pipe cannot stop an action, a Stop
+/// or the service.
 macro_rules! log_line {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($arg)*);
-    }};
+    ($($arg:tt)*) => {
+        $crate::log_file::say(&format!($($arg)*))
+    };
 }
 
 pub mod backend;
@@ -43,6 +43,7 @@ pub mod find;
 pub mod history;
 mod history_pending;
 pub mod init;
+pub mod log_file;
 mod log_limit;
 pub mod moonraker;
 pub mod octoprint;
