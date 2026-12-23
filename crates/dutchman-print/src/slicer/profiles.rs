@@ -9,6 +9,12 @@ use serde::Serialize;
 use super::{vendor, Config as SlicerConfig, MAX_PRESET_ENTRIES};
 use crate::config::{Config, Printer};
 
+/// Follows a name that preparation could not choose by.
+pub(crate) const DUPLICATE: &str = "  (more than one preset has this name; rename one)";
+/// The same for a name only built-in presets have, which cannot be renamed.
+pub(crate) const DUPLICATE_BUILT_IN: &str =
+    "  (more than one preset has this name; preparation cannot choose)";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -21,7 +27,7 @@ impl Kind {
     pub(super) const ALL: [Self; 3] = [Self::Printer, Self::Print, Self::Filament];
 
     /// Also PrusaSlicer's preset folder name.
-    pub(super) fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Printer => "printer",
             Self::Print => "print",
@@ -251,33 +257,10 @@ fn fill(
         if only.is_some_and(|only| only != kind) {
             continue;
         }
-        // Links among the user's own PrusaSlicer presets, which are not followed.
-        let mut links = Links::default();
-        // Name, whether it is a base preset, and whether it is built in.
-        let listed: Vec<(String, bool, bool)> = if orca {
-            orca_names(&root, kind)?
-        } else {
-            let (names, unread) = prusa_names(&root, kind)?;
-            links = unread;
-            let own = names.into_iter().map(|(name, base)| (name, base, false));
-            let built_in = installed
-                .iter()
-                .flat_map(|installed| &installed.presets)
-                .filter(|(of, _)| *of == kind)
-                .map(|(_, name)| (name.clone(), false, true));
-            own.chain(built_in).collect()
-        };
-        let mut names: BTreeMap<String, Found> = BTreeMap::new();
-        for (preset, base, built_in) in listed {
-            let entry = names.entry(preset).or_insert_with(|| Found {
-                base: true,
-                ..Found::default()
-            });
-            entry.count = entry.count.saturating_add(1);
-            entry.base &= base;
-            entry.own |= !built_in;
-            entry.built_in |= built_in;
-        }
+        let Names {
+            found: names,
+            links,
+        } = listed(&root, orca, kind, installed.as_ref())?;
         let enabled = installed
             .as_ref()
             .filter(|_| kind == Kind::Filament)
@@ -291,10 +274,12 @@ fn fill(
         for (preset, found) in &names {
             let printers = used.remove(preset.as_str()).unwrap_or_default();
             // A base preset is shown only when the config names it.
-            let shown = clean(preset);
-            if (found.base && printers.is_empty()) || shown.is_empty() || shown.len() > 256 {
+            if found.base && printers.is_empty() {
                 continue;
             }
+            let Some(shown) = listed_name(preset) else {
+                continue;
+            };
             report.presets.push(Preset {
                 kind,
                 name: shown,
@@ -319,11 +304,9 @@ fn fill(
                 .filter(|new| new.len() <= 256)
                 .take(8)
                 .collect();
-            let linked = links.folder || links.names.iter().any(|name| name == preset);
-            // PrusaSlicer has a few presets of its own, such as "- default FFF -", in no file.
-            let default = slicer.kind == "prusaslicer" && preset.starts_with("- default ");
+            let doubt = doubt(orca, preset, &links, complete);
             // Whether PrusaSlicer still accepts an old name is not known.
-            let list = if complete && renamed_to.is_empty() && !linked && !default {
+            let list = if doubt.is_none() && renamed_to.is_empty() {
                 &mut report.not_found
             } else {
                 &mut report.not_checked
@@ -333,7 +316,7 @@ fn fill(
                 name: clean(preset),
                 printers,
                 renamed_to,
-                linked,
+                linked: links.may_be(preset),
             });
         }
     }
@@ -352,6 +335,175 @@ fn fill(
         }
     }
     Ok(())
+}
+
+/// The presets of one kind.
+struct Names {
+    /// The user's own and the built-in ones, by name.
+    found: BTreeMap<String, Found>,
+    /// Links among the user's own PrusaSlicer presets, which are not followed.
+    links: Links,
+}
+
+/// Why a name that is no listed preset may still be one.
+pub(crate) enum Doubt {
+    /// PrusaSlicer has a few presets of its own, such as "- default FFF -", in no file.
+    SlicersOwn,
+    /// A link that was not followed may be it.
+    Linked,
+    /// Some built-in presets were not read.
+    Unread,
+}
+
+/// None when the name is certainly missing. `complete` says every vendor bundle was read.
+fn doubt(orca: bool, name: &str, links: &Links, complete: bool) -> Option<Doubt> {
+    if !orca && name.starts_with("- default ") {
+        Some(Doubt::SlicersOwn)
+    } else if links.may_be(name) {
+        Some(Doubt::Linked)
+    } else if !complete {
+        Some(Doubt::Unread)
+    } else {
+        None
+    }
+}
+
+/// The one listing of presets: `profiles`, `init` and `config-check --slicer` all use it.
+/// `installed` holds PrusaSlicer's built-in presets.
+fn listed(
+    root: &Path,
+    orca: bool,
+    kind: Kind,
+    installed: Option<&vendor::Installed>,
+) -> Result<Names, String> {
+    let mut links = Links::default();
+    // Name, whether it is a base preset, and whether it is built in.
+    let presets: Vec<(String, bool, bool)> = if orca {
+        orca_names(root, kind)?
+    } else {
+        let (own, unread) = prusa_names(root, kind)?;
+        links = unread;
+        let own = own.into_iter().map(|(name, base)| (name, base, false));
+        let built_in = installed
+            .iter()
+            .flat_map(|installed| &installed.presets)
+            .filter(|(of, _)| *of == kind)
+            .map(|(_, name)| (name.clone(), false, true));
+        own.chain(built_in).collect()
+    };
+    let mut names: BTreeMap<String, Found> = BTreeMap::new();
+    for (preset, base, built_in) in presets {
+        let entry = names.entry(preset).or_insert_with(|| Found {
+            base: true,
+            ..Found::default()
+        });
+        entry.count = entry.count.saturating_add(1);
+        entry.base &= base;
+        entry.own |= !built_in;
+        entry.built_in |= built_in;
+    }
+    Ok(Names {
+        found: names,
+        links,
+    })
+}
+
+/// The name as it is listed, or none when it cannot be shown.
+fn listed_name(preset: &str) -> Option<String> {
+    Some(clean(preset)).filter(|shown| !shown.is_empty() && shown.len() <= 256)
+}
+
+/// The data folder `init` offers names from. Vendor bundles are read once, for all three kinds.
+pub(crate) struct Offer {
+    root: PathBuf,
+    orca: bool,
+    installed: Option<vendor::Installed>,
+}
+
+/// The names of one kind that `init` offers.
+pub(crate) struct Installed {
+    pub(crate) folder: String,
+    /// Every preset file that could hold a name of this kind was read.
+    pub(crate) complete: bool,
+    pub(crate) names: Vec<InstalledName>,
+    orca: bool,
+    links: Links,
+    /// Every vendor bundle was read.
+    bundles_read: bool,
+    /// Old names, each with the built-in preset that has it now.
+    pub(crate) renamed: Vec<(String, String)>,
+}
+
+impl Installed {
+    /// Why a name that is not in `names` may still be a preset; none when it certainly is not.
+    pub(crate) fn doubt(&self, name: &str) -> Option<Doubt> {
+        doubt(self.orca, name, &self.links, self.bundles_read)
+    }
+}
+
+pub(crate) struct InstalledName {
+    /// The name as the slicer has it, which can hold control characters.
+    pub(crate) raw: String,
+    pub(crate) shown: String,
+    pub(crate) duplicate: bool,
+    /// A preset the user saved has this name.
+    pub(crate) own: bool,
+    /// A built-in filament that PrusaSlicer lists as enabled, or as not enabled.
+    pub(crate) enabled: Option<bool>,
+}
+
+impl Offer {
+    /// `name` is the slicer's `[slicers.<name>]` table, or `slicer`.
+    pub(crate) fn open(name: &str, slicer: &SlicerConfig) -> Result<Self, String> {
+        let root = data_root(name, slicer)?;
+        let orca = slicer.kind == "orcaslicer";
+        let installed = (!orca).then(|| vendor::read(&root));
+        Ok(Self {
+            root,
+            orca,
+            installed,
+        })
+    }
+
+    /// The presets `profiles` would list for a slicer whose config names none of them.
+    pub(crate) fn presets(&self, kind: Kind) -> Result<Installed, String> {
+        let installed = self.installed.as_ref();
+        let enabled = installed
+            .filter(|_| kind == Kind::Filament)
+            .and_then(|installed| installed.enabled_filaments.as_ref());
+        let Names { found, links } = listed(&self.root, self.orca, kind, installed)?;
+        let names = found
+            .into_iter()
+            .filter(|(_, found)| !found.base)
+            .filter_map(|(raw, found)| {
+                Some(InstalledName {
+                    shown: listed_name(&raw)?,
+                    duplicate: found.count > 1,
+                    own: found.own,
+                    enabled: enabled
+                        .filter(|_| !found.own)
+                        .map(|enabled| enabled.contains(&raw)),
+                    raw,
+                })
+            })
+            .collect();
+        let renamed = installed
+            .iter()
+            .flat_map(|installed| &installed.renamed)
+            .filter(|renamed| renamed.kind == kind)
+            .map(|renamed| (renamed.old.clone(), renamed.new.clone()))
+            .collect();
+        let bundles_read = installed.is_none_or(|installed| installed.complete);
+        Ok(Installed {
+            folder: crate::terminal_line(&self.root.display().to_string()),
+            complete: bundles_read && !links.any(),
+            names,
+            renamed,
+            orca: self.orca,
+            links,
+            bundles_read,
+        })
+    }
 }
 
 /// The folder preparation would use, which must exist.
@@ -427,6 +579,16 @@ struct Links {
     folder: bool,
     /// Names of `.ini` links in it.
     names: Vec<String>,
+}
+
+impl Links {
+    fn any(&self) -> bool {
+        self.folder || !self.names.is_empty()
+    }
+
+    fn may_be(&self, name: &str) -> bool {
+        self.folder || self.names.iter().any(|link| link == name)
+    }
 }
 
 /// Name and whether it is a base preset.
@@ -528,9 +690,9 @@ impl Report {
                     }
                     if preset.duplicate {
                         text.push_str(if preset.own {
-                            "  (more than one preset has this name; rename one)"
+                            DUPLICATE
                         } else {
-                            "  (more than one preset has this name; preparation cannot choose)"
+                            DUPLICATE_BUILT_IN
                         });
                     }
                     text.push('\n');
