@@ -294,6 +294,27 @@ The command lines follow the public [PrusaSlicer profile selection documentation
 and [OrcaSlicer CLI documentation](https://github.com/OrcaSlicer/OrcaSlicer/wiki/cli_mode).
 Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 
+### Preset names
+
+`dutchman-print profiles` lists the printer, print and filament preset names of each
+configured slicer, marks the printers whose config uses each name, and shows configured names
+it did not find. It runs no slicer, contacts no printer and prints no preset settings.
+`--slicer NAME` lists one `[slicers.<name>]` table (`slicer` for the `[slicer]` shorthand),
+`--kind printer|print|filament` lists one kind, and `--json` returns the same list.
+It reads the data folder preparation uses: `datadir`, or the slicer's normal folder. A missing
+folder is reported with the setting to change.
+
+- OrcaSlicer: user and system presets, with the same lookup limits as above. Base presets that
+  only other presets inherit from are left out unless your config names one. A name that more
+  than one preset has is marked, because preparation cannot choose between them.
+- PrusaSlicer: user presets only, named after the `.ini` files in the data folder's
+  `printer`, `print` and `filament` subfolders. System presets are not listed yet, so a
+  configured name that is not a user preset may still be a system preset. Symbolic links are
+  skipped, and each folder may hold at most 20,000 entries.
+- Cura: it uses settings files, not preset names.
+
+The exit status is 1 if a slicer's presets could not be listed; the list says why.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -306,6 +327,7 @@ or vendor software; read fresh status and confirm again when the running job cha
 ```sh
 dutchman-print init
 dutchman-print --config config.toml printers
+dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
 dutchman printers --config config.toml --json
 dutchman print bracket.3mf --config config.toml --printer workbench
@@ -373,7 +395,7 @@ written as monitoring only, without a slicer.
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
 JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
+`printers`, `profiles`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
 and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
 subcommand. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
