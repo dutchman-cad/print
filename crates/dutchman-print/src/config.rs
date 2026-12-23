@@ -399,7 +399,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
 }
 
 // Error text must not repeat private values, even when reused as IDs or field names.
-fn private_diagnostic(text: &str, mut message: String) -> String {
+pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
     fn collect(value: &toml::Value, secrets: &mut Vec<String>) {
         match value {
             toml::Value::Table(table) => {
@@ -436,25 +436,32 @@ fn private_diagnostic(text: &str, mut message: String) -> String {
         let mut secrets = Vec::new();
         collect(&toml::Value::Table(table), &mut secrets);
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        for secret in secrets {
-            if secret.chars().count() >= 6 {
-                message = message.replace(&secret, "[redacted]");
-            } else {
-                // Underscores belong to setting names, Unicode letters and digits to words.
-                let token_char = |ch: char| ch.is_alphanumeric() || ch == '_';
-                let positions: Vec<usize> = message
-                    .match_indices(&secret)
-                    .filter_map(|(start, _)| {
-                        let end = start + secret.len();
-                        let before = message.get(..start)?.chars().next_back();
-                        let after = message.get(end..)?.chars().next();
-                        (!before.is_some_and(token_char) && !after.is_some_and(token_char))
-                            .then_some(start)
-                    })
-                    .collect();
-                for start in positions.into_iter().rev() {
-                    message.replace_range(start..start + secret.len(), "[redacted]");
-                }
+        message = redact(message, &secrets, 6);
+    }
+    message
+}
+
+/// Hides `secrets`, given longest first. One shorter than `anywhere` characters is hidden only
+/// as a whole word, because it would match unrelated text.
+pub(crate) fn redact(mut message: String, secrets: &[String], anywhere: usize) -> String {
+    for secret in secrets {
+        if secret.chars().count() >= anywhere {
+            message = message.replace(secret, "[redacted]");
+        } else {
+            // Underscores belong to setting names, Unicode letters and digits to words.
+            let token_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let positions: Vec<usize> = message
+                .match_indices(secret)
+                .filter_map(|(start, _)| {
+                    let end = start + secret.len();
+                    let before = message.get(..start)?.chars().next_back();
+                    let after = message.get(end..)?.chars().next();
+                    (!before.is_some_and(token_char) && !after.is_some_and(token_char))
+                        .then_some(start)
+                })
+                .collect();
+            for start in positions.into_iter().rev() {
+                message.replace_range(start..start + secret.len(), "[redacted]");
             }
         }
     }
@@ -462,6 +469,47 @@ fn private_diagnostic(text: &str, mut message: String) -> String {
 }
 
 impl Config {
+    /// Every value in the printers that output and logs must not show, in no order.
+    pub(crate) fn private_values(&self) -> Vec<String> {
+        let mut values = Vec::new();
+        for p in &self.printers {
+            for url in [&p.url, &p.proxy].into_iter().flatten() {
+                values.push(url.clone());
+                if let Ok(uri) = url.parse::<axum::http::Uri>() {
+                    values.extend(crate::http_host(&uri).map(str::to_owned));
+                    // `user:password@` in an address, as written and as sent.
+                    let login = uri
+                        .authority()
+                        .and_then(|authority| authority.as_str().rsplit_once('@'))
+                        .map(|(login, _)| login);
+                    if let Some(login) = login {
+                        let sent = crate::proxy::decode_credentials(login).ok();
+                        for login in [Some(login.to_owned()), sent].into_iter().flatten() {
+                            values.extend(login.split_once(':').map(|(_, word)| word.to_owned()));
+                            values.push(login);
+                        }
+                    }
+                }
+            }
+            values.extend(
+                [
+                    &p.host,
+                    &p.serial,
+                    &p.access_code,
+                    &p.cert_sha256,
+                    &p.api_key,
+                    &p.password,
+                    &p.mainboard_id,
+                ]
+                .into_iter()
+                .flatten()
+                .cloned(),
+            );
+        }
+        values.retain(|value| !value.is_empty());
+        values
+    }
+
     /// Reads only the selected file, refusing exposed secrets before reading its contents.
     pub fn load(path: &Path) -> Result<Self, String> {
         Self::load_mode(path, None)
@@ -708,7 +756,7 @@ impl Config {
         match self.slicer_for(printer) {
             Ok(slicer) => slicer.kind != "cura",
             Err(_) => {
-                matches!(printer.kind.as_deref(), Some("prusalink" | "bambu"))
+                required_slicer(printer.kind.as_deref()).is_some()
                     || !self
                         .slicer
                         .iter()
@@ -724,11 +772,7 @@ impl Config {
     }
     /// Resolves an explicit name or the sole compatible slicer.
     pub fn slicer_for(&self, printer: &Printer) -> Result<&crate::slicer::Config, String> {
-        let kind = match printer.kind.as_deref() {
-            Some("prusalink") => Some("prusaslicer"),
-            Some("bambu") => Some("orcaslicer"),
-            _ => None,
-        };
+        let kind = required_slicer(printer.kind.as_deref());
         let selected = if let Some(name) = &printer.slicer {
             self.slicers.get(name).ok_or_else(|| format!(
                 "Printer {} names an unknown slicer. Add [slicers.<name>] or change its slicer name.", printer.id
@@ -758,6 +802,15 @@ impl Config {
             ));
         }
         Ok(selected)
+    }
+}
+
+/// The one slicer kind that works for this printer kind; none when any does.
+pub(crate) fn required_slicer(kind: Option<&str>) -> Option<&'static str> {
+    match kind {
+        Some("prusalink") => Some("prusaslicer"),
+        Some("bambu") => Some("orcaslicer"),
+        _ => None,
     }
 }
 

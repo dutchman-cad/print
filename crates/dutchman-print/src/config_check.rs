@@ -78,7 +78,7 @@ pub fn check(path: &Path, chosen_by: ChosenBy) -> Report {
 fn inspect(config: &Config, report: &mut Report) {
     let real = config.backend.kind == "printers";
     report.backend = Some(config.backend.kind.clone());
-    let private = private_values(config);
+    let private = config.private_values();
     let public = |text: &str| {
         if private
             .iter()
@@ -197,35 +197,6 @@ fn trust_problem(printer: &Printer) -> Option<String> {
     crate::bambu::tls(printer)
         .err()
         .map(|message| format!("{message} Set ca_file to a readable PEM CA certificate."))
-}
-
-/// Configured values that must not appear in the report, even when reused as a name.
-fn private_values(config: &Config) -> Vec<String> {
-    let mut values = Vec::new();
-    for p in &config.printers {
-        for url in [&p.url, &p.proxy].into_iter().flatten() {
-            values.push(url.clone());
-            if let Ok(uri) = url.parse::<axum::http::Uri>() {
-                values.extend(crate::http_host(&uri).map(str::to_owned));
-            }
-        }
-        values.extend(
-            [
-                &p.host,
-                &p.serial,
-                &p.access_code,
-                &p.cert_sha256,
-                &p.api_key,
-                &p.password,
-                &p.mainboard_id,
-            ]
-            .into_iter()
-            .flatten()
-            .cloned(),
-        );
-    }
-    values.retain(|value| !value.is_empty());
-    values
 }
 
 fn shown(path: &Path) -> String {

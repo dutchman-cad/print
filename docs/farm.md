@@ -123,6 +123,10 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir "$H
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
   [Server settings and hardening](print.md#server-settings-and-hardening).
+- **Messages.** `serve` writes what it did and what failed to its window. Add
+  `--log-file "$HOME/print-data/print.log"` to keep the messages in a private file of limited
+  size, without keys, passwords, or serial numbers. A problem with that file never delays Stop.
+  See [Log file](print.md#log-file).
 - **Restarts.** The queue and its order survive a restart.
   Entries keep their assigned printers, refusal reasons, and marks that Start may have been sent.
   Bed acknowledgements do not. Before control, Print compares tracked jobs with live

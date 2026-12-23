@@ -16,6 +16,7 @@ fn service(program: &str, config: &str, data: &str) -> Service {
         data: data.into(),
         listen: "127.0.0.1:8730".into(),
         log: "/Users/maker/Library/Logs/dutchman-print.log".into(),
+        log_file: None,
         user: "WORKSHOP\\maker".into(),
     }
 }
@@ -239,6 +240,7 @@ fn difficult_paths_read_back_unchanged() {
                 data: service.data.clone(),
                 listen: service.listen.clone(),
                 log: String::new(),
+                log_file: None,
                 user: String::new(),
             };
             let unit = render(System::Systemd, &plain).unwrap();
@@ -513,4 +515,121 @@ fn refused_paths_write_nothing() {
     assert!(out.stdout.is_empty());
     assert!(text(&out.stderr).contains("USERNAME"));
     assert!(listing(dir.path()).is_empty(), "Something was written");
+}
+
+fn with_log(mut service: Service, path: &str) -> Service {
+    service.log_file = Some(path.into());
+    service
+}
+
+#[test]
+fn a_log_file_matches_its_golden_file_on_each_system() {
+    let unit = service(
+        "/opt/print/dutchman-print",
+        "/home/maker/.config/dutchman-print/config.toml",
+        "/home/maker/print data",
+    );
+    assert_eq!(
+        render(
+            System::Systemd,
+            &with_log(unit, "/home/maker/print logs/print.log")
+        )
+        .unwrap(),
+        include_str!("golden/service-file/dutchman-print-log.service")
+    );
+    let agent = service(
+        "/usr/local/bin/dutchman-print",
+        "/Users/maker/Library/Application Support/dutchman-print/config.toml",
+        "/Users/maker/print data",
+    );
+    // launchd stores no second copy, although a path for one is known.
+    assert_eq!(
+        render(
+            System::Launchd,
+            &with_log(agent, "/Users/maker/print logs/print.log")
+        )
+        .unwrap(),
+        include_str!("golden/service-file/dutchman-print-log.plist")
+    );
+    let task = service(
+        r"C:\Program Files\Dutchman Print\dutchman-print.exe",
+        r"C:\Users\maker\AppData\Roaming\dutchman-print\config.toml",
+        r"D:\print data\",
+    );
+    assert_eq!(
+        render(
+            System::WindowsTask,
+            &with_log(task, r"D:\print logs\print.log")
+        )
+        .unwrap(),
+        include_str!("golden/service-file/dutchman-print-log.xml")
+    );
+}
+
+#[test]
+fn log_file_paths_are_quoted_or_refused_and_the_steps_read_them() {
+    let path = "/logs/it's $HOME & \"100%\"/print.log";
+    let service = with_log(service("/p", "/c", "/d"), path);
+    let unit = render(System::Systemd, &service).unwrap();
+    assert_eq!(read_unit(&unit)[8..], ["--log-file", path]);
+    let plist = read_xml(&render(System::Launchd, &service).unwrap());
+    let strings = elements(&plist, "string");
+    assert_eq!(strings[strings.len() - 2..], ["--log-file", path]);
+    for system in [System::Systemd, System::Launchd] {
+        let text = steps(system, None, false, &service);
+        let follow = r#"tail -F '/logs/it'\''s $HOME & "100%"/print.log'"#;
+        assert!(text.contains(follow), "{text}");
+    }
+    let text = steps(System::WindowsTask, None, false, &service);
+    let read = "Get-Content -LiteralPath '/logs/it''s $HOME & \"100%\"/print.log' -Encoding UTF8";
+    assert!(text.contains(read), "{text}");
+
+    for bad in [r"C:\%TEMP%\x.log", r"C:\$(Arg0)\x.log"] {
+        let service = with_log(self::service("p", "c", "d"), bad);
+        let err = render(System::WindowsTask, &service).unwrap_err();
+        assert!(err.contains("log file") && err.contains("not supported yet"));
+    }
+    for system in [System::Systemd, System::Launchd, System::WindowsTask] {
+        let service = with_log(self::service("p", "c", "d"), "/a\nb.log");
+        let err = render(system, &service).unwrap_err();
+        assert!(err.contains("log file") && err.contains("control character"));
+    }
+}
+
+#[test]
+fn log_file_option_is_made_absolute_and_checked_as_serve_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = ["--data-dir", "jobs"];
+    for system in ["systemd", "launchd", "windows-task"] {
+        if cfg!(windows) && system == "systemd" {
+            continue;
+        }
+        let out = run(
+            dir.path(),
+            &before,
+            &["--for", system, "--log-file", "print.log"],
+        );
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        assert!(out.status.success(), "{stderr}");
+        let words = match system {
+            "systemd" => read_unit(&stdout),
+            "launchd" => elements(&read_xml(&stdout), "string"),
+            _ => read_windows_arguments(&elements(&read_xml(&stdout), "Arguments")[0]),
+        };
+        assert_eq!(words[words.len() - 2], "--log-file");
+        let path = Path::new(&words[words.len() - 1]);
+        assert!(path.is_absolute() && path.ends_with("print.log"));
+        assert!(!stdout.contains("StandardErrorPath"));
+        if system == "windows-task" {
+            assert!(stderr.contains("Get-Content"), "{stderr}");
+            assert!(stderr.contains("access rules"), "{stderr}");
+        }
+    }
+    for path in [".", "jobs/safety.json", "jobs/print.txt"] {
+        std::fs::create_dir_all(dir.path().join("jobs")).unwrap();
+        let out = run(dir.path(), &before, &["--log-file", path]);
+        assert_eq!(out.status.code(), Some(1), "{path}");
+        assert!(out.stdout.is_empty());
+        assert!(text(&out.stderr).contains("as the log file"), "{path}");
+    }
 }
