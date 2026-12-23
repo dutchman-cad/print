@@ -10,6 +10,8 @@ use crate::config::Printer;
 pub(crate) const NAME: usize = 128;
 /// How much of a comment line is read. A longer name is refused.
 const LINE: usize = 1024;
+/// The comments that name the printer model.
+const KEYS: [&str; 2] = ["printer_model", "TARGET_MACHINE.NAME"];
 const MAX_GCODE: u64 = 512 << 20;
 const MAX_SETTINGS: u64 = 1 << 20;
 /// How many names the settings of a 3MF may list.
@@ -141,9 +143,13 @@ impl<'a> Comparison<'a> {
         }
         let text = String::from_utf8_lossy(line);
         let text = text.trim().trim_start_matches(';');
+        // The rest of a line this long was not kept, so its name could be missing.
+        let cut = line.len() >= LINE;
         match text.split_once(['=', ':']) {
-            Some((key, value)) if matches!(key.trim(), "printer_model" | "TARGET_MACHINE.NAME") => {
-                self.name(value.trim())
+            Some((key, _)) if cut && KEYS.contains(&key.trim()) => Err(refused(LONG)),
+            Some((key, value)) if KEYS.contains(&key.trim()) => self.name(value.trim()),
+            None if cut && KEYS.iter().any(|key| key.starts_with(text.trim())) => {
+                Err(refused(LONG))
             }
             _ => Ok(()),
         }
@@ -337,6 +343,23 @@ mod tests {
             error.ends_with(": sliced_for = [\"MINI\", \"MK4\"]"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_model_line_too_long_to_read_is_refused() {
+        let spaces = " ".repeat(LINE);
+        for text in [
+            format!("; printer_model ={spaces}MK4\n"),
+            format!("; printer_model{spaces}= MK4\n"),
+            format!(";{spaces}printer_model = MK4\n"),
+            format!(";TARGET_MACHINE.NAME:{spaces}MK4"),
+        ] {
+            let error = compare("MINI", &[], &text).err().unwrap_or_default();
+            assert_eq!(error, LONG);
+        }
+        // Other long comments are left alone.
+        let text = format!("; start_gcode ={spaces}x\n; {}\n", "-".repeat(LINE));
+        assert!(compare("MINI", &[], &text).is_ok());
     }
 
     #[test]

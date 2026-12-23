@@ -23,7 +23,7 @@ const NOT_A_3MF: &str =
     "This is text G-code, not a 3MF. Name it .gcode, or send it as text/x.gcode.";
 const NOT_AN_STL: &str =
     "This is text G-code, not an STL. Name it .gcode, or send it as text/x.gcode.";
-const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced file, or set a slicer for this printer in the configuration.";
+const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.";
 const PLATE_ONLY: &str = "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.";
 const QUEUE: &str = "This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer.";
 const CONFIG: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n";
