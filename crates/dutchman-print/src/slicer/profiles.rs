@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::{Config as SlicerConfig, MAX_PRESET_ENTRIES};
+use super::{vendor, Config as SlicerConfig, MAX_PRESET_ENTRIES};
 use crate::config::{Config, Printer};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Printer,
@@ -63,9 +63,12 @@ struct SlicerReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     presets: Vec<Preset>,
+    /// One line for each part of the built-in presets that could not be read.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    notices: Vec<String>,
     /// Configured names that no installed preset has.
     not_found: Vec<Configured>,
-    /// Configured names that are no user preset, where system presets are not listed.
+    /// Configured names that are no listed preset, where some presets may be unread.
     not_checked: Vec<Configured>,
 }
 
@@ -76,6 +79,23 @@ struct Preset {
     printers: Vec<String>,
     /// More than one preset has this name, so preparation cannot choose one.
     duplicate: bool,
+    /// A preset the user saved has this name.
+    own: bool,
+    /// A preset that came with the slicer or a vendor bundle has this name.
+    built_in: bool,
+    /// Whether a built-in PrusaSlicer filament is enabled there. Absent where not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+}
+
+/// What the presets of one name have in common.
+#[derive(Default)]
+struct Found {
+    count: usize,
+    /// Every one of them is a base preset.
+    base: bool,
+    own: bool,
+    built_in: bool,
 }
 
 #[derive(Serialize)]
@@ -90,7 +110,7 @@ fn note(kind: &str) -> &'static str {
     if kind == "cura" {
         "Cura uses settings files, not preset names. Set slicer.definition and slicer.settings."
     } else {
-        "PrusaSlicer system presets are not listed yet; these are user presets."
+        "Built-in printer and print presets are listed whether or not they are enabled in PrusaSlicer."
     }
 }
 
@@ -135,6 +155,7 @@ fn one(config: &Config, name: &str, slicer: &SlicerConfig, kind: Option<Kind>) -
         note: None,
         error: None,
         presets: Vec::new(),
+        notices: Vec::new(),
         not_found: Vec::new(),
         not_checked: Vec::new(),
     };
@@ -143,7 +164,10 @@ fn one(config: &Config, name: &str, slicer: &SlicerConfig, kind: Option<Kind>) -
             report.note = Some(note("cura"));
             return report;
         }
-        "prusaslicer" => report.note = Some(note("prusaslicer")),
+        "prusaslicer" => {
+            report.system_presets_listed = true;
+            report.note = Some(note("prusaslicer"));
+        }
         _ => (),
     }
     // The printers preparation would send to this slicer.
@@ -176,39 +200,63 @@ fn fill(
     let root = data_root(name, slicer)?;
     report.folder = Some(crate::terminal_line(&root.display().to_string()));
     let orca = slicer.kind == "orcaslicer";
+    let installed = (!orca).then(|| vendor::read(&root));
     for kind in Kind::ALL {
         if only.is_some_and(|only| only != kind) {
             continue;
         }
-        // Each name with how many presets have it and whether all of them are base presets.
-        let mut names: BTreeMap<String, (usize, bool)> = BTreeMap::new();
-        for (preset, base) in if orca {
+        // Name, whether it is a base preset, and whether it is built in.
+        let listed: Vec<(String, bool, bool)> = if orca {
             orca_names(&root, kind)?
         } else {
-            prusa_names(&root, kind)?
-        } {
-            let entry = names.entry(preset).or_insert((0, true));
-            entry.0 += 1;
-            entry.1 &= base;
+            let own = prusa_names(&root, kind)?
+                .into_iter()
+                .map(|(name, base)| (name, base, false));
+            let built_in = installed
+                .iter()
+                .flat_map(|installed| &installed.presets)
+                .filter(|(of, _)| *of == kind)
+                .map(|(_, name)| (name.clone(), false, true));
+            own.chain(built_in).collect()
+        };
+        let mut names: BTreeMap<String, Found> = BTreeMap::new();
+        for (preset, base, built_in) in listed {
+            let entry = names.entry(preset).or_insert_with(|| Found {
+                base: true,
+                ..Found::default()
+            });
+            entry.count = entry.count.saturating_add(1);
+            entry.base &= base;
+            entry.own |= !built_in;
+            entry.built_in |= built_in;
         }
+        let enabled = installed
+            .as_ref()
+            .filter(|_| kind == Kind::Filament)
+            .and_then(|installed| installed.enabled_filaments.as_ref());
         let mut used: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for printer in printers {
             if let Some(wanted) = kind.configured(printer) {
                 used.entry(wanted).or_default().push(printer.id.clone());
             }
         }
-        for (preset, (count, base)) in &names {
+        for (preset, found) in &names {
             let printers = used.remove(preset.as_str()).unwrap_or_default();
             // A base preset is shown only when the config names it.
             let shown = clean(preset);
-            if (*base && printers.is_empty()) || shown.is_empty() || shown.len() > 256 {
+            if (found.base && printers.is_empty()) || shown.is_empty() || shown.len() > 256 {
                 continue;
             }
             report.presets.push(Preset {
                 kind,
                 name: shown,
                 printers,
-                duplicate: *count > 1,
+                duplicate: found.count > 1,
+                own: found.own,
+                built_in: found.built_in,
+                enabled: enabled
+                    .filter(|_| !found.own)
+                    .map(|enabled| enabled.contains(preset)),
             });
         }
         let missing = used.into_iter().map(|(preset, printers)| Configured {
@@ -216,10 +264,27 @@ fn fill(
             name: clean(preset),
             printers,
         });
-        if orca {
+        if installed
+            .as_ref()
+            .is_none_or(|installed| installed.complete)
+        {
             report.not_found.extend(missing);
         } else {
             report.not_checked.extend(missing);
+        }
+    }
+    if let Some(installed) = installed {
+        report.notices = installed.notices;
+        let unmarked = installed.enabled_filaments.is_none()
+            && report
+                .presets
+                .iter()
+                .any(|preset| preset.kind == Kind::Filament && preset.built_in);
+        if unmarked {
+            report.notices.push(
+                "PrusaSlicer.ini lists no enabled filaments, so built-in filaments are not marked."
+                    .into(),
+            );
         }
     }
     Ok(())
@@ -262,7 +327,7 @@ fn data_root(name: &str, slicer: &SlicerConfig) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
+fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool, bool)>, String> {
     let category = kind.orca_category();
     let searched = format!(
         "{} and {} (category {category})",
@@ -271,7 +336,10 @@ fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
     );
     Ok(super::catalog(root, category, &mut 0, &searched)?
         .into_iter()
-        .map(|entry| (entry.name, entry.base))
+        .map(|entry| {
+            let built_in = entry.path.starts_with(root.join("system"));
+            (entry.name, entry.base, built_in)
+        })
         .collect())
 }
 
@@ -336,6 +404,9 @@ impl Report {
             if let Some(note) = slicer.note {
                 text.push_str(&format!("  {note}\n"));
             }
+            for notice in &slicer.notices {
+                text.push_str(&format!("  {notice}\n"));
+            }
             if let Some(error) = &slicer.error {
                 text.push_str(&format!("  {error}\n"));
                 continue;
@@ -347,12 +418,24 @@ impl Report {
                 }
                 text.push_str(&format!("  {} presets:\n", kind.name()));
                 for preset in presets {
-                    text.push_str(&format!("    {}", preset.name));
+                    let source = match (preset.own, preset.built_in) {
+                        (true, true) => "own and built-in",
+                        (false, true) => "built-in",
+                        _ => "own",
+                    };
+                    text.push_str(&format!("    {}  ({source})", preset.name));
                     if !preset.printers.is_empty() {
                         text.push_str(&format!("  [used by {}]", preset.printers.join(", ")));
                     }
+                    if preset.enabled == Some(false) {
+                        text.push_str("  (not enabled in PrusaSlicer)");
+                    }
                     if preset.duplicate {
-                        text.push_str("  (more than one preset has this name; rename one)");
+                        text.push_str(if preset.own {
+                            "  (more than one preset has this name; rename one)"
+                        } else {
+                            "  (more than one preset has this name; preparation cannot choose)"
+                        });
                     }
                     text.push('\n');
                 }
