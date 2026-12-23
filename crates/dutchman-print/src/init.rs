@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::bambu::Fingerprint;
 use crate::private_write::Pending;
 
+mod first_slicer;
+
 const MAX_ANSWER: u64 = 4096;
 
 /// The step CuraEngine users miss, worded as in the refusal `printers::CURA_NOZZLE`.
@@ -345,7 +347,7 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
             path.display()
         );
         if let Some(table) = &setup.added_slicer {
-            println!("Also added [slicers.{table}], which only this printer uses.");
+            println!("Also added {table}, which only this printer uses.");
         }
         println!("If serve is running, restart it so it reads the new printer.");
     } else {
@@ -595,8 +597,8 @@ impl Existing {
         paths.all(|path| path == Some(first)).then(|| first.clone())
     }
 
-    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand. A name
-    /// the file does not have yet is a table to add.
+    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand, which is
+    /// added to a file without any slicer. A name the file does not have yet is a table to add.
     fn slicer_table(
         &self,
         slicer: &str,
@@ -619,9 +621,9 @@ impl Existing {
             .map(|(name, _)| name)
             .collect();
         match names.as_slice() {
-            [] if self.config.slicer.is_none() && self.config.slicers.is_empty() => Err(format!(
-                "This printer needs {title}, and the file has no table for it. Add [slicer] with kind = \"{slicer}\", then run init --add again. Nothing was written."
-            )),
+            [] if first_slicer::missing(&self.config) => {
+                first_slicer::check(&self.text, &self.config, slicer).map(|()| None)
+            }
             [] => self.new_table(slicer).map(Some),
             [name] => Ok(Some((*name).clone())),
             _ => {
@@ -718,7 +720,7 @@ pub struct Setup {
     pub read_certificate: bool,
     /// The printer slices with CuraEngine, which needs its nozzle comment.
     pub uses_cura: bool,
-    /// The `[slicers.<name>]` table that `--add` wrote for this printer.
+    /// The slicer table that `--add` wrote for this printer: its header and its slicer.
     pub added_slicer: Option<String>,
 }
 
@@ -1213,15 +1215,20 @@ fn build_onto(
     if kind.slicing != Slicing::None {
         slicing(flags, kind, &mut session, &mut answers, existing)?;
     }
-    let added_slicer = answers
-        .slicer_table
-        .clone()
-        .filter(|name| existing.is_some_and(|e| !e.config.slicers.contains_key(name)));
+    let added_header = existing.and_then(|e| match (&answers.slicer_table, answers.slicer) {
+        (Some(name), Some(_)) if !e.config.slicers.contains_key(name) => {
+            Some(format!("[slicers.{name}]"))
+        }
+        (None, Some(_)) if first_slicer::missing(&e.config) => {
+            Some(first_slicer::HEADER.to_owned())
+        }
+        _ => None,
+    });
     let text = match existing {
         Some(existing) => {
             let mut block = Text(String::new());
-            if let (Some(name), Some(slicer)) = (&added_slicer, answers.slicer) {
-                slicer_section(&mut block, &format!("[slicers.{name}]"), slicer, &answers);
+            if let (Some(header), Some(slicer)) = (&added_header, answers.slicer) {
+                slicer_section(&mut block, header, slicer, &answers);
                 block.line("");
             }
             printer_table(&mut block, kind, &answers);
@@ -1254,7 +1261,9 @@ fn build_onto(
         needs_trust,
         read_certificate: answers.read_certificate,
         uses_cura: answers.slicer == Some("cura"),
-        added_slicer,
+        added_slicer: added_header
+            .zip(answers.slicer)
+            .map(|(header, slicer)| format!("{header} for {}", slicer_title(slicer))),
     })
 }
 
@@ -3109,7 +3118,7 @@ mod tests {
             (
                 &["", "", "", "", "yes", "src/lib.rs", ""][..],
                 "cura",
-                Some("cura"),
+                Some("[slicers.cura] for CuraEngine"),
             ),
         ] {
             let mut script = Script::new(answers);
