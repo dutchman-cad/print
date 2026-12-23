@@ -483,9 +483,12 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         app.backend.poll_history_best_effort(true).await;
         // Listed before the first upload can make a folder; removed without holding up Stop.
         let data = app.config.storage.data_dir.clone();
-        let orphans = tokio::task::spawn_blocking(move || job_folders::orphans(&data))
-            .await
-            .unwrap_or_default();
+        // A slow disk leaves them for the next start instead of holding up the first request.
+        let listing = tokio::task::spawn_blocking(move || job_folders::orphans(&data));
+        let orphans = match tokio::time::timeout(Duration::from_secs(2), listing).await {
+            Ok(Ok(orphans)) => orphans,
+            _ => Vec::new(),
+        };
         tokio::task::spawn_blocking(move || {
             for folder in orphans {
                 let _ = std::fs::remove_dir_all(folder);
