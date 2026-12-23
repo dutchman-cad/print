@@ -10,10 +10,10 @@ use super::{vendor, Config as SlicerConfig, MAX_PRESET_ENTRIES};
 use crate::config::{Config, Printer};
 
 /// Follows a name that preparation could not choose by.
-pub(crate) const DUPLICATE: &str = "  (more than one preset has this name; rename one)";
+pub(crate) const DUPLICATE: &str = "  (more than one preset has this name, so rename one)";
 /// The same for a name only built-in presets have, which cannot be renamed.
 pub(crate) const DUPLICATE_BUILT_IN: &str =
-    "  (more than one preset has this name; preparation cannot choose)";
+    "  (more than one preset has this name, so preparation cannot choose)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
