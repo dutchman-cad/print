@@ -532,6 +532,8 @@ accepted, and JSON and CSV records retain their stored outcome codes.
 of the record field names below in order, then one CRLF-terminated row per record, with
 RFC 4180 quoting, empty cells for null, timestamps as stored, and `estimate` as its JSON
 text. Any other `format` returns 400; JSON is the default.
+Text that a spreadsheet could run as a formula gets a leading single quote, as in
+[`history --csv`](print.md#summary-and-csv); JSON keeps the exact text.
 
 `GET /api/v1/history/summary?printer=workbench&since=2026-10-01T00:00:00Z` filters as
 above (`outcome` and `limit` are rejected) and returns every matching retained record
@@ -541,7 +543,7 @@ aggregated:
 {"total":{"jobs":3,"done":2,"failed":1,"cancelled":0,"stopped":0,"ended":0,
  "unresolved_after_restart":0,"ran":3,"success_rate":0.6667,"timed_jobs":2,
  "total_seconds":400,"average_seconds":200.0,"last_finished_at":"2026-10-03T01:00:00Z",
- "bed_clears":1},
+ "bed_clears":1,"estimated_filament_g":41.5,"filament_jobs":2},
  "printers":[{"printer":"workbench","jobs":3,"done":2, "...":"same fields as total"}]}
 ```
 
@@ -550,6 +552,10 @@ in `bed_clears`. `ran` counts jobs with a recorded Start attempt; it is not proo
 `success_rate` is `done / ran` (null when `ran` is 0). `total_seconds` sums `duration_seconds` over the `timed_jobs`
 that have one, and `average_seconds` is their mean (null when none). `last_finished_at`
 is the latest `ended_at` among jobs (null when none). Printers are sorted by id.
+`estimated_filament_g` adds the saved `estimate.filament_g` of jobs with outcome `done`: it
+is what the slicer estimated, not a measurement, and null when no job had a value. `filament_jobs` says how many of the
+`done` jobs had one. A missing, zero or implausible value (over 1,000,000 g) is not counted.
+Jobs with any other outcome used an unknown amount and are left out, so real use can be higher.
 The CLI plain-text summary labels `ended` as “unresolved” and
 `unresolved_after_restart` as “unresolved after restart”; JSON keys stay unchanged.
 Authentication and no-store policy match the history route.
@@ -579,6 +585,8 @@ Authentication and no-store policy match the history route.
 | `average_seconds` | number or null | Mean recorded duration; null when none |
 | `last_finished_at` | string or null | Latest job end time in UTC RFC 3339; null when none |
 | `bed_clears` | integer | Bed-clear acknowledgements |
+| `estimated_filament_g` | number or null | Estimated grams for the done jobs that have a value, to the milligram; null when none |
+| `filament_jobs` | integer | Done jobs counted in `estimated_filament_g` |
 
 ### Per-printer history totals fields
 
@@ -599,6 +607,8 @@ Authentication and no-store policy match the history route.
 | `average_seconds` | number or null | Mean recorded duration; null when none |
 | `last_finished_at` | string or null | Latest job end time in UTC RFC 3339; null when none |
 | `bed_clears` | integer | Bed-clear acknowledgements |
+| `estimated_filament_g` | number or null | Estimated grams for the done jobs that have a value, to the milligram; null when none |
+| `filament_jobs` | integer | Done jobs counted in `estimated_filament_g` |
 
 CSV and JSON retain the same outcome codes; text history labels `ended` as
 “unresolved” and `unresolved_after_restart` as “unresolved after restart”.
