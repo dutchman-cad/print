@@ -154,9 +154,6 @@ NestedInstallerType: portable
 NestedInstallerFiles:
 - RelativeFilePath: {folder}\\{binary}
   PortableCommandAlias: dutchman-print
-Dependencies:
-  PackageDependencies:
-  - PackageIdentifier: Microsoft.VCRedist.2015+.x64
 Installers:
 - Architecture: x64
   InstallerUrl: {download(WINDOWS, version)}
@@ -189,7 +186,6 @@ def scoop(version: str, sums: dict[str, str]) -> dict[str, str]:
         "notes": background_notes(
             version, r'dutchman-print --data-dir "$HOME\print-data" service-file --output dutchman-print.xml')
         + ["Stop Print before updating it: Windows cannot replace a running program."],
-        "suggest": {"Microsoft Visual C++ Runtime": "extras/vcredist2022"},
         "architecture": {"64bit": {
             "url": download(WINDOWS, version), "hash": sums[WINDOWS], "extract_dir": folder}},
         "bin": binary,

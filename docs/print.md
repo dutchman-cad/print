@@ -2342,8 +2342,7 @@ release itself is published. Do not add an install command to the guide before i
 
 No package starts Print by itself. Homebrew can run it with `brew services start dutchman-print`,
 without `sudo`. The others point to `dutchman-print service-file`, so publish them only for a
-release that has that command. On Windows, the packages name Microsoft's Visual C++ runtime,
-which the program needs: winget installs it, and Scoop suggests it.
+release that has that command.
 
 ### Release checks
 
