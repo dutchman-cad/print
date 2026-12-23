@@ -41,6 +41,7 @@ pub mod safety;
 #[doc(hidden)]
 pub mod save_health;
 mod server;
+pub mod service_file;
 pub mod simulated;
 pub mod slicer;
 pub mod snapmaker;

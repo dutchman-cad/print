@@ -37,6 +37,9 @@ Not released yet. Tested against simulated printers.
    dutchman-print serve
    ```
 
+   To keep it running in the background, `dutchman-print service-file` writes a
+   [service file](docs/print.md#background-service-file) for Linux, macOS, or Windows.
+
 Choose `simulated` in step 2 to try Print without a printer.
 
 CLI automation: see the [exit code table](docs/print.md#exit-codes) (0 success,

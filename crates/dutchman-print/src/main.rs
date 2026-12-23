@@ -160,6 +160,8 @@ enum Command {
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=600))]
         confirmation_seconds: u64,
     },
+    /// Print a file that keeps serve running in the background. Installs nothing.
+    ServiceFile(dutchman_print::service_file::Flags),
 }
 struct WallClock;
 impl Clock for WallClock {
@@ -341,10 +343,13 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    let config = config::Config::load(&path)?;
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+    if let Command::ServiceFile(flags) = &args.command {
+        return dutchman_print::service_file::run(flags, &path, &data_dir).map_err(Into::into);
+    }
+    let config = config::Config::load(&path)?;
     let _save_health = dutchman_print::save_health::SaveHealth::register(&data_dir);
     if let Command::Check {
         printer,
@@ -783,6 +788,7 @@ async fn command(
             | Command::Queue(_)
             | Command::Printers { .. }
             | Command::Serve { .. }
+            | Command::ServiceFile(_)
             | Command::Fingerprint { .. } => {}
         }
         Ok(())

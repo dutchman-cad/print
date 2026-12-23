@@ -369,6 +369,9 @@ the printer, then `serve`. Bambu printers are written with `lan_control = false`
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
 written as monitoring only, without a slicer.
 
+`service-file` prints a file that keeps `serve` running in the background; see
+[Background service file](#background-service-file).
+
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
@@ -444,6 +447,64 @@ Integer divisions round down. These are demonstration values, not slicing result
 Profile names affect slicing only when it is enabled. Started jobs progress with elapsed
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
+
+### Background service file
+
+`dutchman-print service-file` prints a ready file that starts `serve` when you sign in and
+starts it again after a failure. Give it the same options and environment you use for `serve`:
+
+```sh
+dutchman-print --data-dir ~/print-data service-file --output dutchman-print.service
+```
+
+| Flag | Meaning |
+|---|---|
+| `--for` | `systemd` (Linux), `launchd` (macOS), or `windows-task`; defaults to this system |
+| `--listen ADDRESS` | Address for `serve`; defaults to `DUTCHMAN_PRINT_LISTEN`, then `127.0.0.1:8730` |
+| `--output FILE` | File to write; otherwise standard output |
+| `--force` | Replace an existing file |
+
+The file has the full paths of the program, config, and data folder, and the listen address,
+found the way `serve` finds them. Write the file again after moving any of them. Use full
+paths inside the config too, because a service does not start in your folder. Choose
+`--data-dir`: the default is in the temporary folder, which the system can empty.
+
+Print only writes the file. The commands to install, start, read logs, and remove the service
+go to standard error, for you to run. None of them needs an administrator command:
+
+| System | Install and start | Logs or state | Stop and remove |
+|---|---|---|---|
+| systemd | Copy to `~/.config/systemd/user/`, `systemctl --user daemon-reload`, `systemctl --user enable --now dutchman-print.service` | `journalctl --user -u dutchman-print.service -f` | `systemctl --user disable --now dutchman-print.service`, then delete the file |
+| launchd | Copy to `~/Library/LaunchAgents/`, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dutchman-print.plist` | `tail -f ~/Library/Logs/dutchman-print.log` | `launchctl bootout gui/$(id -u)/dutchman-print`, then delete the file |
+| Windows task | `schtasks /Create /TN dutchman-print /XML "dutchman-print.xml"`, `schtasks /Run /TN dutchman-print` | Print's window; `schtasks /Query /TN dutchman-print /V /FO LIST` | Ctrl-C in Print's window, then `schtasks /Delete /TN dutchman-print` |
+
+On Linux the service stops when you sign out unless you run `loginctl enable-linger`, which
+some systems restrict. On Windows, Print runs in a window: stop it with Ctrl-C there and wait
+for it to close. Closing the window or signing out ends Print without its
+[clean shutdown](#service-shutdown).
+
+`service-file` refuses to replace an existing file unless given `--force`, as `init` does. A
+path with a control character, or one that is not plain text, is refused and nothing is
+written. systemd does not accept a program path with a quote or backslash. For a Windows task, a path containing `$(` or more than one `%` is not supported yet,
+because Windows would replace part of it.
+
+#### Service password
+
+The file never holds a key or password. Printer credentials stay in the private config.
+If you use `DUTCHMAN_PRINT_PASSWORD`, give it to the service yourself:
+
+- systemd: put `DUTCHMAN_PRINT_PASSWORD=...` in a file only you can read (`chmod 600`). Run
+  `systemctl --user edit dutchman-print.service` and add `[Service]` and
+  `EnvironmentFile=/full/path/to/that/file`. Then restart the service.
+- launchd: write a script only you can read that sets and exports the variable, then uses
+  `exec` to run the command from `ProgramArguments`. Replace the entries in
+  `ProgramArguments` with `/bin/sh` and the script's full path.
+- Windows: add `DUTCHMAN_PRINT_PASSWORD` to your user environment variables in Windows
+  settings, then sign out and in.
+
+Other variables set in your terminal do not reach the service either. For
+`DUTCHMAN_PRINT_USER` and `DUTCHMAN_PRINT_PUBLIC_ORIGIN`, add `--user` or `--public-origin`
+after `serve` in the file; `service-file` reminds you when one is set.
 
 ### Simulated scenarios
 
@@ -905,8 +966,9 @@ problem never blocks shutdown. Check history after restarting if a write could n
 
 When installing `serve` under a service manager or container runtime, give it at least
 **ten seconds** after the graceful stop signal before a forced kill. Keep any longer
-existing timeout. The repository does not ship service units, container definitions, or
-Windows service wrappers; apply these settings to your own deployment:
+existing timeout. [`service-file`](#background-service-file) writes a systemd, launchd, or Windows
+task file that never cuts the shutdown short. The repository does not ship container
+definitions or Windows service wrappers; apply these settings to your own deployment:
 
 | Deployment | Stop settings |
 |---|---|
@@ -2538,7 +2600,7 @@ and displayed status messages use the same 64 KiB budget as JSON errors, reservi
 characters become spaces, except newlines in multiline messages. Short plain messages
 are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
-config (`init` and `queue`) cannot fail because the global config file is missing.
+config (`init`, `queue`, and `service-file`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no printer.
 
 Success means the requested command completed, rather than that a physical print
