@@ -4,7 +4,7 @@
 
 use super::{slicer_title, Ask};
 use crate::slicer::profiles::{
-    Installed, InstalledName, Kind, Offer, DUPLICATE, DUPLICATE_BUILT_IN,
+    Doubt, Installed, InstalledName, Kind, Offer, DUPLICATE, DUPLICATE_BUILT_IN,
 };
 use crate::slicer::Config;
 
@@ -228,18 +228,24 @@ impl<'a> Presets<'a> {
 
     /// Says that no listed preset has this name, and how sure that is.
     fn not_listed(&self, kind: Kind, found: &Installed, name: &str) -> String {
+        let doubt = found.doubt(name);
         let name = crate::terminal_line(name);
         let app = slicer_title(&self.slicer.kind);
-        if found.complete {
-            format!(
+        match doubt {
+            None => format!(
                 "\"{name}\" is not among the {} presets in {}. Check its spelling in {app}.",
                 kind.name(),
                 found.folder
-            )
-        } else {
-            format!(
+            ),
+            Some(Doubt::SlicersOwn) => format!(
+                "\"{name}\" could not be checked: {app}'s own default presets are in no preset file."
+            ),
+            Some(Doubt::Linked) => format!(
+                "\"{name}\" could not be checked: links in your preset folder are not followed, so it may be there. Check its spelling in {app}."
+            ),
+            Some(Doubt::Unread) => format!(
                 "\"{name}\" could not be checked: it was not found, but not every preset could be read. Check its spelling in {app}."
-            )
+            ),
         }
     }
 
@@ -479,6 +485,40 @@ mod tests {
             let (got, _) = picked(&slicer, &[number, number]);
             assert_eq!(got, number);
         }
+    }
+
+    #[test]
+    fn a_default_preset_is_never_said_to_be_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle(dir.path(), "[filament:PLA]\n");
+        let slicer = slicer("prusaslicer", dir.path());
+        let (_, shown) = picked(&slicer, &["- default FFF -"]);
+        assert!(shown.contains("could not be checked"), "{shown}");
+        assert!(!shown.contains("is not among"), "{shown}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_name_a_link_may_hold_is_left_unchecked() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle(dir.path(), "[filament:PLA]\n");
+        write(&dir.path().join("outside.ini"), "");
+        std::fs::create_dir(dir.path().join("filament")).unwrap();
+        std::os::unix::fs::symlink(
+            dir.path().join("outside.ini"),
+            dir.path().join("filament/Linked.ini"),
+        )
+        .unwrap();
+        let slicer = slicer("prusaslicer", dir.path());
+        let (_, shown) = picked(&slicer, &["Linked"]);
+        assert!(
+            shown.contains("(not every preset could be read)"),
+            "{shown}"
+        );
+        assert!(shown.contains("are not followed"), "{shown}");
+        assert!(!shown.contains("is not among"), "{shown}");
+        let (_, shown) = picked(&slicer, &["Gone"]);
+        assert!(shown.contains("is not among"), "{shown}");
     }
 
     /// A PrusaSlicer folder with one vendor bundle, so every preset is read.
