@@ -90,8 +90,12 @@ Check that Print can read every printer:
 dutchman-print --config config.toml printers
 ```
 
-It prints one line per printer, such as
-`Shelf MINI: idle, Bed check needed: Check the bed, then confirm it is clear.`
+It prints one line per printer, such as:
+
+```text
+Shelf MINI: idle, Bed check needed: Check the bed, then confirm it is clear.
+```
+
 The bed note is expected from this command: bed acknowledgements are kept by the running
 service (see [Bed clearance](#bed-clearance)).
 
