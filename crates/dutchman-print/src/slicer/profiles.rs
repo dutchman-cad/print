@@ -103,6 +103,9 @@ struct Configured {
     kind: Kind,
     name: String,
     printers: Vec<String>,
+    /// Built-in presets that list this name as an old one of theirs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    renamed_to: Vec<String>,
 }
 
 /// A note about the listing itself. No printer is involved, so it isn't a not-sent message.
@@ -259,18 +262,30 @@ fn fill(
                     .map(|enabled| enabled.contains(preset)),
             });
         }
-        let missing = used.into_iter().map(|(preset, printers)| Configured {
-            kind,
-            name: clean(preset),
-            printers,
-        });
-        if installed
+        let complete = installed
             .as_ref()
-            .is_none_or(|installed| installed.complete)
-        {
-            report.not_found.extend(missing);
-        } else {
-            report.not_checked.extend(missing);
+            .is_none_or(|installed| installed.complete);
+        for (preset, printers) in used {
+            let renamed_to: Vec<String> = installed
+                .iter()
+                .flat_map(|installed| &installed.renamed)
+                .filter(|renamed| renamed.kind == kind && renamed.old == preset)
+                .map(|renamed| clean(&renamed.new))
+                .filter(|new| new.len() <= 256)
+                .take(8)
+                .collect();
+            // Whether PrusaSlicer still accepts an old name is not known.
+            let list = if complete && renamed_to.is_empty() {
+                &mut report.not_found
+            } else {
+                &mut report.not_checked
+            };
+            list.push(Configured {
+                kind,
+                name: clean(preset),
+                printers,
+                renamed_to,
+            });
         }
     }
     if let Some(installed) = installed {
@@ -458,6 +473,13 @@ impl Report {
                         missing.name,
                         missing.printers.join(", ")
                     ));
+                    if !missing.renamed_to.is_empty() {
+                        text.push_str(&format!(
+                            "      This is an old name. Set the {} preset to \"{}\".\n",
+                            missing.kind.name(),
+                            missing.renamed_to.join("\" or \"")
+                        ));
+                    }
                 }
             }
             if slicer.note != Some(note("cura"))

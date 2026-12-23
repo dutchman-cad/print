@@ -1,6 +1,6 @@
 //! Names of the built-in presets installed in a PrusaSlicer data folder, and which filaments
-//! are enabled there. Only section names and the `[filaments]` list are read: inheritance is
-//! not resolved and no preset setting is kept.
+//! are enabled there. Only section names, `renamed_from` and the `[filaments]` list are read:
+//! inheritance is not resolved and no preset setting is kept.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -21,6 +21,8 @@ const MAX_NAMES: usize = 20000;
 pub(super) struct Installed {
     /// One entry for each bundle that has the name.
     pub(super) presets: Vec<(Kind, String)>,
+    /// Old names from `renamed_from`, each with the preset that has it.
+    pub(super) renamed: BTreeSet<Renamed>,
     /// `None` when `PrusaSlicer.ini` does not say which filaments are enabled.
     pub(super) enabled_filaments: Option<BTreeSet<String>>,
     /// At least one bundle was read and none was skipped.
@@ -29,9 +31,23 @@ pub(super) struct Installed {
     pub(super) notices: Vec<String>,
 }
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Renamed {
+    pub(super) kind: Kind,
+    pub(super) old: String,
+    pub(super) new: String,
+}
+
+#[derive(Default)]
+struct Bundle {
+    names: BTreeSet<(Kind, String)>,
+    renamed: BTreeSet<Renamed>,
+}
+
 pub(super) fn read(root: &Path) -> Installed {
     let mut installed = Installed {
         presets: Vec::new(),
+        renamed: BTreeSet::new(),
         enabled_filaments: None,
         complete: false,
         notices: Vec::new(),
@@ -58,10 +74,12 @@ pub(super) fn read(root: &Path) -> Installed {
     let mut skipped = false;
     for path in bundles {
         let room = MAX_NAMES.saturating_sub(installed.presets.len());
-        match bundle(&path, room, &mut total) {
-            Ok(names) => {
+        let renamed_room = MAX_NAMES.saturating_sub(installed.renamed.len());
+        match bundle(&path, room, renamed_room, &mut total) {
+            Ok(found) => {
                 read = read.saturating_add(1);
-                installed.presets.extend(names);
+                installed.presets.extend(found.names);
+                installed.renamed.extend(found.renamed);
             }
             Err(why) => {
                 skipped = true;
@@ -75,7 +93,8 @@ pub(super) fn read(root: &Path) -> Installed {
     }
     if read == 0 && !skipped {
         installed.notices.push(format!(
-            "No built-in presets: there is no vendor bundle in {}.",
+            "No built-in presets: there is no vendor bundle in {}. Finish PrusaSlicer's setup \
+             to install your printer's presets, then list again.",
             crate::terminal_line(&folder.display().to_string())
         ));
     }
@@ -91,7 +110,7 @@ fn bundles(folder: &Path) -> Result<Vec<PathBuf>, String> {
         }
         Ok(_) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err("the folder does not exist".into())
+            return Err("the folder does not exist. Finish PrusaSlicer's setup to create it".into())
         }
         Err(e) => return Err(e.to_string()),
     }
@@ -174,8 +193,21 @@ fn section(line: &str) -> Option<&str> {
     line.strip_prefix('[')?.strip_suffix(']')
 }
 
+/// The names in a `renamed_from` value: separated by `;`, each possibly quoted.
+fn old_names(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(';')
+        .map(|name| name.trim().trim_matches('"').trim())
+        .filter(|name| !name.is_empty())
+}
+
 /// The selectable preset names of one bundle. `*name*` sections are templates.
-fn bundle(path: &Path, room: usize, total: &mut u64) -> Result<BTreeSet<(Kind, String)>, String> {
+fn bundle(
+    path: &Path,
+    room: usize,
+    renamed_room: usize,
+    total: &mut u64,
+) -> Result<Bundle, String> {
     let (file, length) = open(path, MAX_BUNDLE_BYTES)?;
     *total = total.saturating_add(length);
     if *total > MAX_TOTAL_BYTES {
@@ -184,30 +216,54 @@ fn bundle(path: &Path, room: usize, total: &mut u64) -> Result<BTreeSet<(Kind, S
             MAX_TOTAL_BYTES >> 20
         ));
     }
-    let mut names = BTreeSet::new();
+    let mut found = Bundle::default();
+    // The selectable preset whose section is being read.
+    let mut current: Option<(Kind, String)> = None;
     // The limit holds even if the file grows while it is read.
     lines(BufReader::new(file.take(MAX_BUNDLE_BYTES)), |line| {
-        let Some((prefix, name)) = section(line).and_then(|section| section.split_once(':')) else {
-            return Ok(());
-        };
-        let kind = match prefix {
-            "printer" => Kind::Printer,
-            "print" => Kind::Print,
-            "filament" => Kind::Filament,
-            _ => return Ok(()),
-        };
-        let name = name.trim();
-        let template = name.len() > 1 && name.starts_with('*') && name.ends_with('*');
-        if name.is_empty() || template {
+        if line.starts_with('[') {
+            current = section(line).and_then(preset);
+            if let Some(preset) = &current {
+                found.names.insert(preset.clone());
+                if found.names.len() > room {
+                    return Err(format!("there are more than {MAX_NAMES} preset names"));
+                }
+            }
             return Ok(());
         }
-        names.insert((kind, name.to_string()));
-        if names.len() > room {
-            return Err(format!("there are more than {MAX_NAMES} preset names"));
+        let (Some((kind, new)), Some((key, value))) = (&current, line.split_once('=')) else {
+            return Ok(());
+        };
+        if key.trim() != "renamed_from" {
+            return Ok(());
+        }
+        for old in old_names(value) {
+            found.renamed.insert(Renamed {
+                kind: *kind,
+                old: old.to_string(),
+                new: new.clone(),
+            });
+            if found.renamed.len() > renamed_room {
+                return Err(format!("there are more than {MAX_NAMES} old preset names"));
+            }
         }
         Ok(())
     })?;
-    Ok(names)
+    Ok(found)
+}
+
+/// The kind and name of a selectable preset's section.
+fn preset(section: &str) -> Option<(Kind, String)> {
+    let (prefix, name) = section.split_once(':')?;
+    let kind = match prefix {
+        "printer" => Kind::Printer,
+        "print" => Kind::Print,
+        "filament" => Kind::Filament,
+        _ => return None,
+    };
+    let name = name.trim();
+    let template = name.len() > 1 && name.starts_with('*') && name.ends_with('*');
+    (!name.is_empty() && !template).then(|| (kind, name.to_string()))
 }
 
 /// The names in the `[filaments]` section, one `name = 1` line each.

@@ -421,3 +421,71 @@ fn prusa_does_not_follow_a_linked_bundle_or_vendor_folder() {
     let slicer = prusa_report(&config);
     assert!(names(&slicer, "filament").is_empty());
 }
+
+#[test]
+fn prusa_gives_the_new_name_of_a_renamed_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("presets");
+    write(
+        &data.join("vendor/Acme.ini"),
+        "[print:*common*]\nrenamed_from = \"Template old\"\n\
+         [print:0.20mm NEW @ONE]\nrenamed_from = \"0.20mm SPEED @ONE\"; \"Older\" ;;\n\
+         [filament:PLA]\nrenamed_from = Plain\n",
+    );
+    let config = config(
+        dir.path(),
+        "prusaslicer",
+        &printer("bench", ["Template old", "Older", "Plain"]),
+    );
+    let slicer = prusa_report(&config);
+    assert_eq!(names(&slicer, "print"), ["0.20mm NEW @ONE"]);
+    assert_eq!(
+        slicer["not_checked"],
+        serde_json::json!([
+            {"kind": "print", "name": "Older", "printers": ["bench"],
+                "renamed_to": ["0.20mm NEW @ONE"]},
+            {"kind": "filament", "name": "Plain", "printers": ["bench"], "renamed_to": ["PLA"]},
+        ])
+    );
+    assert_eq!(
+        slicer["not_found"],
+        serde_json::json!([{"kind": "printer", "name": "Template old", "printers": ["bench"]}])
+    );
+    let listed = text(&profiles(&config, &[]).stdout);
+    assert!(
+        listed
+            .contains("      This is an old name. Set the print preset to \"0.20mm NEW @ONE\".\n"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn prusa_empty_vendor_folder_says_what_to_do_and_checks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("presets");
+    std::fs::create_dir_all(data.join("vendor")).unwrap();
+    write(&data.join("PrusaSlicer.ini"), "version = 0\n[presets]\n");
+    let config = config(
+        dir.path(),
+        "prusaslicer",
+        &printer(
+            "bench",
+            [
+                "Original Prusa MINI & MINI+",
+                "0.20mm QUALITY @MINI",
+                "Prusament PLA",
+            ],
+        ),
+    );
+    let slicer = prusa_report(&config);
+    assert_eq!(
+        slicer["notices"],
+        serde_json::json!([format!(
+            "No built-in presets: there is no vendor bundle in {}. Finish PrusaSlicer's setup \
+             to install your printer's presets, then list again.",
+            data.join("vendor").display()
+        )])
+    );
+    assert_eq!(slicer["not_found"], serde_json::json!([]));
+    assert_eq!(slicer["not_checked"].as_array().unwrap().len(), 3);
+}

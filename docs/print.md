@@ -381,7 +381,9 @@ folder is reported with the setting to change.
 - PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
   `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
   files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
-  and `[filament:NAME]` section names are read; `*name*` templates are left out. Built-in
+  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  are left out. Old names are not listed. A configured old name is shown as not checked, with
+  the new name to set. Built-in
   filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
   Printer and print presets are all listed, enabled or not, and no compatibility between
   presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
@@ -390,10 +392,11 @@ folder is reported with the setting to change.
   Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
   than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
   most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
-  found is shown as possibly built in.
-  The `vendor` and `PrusaSlicer.ini` formats have not been checked against a data folder that
-  PrusaSlicer itself wrote, nor has it been checked which preset PrusaSlicer picks when two
-  share a name.
+  found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
+  not finished; the list says so.
+  The bundle section names were checked against the PrusaSlicer 2.9.8 `PrusaResearch.ini`.
+  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote, whether its
+  command line accepts an old name, and which preset it picks when two share a name.
 - Cura: it uses settings files, not preset names.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
