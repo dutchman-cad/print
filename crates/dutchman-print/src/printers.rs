@@ -1667,12 +1667,15 @@ impl Printers {
                 "Prepared file changed. Prepare and review the job again.",
             ));
         }
-        let text = if target.filename.ends_with(".bgcode") {
-            crate::upload::binary_text(bytes.clone()).await?
-        } else {
-            bytes.clone()
-        };
-        check_nozzle(&text, &current_info)?;
+        // The unpacked text is dropped before the upload, which takes long.
+        {
+            let (text, _turn) = if target.filename.ends_with(".bgcode") {
+                crate::upload::binary_text(bytes.clone()).await?
+            } else {
+                (bytes.clone(), None)
+            };
+            check_nozzle(&text, &current_info)?;
+        }
         if current_info != target.info {
             return Err(refuse(
                 "Machine identity, firmware, or tooling changed. Prepare and review the job again.",
@@ -2336,6 +2339,12 @@ impl Backend for Printers {
             .iter()
             .find(|p| p.id == printer)
             .ok_or(Error::NotFound)?;
+        if let Some(client) = self.sdcp.get(printer) {
+            return Err(client.refusal("prepare"));
+        }
+        if let Some(client) = self.snapmaker.get(printer) {
+            return Err(client.refusal());
+        }
         crate::sliced::check_bgcode(profile, options)
     }
     fn prepare<'a>(
@@ -2524,7 +2533,7 @@ impl Backend for Printers {
             // Binary G-code is sent as it is, and checked as the text it unpacks to.
             let binary =
                 crate::upload::ModelKind::from_name(path) == Some(crate::upload::ModelKind::Bgcode);
-            let text = if binary {
+            let (text, turn) = if binary {
                 crate::upload::binary_text(bytes.clone()).await?
             } else {
                 if let Err(message) = crate::upload::text_gcode(&bytes) {
@@ -2533,7 +2542,7 @@ impl Backend for Printers {
                         Error::Refused,
                     ));
                 }
-                bytes.clone()
+                (bytes.clone(), None)
             };
             check_nozzle(&text, &info).map_err(|error| match error {
                 error if output.estimate.sliced => crate::sliced::explain_nozzle(error),
@@ -2546,6 +2555,7 @@ impl Backend for Printers {
             })?;
             // The text that was unpacked, so that a binary file's model is read too.
             crate::sliced_model::check(profile, &text, None, &mut output.estimate)?;
+            drop((text, turn));
             // The printer tells the two apart by the ending.
             let ending = if binary { "bgcode" } else { "gcode" };
             let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));

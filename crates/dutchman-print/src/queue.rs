@@ -785,13 +785,25 @@ pub(super) async fn challenge(
             let checked = path.clone();
             let scratch = dir.join("check");
             let limits = app.config.storage.zip;
+            // As for an upload: the run of binary G-code starts before it is unpacked.
+            let run = match model {
+                crate::upload::ModelKind::Bgcode => {
+                    Some(app.runs.acquire().await.map_err(internal)?)
+                }
+                _ => None,
+            };
+            let turn = crate::upload::unpack_turn(model).await;
             tokio::task::spawn_blocking(move || {
+                let _turn = turn;
                 crate::upload::check_model_for_service(model, &checked, &scratch, limits)
             })
             .await
             .map_err(internal)?
             .map_err(validation_error)?;
-            let _run = app.runs.acquire().await.map_err(internal)?;
+            let _run = match run {
+                Some(run) => run,
+                None => app.runs.acquire().await.map_err(internal)?,
+            };
             app.backend
                 .prepare(&new_id, &path, &input.printer, options.clone())
                 .await

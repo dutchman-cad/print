@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 
 use crate::backend::{Error, Estimate};
 use crate::config::Printer;
+use crate::heaters::Heaters;
 
 /// The longest printer model name that is compared, in bytes.
 pub(crate) const NAME: usize = 128;
@@ -84,6 +85,7 @@ struct Comparison<'a> {
     accepted: Vec<String>,
     /// The first name that matched.
     found: Option<String>,
+    heaters: Heaters,
 }
 
 impl<'a> Comparison<'a> {
@@ -96,6 +98,7 @@ impl<'a> Comparison<'a> {
             printer,
             accepted,
             found: None,
+            heaters: Heaters::default(),
         }
     }
 
@@ -151,11 +154,13 @@ impl<'a> Comparison<'a> {
         loop {
             let bytes = reader.fill_buf().map_err(unreadable)?;
             if bytes.is_empty() {
+                self.heaters.line(&line);
                 return self.comment(&line);
             }
             for byte in bytes {
                 if matches!(byte, b'\n' | b'\r') {
                     self.comment(&line)?;
+                    self.heaters.line(&line);
                     line.clear();
                 } else if line.len() < LINE {
                     line.push(*byte);
@@ -240,6 +245,13 @@ pub(crate) fn check(
         .note
         .get_or_insert_with(String::new)
         .push_str(&comparison.sentence());
+    // A sliced 3MF that is cut short is not a readable zip, so only plain files are looked at.
+    if let Some(sentence) = comparison.heaters.sentence().filter(|_| plate.is_none()) {
+        estimate
+            .note
+            .get_or_insert_with(String::new)
+            .push_str(&sentence);
+    }
     Ok(())
 }
 

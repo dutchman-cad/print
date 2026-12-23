@@ -508,8 +508,9 @@ impl Backend for Simulated {
             let sliced = crate::sliced::read(input, profile, &options).await?;
             let estimate = if let Some(mut sliced) = sliced {
                 let mut bytes = crate::safety::file_bytes(input).await?;
+                let mut _turn = None;
                 if ModelKind::from_name(input) == Some(ModelKind::Bgcode) {
-                    bytes = crate::upload::binary_text(bytes).await?;
+                    (bytes, _turn) = crate::upload::binary_text(bytes).await?;
                 }
                 let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
                 crate::sliced_model::check(

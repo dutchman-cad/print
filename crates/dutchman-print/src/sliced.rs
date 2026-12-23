@@ -165,7 +165,12 @@ pub(crate) async fn read(
         .as_deref()
         .is_some_and(|name| name.to_ascii_lowercase().ends_with(".gcode.3mf"));
     let options = options.clone();
+    let turn = match binary {
+        true => crate::upload::unpack_turn(ModelKind::Bgcode).await,
+        false => None,
+    };
     tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         if binary {
             return output::sliced_binary(&input)
                 .map(Some)

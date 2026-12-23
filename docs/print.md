@@ -396,9 +396,17 @@ Print slices. The printer gets the file's bytes unchanged.
 **Binary G-code.** PrusaSlicer exports `.bgcode` by default for many Prusa printers, including the
 MINI. For a PrusaLink printer, Print unpacks the file, checks the commands and settings inside as it
 checks text G-code, and sends the original file under a name ending in `.bgcode`. It reads the
-file again before Start. It refuses a checksum that does not match, a file that is cut short, a
-block, compression, or packing it does not know, a file without checksums, and one that unpacks to
-more than 200 MiB.
+file again before Start. It refuses a checksum that does not match, a file that ends in the middle
+of a block or lacks a block it must have, a block, compression, or packing it does not know, a file
+without checksums, printer settings over 64 KiB, and one that unpacks to more than 200 MiB. A file
+cut exactly between two G-code blocks looks like a shorter file and is not refused; see below.
+
+**A file without a complete end.** A text or binary file that was cut short can stop before the
+commands that turn the heaters off. When a heating command (`M104`, `M109`, `M140`, or `M190`) with a
+temperature above 0 is not followed by one that sets it to 0 (or by Klipper's `TURN_OFF_HEATERS`),
+the estimate and the Start question say that the file does not show a complete end. It is not
+refused, because a printer or a macro may turn the heaters off itself, and a file can also be cut
+after it turned them off, so no note does not prove that the file is whole.
 
 A PrusaLink printer that only runs text G-code, such as an MK3 with a Raspberry Pi, cannot print
 `.bgcode`, and Print does not know which kind yours is; export text `.gcode` for it. Sending

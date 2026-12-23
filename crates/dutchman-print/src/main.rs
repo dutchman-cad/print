@@ -958,7 +958,7 @@ async fn prepare_cli(
     options.validate().map_err(Error::Refused)?;
     let settings = dutchman_print::StorageConfig::default();
     let model = ModelKind::from_name(file)
-        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, or text .gcode file.".into()))?;
+        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, .gcode, or .bgcode file.".into()))?;
     match model {
         ModelKind::ThreeMf => {}
         ModelKind::Stl => backend.check_stl(printer, &options)?,
@@ -1502,8 +1502,8 @@ mod tests {
         let dir = root.path().join("job");
         for (name, message) in [
             ("input.stl", "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
-            ("input.obj", "Choose a .3mf, .stl, or text .gcode file."),
-            ("input", "Choose a .3mf, .stl, or text .gcode file."),
+            ("input.obj", "Choose a .3mf, .stl, .gcode, or .bgcode file."),
+            ("input", "Choose a .3mf, .stl, .gcode, or .bgcode file."),
             ("missing.3mf", "Cannot read the 3MF file."),
         ] {
             let error = prepare_cli(

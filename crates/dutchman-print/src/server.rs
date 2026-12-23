@@ -852,7 +852,7 @@ async fn create_in(
         if content_type != "multipart/form-data" {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, or use multipart/form-data.".into(),
+                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, binary G-code with Content-Type: application/x-bgcode, or use multipart/form-data.".into(),
             ));
         }
         let mut form = Multipart::from_request(request, &())
@@ -876,7 +876,7 @@ async fn create_in(
                 );
                 let named = std::path::Path::new(&name);
                 model = ModelKind::from_name(named)
-                    .ok_or_else(|| bad("Choose one .3mf, .stl, or text .gcode file."))?;
+                    .ok_or_else(|| bad("Choose one .3mf, .stl, .gcode, or .bgcode file."))?;
                 path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
@@ -941,13 +941,23 @@ async fn create_in(
     let checked = path.clone();
     let scratch = dir.join("check");
     let limits = app.config.storage.zip;
+    // Unpacked binary G-code is large, so its run starts before the file is unpacked.
+    let run = match model {
+        ModelKind::Bgcode => Some(app.runs.acquire().await.map_err(internal)?),
+        _ => None,
+    };
+    let turn = crate::upload::unpack_turn(model).await;
     tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         crate::upload::check_model_for_service(model, &checked, &scratch, limits)
     })
     .await
     .map_err(internal)?
     .map_err(validation_error)?;
-    let _run = app.runs.acquire().await.map_err(internal)?;
+    let _run = match run {
+        Some(run) => run,
+        None => app.runs.acquire().await.map_err(internal)?,
+    };
     let estimate = app
         .backend
         .prepare(id, &path, &printer, options.clone())
@@ -1403,6 +1413,30 @@ mod coverage_tests {
         let saved = app.saved.lock().await;
         assert!(!saved.contains_key(&"d".repeat(32)));
         assert!(saved.contains_key(&"e".repeat(32)));
+    }
+    #[tokio::test]
+    async fn binary_gcode_takes_its_run_before_it_is_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+        )
+        .unwrap();
+        let clock = Arc::new(crate::simulated::SystemClock::default());
+        let raw = Arc::new(crate::simulated::Simulated::new(config, clock).unwrap());
+        let app = app_with(dir.path(), raw);
+        let run = app.runs.acquire().await.unwrap();
+        let request = Request::builder()
+            .uri("/?printer=demo")
+            .header(header::CONTENT_TYPE, "application/x-bgcode")
+            .body(axum::body::Body::from("GCDE"))
+            .unwrap();
+        let id = "a".repeat(32);
+        let mut create = std::pin::pin!(create_in(&app, &id, dir.path(), request));
+        // The broken file is not even read while every run is taken.
+        let wait = Duration::from_millis(200);
+        assert!(tokio::time::timeout(wait, &mut create).await.is_err());
+        drop(run);
+        assert_eq!(create.await.err().unwrap().0, StatusCode::BAD_REQUEST);
     }
     #[tokio::test]
     async fn truncated_multipart_fields_report_read_failures() {

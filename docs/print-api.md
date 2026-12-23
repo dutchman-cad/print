@@ -80,13 +80,13 @@ Leave out the three profile fields: they are refused with 409.
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
 ends in `.3mf`, `.stl`, `.gcode`, or `.bgcode`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
-preserving the `.3mf`, `.stl`, or `.gcode` ending; stored inputs use companion-built paths. An explicit
+preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `printer` | string | Yes | Printer ID from the printer list |
-| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, or `input.gcode` for raw bodies |
+| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, `input.gcode`, or `input.bgcode` for raw bodies |
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
@@ -122,7 +122,7 @@ declared type. It returns 409 when the file does not fit the printer's nozzle or
 diameter, comes with profile fields, or is binary G-code for another kind of printer. It also returns
 409 when the file names a printer model that matches neither the printer's `model` nor a name in its
 `sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. A 3MF
-with two zip entries of one name is refused with 400. `estimate.sliced` is then `true`, and
+with two zip entries of one name is refused with 400. A text or binary file whose last heating commands leave the nozzle or bed heating is not refused: `estimate.note`, and so the summary of the Start confirmation, say that the file does not show a complete end. `estimate.sliced` is then `true`, and
 `estimate.note` and the summary of the Start confirmation say what was not checked, and whether the
 printer model could be compared. See
 [Already sliced files](print.md#already-sliced-files).
@@ -1270,6 +1270,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
 | This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | A binary G-code file over 200 MiB is not supported yet. Slice a smaller job. | Check `sent` |
 | This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
