@@ -10,6 +10,9 @@ mod ipv6;
 mod slicer_fixture;
 #[path = "helpers/stalled_reply.rs"]
 mod stalled_reply;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, JobState, Options, PrinterState},
@@ -1253,7 +1256,7 @@ async fn tls_front_with_certificate(
         .next()
         .unwrap()
         .to_owned();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         loop {
@@ -1346,7 +1349,7 @@ async fn https_refuses_to_start_without_usable_system_trust() {
 #[tokio::test]
 async fn https_name_that_tls_cannot_use_is_unavailable_after_the_tunnel() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let proxy = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -1497,7 +1500,7 @@ async fn slow_status_and_incomplete_machine_identity_are_refused() {
 #[tokio::test]
 async fn stalled_upload_is_unavailable() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let (accepted, stalled) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
@@ -1539,7 +1542,7 @@ async fn stalled_upload_is_unavailable() {
 #[test]
 fn sbc_client_dropped_outside_a_runtime_sends_no_disconnect() {
     use std::io::{Read as _, Write as _};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = synthetic_server::listen_std();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let mut paths = Vec::new();
@@ -1589,7 +1592,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
@@ -1861,32 +1864,37 @@ mod duet_outcomes;
 
 #[tokio::test]
 async fn controls_before_first_write_preserve_history_and_bed_clearance() {
-    for action in ["stop", "cancel", "pause", "resume"] {
-        for failure in ["login refused", "deadline"] {
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let raw = Arc::new(Printers::new(f.config()).unwrap());
-            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
-            let before = f.commands().await;
-            {
-                let mut m = f.shared.machine.lock().await;
-                if failure == "login refused" {
-                    m.keys.clear();
-                    m.password = Some("refused-password".into());
-                } else {
-                    m.block = Some("/rr_model".into());
-                }
-            }
-            case.dispatch(false).await;
-            if failure == "deadline" {
-                f.shared.release.notify_one();
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, failure: &'static str| async move {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        let before = f.commands().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            if failure == "login refused" {
+                m.keys.clear();
+                m.password = Some("refused-password".into());
             } else {
-                f.shared.machine.lock().await.password = Some("secret".into());
+                m.block = Some("/rr_model".into());
             }
-            case.unchanged().await;
-            assert_eq!(f.commands().await, before, "{action}: {failure}");
         }
-    }
+        case.dispatch(false).await;
+        if failure == "deadline" {
+            f.shared.release.notify_one();
+        } else {
+            f.shared.machine.lock().await.password = Some("secret".into());
+        }
+        case.unchanged().await;
+        assert_eq!(f.commands().await, before, "{action}: {failure}");
+    };
+    futures_util::future::join_all(
+        ["stop", "cancel", "pause", "resume"]
+            .into_iter()
+            .flat_map(|action| ["login refused", "deadline"].map(|failure| case(action, failure))),
+    )
+    .await;
 }
 
 #[tokio::test]

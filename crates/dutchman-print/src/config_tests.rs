@@ -440,6 +440,21 @@ name="Printer"
 model="Model"
 offline=true
 fault="error""###, "Printer p sets more than one of offline, fault, and external_job. Choose one."),
+        ("unknown_control", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+unsent_controls=["clear"]"###, "Printer p sets an unsupported unsent_controls list. Use only start, pause, resume, cancel, and stop."),
+        ("both_outcomes", r###"[backend]
+kind="simulated"
+[[printers]]
+id="p"
+name="Printer"
+model="Model"
+unsent_controls=["stop"]
+uncertain_controls=["stop"]"###, "Printer p lists a control in both unsent_controls and uncertain_controls. Choose one."),
         ("id", r###"[backend]
 kind="simulated"
 [[printers]]
