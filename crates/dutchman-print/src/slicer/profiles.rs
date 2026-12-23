@@ -18,10 +18,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Printer, Self::Print, Self::Filament];
+    pub(super) const ALL: [Self; 3] = [Self::Printer, Self::Print, Self::Filament];
 
     /// Also PrusaSlicer's preset folder name.
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Printer => "printer",
             Self::Print => "print",
@@ -29,7 +29,7 @@ impl Kind {
         }
     }
 
-    fn orca_category(self) -> &'static str {
+    pub(super) fn orca_category(self) -> &'static str {
         match self {
             Self::Printer => "machine",
             Self::Print => "process",
@@ -37,7 +37,7 @@ impl Kind {
         }
     }
 
-    fn configured(self, printer: &Printer) -> Option<&str> {
+    pub(super) fn configured(self, printer: &Printer) -> Option<&str> {
         match self {
             Self::Printer => printer.printer_profile.as_deref(),
             Self::Print => printer.print_profile.as_deref(),
@@ -225,15 +225,40 @@ fn fill(
     Ok(())
 }
 
-/// The folder preparation would use, found without running the slicer.
+/// The folder preparation would use, which must exist.
 fn data_root(name: &str, slicer: &SlicerConfig) -> Result<PathBuf, String> {
-    let orca = slicer.kind == "orcaslicer";
-    let app = if orca { "OrcaSlicer" } else { "PrusaSlicer" };
-    let setting = if name == "slicer" {
+    let root = data_folder(name, slicer)?;
+    if !root.is_dir() {
+        return Err(format!(
+            "No {} data folder at {}. Set {} to the slicer's data folder.",
+            app(slicer),
+            root.display(),
+            datadir_setting(name)
+        ));
+    }
+    Ok(root)
+}
+
+fn app(slicer: &SlicerConfig) -> &'static str {
+    if slicer.kind == "orcaslicer" {
+        "OrcaSlicer"
+    } else {
+        "PrusaSlicer"
+    }
+}
+
+fn datadir_setting(name: &str) -> String {
+    if name == "slicer" {
         "slicer.datadir".to_string()
     } else {
         format!("datadir in [slicers.{}]", clean(name))
-    };
+    }
+}
+
+/// The folder preparation would use, found without running the slicer. It may not exist.
+pub(super) fn data_folder(name: &str, slicer: &SlicerConfig) -> Result<PathBuf, String> {
+    let orca = slicer.kind == "orcaslicer";
+    let app = app(slicer);
     let root = slicer
         .datadir
         .clone()
@@ -251,24 +276,13 @@ fn data_root(name: &str, slicer: &SlicerConfig) -> Result<PathBuf, String> {
             }
             super::data_folder(app)
         })
-        .ok_or_else(|| format!("Cannot find {app} data. Set {setting}."))?;
-    let root = super::absolute(&root)?;
-    if !root.is_dir() {
-        return Err(format!(
-            "No {app} data folder at {}. Set {setting} to the slicer's data folder.",
-            root.display()
-        ));
-    }
-    Ok(root)
+        .ok_or_else(|| format!("Cannot find {app} data. Set {}.", datadir_setting(name)))?;
+    super::absolute(&root)
 }
 
 fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
     let category = kind.orca_category();
-    let searched = format!(
-        "{} and {} (category {category})",
-        root.join("user").display(),
-        root.join("system").display()
-    );
+    let searched = super::searched(root, category);
     Ok(super::catalog(root, category, &mut 0, &searched)?
         .into_iter()
         .map(|entry| (entry.name, entry.base))
@@ -276,7 +290,7 @@ fn orca_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
 }
 
 /// User presets are `.ini` files named after the preset. Their contents are never read.
-fn prusa_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
+pub(super) fn prusa_names(root: &Path, kind: Kind) -> Result<Vec<(String, bool)>, String> {
     let folder = root.join(kind.name());
     let mut names = Vec::new();
     if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {

@@ -109,6 +109,47 @@ fn parents(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
+pub(super) enum FileState {
+    Found,
+    Absent,
+    NotJson,
+    TooLarge,
+    /// Reading was refused, so its content is unknown.
+    Unreadable,
+}
+
+/// The configured definition and settings files with their setting's name, in the order the
+/// engine gets them. They share one size limit, as they do when a job is prepared.
+pub(super) fn configured_files(config: &Config) -> Vec<(&'static str, &Path, FileState)> {
+    let mut left = MAX_BYTES;
+    let definition = config.definition.iter().map(|path| ("definition", path));
+    let settings = config.settings.iter().map(|path| ("settings", path));
+    definition
+        .chain(settings)
+        .map(|(key, path)| (key, path.as_path(), file_state(path, &mut left)))
+        .collect()
+}
+
+fn file_state(path: &Path, left: &mut u64) -> FileState {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => (),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return FileState::Unreadable,
+        _ => return FileState::Absent,
+    }
+    match read(path, *left) {
+        Ok(bytes) => {
+            *left = left.saturating_sub(bytes.len() as u64);
+            if serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_ok() {
+                FileState::Found
+            } else {
+                FileState::NotJson
+            }
+        }
+        Err(message) if message == TOO_LARGE => FileState::TooLarge,
+        Err(_) => FileState::Unreadable,
+    }
+}
+
 fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     // Checked before opening: opening a pipe would wait for a writer.
     if !path.is_file() {
@@ -211,6 +252,25 @@ mod tests {
             assert_eq!(files(&config, search).unwrap(), print);
             assert!(seen.insert(print), "{}: {text}", path.display());
         }
+    }
+
+    #[test]
+    fn configured_files_share_the_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        std::fs::File::create(dir.path().join("material"))
+            .unwrap()
+            .set_len(MAX_BYTES - 2)
+            .unwrap();
+        let states = configured_files(&config);
+        assert!(matches!(
+            states.as_slice(),
+            [
+                ("definition", _, FileState::Found),
+                ("settings", _, FileState::NotJson),
+                ("settings", _, FileState::TooLarge)
+            ]
+        ));
     }
 
     #[test]
