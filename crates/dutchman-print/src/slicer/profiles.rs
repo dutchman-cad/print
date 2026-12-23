@@ -9,6 +9,12 @@ use serde::Serialize;
 use super::{vendor, Config as SlicerConfig, MAX_PRESET_ENTRIES};
 use crate::config::{Config, Printer};
 
+/// Follows a name that preparation could not choose by.
+pub(crate) const DUPLICATE: &str = "  (more than one preset has this name; rename one)";
+/// The same for a name only built-in presets have, which cannot be renamed.
+pub(crate) const DUPLICATE_BUILT_IN: &str =
+    "  (more than one preset has this name; preparation cannot choose)";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -21,7 +27,7 @@ impl Kind {
     const ALL: [Self; 3] = [Self::Printer, Self::Print, Self::Filament];
 
     /// Also PrusaSlicer's preset folder name.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Printer => "printer",
             Self::Print => "print",
@@ -208,31 +214,7 @@ fn fill(
         if only.is_some_and(|only| only != kind) {
             continue;
         }
-        // Name, whether it is a base preset, and whether it is built in.
-        let listed: Vec<(String, bool, bool)> = if orca {
-            orca_names(&root, kind)?
-        } else {
-            let own = prusa_names(&root, kind)?
-                .into_iter()
-                .map(|(name, base)| (name, base, false));
-            let built_in = installed
-                .iter()
-                .flat_map(|installed| &installed.presets)
-                .filter(|(of, _)| *of == kind)
-                .map(|(_, name)| (name.clone(), false, true));
-            own.chain(built_in).collect()
-        };
-        let mut names: BTreeMap<String, Found> = BTreeMap::new();
-        for (preset, base, built_in) in listed {
-            let entry = names.entry(preset).or_insert_with(|| Found {
-                base: true,
-                ..Found::default()
-            });
-            entry.count = entry.count.saturating_add(1);
-            entry.base &= base;
-            entry.own |= !built_in;
-            entry.built_in |= built_in;
-        }
+        let names = listed(&root, orca, kind, installed.as_ref())?;
         let enabled = installed
             .as_ref()
             .filter(|_| kind == Kind::Filament)
@@ -246,10 +228,12 @@ fn fill(
         for (preset, found) in &names {
             let printers = used.remove(preset.as_str()).unwrap_or_default();
             // A base preset is shown only when the config names it.
-            let shown = clean(preset);
-            if (found.base && printers.is_empty()) || shown.is_empty() || shown.len() > 256 {
+            if found.base && printers.is_empty() {
                 continue;
             }
+            let Some(shown) = listed_name(preset) else {
+                continue;
+            };
             report.presets.push(Preset {
                 kind,
                 name: shown,
@@ -303,6 +287,127 @@ fn fill(
         }
     }
     Ok(())
+}
+
+/// The presets of one kind by name: the user's own and, from `installed`, the built-in ones.
+fn listed(
+    root: &Path,
+    orca: bool,
+    kind: Kind,
+    installed: Option<&vendor::Installed>,
+) -> Result<BTreeMap<String, Found>, String> {
+    // Name, whether it is a base preset, and whether it is built in.
+    let presets: Vec<(String, bool, bool)> = if orca {
+        orca_names(root, kind)?
+    } else {
+        let own = prusa_names(root, kind)?
+            .into_iter()
+            .map(|(name, base)| (name, base, false));
+        let built_in = installed
+            .iter()
+            .flat_map(|installed| &installed.presets)
+            .filter(|(of, _)| *of == kind)
+            .map(|(_, name)| (name.clone(), false, true));
+        own.chain(built_in).collect()
+    };
+    let mut names: BTreeMap<String, Found> = BTreeMap::new();
+    for (preset, base, built_in) in presets {
+        let entry = names.entry(preset).or_insert_with(|| Found {
+            base: true,
+            ..Found::default()
+        });
+        entry.count = entry.count.saturating_add(1);
+        entry.base &= base;
+        entry.own |= !built_in;
+        entry.built_in |= built_in;
+    }
+    Ok(names)
+}
+
+/// The name as it is listed, or none when it cannot be shown.
+fn listed_name(preset: &str) -> Option<String> {
+    Some(clean(preset)).filter(|shown| !shown.is_empty() && shown.len() <= 256)
+}
+
+/// The data folder `init` offers names from. Vendor bundles are read once, for all three kinds.
+pub(crate) struct Offer {
+    root: PathBuf,
+    orca: bool,
+    installed: Option<vendor::Installed>,
+}
+
+/// The names of one kind that `init` offers.
+pub(crate) struct Installed {
+    pub(crate) folder: String,
+    /// Every preset file that could hold a name of this kind was read.
+    pub(crate) complete: bool,
+    pub(crate) names: Vec<InstalledName>,
+    /// Old names, each with the built-in preset that has it now.
+    pub(crate) renamed: Vec<(String, String)>,
+}
+
+pub(crate) struct InstalledName {
+    /// The name as the slicer has it, which can hold control characters.
+    pub(crate) raw: String,
+    pub(crate) shown: String,
+    pub(crate) duplicate: bool,
+    /// A preset the user saved has this name.
+    pub(crate) own: bool,
+    /// A built-in filament that PrusaSlicer lists as enabled, or as not enabled.
+    pub(crate) enabled: Option<bool>,
+}
+
+impl Offer {
+    /// `name` is the slicer's `[slicers.<name>]` table, or `slicer`.
+    pub(crate) fn open(name: &str, slicer: &SlicerConfig) -> Result<Self, String> {
+        let root = data_root(name, slicer)?;
+        let orca = slicer.kind == "orcaslicer";
+        let installed = (!orca).then(|| vendor::read(&root));
+        Ok(Self {
+            root,
+            orca,
+            installed,
+        })
+    }
+
+    /// The presets `profiles` would list for a slicer whose config names none of them.
+    pub(crate) fn presets(&self, kind: Kind) -> Result<Installed, String> {
+        let installed = self.installed.as_ref();
+        let enabled = installed
+            .filter(|_| kind == Kind::Filament)
+            .and_then(|installed| installed.enabled_filaments.as_ref());
+        let names = listed(&self.root, self.orca, kind, installed)?
+            .into_iter()
+            .filter(|(_, found)| !found.base)
+            .filter_map(|(raw, found)| {
+                Some(InstalledName {
+                    shown: listed_name(&raw)?,
+                    duplicate: found.count > 1,
+                    own: found.own,
+                    enabled: enabled
+                        .filter(|_| !found.own)
+                        .map(|enabled| enabled.contains(&raw)),
+                    raw,
+                })
+            })
+            .collect();
+        // A linked preset folder is skipped, so the user's own names are then not known.
+        let linked = !self.orca
+            && std::fs::symlink_metadata(self.root.join(kind.name()))
+                .is_ok_and(|m| m.file_type().is_symlink());
+        let renamed = installed
+            .iter()
+            .flat_map(|installed| &installed.renamed)
+            .filter(|renamed| renamed.kind == kind)
+            .map(|renamed| (renamed.old.clone(), renamed.new.clone()))
+            .collect();
+        Ok(Installed {
+            folder: crate::terminal_line(&self.root.display().to_string()),
+            complete: !linked && installed.is_none_or(|installed| installed.complete),
+            names,
+            renamed,
+        })
+    }
 }
 
 /// The folder preparation would use, found without running the slicer.
@@ -447,9 +552,9 @@ impl Report {
                     }
                     if preset.duplicate {
                         text.push_str(if preset.own {
-                            "  (more than one preset has this name; rename one)"
+                            DUPLICATE
                         } else {
-                            "  (more than one preset has this name; preparation cannot choose)"
+                            DUPLICATE_BUILT_IN
                         });
                     }
                     text.push('\n');

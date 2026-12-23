@@ -573,6 +573,31 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 
 Replace the example preset names with names installed in the selected slicer before slicing.
 
+On a terminal, `init` lists the installed PrusaSlicer or OrcaSlicer presets at each preset
+question. They are the names [`profiles`](#preset-names) lists, read the same way:
+
+- Answer with a number from the list or with a name. An empty answer takes the name in brackets.
+- Your own presets come first, then the filaments enabled in PrusaSlicer. When there are more
+  than 20 names, only your own and the enabled ones are listed, if they number 20 or fewer, or
+  else only your own. Otherwise none are listed and `init` asks for part of the name.
+- Type part of a name to search all of them. With several words, the name must contain each one,
+  in any order and in upper or lower case. Each search starts from the whole list, so add words
+  to narrow it. To use exactly what you typed instead, type it again.
+- `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- `init` does not check which presets go together: a listed print or filament preset may not
+  fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
+- An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
+- A name that is not in the list can still be used. `init` says either that it is not among the
+  installed presets, or, when not every preset could be read, that it could not be checked.
+  With more than 20 names, type it a second time to use it.
+- A name that more than one preset has is marked, because preparation cannot choose between
+  them.
+- A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
+  in the slicer first.
+- Without a data folder, or when it cannot be read or has no presets to list, `init` says why
+  and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
+  printer will use.
+
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
 Everyone on the computer can see a running command's flags, and flags can end up in your shell
@@ -590,8 +615,9 @@ given `--force`. On Unix the file is created with mode 0600. Before writing, the
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
 `init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
-give `--read-certificate` or answer yes to that question. It never runs the slicer, and does not
-check that the slicer or the preset names exist. Its last lines name the next commands: `printers` to read
+give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
+check that the slicer exists, and never refuses a preset name for not being installed; without a
+terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are

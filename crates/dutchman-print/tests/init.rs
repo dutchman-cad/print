@@ -1001,3 +1001,45 @@ fn a_secret_given_the_wrong_way_is_not_repeated() {
         assert!(text(&out.stderr).contains("unexpected argument"));
     }
 }
+
+/// Installed presets are offered on a terminal only: a script sees and writes the same.
+#[test]
+fn installed_presets_change_nothing_without_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let file = dir.path().join("print.toml");
+    let run = || {
+        let output = init(
+            dir.path(),
+            &[
+                "--kind",
+                "octoprint",
+                "--url",
+                "http://127.0.0.1:1",
+                "--api-key",
+                SECRET,
+                "--force",
+                "--output",
+                file.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        (
+            text(&output.stdout),
+            text(&output.stderr),
+            std::fs::read_to_string(&file).unwrap(),
+        )
+    };
+    let before = run();
+    for base in ["xdg", "appdata", "Library/Application Support"] {
+        for kind in ["printer", "print", "filament"] {
+            let folder = home.join(base).join("PrusaSlicer").join(kind);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("Installed here.ini"), "").unwrap();
+        }
+        let vendor = home.join(base).join("PrusaSlicer/vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(vendor.join("Acme.ini"), "[printer:Acme One]\n").unwrap();
+    }
+    assert_eq!(run(), before);
+}
