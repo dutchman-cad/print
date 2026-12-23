@@ -58,6 +58,7 @@ pub mod save_health;
 mod server;
 pub mod service_file;
 pub mod simulated;
+mod sliced;
 pub mod slicer;
 pub mod snapmaker;
 mod status_detail;

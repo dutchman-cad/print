@@ -748,3 +748,42 @@ async fn cura_job_starts_only_while_its_files_are_unchanged() {
     std::fs::remove_file(dir.path().join("quality.json")).unwrap();
     assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
 }
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = u1().await;
+    let started = sliced::start(config(&f)).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_must_select_one_installed_tool() {
+    for (gcode, message) in [
+        (sliced::GCODE.replace("T0\n", ""), "selects no tool"),
+        (sliced::GCODE.replace("T0\n", "T7\n"), "selects T7"),
+        (
+            sliced::GCODE.replace("T0\n", "T0\nT1\n"),
+            "uses tools T0, T1",
+        ),
+        (sliced::GCODE.replace("T0\n", "T2\n"), "T2 nozzle is 0.6 mm"),
+    ] {
+        let f = u1().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.gcode");
+        std::fs::write(&path, gcode).unwrap();
+        let b = Printers::new(config(&f)).unwrap();
+        let error = b
+            .prepare("one", &path, "test", Options::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(f.commands().await.is_empty());
+    }
+}

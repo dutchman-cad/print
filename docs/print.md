@@ -5,7 +5,8 @@ and queue field tables.
 Running several printers? Start with the [print farm guide](farm.md).
 
 Dutchman Print is a local print companion for SolidCraft and a standalone command line.
-A backend prepares 3MF and STL files, estimates jobs, and controls printers. The included
+A backend prepares 3MF and STL files, takes [files that are already sliced](#already-sliced-files),
+estimates jobs, and controls printers. The included
 `simulated` backend is a demo: it contacts no printers and can optionally run a local slicer.
 The `printers` backend supports individually configured local PrusaLink, OctoPrint, Moonraker (Klipper),
 Snapmaker U1, Duet (standalone or with Duet Software Framework), Repetier-Server, and Bambu printers, and monitors Elegoo printers
@@ -206,6 +207,10 @@ without a kind can use the only configured slicer, or select one explicitly.
 and printers using it omit `slicer`. Without `slice = true`, the simulator keeps its
 size-based estimates.
 
+Set `slicer = "none"` on a printer that only prints [already sliced files](#already-sliced-files).
+It then needs no slicer and no preset names, and refuses files that still need slicing. A table
+named `[slicers.none]` keeps its ordinary meaning.
+
 An explicit `path` takes precedence and disables executable discovery. Otherwise Dutchman
 searches each `PATH` directory in order: `prusa-slicer-console`, `prusa-slicer`, then
 `PrusaSlicer` for Prusa; `orca-slicer`, then `OrcaSlicer` for Orca (`.exe` on Windows).
@@ -342,6 +347,46 @@ Packaging G-code from PrusaSlicer or CuraEngine into a 3MF needs an input 3MF; m
 an STL is not supported yet.
 
 STL preparation is tested with a fake slicer only, not yet with the real slicers.
+
+### Already sliced files
+
+`print`, `check --prepare`, `queue add`, and both upload forms also take a file that a slicer has
+already sliced. Print keeps it as it is and runs no slicer. Which file to use depends on the printer:
+
+| Printer kind | File |
+|---|---|
+| PrusaLink, OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
+| Bambu | A sliced `.gcode.3mf` or `.3mf` with a sliced plate 1 |
+| Elegoo SDCP, Snapmaker 2.0, J1, Artisan | None; Print only monitors these |
+
+```sh
+dutchman-print print bracket.gcode --printer workbench
+```
+
+No slicer has to be installed. Set `slicer = "none"` for a printer that never needs one.
+
+The file passes the same checks as one that Print sliced itself, including the nozzle, the tool on
+a Snapmaker U1, and every check before a Bambu Start. Time and filament come from the file's own
+comments. Print refuses:
+
+- Binary G-code (`.bgcode`), which is not supported yet. Turn it off in the slicer's printer settings.
+- G-code with characters other than plain ASCII, with the line to correct.
+- A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
+  G-code, add the comment line `; nozzle_diameter = 0.4` with the size the file is sliced for,
+  then export it again.
+- Printer, print, or filament profiles given with the file. Presets do not apply to it.
+- A file whose contents do not match its name, or that is over the upload limit or 512 MiB.
+
+**Print does not compare the file with the printer's model, build volume, or material.** The
+estimate and the Start question say so. When the file names a printer model, they show it
+beside the configured one; compare the two before you confirm. For a Bambu printer, the material
+is compared with the loaded filament, but only before Start. When a 3MF has several sliced plates,
+only plate 1 prints.
+
+For other printers, a sliced 3MF is treated as a project and sliced again. In the queue, an already
+sliced file stays with [the printer it was added for](#print-farm-queue).
+
+This is tested with made-up files and simulated printers, not yet with files from real slicers.
 
 ### Estimates and previews
 
@@ -547,7 +592,8 @@ was started. If saving fails after the command acted, stdout
 has the command's result, stderr has the error, and the exit status is 1.
 Help and version requests print plain text and exit 0, even alongside `--json`.
 
-`print` accepts a single `.3mf` or [`.stl`](#stl-files), `--printer ID`, and optional `--printer-profile`,
+`print` accepts a single `.3mf`, [`.stl`](#stl-files), or
+[already sliced file](#already-sliced-files), `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
 clear bed, then start the named job. Each challenge summary shows the current printer state;
@@ -563,7 +609,8 @@ Scripts must pass `print ... --bed-clear --yes` after checking the bed.
 `clear <printer> [--yes]` only prints what would be acknowledged and explains that clearance
 is kept only by a running server; it cannot authorize a later CLI run.
 
-Without `backend.slice = true`, the simulator refuses STL files and estimates from the compressed 3MF size in bytes: seconds = 60 + size / 1024,
+Without `backend.slice = true`, the simulator refuses STL files, reads time and
+filament from already sliced files without checking their nozzle, and otherwise estimates from the compressed 3MF size in bytes: seconds = 60 + size / 1024,
 filament mm = size / 10, filament g = size / 1000, and layers = 1 + size / 4096.
 Integer divisions round down. These are demonstration values, not slicing results.
 Profile names affect slicing only when it is enabled. Started jobs progress with elapsed
@@ -760,7 +807,7 @@ the pending Start from being sent.
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
 | `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
-| `*/input.3mf` or `*/input.stl`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
 | Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
@@ -1018,7 +1065,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 | `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
-| `POST /api/v1/jobs` | Raw 3MF, raw STL, or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
+| `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
 | `GET /api/v1/jobs/{id}` | Current job |
 | `GET /api/v1/jobs/{id}/preview.png` | PNG when the backend supplied one; otherwise 404 |
 | `POST /api/v1/jobs/{id}/start` | Start a ready job |
@@ -1031,14 +1078,16 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 `application/vnd.ms-package.3dmanufacturing-3dmodel+xml`), with `printer`, optional `name`,
 and profile names as query parameters. Without `name`, raw uploads use `input.3mf`.
 A raw STL body uses `Content-Type: model/stl` and the default name `input.stl`.
+An [already sliced](#already-sliced-files) text G-code body uses `Content-Type: text/x.gcode` and
+the default name `input.gcode`.
 SolidCraft’s host sends this form. Multipart uploads remain available for curl and scripts.
 
-The multipart form takes exactly one `file` with a `.3mf` or `.stl` name and a `printer` ID. Optional fields
+The multipart form takes exactly one `file` with a `.3mf`, `.stl`, or `.gcode` name and a `printer` ID. Optional fields
 are `printer_profile`, `print_profile`, `filament_profile`, and `name`. Each text field is
 nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused. Without
 `name`, a sanitized uploaded filename is used as metadata. Long names are shortened
-while preserving the `.3mf` or `.stl` ending; the stored input uses a companion-built path.
-An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. [STL files](#stl-files) have their own checks. The
+while preserving the `.3mf`, `.stl`, or `.gcode` ending; the stored input uses a companion-built path.
+An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. [STL files](#stl-files) and [sliced G-code](#already-sliced-files) have their own checks. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
 An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
 failure returns HTTP 500. The simulator supplies previews only when slicing produces one.
@@ -1056,7 +1105,8 @@ Unsupported challenges and action routes return 409 before reading printer statu
 
 Job states are `ready`, `printing`, `paused`, `done`, `cancelled`, `failed`, and `ended`. Job `progress`
 and `seconds_left` may be null. Estimate fields `seconds`, `filament_mm`, `filament_g`, and
-`layers` are optional and omitted when unavailable. `note` says what was assumed about an STL. Local preview paths are never returned.
+`layers` are optional and omitted when unavailable. `note` says what was assumed about an STL,
+or what was not checked about an already sliced file, which also has `sliced: true`. Local preview paths are never returned.
 Not found maps to 404, busy or refused to 409, unavailable/offline to 503, and backend failure
 to 500. Backend error messages must never contain secrets.
 
@@ -1487,7 +1537,8 @@ install; see [Damaged private state](#damaged-private-state).
 
 Backend authors implement the asynchronous `backend::Backend` trait in
 [`crates/dutchman-print/src/backend.rs`](../crates/dutchman-print/src/backend.rs). Slicing belongs inside `prepare`, which receives the
-job ID, private 3MF or STL path, printer ID, and profile names. `check_stl` refuses STL files unless a backend accepts them. Typed errors distinguish not found,
+job ID, private 3MF, STL, or G-code path, printer ID, and profile names. `check_stl` and `check_gcode`
+refuse STL files and sliced G-code unless a backend accepts them. Typed errors distinguish not found,
 busy, refused with a message, unavailable/offline, and failed. The simulated implementation
 accepts a clock so lifecycle tests can advance time without sleeping.
 
@@ -2890,7 +2941,10 @@ every printer first. Control characters in names are shown as spaces.
 
 `add` uploads through the existing preparation route using `--printer`'s presets;
 The queued job is named after the file (`bracket.3mf`), so its Start question says which
-part it is. `--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
+part it is. `--target` is a printer id or `any` (the default for a model). An
+[already sliced file](#already-sliced-files) can only go to `--printer`, which is then the default:
+nothing compares it with another printer, so any other target, `any`, and `--profile` are refused.
+Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.
 Printers using Cura must share the same [Cura files](#slicer) instead.
@@ -2977,7 +3031,7 @@ This runs the automated read-only steps of the hardware checklist; manual checks
 The companion's HTTP API returns the same report from
 [`GET /api/v1/printers/{id}/check`](print-api.md#read-only-checklist), without `--prepare`.
 
-Add `--prepare model.3mf` (or an [`.stl`](#stl-files)) to validate and prepare locally with configured slicer profiles.
+Add `--prepare model.3mf` (or an [`.stl`](#stl-files) or [already sliced file](#already-sliced-files)) to validate and prepare locally with configured slicer profiles.
 It reports the estimate and whether any estimate metric is present, then removes the
 CLI input folder. Unsupported preparation returns an error. No upload, start, pause,
 resume, cancel, stop, clear or home is requested. Read protocols may require login,
@@ -2989,7 +3043,8 @@ status requests or monitoring subscriptions. No confirmation or bed acknowledgem
 and available temperatures). Optional status fields, including `detail` and temperatures,
 are omitted when unavailable. `estimate_present` and `estimate` are null unless preparation
 was requested; estimate fields are `seconds`, `filament_mm`, `filament_g`, `layers` and,
-for an STL, `note`, when available. Budget and stability failures are reported as values, not command errors.
+for an STL or an already sliced file, `note`, when available. An already sliced file also has
+`sliced: true`. Budget and stability failures are reported as values, not command errors.
 Read, file and preparation errors exit unsuccessfully.
 
 `--out <dir>` saves each individual normalized status read as `<printer>-1.json` and

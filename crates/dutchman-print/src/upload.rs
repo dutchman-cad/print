@@ -1,41 +1,45 @@
-//! Bounded 3MF and STL checks before job preparation.
+//! Bounded 3MF, STL and G-code checks before job preparation.
 
+mod gcode;
 mod stl;
 
 use dutchman_serve::upload::{unzip, ZipLimits};
 use std::fs::{self, File};
 use std::path::Path;
 
+pub(crate) use gcode::text as text_gcode;
 pub use stl::fuzz_stl;
 
-/// The model files Print accepts.
+/// The files Print accepts: models to slice, and text G-code that is already sliced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
     ThreeMf,
     Stl,
+    Gcode,
 }
 
 impl ModelKind {
+    const ALL: [Self; 3] = [Self::ThreeMf, Self::Stl, Self::Gcode];
+
     /// The kind a file name claims. The contents are checked separately.
     pub fn from_name(path: &Path) -> Option<Self> {
         let ending = path.extension()?;
-        [Self::ThreeMf, Self::Stl]
+        Self::ALL
             .into_iter()
             .find(|kind| ending.eq_ignore_ascii_case(kind.ending()))
     }
-    /// The kind of model kept in a job folder.
+    /// The kind of file kept in a job folder.
     pub(crate) fn stored(folder: &Path) -> Self {
-        let kept = |kind: Self| folder.join(kind.file_name()).is_file();
-        if !kept(Self::ThreeMf) && kept(Self::Stl) {
-            Self::Stl
-        } else {
-            Self::ThreeMf
-        }
+        Self::ALL
+            .into_iter()
+            .find(|kind| folder.join(kind.file_name()).is_file())
+            .unwrap_or(Self::ThreeMf)
     }
     fn ending(self) -> &'static str {
         match self {
             Self::ThreeMf => "3mf",
             Self::Stl => "stl",
+            Self::Gcode => "gcode",
         }
     }
     /// The name of the model inside a job folder.
@@ -43,6 +47,7 @@ impl ModelKind {
         match self {
             Self::ThreeMf => "input.3mf",
             Self::Stl => "input.stl",
+            Self::Gcode => "input.gcode",
         }
     }
     /// How messages name this kind.
@@ -50,6 +55,7 @@ impl ModelKind {
         match self {
             Self::ThreeMf => "3MF",
             Self::Stl => "STL",
+            Self::Gcode => "G-code",
         }
     }
     /// The label with its article.
@@ -57,17 +63,35 @@ impl ModelKind {
         match self {
             Self::ThreeMf => "a 3MF",
             Self::Stl => "an STL",
+            Self::Gcode => "a G-code",
         }
     }
     pub fn content_type(self) -> &'static str {
         match self {
             Self::ThreeMf => "model/3mf",
             Self::Stl => "model/stl",
+            Self::Gcode => "text/x.gcode",
         }
     }
 }
 
-/// Checks that the contents are a sound model of the kind its name claims.
+const ENDINGS: [&str; 4] = [".gcode.3mf", ".3mf", ".stl", ".gcode"];
+
+/// Splits a file name before the ending that says what it holds, so that shortening the name
+/// can keep it.
+pub fn split_ending(name: &str) -> (&str, &str) {
+    for ending in ENDINGS {
+        let at = name.len().checked_sub(ending.len());
+        if let Some((stem, found)) = at.and_then(|at| name.split_at_checked(at)) {
+            if found.eq_ignore_ascii_case(ending) {
+                return (stem, found);
+            }
+        }
+    }
+    (name, "")
+}
+
+/// Checks that the contents are a sound file of the kind its name claims.
 /// `scratch` must be a new folder in the private job directory.
 pub fn check_model(
     kind: ModelKind,
@@ -88,12 +112,38 @@ pub(crate) fn check_model_for_service(
         ModelKind::ThreeMf => check_3mf_for_service(path, scratch, limits).map_err(|error| {
             if !error.storage && check_stl(path).is_ok() {
                 "This is an STL, not a 3MF. Name it .stl, or send it as model/stl.".into()
+            } else if !error.storage && check_gcode(path).is_ok() {
+                "This is text G-code, not a 3MF. Name it .gcode, or send it as text/x.gcode.".into()
             } else {
                 error
             }
         }),
-        ModelKind::Stl => check_stl(path),
+        ModelKind::Stl => check_stl(path).map_err(|error| {
+            if !error.storage && check_gcode(path).is_ok() {
+                "This is text G-code, not an STL. Name it .gcode, or send it as text/x.gcode."
+                    .into()
+            } else {
+                error
+            }
+        }),
+        ModelKind::Gcode => check_gcode(path).map_err(|error| {
+            if !error.storage && check_stl(path).is_ok() {
+                "This is an STL, not G-code. Name it .stl, or send it as model/stl.".into()
+            } else {
+                error
+            }
+        }),
     }
+}
+
+fn check_gcode(path: &Path) -> Result<(), CheckError> {
+    let file = File::open(path).map_err(|_| storage("Cannot read the G-code file."))?;
+    gcode::check(std::io::BufReader::with_capacity(64 << 10, file))
+}
+
+/// Exercise the G-code scan without files.
+pub(crate) fn fuzz_gcode(data: &[u8]) {
+    let _ = gcode::check(data);
 }
 
 fn check_stl(path: &Path) -> Result<(), CheckError> {

@@ -624,6 +624,7 @@ impl Config {
                     );
                 }
                 if !sliceless(printer)
+                    && !self.sliced_only(printer)
                     && self.uses_preset_names(printer)
                     && [
                         &printer.printer_profile,
@@ -639,7 +640,10 @@ impl Config {
                 }
             }
             // Print never slices for monitoring-only kinds, so they take no slicer.
-            if (self.backend.kind == "printers" || self.backend.slice) && !sliceless(printer) {
+            if (self.backend.kind == "printers" || self.backend.slice)
+                && !sliceless(printer)
+                && !self.sliced_only(printer)
+            {
                 let slicer = self.slicer_for(printer)?;
                 if slicer.kind == "cura"
                     && [
@@ -699,6 +703,11 @@ impl Config {
                         .any(|slicer| slicer.kind == "cura")
             }
         }
+    }
+    /// Whether this printer has `slicer = "none"`, so that it needs no slicer and takes only
+    /// files that are already sliced. A slicer table with that name keeps its meaning.
+    pub(crate) fn sliced_only(&self, printer: &Printer) -> bool {
+        printer.slicer.as_deref() == Some("none") && !self.slicers.contains_key("none")
     }
     /// Resolves an explicit name or the sole compatible slicer.
     pub fn slicer_for(&self, printer: &Printer) -> Result<&crate::slicer::Config, String> {

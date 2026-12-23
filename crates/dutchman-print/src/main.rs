@@ -112,7 +112,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Prepare a 3MF or STL and ask before starting it.
+    /// Prepare a 3MF, an STL, or an already sliced file and ask before starting it.
     Print {
         file: PathBuf,
         #[arg(long)]
@@ -937,9 +937,11 @@ async fn prepare_cli(
     options.validate().map_err(Error::Refused)?;
     let settings = dutchman_print::StorageConfig::default();
     let model = ModelKind::from_name(file)
-        .ok_or_else(|| Error::Refused("Choose a .3mf or .stl file.".into()))?;
-    if model == ModelKind::Stl {
-        backend.check_stl(printer, &options)?;
+        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, or text .gcode file.".into()))?;
+    match model {
+        ModelKind::ThreeMf => {}
+        ModelKind::Stl => backend.check_stl(printer, &options)?,
+        ModelKind::Gcode => backend.check_gcode(printer, &options)?,
     }
     let label = model.label();
     let metadata = tokio::fs::metadata(file)
@@ -1488,8 +1490,8 @@ mod tests {
         let dir = root.path().join("job");
         for (name, message) in [
             ("input.stl", "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
-            ("input.obj", "Choose a .3mf or .stl file."),
-            ("input", "Choose a .3mf or .stl file."),
+            ("input.obj", "Choose a .3mf, .stl, or text .gcode file."),
+            ("input", "Choose a .3mf, .stl, or text .gcode file."),
             ("missing.3mf", "Cannot read the 3MF file."),
         ] {
             let error = prepare_cli(
