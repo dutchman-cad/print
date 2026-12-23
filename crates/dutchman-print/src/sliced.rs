@@ -26,6 +26,11 @@ pub(crate) fn first_plate() -> u32 {
     1
 }
 
+/// Whether a saved job leaves its plate out.
+pub(crate) fn is_first_plate(plate: &u32) -> bool {
+    *plate == first_plate()
+}
+
 /// Refuses a plate number for anything but an already sliced 3MF on a Bambu printer.
 pub(crate) fn check_no_plate(options: &Options) -> Result<(), Error> {
     if options.plate.is_some() {
