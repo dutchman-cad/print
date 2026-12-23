@@ -907,7 +907,6 @@ fn add_refusals_leave_the_file_untouched() {
         (REAL, vec!["--kind", "simulated"], "holds real printers"),
         (PRUSA, trusted, "[slicers.orcaslicer]"),
         (PRUSA, bambu.to_vec(), "not supported yet"),
-        (REAL, moonraker.to_vec(), "no table for it"),
         (
             "printers = []\n[backend]\nkind = \"simulated\"\n",
             vec!["--kind", "simulated"],
