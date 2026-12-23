@@ -10,6 +10,9 @@ use crate::private_write::Pending;
 
 const MAX_ANSWER: u64 = 4096;
 
+/// The step CuraEngine users miss, worded as in the refusal `printers::CURA_NOZZLE`.
+const CURA_NOZZLE_STEP: &str = "Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files.";
+
 /// Answers for `init`. Each one left out is asked on a terminal.
 #[derive(clap::Args, Default)]
 pub struct Flags {
@@ -69,9 +72,16 @@ pub struct Flags {
     /// Repetier-Server printer slug, from the server's printer settings.
     #[arg(long)]
     pub slug: Option<String>,
-    /// Slicer: prusaslicer or orcaslicer.
+    /// Slicer: prusaslicer, orcaslicer, or cura (not for PrusaLink or Bambu).
     #[arg(long)]
     pub slicer: Option<String>,
+    /// CuraEngine printer definition JSON file, with --slicer cura.
+    #[arg(long, value_name = "FILE")]
+    pub definition: Option<PathBuf>,
+    /// CuraEngine settings JSON file, with --slicer cura. Repeat it; later files override
+    /// earlier ones.
+    #[arg(long, value_name = "FILE")]
+    pub settings: Vec<PathBuf>,
     /// Slicer printer preset name.
     #[arg(long)]
     pub printer_profile: Option<String>,
@@ -334,6 +344,9 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
             setup.kind,
             path.display()
         );
+        if let Some(table) = &setup.added_slicer {
+            println!("Also added [slicers.{table}], which only this printer uses.");
+        }
         println!("If serve is running, restart it so it reads the new printer.");
     } else {
         println!(
@@ -349,6 +362,11 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         println!("init only read the printer's certificate; it sent no access code or command.");
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
+    }
+    if setup.uses_cura {
+        println!(
+            "Before the first job: CuraEngine does not write its nozzle size. {CURA_NOZZLE_STEP}"
+        );
     }
     if setup.needs_trust {
         println!(
@@ -485,21 +503,113 @@ impl Existing {
             .any(|s| s.kind == kind)
     }
 
-    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand.
+    /// The name for a new `[slicers.<name>]` table, or why the file cannot take one. The other
+    /// printers must keep the slicer they have, by the loader's own choice.
+    fn new_table(&self, slicer: &str) -> Result<String, String> {
+        let title = slicer_title(slicer);
+        if let Some(table) = &self.config.slicer {
+            let other = &table.kind;
+            if slicer == "cura" {
+                let needs = if other == "cura" {
+                    "This printer needs its own Cura files".to_owned()
+                } else {
+                    format!("This printer needs {title}")
+                };
+                return Err(format!(
+                    "{needs}, but the file has one [slicer] table for {other}, which cannot stand beside a second slicer. Rename [slicer] to [slicers.{other}], and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again; it adds the new table. Nothing was written."
+                ));
+            }
+            return Err(format!(
+                "This printer needs {title}, but the file's one [slicer] table is for {other}. To keep both, rename [slicer] to [slicers.{other}], add [slicers.{slicer}] with kind = \"{slicer}\", and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again. Nothing was written."
+            ));
+        }
+        let mut name = slicer.to_owned();
+        for n in 2..=self.config.slicers.len() + 1 {
+            if !self.config.slicers.contains_key(&name) {
+                break;
+            }
+            name = format!("{slicer}-{n}");
+        }
+        // Not validated: Cura's files are not known yet, and the finished text is checked whole.
+        let probe = append(
+            &self.text,
+            &format!("[slicers.{name}]\nkind = \"{slicer}\"\n"),
+        );
+        let Ok(probe) = toml::from_str::<crate::config::Config>(&probe) else {
+            return Err(format!(
+                "A [slicers.{name}] table cannot be added to this file. Write each slicer as its own [slicers.<name>] table, then run init --add again. Nothing was written."
+            ));
+        };
+        let changed: Vec<&str> = self
+            .config
+            .printers
+            .iter()
+            .filter(|p| !crate::config::sliceless(p))
+            .filter(|p| slicer_name(&self.config, p) != slicer_name(&probe, p))
+            .map(|p| p.id.as_str())
+            .collect();
+        if !changed.is_empty() {
+            let current = self.config.slicers.keys().next();
+            let current = quote(current.map_or("<name>", String::as_str));
+            return Err(crate::config::private_diagnostic(
+                &self.text,
+                format!(
+                    "This printer needs its own slicer table, but these printers use the file's one slicer without naming it: {}. Add slicer = {current} to each of them, then run init --add again. Nothing was written.",
+                    changed.join(", ")
+                ),
+            ));
+        }
+        Ok(name)
+    }
+
+    /// The tables that already slice with exactly these Cura files; none is the shorthand.
+    fn cura_tables(&self, files: &crate::slicer::Config) -> Vec<Option<&String>> {
+        let full = |path: &PathBuf| std::path::absolute(path).ok();
+        self.config
+            .slicer
+            .iter()
+            .map(|table| (None, table))
+            .chain(self.config.slicers.iter().map(|(name, t)| (Some(name), t)))
+            .filter(|(_, table)| {
+                table.kind == "cura"
+                    && table.definition.as_ref().and_then(full) == files.definition
+                    && table
+                        .settings
+                        .iter()
+                        .map(full)
+                        .eq(files.settings.iter().cloned().map(Some))
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// The engine path every Cura table here sets, so a new one starts the same program.
+    fn cura_path(&self) -> Option<PathBuf> {
+        let mut paths = self
+            .config
+            .slicers
+            .values()
+            .filter(|table| table.kind == "cura")
+            .map(|table| table.path.as_ref());
+        let first = paths.next()??;
+        paths.all(|path| path == Some(first)).then(|| first.clone())
+    }
+
+    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand. A name
+    /// the file does not have yet is a table to add.
     fn slicer_table(
         &self,
         slicer: &str,
         session: &mut Session<'_>,
     ) -> Result<Option<String>, String> {
         let title = slicer_title(slicer);
-        if let Some(table) = &self.config.slicer {
-            if table.kind == slicer {
-                return Ok(None);
-            }
-            let other = &table.kind;
-            return Err(format!(
-                "This printer needs {title}, but the file's one [slicer] table is for {other}. To keep both, rename [slicer] to [slicers.{other}], add [slicers.{slicer}] with kind = \"{slicer}\", and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again. Nothing was written."
-            ));
+        if self
+            .config
+            .slicer
+            .as_ref()
+            .is_some_and(|t| t.kind == slicer)
+        {
+            return Ok(None);
         }
         let names: Vec<&String> = self
             .config
@@ -509,19 +619,16 @@ impl Existing {
             .map(|(name, _)| name)
             .collect();
         match names.as_slice() {
-            [] => {
-                let table = if self.config.slicers.is_empty() {
-                    "[slicer]".to_owned()
-                } else {
-                    format!("[slicers.{slicer}]")
-                };
-                Err(format!(
-                    "This printer needs {title}, and the file has no table for it. Add {table} with kind = \"{slicer}\", then run init --add again. Nothing was written."
-                ))
-            }
+            [] if self.config.slicer.is_none() && self.config.slicers.is_empty() => Err(format!(
+                "This printer needs {title}, and the file has no table for it. Add [slicer] with kind = \"{slicer}\", then run init --add again. Nothing was written."
+            )),
+            [] => self.new_table(slicer).map(Some),
             [name] => Ok(Some((*name).clone())),
             _ => {
                 let Some(ask) = session.ask.as_deref_mut() else {
+                    if slicer == "cura" {
+                        return Err("The file has more than one CuraEngine table. Give --definition and --settings for the files this printer uses, or run init --add on a terminal. Nothing was written.".into());
+                    }
                     return Err(format!(
                         "The file has more than one {title} table, and choosing one with a flag is not supported yet. Run init --add on a terminal. Nothing was written."
                     ));
@@ -540,6 +647,18 @@ impl Existing {
             }
         }
     }
+}
+
+/// Which `[slicers.<name>]` table the loader picks for this printer.
+fn slicer_name<'a>(
+    config: &'a crate::config::Config,
+    printer: &crate::config::Printer,
+) -> Option<&'a String> {
+    let chosen = config.slicer_for(printer).ok()?;
+    let mut tables = config.slicers.iter();
+    tables
+        .find(|(_, table)| std::ptr::eq(*table, chosen))
+        .map(|(name, _)| name)
 }
 
 fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -597,6 +716,10 @@ pub struct Setup {
     pub needs_trust: bool,
     /// The certificate was read from the printer, accepted or not.
     pub read_certificate: bool,
+    /// The printer slices with CuraEngine, which needs its nozzle comment.
+    pub uses_cura: bool,
+    /// The `[slicers.<name>]` table that `--add` wrote for this printer.
+    pub added_slicer: Option<String>,
 }
 
 /// Reads a Bambu printer's certificate; tests replace it.
@@ -632,8 +755,10 @@ struct Answers {
     storage: Option<String>,
     slug: Option<String>,
     slicer: Option<&'static str>,
-    /// The existing file's slicer table that `--add` names in the printer.
+    /// The slicer table that `--add` names in the printer, already in the file or to add.
     slicer_table: Option<String>,
+    /// Cura's files, checked and absolute, when a slicer table is to be written for them.
+    cura: Option<crate::slicer::Config>,
     profiles: Option<[String; 3]>,
     id: String,
     name: String,
@@ -778,6 +903,39 @@ fn kind_by_name(name: &str) -> Result<&'static Kind, String> {
     })
 }
 
+/// Whether init sets up a slicer for this kind and the loader lets that be CuraEngine.
+fn takes_cura(kind: &Kind) -> bool {
+    kind.slicing != Slicing::None && crate::config::required_slicer(Some(kind.name)).is_none()
+}
+
+/// Refuses flags that belong to another slicer than the chosen one.
+fn check_slicer_flags(flags: &Flags, slicer: &str) -> Result<(), String> {
+    if slicer != "cura" {
+        let flag = if flags.definition.is_some() {
+            "definition"
+        } else if !flags.settings.is_empty() {
+            "settings"
+        } else {
+            return Ok(());
+        };
+        return Err(format!(
+            "--{flag} is for CuraEngine only. Add --slicer cura, or leave it out for {}.",
+            slicer_title(slicer)
+        ));
+    }
+    let presets = [
+        ("printer-profile", &flags.printer_profile),
+        ("print-profile", &flags.print_profile),
+        ("filament-profile", &flags.filament_profile),
+    ];
+    match presets.iter().find(|(_, given)| given.is_some()) {
+        Some((flag, _)) => Err(format!(
+            "CuraEngine takes no preset names. Leave out --{flag}, and give its files with --definition and --settings. For preset names, set --slicer to prusaslicer or orcaslicer."
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Refuses flags that the chosen kind would not use, so a script finds its mistake.
 fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
     let name = kind.name;
@@ -794,6 +952,24 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
         });
     }
     let slices = kind.slicing != Slicing::None;
+    if let Some(slicer) = flags.slicer.as_deref().map(str::to_ascii_lowercase) {
+        if !slices {
+            return Err(format!(
+                "--slicer does not apply to {name} printers, because init sets up no slicer for them."
+            ));
+        }
+        match crate::config::required_slicer(Some(name)) {
+            Some(fixed) if slicer != fixed => {
+                return Err(format!(
+                    "{name} printers need {fixed}. Leave out --slicer or set it to {fixed}."
+                ))
+            }
+            _ if matches!(slicer.as_str(), "prusaslicer" | "orcaslicer" | "cura") => {
+                check_slicer_flags(flags, &slicer)?;
+            }
+            _ => {}
+        }
+    }
     let unused = [
         (
             "port",
@@ -838,7 +1014,11 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
                 && !matches!(name, "prusalink" | "duet" | "duet-sbc" | "repetier"),
         ),
         ("slug", flags.slug.is_some() && name != "repetier"),
-        ("slicer", flags.slicer.is_some() && !slices),
+        (
+            "definition",
+            flags.definition.is_some() && !takes_cura(kind),
+        ),
+        ("settings", !flags.settings.is_empty() && !takes_cura(kind)),
         (
             "printer-profile",
             flags.printer_profile.is_some() && !slices,
@@ -1033,9 +1213,17 @@ fn build_onto(
     if kind.slicing != Slicing::None {
         slicing(flags, kind, &mut session, &mut answers, existing)?;
     }
+    let added_slicer = answers
+        .slicer_table
+        .clone()
+        .filter(|name| existing.is_some_and(|e| !e.config.slicers.contains_key(name)));
     let text = match existing {
         Some(existing) => {
             let mut block = Text(String::new());
+            if let (Some(name), Some(slicer)) = (&added_slicer, answers.slicer) {
+                slicer_section(&mut block, &format!("[slicers.{name}]"), slicer, &answers);
+                block.line("");
+            }
             printer_table(&mut block, kind, &answers);
             let text = append(&existing.text, &block.0);
             if text.parse::<toml::Table>().is_err() {
@@ -1065,6 +1253,8 @@ fn build_onto(
         name: answers.name,
         needs_trust,
         read_certificate: answers.read_certificate,
+        uses_cura: answers.slicer == Some("cura"),
+        added_slicer,
     })
 }
 
@@ -1334,24 +1524,14 @@ fn slicing(
 ) -> Result<(), String> {
     // With a file to add to, offer the slicer it already has.
     let usual = match existing {
-        Some(e) if e.has_slicer("orcaslicer") && !e.has_slicer("prusaslicer") => "orcaslicer",
+        Some(e) if e.has_slicer("prusaslicer") => "prusaslicer",
+        Some(e) if e.has_slicer("orcaslicer") => "orcaslicer",
+        Some(e) if e.has_slicer("cura") && takes_cura(kind) => "cura",
         _ => "prusaslicer",
     };
-    let fixed = match kind.slicing {
-        Slicing::Prusa => Some("prusaslicer"),
-        Slicing::Orca => Some("orcaslicer"),
-        _ => None,
-    };
+    let fixed = crate::config::required_slicer(Some(kind.name));
     let slicer = match (fixed, flags.slicer.as_deref().map(str::to_ascii_lowercase)) {
-        (_, Some(s)) if !matches!(s.as_str(), "prusaslicer" | "orcaslicer") => {
-            return Err("Set --slicer to prusaslicer or orcaslicer.".into())
-        }
-        (Some(fixed), Some(s)) if s != fixed => {
-            return Err(format!(
-                "{} printers need {fixed}. Leave out --slicer or set it to {fixed}.",
-                kind.name
-            ))
-        }
+        // `check_flags` refused any other --slicer.
         (Some(fixed), _) => {
             session.say(&format!(
                 "This printer slices with {}.",
@@ -1359,20 +1539,30 @@ fn slicing(
             ))?;
             fixed
         }
-        (None, Some(s)) if s == "orcaslicer" => "orcaslicer",
-        (None, Some(_)) => "prusaslicer",
+        (None, Some(s)) => match s.as_str() {
+            "prusaslicer" => "prusaslicer",
+            "orcaslicer" => "orcaslicer",
+            "cura" => "cura",
+            _ => return Err("Set --slicer to prusaslicer, orcaslicer, or cura.".into()),
+        },
         (None, None) if session.ask.is_none() => usual,
         (None, None) => {
             session.say("  1. prusaslicer  PrusaSlicer")?;
             session.say("  2. orcaslicer   OrcaSlicer")?;
+            session.say("  3. cura         CuraEngine")?;
+            let names = ["prusaslicer", "orcaslicer", "cura"];
             session.choose(
                 "Installed slicer (number or name)",
-                &["prusaslicer", "orcaslicer"],
-                Some(usize::from(usual == "orcaslicer")),
+                &names,
+                names.iter().position(|name| *name == usual),
             )?
         }
     };
+    check_slicer_flags(flags, slicer)?;
     answers.slicer = Some(slicer);
+    if slicer == "cura" {
+        return cura(flags, session, answers, existing);
+    }
     if let Some(existing) = existing {
         answers.slicer_table = existing.slicer_table(slicer, session)?;
     }
@@ -1406,11 +1596,114 @@ fn slicing(
     Ok(())
 }
 
-fn slicer_title(kind: &str) -> &'static str {
-    if kind == "orcaslicer" {
-        "OrcaSlicer"
+/// Settles which Cura files slice for this printer: a table the file has, or a new one.
+fn cura(
+    flags: &Flags,
+    session: &mut Session<'_>,
+    answers: &mut Answers,
+    existing: Option<&Existing>,
+) -> Result<(), String> {
+    let Some(existing) = existing else {
+        answers.cura = Some(cura_files(flags, session)?);
+        return Ok(());
+    };
+    let given = flags.definition.is_some() || !flags.settings.is_empty();
+    if !existing.has_slicer("cura") {
+        // Refuse before asking for files that could not be written.
+        existing.new_table("cura")?;
+    } else if !given
+        && !session.yes("Does this printer need other Cura files than the ones in the file?")?
+    {
+        answers.slicer_table = existing.slicer_table("cura", session)?;
+        return Ok(());
+    }
+    let mut files = cura_files(flags, session)?;
+    answers.slicer_table = match existing.cura_tables(&files).as_slice() {
+        [] => {
+            files.path = existing.cura_path();
+            answers.cura = Some(files);
+            Some(existing.new_table("cura")?)
+        }
+        [table] => table.cloned(),
+        // The same files with different engines or time limits.
+        _ => existing.slicer_table("cura", session)?,
+    };
+    Ok(())
+}
+
+/// Cura's definition and settings files, in order, each accepted by the loader.
+fn cura_files(flags: &Flags, session: &mut Session<'_>) -> Result<crate::slicer::Config, String> {
+    let mut files = crate::slicer::Config {
+        kind: "cura".into(),
+        path: None,
+        datadir: None,
+        definition: None,
+        settings: Vec::new(),
+        timeout_seconds: 600,
+    };
+    if let Some(path) = &flags.definition {
+        add_cura_file(&mut files, path, false).map_err(|err| format!("--definition: {err}"))?;
     } else {
-        "PrusaSlicer"
+        session.say("CuraEngine reads JSON files instead of preset names: one printer definition, then any settings files.")?;
+        loop {
+            let answer = session.required(
+                None,
+                "definition",
+                "Definition file, such as /path/to/printer.def.json",
+                None,
+            )?;
+            match add_cura_file(&mut files, Path::new(&answer), false) {
+                Ok(()) => break,
+                Err(err) => session.say(&err)?,
+            }
+        }
+    }
+    for path in &flags.settings {
+        add_cura_file(&mut files, path, true).map_err(|err| format!("--settings: {err}"))?;
+    }
+    if flags.settings.is_empty() && session.ask.is_some() {
+        session.say("Give the settings files one at a time. Later files override earlier ones.")?;
+        while let Some(answer) =
+            session.optional(None, "Next settings file (leave empty when done)")?
+        {
+            if let Err(err) = add_cura_file(&mut files, Path::new(&answer), true) {
+                session.say(&err)?;
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Adds one absolute path, because `serve` may start in another folder, or leaves `files` as
+/// they were when the loader refuses it.
+fn add_cura_file(
+    files: &mut crate::slicer::Config,
+    path: &Path,
+    settings: bool,
+) -> Result<(), String> {
+    let shown = crate::terminal_line(&path.display().to_string());
+    let full = std::path::absolute(path)
+        .map_err(|_| format!("Cannot use \"{shown}\" as a file path. Give an existing file."))?;
+    if full.to_str().is_none() {
+        return Err("The path of a Cura file must be valid UTF-8 text.".into());
+    }
+    let mut with = files.clone();
+    if settings {
+        with.settings.push(full);
+    } else {
+        with.definition = Some(full);
+    }
+    with.validate()
+        .map_err(|err| format!("Cannot use {shown}. {err}"))?;
+    *files = with;
+    Ok(())
+}
+
+fn slicer_title(kind: &str) -> &'static str {
+    match kind {
+        "orcaslicer" => "OrcaSlicer",
+        "cura" => "CuraEngine",
+        _ => "PrusaSlicer",
     }
 }
 
@@ -1519,38 +1812,90 @@ fn render(kind: &Kind, a: &Answers) -> String {
         t.string("kind", "printers");
     }
     if let Some(slicer) = a.slicer {
-        let title = slicer_title(slicer);
-        let program = if slicer == "orcaslicer" {
-            "orca-slicer"
-        } else {
-            "prusa-slicer"
-        };
         t.line("");
-        t.comment(&format!(
-            "The slicer that prepares jobs. Install {title} separately and set up\n\
-             your printer in it first."
-        ));
-        t.line("[slicer]");
-        t.string("kind", slicer);
-        t.comment(
-            "Print looks for the slicer on PATH and in the usual install folders. Set path\n\
-             to the executable when it is somewhere else, such as an AppImage.",
-        );
-        t.line(&format!(
-            "# path = {}",
-            quote(&format!("/path/to/{program}"))
-        ));
-        t.comment("Set datadir only to use a slicer data folder other than its usual one.");
-        t.line(&format!(
-            "# datadir = {}",
-            quote(&format!("/path/to/{title}"))
-        ));
-        t.comment("Longest time one slice may take, in seconds (1 to 86400).");
-        t.line("timeout_seconds = 600");
+        slicer_section(&mut t, "[slicer]", slicer, a);
     }
     t.line("");
     printer_table(&mut t, kind, a);
     t.0
+}
+
+/// One slicer table under `header`: `[slicer]`, or `[slicers.<name>]` with `--add`.
+fn slicer_section(t: &mut Text, header: &str, slicer: &str, a: &Answers) {
+    if let Some(files) = &a.cura {
+        cura_section(t, header, files);
+        return;
+    }
+    let title = slicer_title(slicer);
+    let program = if slicer == "orcaslicer" {
+        "orca-slicer"
+    } else {
+        "prusa-slicer"
+    };
+    t.comment(&format!(
+        "The slicer that prepares jobs. Install {title} separately and set up\n\
+         your printer in it first."
+    ));
+    t.line(header);
+    t.string("kind", slicer);
+    t.comment(
+        "Print looks for the slicer on PATH and in the usual install folders. Set path\n\
+         to the executable when it is somewhere else, such as an AppImage.",
+    );
+    t.line(&format!(
+        "# path = {}",
+        quote(&format!("/path/to/{program}"))
+    ));
+    t.comment("Set datadir only to use a slicer data folder other than its usual one.");
+    t.line(&format!(
+        "# datadir = {}",
+        quote(&format!("/path/to/{title}"))
+    ));
+    timeout_line(t);
+}
+
+fn timeout_line(t: &mut Text) {
+    t.comment("Longest time one slice may take, in seconds (1 to 86400).");
+    t.line("timeout_seconds = 600");
+}
+
+fn cura_section(t: &mut Text, header: &str, files: &crate::slicer::Config) {
+    // `add_cura_file` accepts only text paths.
+    let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+    t.comment("The slicer that prepares jobs. Install CuraEngine separately.");
+    t.line(header);
+    t.string("kind", "cura");
+    t.comment(
+        "Print looks for CuraEngine on PATH, not inside the Cura app. Set path to the\n\
+         executable when it is somewhere else.",
+    );
+    t.maybe(
+        "path",
+        files.path.as_ref().map(text).as_ref(),
+        "/path/to/CuraEngine",
+    );
+    t.comment(
+        "The printer definition, then settings files in order: later files override earlier\n\
+         ones. Any definitions these files inherit must be installed too.",
+    );
+    t.maybe(
+        "definition",
+        files.definition.as_ref().map(text).as_ref(),
+        "/path/to/printer.def.json",
+    );
+    if files.settings.is_empty() {
+        t.line("settings = []");
+    } else {
+        t.line("settings = [");
+        for path in &files.settings {
+            t.line(&format!("  {},", quote(&text(path))));
+        }
+        t.line("]");
+    }
+    t.comment(&format!(
+        "Required: CuraEngine does not write its nozzle size, and jobs are refused without it.\n{CURA_NOZZLE_STEP}"
+    ));
+    timeout_line(t);
 }
 
 fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
@@ -1581,6 +1926,9 @@ fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
         t.string("printer_profile", printer);
         t.string("print_profile", print);
         t.string("filament_profile", filament);
+    }
+    if a.slicer == Some("cura") {
+        t.comment("No preset names: CuraEngine uses the files in its slicer table.");
     }
 }
 
@@ -2235,7 +2583,7 @@ mod tests {
                 None,
             )
             .unwrap_err(),
-            "Set --slicer to prusaslicer or orcaslicer."
+            "Set --slicer to prusaslicer, orcaslicer, or cura."
         );
     }
 
@@ -2679,6 +3027,105 @@ mod tests {
         assert_eq!(printer.password, None);
         assert_eq!(config.slicer.unwrap().kind, "orcaslicer");
         assert!(setup.text.contains("# password = "));
+    }
+
+    #[test]
+    fn printer_types_agree_with_the_loader_on_slicers() {
+        for kind in &KINDS {
+            let printer = crate::config::Printer {
+                kind: Some(kind.name.into()),
+                ..Default::default()
+            };
+            let none = kind.name == "simulated" || crate::config::sliceless(&printer);
+            let expected = match crate::config::required_slicer(Some(kind.name)) {
+                _ if none => Slicing::None,
+                Some("prusaslicer") => Slicing::Prusa,
+                Some(_) => Slicing::Orca,
+                None => Slicing::Either,
+            };
+            assert!(kind.slicing == expected, "{}", kind.name);
+        }
+    }
+
+    #[test]
+    fn the_nozzle_step_matches_the_refusal() {
+        assert!(crate::printers::CURA_NOZZLE.contains(CURA_NOZZLE_STEP));
+    }
+
+    /// `Cargo.toml` and `src/lib.rs` stand in for Cura's files: only their existence is checked.
+    #[test]
+    fn interactive_cura_asks_again_for_missing_files_and_no_preset_names() {
+        let mut script = Script::new(&[
+            "moonraker",
+            "http://klipper.local",
+            "", // API key
+            "", // name
+            "", // id
+            "", // model
+            "cura",
+            "gone.json",
+            "Cargo.toml",
+            "src/lib.rs",
+            "gone.json",
+            "Cargo.toml",
+            "",
+        ]);
+        let setup = build(&Flags::default(), Some(&mut script)).unwrap();
+        assert!(script.answers.is_empty());
+        assert!(setup.uses_cura);
+        assert_eq!(script.shown.matches("Cannot use gone.json.").count(), 2);
+        assert!(!script.shown.contains("Printer preset"), "{}", script.shown);
+        let config = crate::config::Config::from_text(&setup.text, None).unwrap();
+        let slicer = config.slicer.unwrap();
+        let full = |path: &str| std::path::absolute(path).unwrap();
+        assert_eq!(slicer.definition, Some(full("Cargo.toml")));
+        assert_eq!(slicer.settings, [full("src/lib.rs"), full("Cargo.toml")]);
+    }
+
+    #[test]
+    fn interactive_add_shares_the_files_or_asks_for_others() {
+        let text = "[backend]\nkind = \"printers\"\n[slicers.files]\nkind = \"cura\"\ndefinition = \"Cargo.toml\"\n";
+        let existing = Existing {
+            target: PathBuf::new(),
+            text: text.into(),
+            config: crate::config::Config::from_text(text, None).unwrap(),
+        };
+        let flags = Flags {
+            kind: Some("moonraker".into()),
+            url: Some("http://127.0.0.1:1".into()),
+            api_key: Some("synthetic".into()),
+            ..Flags::default()
+        };
+        // Name, id, model, then the slicer the file has.
+        for (answers, table, added) in [
+            (&["", "", "", "", ""][..], "files", None),
+            (&["", "", "", "3", "no"][..], "files", None),
+            // The same file, typed again.
+            (
+                &["", "", "", "", "yes", "Cargo.toml", ""][..],
+                "files",
+                None,
+            ),
+            (
+                &["", "", "", "", "yes", "src/lib.rs", ""][..],
+                "cura",
+                Some("cura"),
+            ),
+        ] {
+            let mut script = Script::new(answers);
+            let setup = build_onto(
+                &flags,
+                Some(&mut script),
+                Some(&existing),
+                &read_certificate,
+            )
+            .unwrap();
+            assert!(script.answers.is_empty());
+            assert!(setup.text.starts_with(text));
+            assert_eq!(setup.added_slicer.as_deref(), added);
+            let config = crate::config::Config::from_text(&setup.text, None).unwrap();
+            assert_eq!(config.printers[0].slicer.as_deref(), Some(table));
+        }
     }
 
     #[test]
