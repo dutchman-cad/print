@@ -40,7 +40,7 @@ To see which computer you have:
   tried there.
 
 Each archive holds one folder with the program, this README, the changelog for that version,
-and the licence files. The `.sha256` check finds a damaged or incomplete download. It does not
+and the license files. The `.sha256` check finds a damaged or incomplete download. It does not
 prove who made the file, so download only from the releases page.
 
 **The programs are not signed**, so macOS and Windows may block them the first time. The steps
