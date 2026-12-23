@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::{Config, Printer};
+use crate::slicer::presence::{self, Outcome};
 
 /// Why this config file was chosen.
 #[derive(Clone, Copy, Serialize)]
@@ -50,11 +51,15 @@ pub struct Report {
     pub backend: Option<String>,
     pub printers: Vec<PrinterCheck>,
     pub slicers: Vec<SlicerCheck>,
+    /// Programs, presets and Cura files looked for with `--slicer`; absent without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slicer_checks: Option<Vec<presence::Item>>,
     pub problems: Vec<String>,
     pub ok: bool,
 }
 
-pub fn check(path: &Path, chosen_by: ChosenBy) -> Report {
+/// `slicer` also looks for each slicer's program, presets and Cura files.
+pub fn check(path: &Path, chosen_by: ChosenBy, slicer: bool) -> Report {
     let mut report = Report {
         config: File {
             path: shown(path),
@@ -64,39 +69,59 @@ pub fn check(path: &Path, chosen_by: ChosenBy) -> Report {
         backend: None,
         printers: Vec::new(),
         slicers: Vec::new(),
+        slicer_checks: slicer.then(Vec::new),
         problems: Vec::new(),
         ok: false,
     };
     match Config::load(path) {
         Ok(config) => inspect(&config, &mut report),
-        Err(message) => report.problems.push(crate::terminal_line(&message)),
+        Err(message) => {
+            report.problems.push(crate::terminal_line(&message));
+            // The loader does not say which Cura file is missing.
+            if let Some(items) = &mut report.slicer_checks {
+                if let Some(config) = Config::load_unvalidated(path) {
+                    let private = config.private_values();
+                    // Which printers would slice is not known, so nothing counts as unused.
+                    let slicers = configured_slicers(&config);
+                    *items = presence::check(&slicers, None, &[], &|text| redacted(&private, text));
+                }
+            }
+        }
     }
-    report.ok = report.problems.is_empty();
+    report.ok = report.problems.is_empty()
+        && report.count(Outcome::Missing) == 0
+        && report.count(Outcome::Refused) == 0;
     report
+}
+
+fn configured_slicers(config: &Config) -> Vec<(Option<&String>, &crate::slicer::Config)> {
+    config
+        .slicer
+        .iter()
+        .map(|slicer| (None, slicer))
+        .chain(config.slicers.iter().map(|(name, s)| (Some(name), s)))
+        .collect()
+}
+
+fn redacted(private: &[String], text: &str) -> String {
+    if private
+        .iter()
+        .any(|value| text == *value || (value.len() >= 4 && text.contains(value)))
+    {
+        "[redacted]".to_owned()
+    } else {
+        crate::terminal_line(text)
+    }
 }
 
 fn inspect(config: &Config, report: &mut Report) {
     let real = config.backend.kind == "printers";
     report.backend = Some(config.backend.kind.clone());
     let private = config.private_values();
-    let public = |text: &str| {
-        if private
-            .iter()
-            .any(|value| text == *value || (value.len() >= 4 && text.contains(value)))
-        {
-            "[redacted]".to_owned()
-        } else {
-            crate::terminal_line(text)
-        }
-    };
-    let slicers: Vec<(Option<&String>, &crate::slicer::Config)> = config
-        .slicer
-        .iter()
-        .map(|slicer| (None, slicer))
-        .chain(config.slicers.iter().map(|(name, s)| (Some(name), s)))
-        .collect();
+    let public = |text: &str| redacted(&private, text);
+    let slicers = configured_slicers(config);
     let label = |name: Option<&String>| name.map_or("slicer".into(), |name| public(name));
-    let mut needed = Vec::new();
+    let mut jobs = Vec::new();
 
     for printer in &config.printers {
         let id = public(&printer.id);
@@ -110,7 +135,7 @@ fn inspect(config: &Config, report: &mut Report) {
         if slices {
             match config.slicer_for(printer) {
                 Ok(chosen) => {
-                    needed.push(chosen);
+                    jobs.push((printer, chosen));
                     slicer = slicers
                         .iter()
                         .find(|(_, s)| std::ptr::eq(*s, chosen))
@@ -147,7 +172,7 @@ fn inspect(config: &Config, report: &mut Report) {
     }
 
     for (name, slicer) in &slicers {
-        let needed = needed.iter().any(|n| std::ptr::eq(*n, *slicer));
+        let needed = jobs.iter().any(|(_, n)| std::ptr::eq(*n, *slicer));
         let key = name.map_or("slicer".into(), |name| format!("slicers.{}", public(name)));
         let (executable, searched) = crate::slicer::locate(slicer);
         if needed {
@@ -185,6 +210,14 @@ fn inspect(config: &Config, report: &mut Report) {
             searched: searched.iter().map(|path| shown(path)).collect(),
         });
     }
+    if let Some(items) = &mut report.slicer_checks {
+        let sliced_only: Vec<&Printer> = config
+            .printers
+            .iter()
+            .filter(|printer| config.sliced_only(printer))
+            .collect();
+        *items = presence::check(&slicers, Some(&jobs), &sliced_only, &public);
+    }
 }
 
 /// Only Bambu takes a `ca_file`. Loading its trust reads that file and connects nowhere.
@@ -221,6 +254,14 @@ fn others_can_access(_: &Path) -> Option<bool> {
 }
 
 impl Report {
+    fn count(&self, outcome: Outcome) -> usize {
+        self.slicer_checks
+            .iter()
+            .flatten()
+            .filter(|item| item.result == outcome)
+            .count()
+    }
+
     pub fn summary(&self) -> String {
         let chosen = match self.config.chosen_by {
             ChosenBy::Flag => "from --config",
@@ -260,10 +301,18 @@ impl Report {
                 if s.needed { "" } else { ", not used" }
             ));
         }
+        for item in self.slicer_checks.iter().flatten() {
+            text.push_str(&item.line());
+        }
         for problem in &self.problems {
             text.push_str(&format!("Problem: {problem}\n"));
         }
-        if self.ok {
+        let unknown = self.count(Outcome::CannotTell);
+        if self.ok && unknown > 0 {
+            text.push_str(&format!(
+                "Nothing is known to be missing, but {unknown} of the slicer checks cannot tell. Nothing was contacted or started.\n"
+            ));
+        } else if self.ok {
             text.push_str("Everything needed is there. Nothing was contacted or started.\n");
         }
         text
