@@ -3098,7 +3098,8 @@ async fn prepare_binary(
 ) -> (Arc<Safety>, Result<(), String>) {
     let input = dir.join("input.bgcode");
     std::fs::write(&input, bytes).unwrap();
-    let backend = Arc::new(Safety::new(Arc::new(Printers::new(fake.config()).unwrap())));
+    let printers = Printers::new(sliced::named(fake.config())).unwrap();
+    let backend = Arc::new(Safety::new(Arc::new(printers)));
     let result = backend
         .prepare("one", &input, "test", Options::default())
         .await
@@ -3178,5 +3179,48 @@ async fn changed_binary_gcode_or_nozzle_after_review_is_not_sent() {
         assert!(error.contains(expected), "{error}");
         assert_eq!(fake.count(Method::PUT).await, 0);
         assert_eq!(fake.count(Method::POST).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "GET /api/v1/storage").await;
+}
+
+#[tokio::test]
+async fn binary_gcode_for_another_model_or_with_a_split_line_is_not_prepared() {
+    use sliced::bgcode as make;
+    let commands = || make::gcode(make::COMMANDS, make::HEATSHRINK_12, 2);
+    let named = |model: &str| format!("printer_model={model}\nnozzle_diameter=0.4\n");
+    let two = make::container(&[
+        make::metadata(make::PRINTER_METADATA, &named("Test model")),
+        make::metadata(make::PRINT_METADATA, make::PRINT),
+        make::metadata(make::SLICER_METADATA, "printer_model=Other XL\n"),
+        commands(),
+    ]);
+    let split = make::gcode("G28\r T1\n", make::NONE, 0);
+    for (bytes, expected) in [
+        (
+            make::file_with(&named("Other XL"), commands()),
+            Some("\"Other XL\""),
+        ),
+        (two, Some("\"Other XL\"")),
+        (make::file_with(make::PRINTER, split), Some("line break")),
+        // The printer's `model`, then a name in its `sliced_for`.
+        (make::file_with(&named("Test model"), commands()), None),
+        (make::file_with(make::PRINTER, commands()), None),
+    ] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+        match expected {
+            Some(expected) => {
+                let error = prepared.unwrap_err();
+                assert!(error.contains(expected), "{error}");
+            }
+            None => prepared.unwrap(),
+        }
+        assert_eq!(fake.count(Method::PUT).await, 0);
     }
 }

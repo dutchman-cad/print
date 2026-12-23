@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 
 const GCODE: &str = "; estimated printing time (normal mode) = 1m\n; filament used [mm] = 120\nG1 X0\n; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
-const NOTE: &str = "This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's model, build volume, or material. The file names the printer model 'Example MK9'; this printer is configured as 'Example'.";
+const NOTE: &str = "This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's build volume or material. The file names the printer model \"Example MK9\", which matches this printer.";
 const PRESETS: &str = "This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model.";
 const NOT_TEXT: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 const IS_ZIP: &str =
@@ -27,7 +27,7 @@ const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes fi
 const PLATE_ONLY: &str = "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.";
 const QUEUE: &str =
     "This file is already sliced, so it can only be queued for the printer it was added for.";
-const CONFIG: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\n";
+const CONFIG: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n";
 const TEXT_STL: &str = "solid part\nfacet normal 0 0 1\n outer loop\n  vertex 0 0 0\n  vertex 10 0 0\n  vertex 0 10 0\n endloop\nendfacet\nendsolid part\n";
 
 fn archive() -> Vec<u8> {
@@ -267,7 +267,7 @@ async fn comments_may_hold_text_in_any_language_and_commands_may_not() {
         + "; filament_settings_id = \"PLA Wei\u{df} \u{1f525} 210 \u{b0}C\"\n";
     let job = reply(&app, form("part.gcode", "", gcode.as_bytes()), 201).await;
     let note = job["estimate"]["note"].as_str().unwrap();
-    assert!(note.contains("'Pr\u{fc}f MK9'"), "{note}");
+    assert!(note.contains("\"Pr\u{fc}f MK9\""), "{note}");
     assert!(!note.contains('\u{202e}'), "{note}");
     let folder = root.path().join(job["id"].as_str().unwrap());
     assert_eq!(
@@ -457,13 +457,13 @@ mod bgcode;
 
 /// A header with no blocks.
 const BGCODE: &[u8] = b"GCDE\x01\0\0\0\x01\0";
-const CUT: &str = " Print could not read this .bgcode file: a block it must have is missing; it may be cut short.";
+const CUT: &str = "Print could not check this binary G-code (.bgcode) file: a block it must have is missing; it may be cut short. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 
 #[tokio::test]
 async fn unreadable_binary_gcode_is_refused_by_name_and_by_content() {
     for (name, message) in [
-        ("part.bgcode", format!("{NOT_TEXT}{CUT}")),
-        ("Part.BGCODE", format!("{NOT_TEXT}{CUT}")),
+        ("part.bgcode", CUT.to_owned()),
+        ("Part.BGCODE", CUT.to_owned()),
         ("part.gcode", NOT_TEXT.to_owned()),
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -566,5 +566,39 @@ fn queue_add_refuses_unreadable_binary_gcode_before_anything_is_sent() {
         CONFIG,
         &["queue", "add", file, "--printer", "demo"],
     );
-    assert_eq!(stderr(&out), format!("dutchman-print: {NOT_TEXT}{CUT}\n"));
+    assert_eq!(stderr(&out), format!("dutchman-print: {CUT}\n"));
+}
+
+#[tokio::test]
+async fn binary_gcode_must_name_this_printer_in_every_block() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), CONFIG, 1 << 20);
+    let file = |printer: &str, slicer: &str| {
+        bgcode::container(&[
+            bgcode::metadata(bgcode::PRINTER_METADATA, printer),
+            bgcode::metadata(bgcode::PRINT_METADATA, bgcode::PRINT),
+            bgcode::metadata(bgcode::SLICER_METADATA, slicer),
+            bgcode::gcode(bgcode::COMMANDS, bgcode::HEATSHRINK_12, 2),
+        ])
+    };
+    let other = "printer_model=Other XL\nnozzle_diameter=0.4\n";
+    for bytes in [
+        file(other, bgcode::SLICER),
+        file(bgcode::PRINTER, "printer_model=Other XL\n"),
+    ] {
+        let request = raw("application/x-bgcode", "", bytes);
+        let error = reply(&app, request, 409).await;
+        let error = error["error"].as_str().unwrap();
+        assert!(error.contains("model \"Other XL\""), "{error}");
+        assert!(no_job_folders(root.path()));
+    }
+    // `model` here, and a name in `sliced_for`.
+    for name in ["Example", "Example MK9"] {
+        let printer = format!("printer_model={name}\nnozzle_diameter=0.4\n");
+        let request = raw("application/x-bgcode", "", file(&printer, bgcode::SLICER));
+        let job = reply(&app, request, 201).await;
+        let note = job["estimate"]["note"].as_str().unwrap();
+        let end = format!("\"{name}\", which matches this printer.");
+        assert!(note.ends_with(&end), "{note}");
+    }
 }

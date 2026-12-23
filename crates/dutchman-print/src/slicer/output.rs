@@ -104,11 +104,10 @@ fn finish_plate(
 }
 
 /// Reads a file that was sliced elsewhere exactly as `finish` reads fresh slicer output, and
-/// notes what Print did not check. `model` is the printer's configured model.
+/// notes what Print did not check. The printer model is compared where the bytes to send are read.
 pub(crate) fn sliced(
     input: &Path,
     kind: OutputKind,
-    model: &str,
     plate: u32,
     plate_note: &str,
 ) -> Result<Prepared> {
@@ -122,21 +121,22 @@ pub(crate) fn sliced(
     };
     let orca = kind == OutputKind::ThreeMf;
     let mut prepared = finish_plate(input, gcode, input, kind, orca, plate)?;
-    let regions = comment_regions(gcode)?;
-    mark_sliced(&mut prepared.estimate, &regions, kind, model, plate_note);
+    prepared.estimate.sliced = true;
+    prepared.estimate.note = Some(sliced_note(kind) + plate_note);
     Ok(prepared)
 }
 
 /// Reads a `.bgcode` file as `sliced` reads text G-code, from the text it unpacks to. The file
 /// that is kept and sent stays the original.
-pub(crate) fn sliced_binary(input: &Path, model: &str) -> Result<Prepared> {
+pub(crate) fn sliced_binary(input: &Path) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
     let decoded = crate::upload::decode_binary(&bytes)?;
     let size = decoded.text.len() as u64;
     let regions = regions(std::io::Cursor::new(decoded.text), size)?;
     let mut estimate = parse(&regions);
-    mark_sliced(&mut estimate, &regions, OutputKind::Gcode, model, "");
+    estimate.sliced = true;
+    estimate.note = Some(sliced_note(OutputKind::Gcode));
     if let Some(png) = decoded.preview {
         let preview = folder.join("preview.png");
         if std::fs::write(&preview, png).is_ok() {
@@ -150,50 +150,15 @@ pub(crate) fn sliced_binary(input: &Path, model: &str) -> Result<Prepared> {
     })
 }
 
-/// Notes on the estimate that the file was sliced elsewhere, and the model it names.
-fn mark_sliced(
-    estimate: &mut Estimate,
-    regions: &str,
-    kind: OutputKind,
-    model: &str,
-    plate_note: &str,
-) {
-    let named = printer_model(regions);
-    estimate.sliced = true;
-    estimate.note = Some(sliced_note(kind, named.as_deref(), model) + plate_note);
-}
-
-fn sliced_note(kind: OutputKind, named: Option<&str>, model: &str) -> String {
+fn sliced_note(kind: OutputKind) -> String {
     let mut note = String::from("This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's ");
     note.push_str(if kind == OutputKind::Gcode {
-        "model, build volume, or material."
+        "build volume or material."
     } else {
         // Material names are compared with the loaded filament before a Bambu Start.
-        "model or build volume. Its material is compared with the loaded filament only before Start."
+        "build volume. Its material is compared with the loaded filament only before Start."
     });
-    if let Some(named) = named {
-        note.push_str(&format!(
-            " The file names the printer model '{named}'; this printer is configured as '{}'.",
-            crate::terminal_line(model)
-        ));
-    }
     note
-}
-
-/// The printer model named in slicer comments, as plain text of at most 128 characters.
-fn printer_model(text: &str) -> Option<String> {
-    comments(text)
-        .filter(|(key, _)| matches!(*key, "printer_model" | "TARGET_MACHINE.NAME"))
-        .map(|(_, value)| {
-            crate::terminal_line(value.trim_matches('"'))
-                .trim()
-                .chars()
-                // Comments may hold any text, also characters that hide or reorder it.
-                .filter(|c| !crate::find::invisible(*c))
-                .take(128)
-                .collect::<String>()
-        })
-        .find(|value| !value.is_empty())
 }
 
 /// The plates a 3MF holds G-code for. Empty for a project that still needs slicing.
@@ -409,9 +374,9 @@ pub fn fuzz_parse(data: &[u8]) {
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = parse(text);
         let _ = thumbnail(text);
-        let _ = printer_model(text);
         let _ = plate_number(text);
     }
+    crate::sliced_model::fuzz(data);
     crate::upload::fuzz_gcode(data);
 }
 
@@ -749,22 +714,7 @@ mod tests {
         assert!(comment_regions(&path).unwrap_err().contains("512 MiB"));
     }
     #[test]
-    fn printer_models_and_plates_are_read_from_plain_names() {
-        for (text, expected) in [
-            ("; printer_model = MK9\n", Some("MK9")),
-            (";TARGET_MACHINE.NAME:Example S5\n", Some("Example S5")),
-            ("; printer_model = \n; printer_model = \"A9\"\n", Some("A9")),
-            ("; printer_model = A\u{1b}[2J\n", Some("A [2J")),
-            (
-                "; printer_model = Wei\u{df} \u{202e}MK9\u{200b}\n",
-                Some("Wei\u{df} MK9"),
-            ),
-            ("printer_model = MK9\n; other = MK9\n", None),
-        ] {
-            assert_eq!(printer_model(text).as_deref(), expected, "{text:?}");
-        }
-        let long = printer_model(&format!("; printer_model = {}\n", "a".repeat(500)));
-        assert_eq!(long.unwrap().len(), 128);
+    fn plates_are_read_from_plain_names() {
         for (name, expected) in [
             ("Metadata/plate_1.gcode", Some(1)),
             ("Metadata/plate_12.gcode", Some(12)),

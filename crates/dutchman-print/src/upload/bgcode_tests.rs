@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
-use crate::upload::{decode_binary, BINARY_GCODE};
+use crate::upload::decode_binary;
 
 #[path = "../../tests/helpers/bgcode.rs"]
 mod make;
+
+const UNREADABLE: &str = "Print could not check this binary G-code (.bgcode) file: ";
 
 const SETTINGS: &str = "; layer_height = 0.2\n; estimated printing time (normal mode) = 2m 3s\n; filament used [mm] = 450\n; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
 
@@ -292,9 +294,8 @@ fn decoded_commands_pass_the_checks_of_text_gcode() {
     for text in ["G28\n\0\n", "PK\u{3}\u{4}\n"] {
         assert!(!message(&plain(text)).is_empty(), "{text:?}");
     }
-    assert_eq!(
-        message(&plain("G28\n\0\n")),
-        format!("{BINARY_GCODE} Print could not read this .bgcode file: its commands hold bytes that are not text.")
-    );
-    assert!(message(b"G28\n").starts_with(BINARY_GCODE));
+    let binary = message(&plain("G28\n\0\n"));
+    let expected = format!("{UNREADABLE}its commands hold bytes that are not text. Slice it again");
+    assert!(binary.starts_with(&expected), "{binary}");
+    assert!(message(b"G28\n").starts_with(UNREADABLE));
 }

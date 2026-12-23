@@ -3799,7 +3799,7 @@ async fn sliced_gcode_starts_and_stops_without_a_slicer() {
 async fn sliced_gcode_ignores_the_cura_files_of_its_printer() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let config = cura::configure(f.config(), dir.path());
+    let config = cura::configure(sliced::named(f.config()), dir.path());
     let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
     let path = dir.path().join("input.gcode");
     std::fs::write(&path, sliced::GCODE).unwrap();
@@ -3816,7 +3816,8 @@ async fn sliced_gcode_ignores_the_cura_files_of_its_printer() {
 async fn sliced_gcode_changed_after_review_never_starts() {
     let f = Fake::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let b = Arc::new(Safety::new(Arc::new(Printers::new(f.config()).unwrap())));
+    let config = sliced::named(f.config());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
     let path = dir.path().join("input.gcode");
     std::fs::write(&path, sliced::GCODE).unwrap();
     b.prepare("one", &path, "test", Options::default())
@@ -3826,5 +3827,18 @@ async fn sliced_gcode_changed_after_review_never_starts() {
     b.clear("test").await.unwrap();
     let error = b.start("one").await.unwrap_err().to_string();
     assert!(error.contains("changed"), "{error}");
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/server/files/metadata").await;
+}
+
+#[tokio::test]
+async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
+    let f = Fake::new().await;
+    sliced::setup_change_refuses_start(f.config()).await;
     assert!(f.commands().await.is_empty());
 }

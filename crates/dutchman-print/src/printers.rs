@@ -490,6 +490,24 @@ impl Printers {
             serde_json::json!({"model":p.model,"printer":p.printer_profile,"print":p.print_profile,"material":p.filament_profile}),
         )
     }
+    /// The setup of a job for an already sliced file, which also depends on the names that the
+    /// file's printer model was compared with.
+    fn sliced_profiles(&self, printer: &str) -> Result<Value, Error> {
+        let mut profiles = self.profiles(printer)?;
+        let p = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        // Left out when empty, so that jobs saved without the setting still match.
+        if !p.sliced_for.is_empty() {
+            profiles
+                .as_object_mut()
+                .ok_or(Error::Unavailable)?
+                .insert("sliced_for".into(), p.sliced_for.clone().into());
+        }
+        Ok(profiles)
+    }
     /// The setup a prepared job is bound to. Preset names identify the other slicers' setups;
     /// Cura has none, so its files stand in. Without them two Cura setups would look the same.
     async fn current_profiles(&self, printer: &str) -> Result<Value, Error> {
@@ -509,7 +527,7 @@ impl Printers {
     /// not depend on the slicer's own files.
     async fn profiles_changed(&self, printer: &str, target: &Prepared) -> Result<bool, Error> {
         let current = if target.job.estimate.sliced {
-            self.profiles(printer)?
+            self.sliced_profiles(printer)?
         } else {
             self.current_profiles(printer).await?
         };
@@ -2370,7 +2388,7 @@ impl Backend for Printers {
                 if status.state == crate::backend::PrinterState::Offline {
                     return Err(Error::Unavailable);
                 }
-                let output = if let Some(sliced) = sliced {
+                let mut output = if let Some(sliced) = sliced {
                     sliced
                 } else {
                     let slicer = crate::slicer::Slicer::new(self.slicer(printer)?.clone())
@@ -2403,6 +2421,17 @@ impl Backend for Printers {
                 } else {
                     Value::Null
                 };
+                crate::sliced_model::check(
+                    profile,
+                    &bytes,
+                    Some(output.plate),
+                    &mut output.estimate,
+                )?;
+                let profiles = if output.estimate.sliced {
+                    self.sliced_profiles(printer)?
+                } else {
+                    self.profiles(printer)?
+                };
                 let mut jobs = self.jobs.lock().await;
                 if jobs.len() >= 5000 || jobs.contains_key(id) {
                     return Err(refuse("Job storage is full or this id is already in use."));
@@ -2427,7 +2456,7 @@ impl Backend for Printers {
                         attempted: false,
                         filename,
                         plate: output.plate,
-                        profiles: self.profiles(printer)?,
+                        profiles,
                         history: Value::Null,
                         staged: None,
                         cancelling: false,
@@ -2460,8 +2489,8 @@ impl Backend for Printers {
                 }
                 info
             };
-            let (output, profiles) = if let Some(sliced) = sliced {
-                (sliced, self.profiles(printer)?)
+            let (mut output, profiles) = if let Some(sliced) = sliced {
+                (sliced, self.sliced_profiles(printer)?)
             } else {
                 let slicer =
                     crate::slicer::Slicer::new(self.slicer(printer)?.clone()).map_err(|_| {
@@ -2511,6 +2540,8 @@ impl Backend for Printers {
                 }
                 error => error,
             })?;
+            // The text that was unpacked, so that a binary file's model is read too.
+            crate::sliced_model::check(profile, &text, None, &mut output.estimate)?;
             // The printer tells the two apart by the ending.
             let ending = if binary { "bgcode" } else { "gcode" };
             let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));
@@ -2734,6 +2765,8 @@ pub(crate) const CURA_NOZZLE: &str = "CuraEngine did not write the nozzle diamet
 
 // PrusaSlicer's text output includes the resolved printer setting in its comments.
 fn check_nozzle(bytes: &[u8], info: &Value) -> Result<(), Error> {
+    // Refuses lines that this check and the printer could read differently.
+    let _ = crate::gcode_lines::lines(bytes)?;
     if let Some(tools) = info.pointer("/info/tools").and_then(Value::as_array) {
         return crate::moonraker::check_tools(bytes, tools);
     }

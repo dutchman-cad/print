@@ -21,7 +21,7 @@ fn bambu(printer: &Printer) -> bool {
     printer.kind.as_deref() == Some("bambu")
 }
 
-/// The plate of a job that does not name one, such as a job saved by an earlier version.
+/// The plate of a saved job that does not name one, as earlier versions saved it.
 pub(crate) fn first_plate() -> u32 {
     1
 }
@@ -70,10 +70,9 @@ fn choose(plates: &BTreeSet<u32>, chosen: Option<u32>) -> Result<(u32, String), 
         }
         None => match plates.first() {
             Some(only) if count == 1 => *only,
-            _ if plates.contains(&first_plate()) => first_plate(),
             _ => {
                 return Err(format!(
-                    "This sliced 3MF has several sliced plates and no plate 1. Choose one with --plate or the plate field: {}.",
+                    "This sliced 3MF has several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: {}.",
                     list(plates)
                 ))
             }
@@ -81,10 +80,8 @@ fn choose(plates: &BTreeSet<u32>, chosen: Option<u32>) -> Result<(u32, String), 
     };
     let note = if count == 1 {
         format!(" The file has one sliced plate, plate {plate}, which is printed.")
-    } else if chosen.is_some() {
-        format!(" The file has {count} sliced plates; only plate {plate} is printed.")
     } else {
-        format!(" The file has {count} sliced plates; only plate {plate} is printed. To print another, add the file again with --plate or the plate field.")
+        format!(" The file has {count} sliced plates; only plate {plate} is printed.")
     };
     Ok((plate, note))
 }
@@ -157,7 +154,6 @@ pub(crate) async fn read(
         }
     };
     let input = input.to_path_buf();
-    let model = printer.model.clone();
     // The archive's contents decide. A name only tells what the sender meant.
     let named = options
         .name
@@ -166,12 +162,12 @@ pub(crate) async fn read(
     let options = options.clone();
     tokio::task::spawn_blocking(move || {
         if binary {
-            return output::sliced_binary(&input, &model)
+            return output::sliced_binary(&input)
                 .map(Some)
                 .map_err(Error::Refused);
         }
         if !three_mf {
-            return output::sliced(&input, OutputKind::Gcode, &model, first_plate(), "")
+            return output::sliced(&input, OutputKind::Gcode, first_plate(), "")
                 .map(Some)
                 .map_err(Error::Refused);
         }
@@ -188,7 +184,7 @@ pub(crate) async fn read(
         }
         check_presets(&options)?;
         let (plate, note) = choose(&plates, options.plate).map_err(Error::Refused)?;
-        output::sliced(&input, OutputKind::ThreeMf, &model, plate, &note)
+        output::sliced(&input, OutputKind::ThreeMf, plate, &note)
             .map(Some)
             .map_err(Error::Refused)
     })
@@ -206,7 +202,7 @@ mod tests {
             choose(&plates.iter().copied().collect(), chosen).map(|(plate, _)| plate)
         };
         assert_eq!(pick(&[3], None), Ok(3));
-        assert_eq!(pick(&[1, 2], None), Ok(1));
+        assert!(pick(&[1, 2], None).is_err_and(|e| e.ends_with("field: 1, 2.")));
         assert_eq!(pick(&[1, 2, 3], Some(2)), Ok(2));
         assert!(pick(&[2, 3], None).is_err_and(|e| e.ends_with("field: 2, 3.")));
         assert!(pick(&[1], Some(2)).is_err_and(|e| e.contains("no sliced plate 2.")));

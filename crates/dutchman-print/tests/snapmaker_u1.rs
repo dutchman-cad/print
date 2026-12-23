@@ -787,3 +787,9 @@ async fn sliced_gcode_must_select_one_installed_tool() {
         assert!(f.commands().await.is_empty());
     }
 }
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = u1().await;
+    sliced::sends_the_checked_bytes(config(&f), "/server/files/metadata").await;
+}

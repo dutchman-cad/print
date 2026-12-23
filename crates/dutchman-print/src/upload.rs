@@ -8,6 +8,7 @@ mod stl;
 use crate::backend::Error;
 use axum::body::Bytes;
 use dutchman_serve::upload::{unzip, ZipLimits};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path;
@@ -87,14 +88,14 @@ impl ModelKind {
     }
 }
 
-/// Why binary G-code is refused for a printer that does not take it, and how a refusal starts
-/// when a PrusaLink printer's `.bgcode` file cannot be read.
+/// Why binary G-code is refused for a printer that does not take it, or when its name or content
+/// type says it is text.
 pub const BINARY_GCODE: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 /// The most bytes of a file that is sent to a printer.
 const MAX_SENT: u64 = 200 << 20;
 
 fn unreadable_binary(reason: &str) -> String {
-    format!("{BINARY_GCODE} Print could not read this .bgcode file: {reason}.")
+    format!("Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.")
 }
 
 /// Unpacks binary G-code and checks what it holds as text G-code is checked.
@@ -281,6 +282,9 @@ fn inspect_3mf(reader: impl std::io::Read + std::io::Seek, entries: usize) -> Re
     if zip.len() > entries {
         return Err("The 3MF holds too many zip entries.".into());
     }
+    if zip.has_duplicate_names() || !spelled_once(&zip) {
+        return Err("The 3MF has two zip entries with the same name, also counting upper and lower case and ways of writing a path, so Print and the printer might read different ones. Export the file again.".into());
+    }
     let mut model = false;
     for index in 0..zip.len() {
         let entry = zip
@@ -297,6 +301,36 @@ fn inspect_3mf(reader: impl std::io::Read + std::io::Seek, entries: usize) -> Re
         return Err("Choose a 3MF zip with a 3D/*.model part.".into());
     }
     Ok(())
+}
+
+/// An entry name as a printer might look it up: without case, and with the path written one way.
+fn spelling(name: &str) -> String {
+    let mut parts = Vec::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part.to_lowercase()),
+        }
+    }
+    parts.join("/")
+}
+
+/// Whether no two entries have one name, as stored and as this program reads it.
+fn spelled_once<R>(zip: &zip::ZipArchive<R>) -> bool
+where
+    R: std::io::Read + std::io::Seek,
+{
+    let mut stored = BTreeSet::new();
+    let mut read = BTreeSet::new();
+    zip.file_names_raw()
+        .all(|name| stored.insert(spelling(&String::from_utf8_lossy(name))))
+        && zip
+            .file_names()
+            .flatten()
+            .all(|name| read.insert(spelling(&name)))
 }
 
 #[doc(hidden)]
@@ -340,6 +374,59 @@ mod boundary_tests {
                 assert_eq!(result.unwrap_err(), "The 3MF holds too many zip entries.");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod duplicate_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::io::{Cursor, Write as _};
+
+    /// A 3MF with a model and these two entries. `rename` patches the second name in the
+    /// finished bytes, because the writer refuses to write one name twice.
+    fn archive(first: &str, second: &str, rename: Option<&str>) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["3D/a.model", first, second] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"x").unwrap();
+        }
+        let mut bytes = zip.finish().unwrap().into_inner();
+        if let Some(to) = rename {
+            assert_eq!(second.len(), to.len());
+            let found: Vec<usize> = bytes
+                .windows(second.len())
+                .enumerate()
+                .filter(|(_, window)| *window == second.as_bytes())
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(found.len(), 2);
+            for at in found {
+                for (byte, new) in bytes.iter_mut().skip(at).zip(to.bytes()) {
+                    *byte = new;
+                }
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn two_entries_with_one_name_are_refused_however_it_is_written() {
+        let plate = "Metadata/plate_1.gcode";
+        for bytes in [
+            archive(plate, "Metadata/plate_2.gcode", Some(plate)),
+            archive(plate, "metadata/Plate_1.gcode", None),
+            archive(plate, "Metadata\\plate_1.gcode", None),
+            archive(plate, "Metadata//plate_1.gcode", None),
+            archive(plate, "./Metadata/plate_1.gcode", None),
+            archive(plate, "3D/../Metadata/plate_1.gcode", None),
+        ] {
+            let error = inspect_3mf(Cursor::new(bytes), 128).unwrap_err();
+            assert!(error.contains("two zip entries"), "{error}");
+        }
+        let fine = archive(plate, "Metadata/plate_2.gcode", None);
+        inspect_3mf(Cursor::new(fine), 128).unwrap();
     }
 }
 
