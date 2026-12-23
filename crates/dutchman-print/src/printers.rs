@@ -33,7 +33,11 @@ struct Prepared {
     attempted: bool,
     filename: String,
     /// The plate of the stored 3MF that is checked and started.
-    #[serde(default = "crate::sliced::first_plate")]
+    /// Left out for plate 1, as in jobs saved by earlier versions.
+    #[serde(
+        default = "crate::sliced::first_plate",
+        skip_serializing_if = "crate::sliced::is_first_plate"
+    )]
     plate: u32,
     #[serde(default)]
     staged: Option<String>,
