@@ -404,6 +404,10 @@ model = "Original Prusa MINI+"
 sliced_for = ["MINI"]
 ```
 
+[`init`](#commands) writes `sliced_for` itself when you name a PrusaSlicer printer preset whose
+files say its model. If it could not, and you left the model at its placeholder, it ends by
+saying so.
+
 A file for another model is refused, and the message gives both names and the line to set. After
 changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
 started, so add the file again. A file that names no model is accepted, and the estimate and the
@@ -467,7 +471,8 @@ folder is reported with the setting to change.
 - PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
   `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
   files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
-  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  and `[filament:NAME]` section names and their `renamed_from` lines are read (`init` also reads
+  [one printer's model](#commands)); `*name*` templates
   are left out. Old names are not listed. A configured old name is shown as not checked, with
   the new name to set. Built-in
   filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
@@ -571,6 +576,13 @@ question. They are the names [`profiles`](#preset-names) lists, read the same wa
   in any order and in upper or lower case. Each search starts from the whole list, so add words
   to narrow it. To use exactly what you typed instead, type it again.
 - `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- For a PrusaSlicer printer preset that you name, at the question or with `--printer-profile`,
+  `init` reads its `printer_model` and writes it as
+  [`sliced_for`](#already-sliced-files), so sliced files for that model are accepted. It reads
+  your own preset's file, or the preset and the templates it inherits from in the vendor
+  bundles. Nothing is written when you keep the example name with an empty answer, when the line
+  is missing or presets of that name disagree, or when a bundle cannot be read. OrcaSlicer and
+  CuraEngine setups get no `sliced_for`.
 - `init` does not check which presets go together: a listed print or filament preset may not
   fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
 - An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.

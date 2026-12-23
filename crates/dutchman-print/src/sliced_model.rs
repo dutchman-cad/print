@@ -55,7 +55,7 @@ fn quote(c: char) -> bool {
 }
 
 /// A name as it is shown: plain text without quote characters or hidden ones.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     let shown: String = crate::terminal_line(name)
         .chars()
         .filter(|c| !quote(*c) && !crate::find::invisible(*c))
