@@ -409,20 +409,23 @@ pub(super) async fn challenge(
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
         let preparation = async {
             tokio::fs::create_dir(&dir).await.map_err(internal)?;
-            let path = dir.join("input.3mf");
-            tokio::fs::copy(
-                crate::job_dir(&app.config.storage.data_dir, &entry.job)
-                    .map_err(internal)?
-                    .join("input.3mf"),
-                &path,
-            )
-            .await
-            .map_err(internal)?;
+            let source =
+                crate::job_dir(&app.config.storage.data_dir, &entry.job).map_err(internal)?;
+            let model = crate::upload::ModelKind::stored(&source);
+            if model == crate::upload::ModelKind::Stl {
+                app.backend
+                    .check_stl(&input.printer, &options)
+                    .map_err(backend_error)?;
+            }
+            let path = dir.join(model.file_name());
+            tokio::fs::copy(source.join(model.file_name()), &path)
+                .await
+                .map_err(internal)?;
             let checked = path.clone();
             let scratch = dir.join("check");
             let limits = app.config.storage.zip;
             tokio::task::spawn_blocking(move || {
-                crate::upload::check_3mf_for_service(&checked, &scratch, limits)
+                crate::upload::check_model_for_service(model, &checked, &scratch, limits)
             })
             .await
             .map_err(internal)?

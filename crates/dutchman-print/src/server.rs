@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::backend::{Backend, Error, Job, Options};
 use crate::confirmation::{Confirmations, Intent};
 use crate::simulated::{Clock, WallClock};
+use crate::upload::ModelKind;
 
 /// Upload, storage, expiry, and preparation limits.
 #[derive(Clone, Debug)]
@@ -699,10 +700,14 @@ async fn create(State(app): State<Shared>, request: Request) -> Result<impl Into
     }
     result.map(|job| (StatusCode::CREATED, Json(job)))
 }
-fn too_big() -> Problem {
+fn too_big(model: ModelKind) -> Problem {
     (
         StatusCode::PAYLOAD_TOO_LARGE,
-        "The upload is too big. Choose a smaller 3MF file.".into(),
+        format!(
+            "The upload is too big. Choose a smaller {} file.",
+            model.label()
+        )
+        .into(),
     )
 }
 
@@ -761,7 +766,9 @@ fn upload_name(original: &str) -> String {
         .len()
         .checked_sub(4)
         .and_then(|at| original.split_at_checked(at))
-        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"));
+        .filter(|(_, ending)| {
+            ending.eq_ignore_ascii_case(".3mf") || ending.eq_ignore_ascii_case(".stl")
+        });
     match ending {
         Some((stem, ending)) if original.chars().count() > 196 => {
             let stem: String = upload::safe_name(stem).chars().take(196).collect();
@@ -777,7 +784,6 @@ async fn create_in(
     dir: &std::path::Path,
     request: Request,
 ) -> Result<Job, Problem> {
-    let path = dir.join("input.3mf");
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -786,13 +792,19 @@ async fn create_in(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let raw = matches!(
-        content_type.as_str(),
-        "model/3mf" | "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
-    );
+    let raw = match content_type.as_str() {
+        "model/3mf" | "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" => {
+            Some(ModelKind::ThreeMf)
+        }
+        "model/stl" => Some(ModelKind::Stl),
+        _ => None,
+    };
+    // A form names its file later.
+    let mut model = raw.unwrap_or(ModelKind::ThreeMf);
+    let mut path = dir.join(model.file_name());
     let mut fields = HashMap::new();
     let mut filename = None;
-    if raw {
+    if raw.is_some() {
         let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
             .map_err(|_| bad("Cannot read the job query fields."))?;
         for (key, value) in query {
@@ -807,18 +819,18 @@ async fn create_in(
             if let Ok(chunk) = frame.into_data() {
                 total = total.saturating_add(chunk.len() as u64);
                 if total > app.config.storage.max_upload {
-                    return Err(too_big());
+                    return Err(too_big(model));
                 }
                 file.write_all(&chunk).await.map_err(internal)?;
             }
         }
         file.flush().await.map_err(internal)?;
-        filename = Some("input.3mf".to_owned());
+        filename = Some(model.file_name().to_owned());
     } else {
         if content_type != "multipart/form-data" {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send a 3MF body with Content-Type: model/3mf, or use multipart/form-data.".into(),
+                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, or use multipart/form-data.".into(),
             ));
         }
         let mut form = Multipart::from_request(request, &())
@@ -840,12 +852,9 @@ async fn create_in(
                         .file_name()
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
                 );
-                if !std::path::Path::new(&name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
-                {
-                    return Err(bad("Choose one .3mf file."));
-                }
+                model = ModelKind::from_name(std::path::Path::new(&name))
+                    .ok_or_else(|| bad("Choose one .3mf or .stl file."))?;
+                path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
                 while let Some(chunk) = field
@@ -855,7 +864,7 @@ async fn create_in(
                 {
                     total = total.saturating_add(chunk.len() as u64);
                     if total > app.config.storage.max_upload {
-                        return Err(too_big());
+                        return Err(too_big(model));
                     }
                     file.write_all(&chunk).await.map_err(internal)?;
                 }
@@ -888,21 +897,26 @@ async fn create_in(
     let printer = fields
         .remove("printer")
         .ok_or_else(|| bad("Choose a printer."))?;
-    let checked = path.clone();
-    let scratch = dir.join("check");
-    let limits = app.config.storage.zip;
-    tokio::task::spawn_blocking(move || {
-        crate::upload::check_3mf_for_service(&checked, &scratch, limits)
-    })
-    .await
-    .map_err(internal)?
-    .map_err(validation_error)?;
     let options = Options {
         name: Some(name),
         printer_profile: fields.remove("printer_profile"),
         print_profile: fields.remove("print_profile"),
         filament_profile: fields.remove("filament_profile"),
     };
+    if model == ModelKind::Stl {
+        app.backend
+            .check_stl(&printer, &options)
+            .map_err(backend_error)?;
+    }
+    let checked = path.clone();
+    let scratch = dir.join("check");
+    let limits = app.config.storage.zip;
+    tokio::task::spawn_blocking(move || {
+        crate::upload::check_model_for_service(model, &checked, &scratch, limits)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(validation_error)?;
     let _run = app.runs.acquire().await.map_err(internal)?;
     let estimate = app
         .backend

@@ -1,6 +1,6 @@
 # Printer response fuzzing
 
-Twenty-eight independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
+Twenty-nine independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
 JSON, TOML, Digest headers, G-code comments, FTP text and binary bytes in the shapes used by crate tests.
 No target constructs a client, opens a file, runs a slicer or connects to a printer.
 New archive targets use at most 128 entries and 64 KiB of input; slicer archive
@@ -22,7 +22,7 @@ Summary crash counts include retained artifacts from earlier runs.
 
 ## Scheduled runs and results
 
-The GitHub Actions **Fuzz** workflow runs all twenty-eight targets every Sunday at
+The GitHub Actions **Fuzz** workflow runs all twenty-nine targets every Sunday at
 06:00 UTC on the default branch. To run it manually, open **Actions → Fuzz →
 Run workflow**, choose a branch and optionally set `seconds` (default 300 per
 target; integer from 1 to 3600). Each target has its own Ubuntu job, nightly Rust,
@@ -63,6 +63,7 @@ matrix in `.github/workflows/fuzz.yml`. CI checks agreement with
 | server_headers | confirmation header multiplicity and values, confirmation JSON |
 | confirmation | persisted confirmation ledger and intent JSON |
 | upload_3mf | 3MF archive entry names, model-part selection and entry limit |
+| upload_stl | upload::stl::check (binary length and numbers, text lines) |
 | slicer_archive | bounded archive decompression and embedded G-code metadata |
 | bambu | Telemetry::report (newline-separated sequences) |
 | ftps | parse_reply_line, passive_port |

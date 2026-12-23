@@ -2,6 +2,7 @@
 use super::{confirm, output, CliError};
 use axum::body::Body;
 use clap::{Args, Subcommand};
+use dutchman_print::upload::ModelKind;
 use hyper::{Method, Request, Uri};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
@@ -17,7 +18,7 @@ pub(super) struct Flags {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Upload and prepare a 3MF, then append it to the queue.
+    /// Upload and prepare a 3MF or STL, then append it to the queue.
     Add {
         file: PathBuf,
         /// Printer whose presets are used for the initial preparation.
@@ -72,7 +73,7 @@ impl Client {
         method: Method,
         path: &str,
         body: Vec<u8>,
-        upload: bool,
+        upload: Option<ModelKind>,
         confirmed: bool,
     ) -> Result<Value, CliError> {
         let uri: Uri = format!("{}{path}", self.server.trim_end_matches('/'))
@@ -104,11 +105,7 @@ impl Client {
                     )
                     .header(
                         "content-type",
-                        if upload {
-                            "model/3mf"
-                        } else {
-                            "application/json"
-                        },
+                        upload.map_or("application/json", ModelKind::content_type),
                     );
                 if let Ok(password) = std::env::var("DUTCHMAN_PRINT_PASSWORD") {
                     use base64::Engine as _;
@@ -179,7 +176,7 @@ impl Client {
             } else {
                 serde_json::to_vec(&value).map_err(|_| "Cannot encode queue fields.")?
             },
-            false,
+            None,
             confirmed,
         )
         .await
@@ -229,23 +226,26 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             kind,
         } => {
             use tokio::io::AsyncReadExt as _;
+            // The server checks the contents against the type sent here.
+            let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
+            let label = model.label();
             let mut bytes = Vec::new();
             tokio::fs::File::open(file)
                 .await
-                .map_err(|_| "Cannot open the 3MF file.")?
+                .map_err(|_| format!("Cannot open the {label} file."))?
                 .take((200 << 20) + 1)
                 .read_to_end(&mut bytes)
                 .await
-                .map_err(|_| "Cannot read the 3MF file.")?;
+                .map_err(|_| format!("Cannot read the {label} file."))?;
             if bytes.len() > 200 << 20 {
-                return Err("Choose a 3MF file of at most 200 MiB.".into());
+                return Err(format!("Choose {} file of at most 200 MiB.", model.a_label()).into());
             }
             let job = client
                 .request(
                     Method::POST,
                     &format!("/api/v1/jobs?printer={}", segment(&printer)),
                     bytes,
-                    true,
+                    Some(model),
                     false,
                 )
                 .await?;
@@ -309,7 +309,7 @@ pub(super) async fn health(server: &str) -> Result<Value, String> {
         server: server.into(),
         user: "dutchman".into(),
     }
-    .request(Method::GET, "/healthz", Vec::new(), false, false)
+    .request(Method::GET, "/healthz", Vec::new(), None, false)
     .await
     .map_err(|error| error.message)
 }
@@ -329,7 +329,7 @@ mod coverage_tests {
         };
         assert_eq!(
             client
-                .request(Method::GET, "/api/v1/queue", Vec::new(), false, false)
+                .request(Method::GET, "/api/v1/queue", Vec::new(), None, false)
                 .await
                 .unwrap_err(),
             "Cannot connect to the queue server."
@@ -360,7 +360,7 @@ mod coverage_tests {
                 user: "test".into(),
             };
             client
-                .request(Method::GET, "/api/v1/queue", Vec::new(), false, false)
+                .request(Method::GET, "/api/v1/queue", Vec::new(), None, false)
                 .await
         });
         tokio::time::timeout(Duration::from_secs(30), ready)

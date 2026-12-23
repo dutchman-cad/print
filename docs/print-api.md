@@ -1,6 +1,6 @@
 # Print job API version 1
 
-This is an open HTTP protocol for preparing 3MF print jobs and controlling their execution.
+This is an open HTTP protocol for preparing 3MF and STL print jobs and controlling their execution.
 Any server can implement it; it does not require Dutchman or a particular printer backend.
 SolidCraft's host and standalone clients can use the same protocol. All paths below are
 relative to the server's base URL. JSON uses UTF-8 and `Content-Type: application/json`.
@@ -19,7 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
-| `POST /api/v1/jobs` | Raw 3MF or multipart, described below | 201, prepared job object |
+| `POST /api/v1/jobs` | Raw 3MF, raw STL, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
 | `POST /api/v1/confirmations` | Action, printer, optional job JSON | 201, confirmation challenge |
@@ -72,16 +72,18 @@ Content-Type: model/3mf
 <3MF bytes>
 ```
 
+An STL body, binary or text, uses `Content-Type: model/stl` with the same query parameters.
+
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
-ends in `.3mf`, and the following text parts. Multipart fields come from the body, not the
+ends in `.3mf` or `.stl`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
-preserving the `.3mf` ending; stored inputs use companion-built paths. An explicit
+preserving the `.3mf` or `.stl` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `printer` | string | Yes | Printer ID from the printer list |
-| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf` for raw bodies |
+| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf` or `input.stl` for raw bodies |
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
@@ -97,6 +99,14 @@ and refuse paths outside the extraction folder. Dutchman Print defaults to 200 M
 uploaded file bytes, 5,000 zip entries, and 2 GiB expanded bytes. Unsupported media types
 return 415 with a message naming the accepted forms. Uploads are streamed to private job
 storage and removed on failure.
+
+An STL has no units or print settings. Millimetres are assumed, and the settings come from
+the slicer's presets. The prepared job says so in `estimate.note`, and so does the summary of
+its Start confirmation. Dutchman Print refuses with 409 when slicing is off or a needed preset
+is missing, naming the preset. It returns 400 when the STL has no triangles, its triangle count
+does not match the file length, a coordinate is not a finite number, a text line is over 1,024
+bytes, or the contents do not match the declared type. The upload size limit is the same as for
+3MF. See [STL files](print.md#stl-files).
 
 ## Printer JSON
 
@@ -450,6 +460,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
+| `note` | string | Optional; what was assumed about the model, in plain words. Present for an STL. Show it when the job is reviewed; do not parse its wording |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
 use the preview route.
@@ -744,7 +755,7 @@ returns 403 before resolving an unknown target. Queue dispatch first checks queu
 membership, returning 404 for an unknown entry; queue confirmation creation returns
 409 when the entry has no matching current proposal.
 
-Upload bodies are 3MF or multipart, not JSON. Unknown raw-upload query fields return
+Upload bodies are 3MF, STL, or multipart, not JSON. Unknown raw-upload query fields return
 400 with `Use each documented job field once.`; uploaded file bytes above the
 configured limit return 413. JSON syntax checks do not apply to uploads.
 Unknown job/printer ids return 404 on read routes. See [Job JSON and states](#job-json-and-states)
@@ -886,7 +897,7 @@ backend addresses. Clients branch on status codes rather than matching message t
 
 | Status | Meaning |
 |---|---|
-| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF contents |
+| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF or STL contents |
 | 401 | Authentication required or credentials refused |
 | 403 | Browser origin refused or machine confirmation header missing, malformed, or duplicated; missing challenge id |
 | 404 | Printer, job, preview, or route not found |

@@ -985,7 +985,7 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
             let message = if control {
                 "Cannot read the multipart upload."
             } else {
-                "Choose one .3mf file."
+                "Choose one .3mf or .stl file."
             };
             assert_eq!(reply, json!({"error":message}));
         }
@@ -3329,7 +3329,7 @@ fn cli_preparation_refuses_missing_wrong_and_oversized_inputs() {
     let input = dir.path().join("part.3mf");
     let wrong = dir.path().join("part.stl");
     for (file, message) in [
-        (&wrong, "Choose a .3mf file."),
+        (&wrong, "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
         (&input, "Cannot read the 3MF file."),
     ] {
         let out = cli(
