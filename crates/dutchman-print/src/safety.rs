@@ -249,6 +249,25 @@ pub(crate) async fn write_state(path: &Path, bytes: &[u8]) -> std::io::Result<()
     result
 }
 
+/// Windows refuses to replace a file while another program, such as a virus scanner, has it
+/// open. That usually lasts milliseconds, so there it is tried again for up to half a second.
+fn put_in_place(
+    retry: bool,
+    mut rename: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    // Access denied, and in use by another process.
+    const IN_USE: [Option<i32>; 2] = [Some(5), Some(32)];
+    for _ in 0..25 {
+        match rename() {
+            Err(error) if retry && IN_USE.contains(&error.raw_os_error()) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+    rename()
+}
+
 fn replace_file(
     path: &Path,
     bytes: &[u8],
@@ -281,7 +300,7 @@ fn replace_file(
         let _ = std::fs::remove_file(&temporary);
         return Err(std::io::ErrorKind::TimedOut.into());
     }
-    std::fs::rename(&temporary, path)?;
+    put_in_place(cfg!(windows), || std::fs::rename(&temporary, path))?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
         std::fs::File::open(parent)?.sync_all()?;
@@ -292,6 +311,39 @@ fn replace_file(
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn a_file_in_use_for_a_moment_is_still_replaced() {
+        for code in [5, 32] {
+            let mut tries = 0;
+            let result = put_in_place(true, || {
+                tries += 1;
+                if tries < 4 {
+                    return Err(std::io::Error::from_raw_os_error(code));
+                }
+                Ok(())
+            });
+            assert!(result.is_ok());
+            assert_eq!(tries, 4);
+        }
+        // Other errors, and other systems, are not tried again.
+        for (retry, code) in [(true, 2), (false, 5)] {
+            let mut tries = 0;
+            let result = put_in_place(retry, || {
+                tries += 1;
+                Err(std::io::Error::from_raw_os_error(code))
+            });
+            assert!(result.is_err());
+            assert_eq!(tries, 1);
+        }
+        let mut tries = 0;
+        let error = put_in_place(true, || {
+            tries += 1;
+            Err(std::io::Error::from_raw_os_error(32))
+        });
+        assert_eq!(error.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(tries, 26);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn ordinary_saves_finish_before_the_virtual_deadline() {
