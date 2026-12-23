@@ -30,6 +30,7 @@ use std::time::{Duration, SystemTime};
 use clap::{Parser, Subcommand};
 use dutchman_print::backend::{Backend, Options};
 use dutchman_print::simulated::{Clock, Simulated};
+use dutchman_print::upload::ModelKind;
 use dutchman_print::{config, terminal_json, terminal_line, terminal_text, ServerConfig};
 
 #[derive(Parser)]
@@ -104,7 +105,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Prepare a 3MF and ask before starting it.
+    /// Prepare a 3MF or STL and ask before starting it.
     Print {
         file: PathBuf,
         #[arg(long)]
@@ -783,6 +784,9 @@ async fn command(
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "unavailable".into())
                     );
+                    if let Some(note) = &estimate.note {
+                        eprintln!("{}", terminal_line(note));
+                    }
                 }
                 let start = if json && !yes { false } else {
                     if yes && !bed_clear {
@@ -889,17 +893,17 @@ async fn prepare_cli(
     use dutchman_print::backend::Error;
     options.validate().map_err(Error::Refused)?;
     let settings = dutchman_print::StorageConfig::default();
-    if !file
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
-    {
-        return Err(Error::Refused("Choose a .3mf file.".into()));
+    let model = ModelKind::from_name(file)
+        .ok_or_else(|| Error::Refused("Choose a .3mf or .stl file.".into()))?;
+    if model == ModelKind::Stl {
+        backend.check_stl(printer, &options)?;
     }
+    let label = model.label();
     let metadata = tokio::fs::metadata(file)
         .await
-        .map_err(|_| Error::Failed("Cannot read the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot read the {label} file.")))?;
     if metadata.len() > settings.max_upload {
-        return Err(Error::Refused("The 3MF file is too big.".into()));
+        return Err(Error::Refused(format!("The {label} file is too big.")));
     }
     hardening_storage(
         dir.parent().unwrap_or(dir),
@@ -909,35 +913,35 @@ async fn prepare_cli(
     tokio::fs::create_dir(dir)
         .await
         .map_err(|_| Error::Failed("Cannot create a job folder.".into()))?;
-    let input = dir.join("input.3mf");
+    let input = dir.join(model.file_name());
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let source = tokio::fs::File::open(file)
         .await
-        .map_err(|_| Error::Failed("Cannot read the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot read the {label} file.")))?;
     let mut target = tokio::fs::File::create(&input)
         .await
-        .map_err(|_| Error::Failed("Cannot keep the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot keep the {label} file.")))?;
     let copied = tokio::io::copy(
         &mut source.take(settings.max_upload.saturating_add(1)),
         &mut target,
     )
     .await
-    .map_err(|_| Error::Failed("Cannot keep the 3MF file.".into()))?;
+    .map_err(|_| Error::Failed(format!("Cannot keep the {label} file.")))?;
     if copied > settings.max_upload {
-        return Err(Error::Refused("The 3MF file is too big.".into()));
+        return Err(Error::Refused(format!("The {label} file is too big.")));
     }
     target
         .flush()
         .await
-        .map_err(|_| Error::Failed("Cannot keep the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot keep the {label} file.")))?;
     drop(target);
     let checked = input.clone();
     let scratch = dir.join("check");
     tokio::task::spawn_blocking(move || {
-        dutchman_print::upload::check_3mf(&checked, &scratch, settings.zip)
+        dutchman_print::upload::check_model(model, &checked, &scratch, settings.zip)
     })
     .await
-    .map_err(|_| Error::Failed("Cannot check the 3MF file.".into()))?
+    .map_err(|_| Error::Failed(format!("Cannot check the {label} file.")))?
     .map_err(Error::Refused)?;
     // The slicer runs in its own process group, so the terminal's Ctrl-C does not reach it.
     // Dropping the preparation ends it.
@@ -1440,7 +1444,9 @@ mod tests {
         let backend = Simulated::new(config, Arc::new(WallClock)).unwrap();
         let dir = root.path().join("job");
         for (name, message) in [
-            ("input.stl", "Choose a .3mf file."),
+            ("input.stl", "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
+            ("input.obj", "Choose a .3mf or .stl file."),
+            ("input", "Choose a .3mf or .stl file."),
             ("missing.3mf", "Cannot read the 3MF file."),
         ] {
             let error = prepare_cli(

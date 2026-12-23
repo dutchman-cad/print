@@ -9,6 +9,8 @@ use crate::backend::{
     Backend, Error, Estimate, Job, JobState, Options, Printer, PrinterState, Reply,
 };
 
+use crate::upload::ModelKind;
+
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
     /// Time for confirmation lifetimes and replay retention. Test clocks may advance it.
@@ -451,6 +453,18 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        if self.slicers.is_empty() {
+            return Err(crate::backend::stl_needs_slicing());
+        }
+        let profile = self.config(printer).ok_or(Error::NotFound)?;
+        self.slicers
+            .get(printer)
+            .ok_or(Error::NotFound)?
+            .check_stl(profile, options)
+            .map_err(Error::Refused)
+    }
+
     fn prepare<'a>(
         &'a self,
         job_id: &'a str,
@@ -468,6 +482,9 @@ impl Backend for Simulated {
                 .iter()
                 .find(|p| p.id == printer)
                 .ok_or(Error::NotFound)?;
+            if ModelKind::from_name(input) == Some(ModelKind::Stl) {
+                self.check_stl(printer, &options)?;
+            }
             let estimate = if let Some(slicer) = self.slicers.get(printer) {
                 if slicer.setup().is_some()
                     && (options.printer_profile.is_some()
@@ -491,6 +508,7 @@ impl Backend for Simulated {
                     filament_mm: Some(size as f64 / 10.0),
                     filament_g: Some(size as f64 / 1000.0),
                     layers: Some(1 + size / 4096),
+                    note: None,
                     preview: None,
                 }
             };
@@ -724,6 +742,7 @@ pub(crate) mod coverage_tests {
                     filament_mm: None,
                     filament_g: None,
                     layers: None,
+                    note: None,
                     preview: None,
                 },
                 progress: Some(0.0),

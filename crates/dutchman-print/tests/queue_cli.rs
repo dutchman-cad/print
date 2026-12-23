@@ -524,3 +524,19 @@ fn add_names_the_job_after_the_file() {
         requests[0]
     );
 }
+
+#[test]
+fn add_sends_an_stl_with_its_own_content_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("part.STL");
+    std::fs::write(&file, "synthetic stl").unwrap();
+    let args = ["add", file.to_str().unwrap(), "--printer", "p"];
+    let (out, requests) = exchange(&args, &[(200, "{\"id\":\"job\"}"), (200, "{}")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(requests[0].contains("model/stl"));
+    assert!(!requests[0].contains("model/3mf"));
+    assert!(requests[0].ends_with("synthetic stl"));
+    std::fs::remove_file(&file).unwrap();
+    let out = run("http://127.0.0.1:1", &args);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot open the STL file."));
+}
