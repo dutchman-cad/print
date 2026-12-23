@@ -604,12 +604,18 @@ fn classify(record: &Record) -> Option<(&'static str, &'static str)> {
 }
 
 fn key(record: &Record) -> String {
+    // The history rewrites "cancelled" to "stopped" in place when it learns more about a Stop.
+    // It is still the same record, so it keeps the same key.
+    let outcome = match record.outcome.as_str() {
+        "stopped" => "cancelled",
+        outcome => outcome,
+    };
     serde_json::to_vec(&(
         &record.printer,
         &record.job_id,
         &record.started_at,
         &record.ended_at,
-        &record.outcome,
+        outcome,
     ))
     .map(|bytes| crate::safety::hash(&bytes))
     .unwrap_or_default()

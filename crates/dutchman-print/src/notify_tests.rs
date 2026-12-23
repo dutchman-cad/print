@@ -194,6 +194,24 @@ fn attention_fires_on_the_change_only() {
 }
 
 #[test]
+fn a_cancel_rewritten_as_a_stop_keeps_the_position() {
+    let at = "2026-01-02T00:00:00Z";
+    let cancelled = record("a", "cancelled", at.into());
+    let seen = Seen {
+        key: key(&cancelled),
+        at: at.into(),
+    };
+    // Another print ended within the same second.
+    let records = [
+        record("a", "stopped", at.into()),
+        record("b", "done", at.into()),
+    ];
+    let new = after(&records, &seen);
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].job_id.as_deref(), Some("b"));
+}
+
+#[test]
 fn records_after_the_saved_position() {
     let at = |second: u32| format!("2026-01-01T00:00:{second:02}Z");
     let records = [
