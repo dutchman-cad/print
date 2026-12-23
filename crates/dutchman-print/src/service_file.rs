@@ -17,6 +17,9 @@ pub struct Flags {
     /// Address the service listens on, as for serve.
     #[arg(long, env = "DUTCHMAN_PRINT_LISTEN", default_value = "127.0.0.1:8730")]
     pub listen: SocketAddr,
+    /// Keep the service's messages in this file, as for serve.
+    #[arg(long, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
     /// File to write (default: standard output).
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -70,8 +73,10 @@ pub struct Service {
     pub config: String,
     pub data: String,
     pub listen: String,
-    /// Where launchd puts messages; the other systems do not use it.
+    /// Where launchd puts messages when there is no `log_file`; the other systems do not use it.
     pub log: String,
+    /// The file Print itself keeps its messages in.
+    pub log_file: Option<String>,
     /// Windows account the task runs as; the other systems do not use it.
     pub user: String,
 }
@@ -82,12 +87,21 @@ pub fn run(flags: &Flags, config: &Path, data: &Path) -> Result<(), String> {
     let program = std::env::current_exe()
         .map_err(|_| "Cannot find where dutchman-print is installed. Run it by its full path.")?;
     let home = home();
+    let log_file = match &flags.log_file {
+        Some(path) => {
+            // The service would refuse it at each start, where nobody sees why.
+            crate::log_file::check(path, data, config)?;
+            Some(absolute("log file", path)?)
+        }
+        None => None,
+    };
     let service = Service {
         program: absolute("program", &program)?,
         config: absolute("config", config)?,
         data: absolute("data folder", data)?,
         listen: flags.listen.to_string(),
         log: match (system, &home) {
+            _ if log_file.is_some() => String::new(),
             (System::Launchd, Some(home)) => {
                 absolute("log", &home.join("Library/Logs/dutchman-print.log"))?
             }
@@ -96,6 +110,7 @@ pub fn run(flags: &Flags, config: &Path, data: &Path) -> Result<(), String> {
             }
             _ => String::new(),
         },
+        log_file,
         user: if system == System::WindowsTask {
             windows_user()?
         } else {
@@ -124,7 +139,9 @@ pub fn run(flags: &Flags, config: &Path, data: &Path) -> Result<(), String> {
         _ => false,
     };
     let mut message = steps(system, saved.as_deref(), in_place, &service);
-    for note in notes(system, flags.listen, config, data) {
+    let mut notes = notes(system, flags.listen, config, data);
+    notes.extend(log_note(system, &service).map(str::to_owned));
+    for note in notes {
         message.push_str("\nNote: ");
         message.push_str(&note);
         message.push('\n');
@@ -179,12 +196,14 @@ fn check(what: &str, text: &str) -> Result<(), String> {
 
 /// The complete file for one system.
 pub fn render(system: System, service: &Service) -> Result<String, String> {
+    let empty = String::new();
     for (what, text) in [
         ("program", &service.program),
         ("config", &service.config),
         ("data folder", &service.data),
         ("listen address", &service.listen),
         ("log", &service.log),
+        ("log file", service.log_file.as_ref().unwrap_or(&empty)),
         ("Windows account", &service.user),
     ] {
         check(what, text)?;
@@ -197,8 +216,8 @@ pub fn render(system: System, service: &Service) -> Result<String, String> {
 }
 
 impl Service {
-    fn arguments(&self) -> [&str; 7] {
-        [
+    fn arguments(&self) -> Vec<&str> {
+        let mut arguments = vec![
             "--config",
             &self.config,
             "--data-dir",
@@ -206,7 +225,11 @@ impl Service {
             "serve",
             "--listen",
             &self.listen,
-        ]
+        ];
+        if let Some(path) = &self.log_file {
+            arguments.extend(["--log-file", path]);
+        }
+        arguments
     }
 }
 
@@ -261,7 +284,17 @@ fn launchd(service: &Service) -> String {
     for argument in std::iter::once(service.program.as_str()).chain(service.arguments()) {
         arguments.push_str(&format!("    <string>{}</string>\n", xml(argument)));
     }
-    let log = xml(&service.log);
+    // With a log file Print keeps every message itself, within its size limit. Sending the
+    // window there too would store each one twice, in a file that never stops growing.
+    let log = if service.log_file.is_some() {
+        String::new()
+    } else {
+        let log = xml(&service.log);
+        format!(
+            "  <key>StandardOutPath</key>\n  <string>{log}</string>\n  \
+             <key>StandardErrorPath</key>\n  <string>{log}</string>\n"
+        )
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -285,22 +318,20 @@ fn launchd(service: &Service) -> String {
   <!-- Print needs up to six seconds to shut down cleanly. -->
   <key>ExitTimeOut</key>
   <integer>10</integer>
-  <key>StandardOutPath</key>
-  <string>{log}</string>
-  <key>StandardErrorPath</key>
-  <string>{log}</string>
-</dict>
+{log}</dict>
 </plist>
 "#
     )
 }
 
 fn windows_task(service: &Service) -> Result<String, String> {
+    let empty = String::new();
     // Task Scheduler replaces %NAME% and $(NAME) and has no way to write them literally.
     for (what, text) in [
         ("program", &service.program),
         ("config", &service.config),
         ("data folder", &service.data),
+        ("log file", service.log_file.as_ref().unwrap_or(&empty)),
     ] {
         if text.matches('%').count() > 1 || text.contains("$(") {
             return Err(format!(
@@ -413,6 +444,18 @@ fn shell(system: System, text: &str) -> String {
     }
 }
 
+/// Text for inside PowerShell single quotes, where curly quotes count as quotes too.
+fn powershell_quoted(text: &str) -> String {
+    let mut quoted = String::new();
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted
+}
+
 /// The commands to install, start, read, and remove the service. Print never runs them.
 /// `in_place` means the file is already where the service manager reads it.
 pub fn steps(system: System, saved: Option<&str>, in_place: bool, service: &Service) -> String {
@@ -441,6 +484,11 @@ pub fn steps(system: System, saved: Option<&str>, in_place: bool, service: &Serv
             ]
         }
     };
+    // -F carries on after Print starts a new file.
+    let follow = service
+        .log_file
+        .as_ref()
+        .map(|path| format!("tail -F {}", shell(system, path)));
     match system {
         System::Systemd => {
             let mut install = copy();
@@ -454,7 +502,9 @@ pub fn steps(system: System, saved: Option<&str>, in_place: bool, service: &Serv
                 "Keep it running after you sign out, if you want that",
                 &["loginctl enable-linger".into()],
             );
-            section("See logs", &[format!("journalctl --user -u {file} -f")]);
+            let mut logs = vec![format!("journalctl --user -u {file} -f")];
+            logs.extend(follow);
+            section("See logs", &logs);
             section(
                 "Stop and remove",
                 &[
@@ -475,10 +525,8 @@ pub fn steps(system: System, saved: Option<&str>, in_place: bool, service: &Serv
                     "launchctl bootstrap gui/$(id -u) ~/{folder}/{file}"
                 )],
             );
-            section(
-                "See logs",
-                &[format!("tail -f {}", shell(system, &service.log))],
-            );
+            let logs = follow.unwrap_or_else(|| format!("tail -f {}", shell(system, &service.log)));
+            section("See logs", &[logs]);
             section(
                 "Stop and remove",
                 &[
@@ -493,6 +541,16 @@ pub fn steps(system: System, saved: Option<&str>, in_place: bool, service: &Serv
                 &[format!("schtasks /Create /TN {NAME} /XML {source}")],
             );
             section("Start now", &[format!("schtasks /Run /TN {NAME}")]);
+            if let Some(path) = &service.log_file {
+                // PowerShell replaces nothing inside single quotes.
+                section(
+                    "See the last messages in the log file, in PowerShell",
+                    &[format!(
+                        "Get-Content -LiteralPath '{}' -Encoding UTF8 -Tail 100",
+                        powershell_quoted(path)
+                    )],
+                );
+            }
             section(
                 "See logs in the window Print opens, and the task's state with",
                 &[format!("schtasks /Query /TN {NAME} /V /FO LIST")],
@@ -504,6 +562,16 @@ pub fn steps(system: System, saved: Option<&str>, in_place: bool, service: &Serv
         }
     }
     text
+}
+
+/// What to know about the messages of this service.
+fn log_note(system: System, service: &Service) -> Option<&'static str> {
+    match (system, service.log_file.is_some()) {
+        (System::WindowsTask, true) => Some("the log file has the same access rules as its folder. Choose a folder only you can read."),
+        (System::WindowsTask, false) => Some("messages are lost when Print's window closes. To keep them, add --log-file with a full path."),
+        (System::Launchd, true) => Some("launchd keeps no second copy of the messages. If the log file stays empty, run the command from ProgramArguments in a terminal to see why."),
+        _ => None,
+    }
 }
 
 /// Things the file cannot settle by itself.

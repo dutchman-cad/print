@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 
 use clap::{Parser, Subcommand};
 use dutchman_print::backend::{Backend, Options};
+use dutchman_print::log_file::say;
 use dutchman_print::simulated::{Clock, Simulated};
 use dutchman_print::{config, terminal_json, terminal_line, terminal_text, ServerConfig};
 
@@ -175,6 +176,9 @@ enum Command {
         clearance_expiry_minutes: u64,
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=600))]
         confirmation_seconds: u64,
+        /// Also keep messages in this private file: at most 5 MB, plus one older file PATH.1.
+        #[arg(long, value_name = "PATH")]
+        log_file: Option<PathBuf>,
     },
     /// Print a file that keeps serve running in the background. Installs nothing.
     ServiceFile(dutchman_print::service_file::Flags),
@@ -261,7 +265,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(u8::try_from(code).unwrap_or(2));
         }
     };
-    match run(args).await {
+    let code = match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             // A save can fail after the command wrote its result. Stdout stays one document,
@@ -271,13 +275,16 @@ async fn main() -> ExitCode {
                 let _ = output(&document);
             }
             let message = terminal_text(&err);
+            dutchman_print::log_file::failed(&format!("dutchman-print: {message}"));
             eprintln!("dutchman-print: {message}");
             if err.not_sent && needs_not_sent_notice(&message) {
                 eprintln!("Nothing was sent to the printer.");
             }
             ExitCode::FAILURE
         }
-    }
+    };
+    dutchman_print::log_file::finish();
+    code
 }
 fn needs_not_sent_notice(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
@@ -370,7 +377,17 @@ async fn run(args: Args) -> Result<(), CliError> {
     if let Command::ServiceFile(flags) = &args.command {
         return dutchman_print::service_file::run(flags, &path, &data_dir).map_err(Into::into);
     }
-    let config = config::Config::load(&path)?;
+    let config = config::Config::load(&path);
+    if let Command::Serve {
+        log_file: Some(log),
+        ..
+    } = &args.command
+    {
+        // Before any printer connection, and also when the config is refused.
+        dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
+        dutchman_print::log_file::start(log, &data_dir, &path, config.as_ref().ok())?;
+    }
+    let config = config?;
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -503,6 +520,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         clearance_interval_seconds,
         clearance_expiry_minutes,
         confirmation_seconds,
+        log_file: _,
     } = args.command
     {
         let _server_lock = server_lock(&data_dir)?;
@@ -515,10 +533,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             .await
             .map_err(|err| format!("Cannot listen on {listen}: {err}"))?;
         if login.is_none() && !listen.ip().is_loopback() {
-            {
-                use std::io::Write as _;
-                let _ = writeln!(std::io::stderr(), "dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password");
-            }
+            say(&format!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password"));
         }
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
@@ -533,13 +548,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        {
-            use std::io::Write as _;
-            let _ = writeln!(
-                std::io::stderr(),
-                "dutchman-print: listening on http://{address}"
-            );
-        }
+        say(&format!("dutchman-print: listening on http://{address}"));
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|err| err.to_string().into());
@@ -1153,6 +1162,7 @@ async fn real_command(
         clearance_interval_seconds,
         clearance_expiry_minutes,
         confirmation_seconds,
+        log_file: _,
     } = cmd
     {
         let _server_lock = server_lock(data)?;
@@ -1161,13 +1171,7 @@ async fn real_command(
             .filter(|v| !v.is_empty())
             .map(|password| (user, password));
         if login.is_none() && !listen.ip().is_loopback() {
-            {
-                use std::io::Write as _;
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions"
-                );
-            }
+            say("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
         }
         let listener = tokio::net::TcpListener::bind(listen)
             .await
@@ -1187,13 +1191,7 @@ async fn real_command(
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        {
-            use std::io::Write as _;
-            let _ = writeln!(
-                std::io::stderr(),
-                "dutchman-print: listening on http://{address}"
-            );
-        }
+        say(&format!("dutchman-print: listening on http://{address}"));
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
