@@ -17,6 +17,7 @@ each step links to [print.md](print.md) (the companion guide) or [print-api.md](
 ## What Print does for a farm
 
 Print keeps one list of your printers and prepares 3MF and STL files with your own slicer.
+It also takes [files that are already sliced](print.md#already-sliced-files).
 It holds prepared jobs in arrival order and suggests which idle printer can take each job.
 It records finished jobs and bed checks in a history.
 
@@ -147,8 +148,11 @@ dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
 dutchman-print queue add bracket.3mf --printer mini --copies 20
 ```
 
-- `--target` is a printer id or `any` (the default). A named target limits the job to that
-  printer.
+- `--target` is a printer id or `any` (the default for a 3MF or STL). A named target limits the
+  job to that printer.
+- An [already sliced file](print.md#already-sliced-files) belongs to the printer in `--printer`, and
+  is only proposed to that one. Print cannot tell whether it fits another printer, so it refuses
+  `--target any`, another target, and `--profile`. `--copies` works as usual.
 - `--kind` and `--profile` are optional filters that narrow which printers may take the job:
   `--kind` matches a printer's `kind`, and `--profile` matches its `printer_profile`.
 - Printers must share the preparation printer's kind and its resolved printer, print, and
@@ -401,7 +405,8 @@ SolidCraft's print plugin uses the service's job API, as do the queue commands a
 The standalone job commands keep separate state, as explained under [Monitor](#4-monitor).
 This section describes the Plugin API; for the plugin itself, see [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
-- The host sends the 3MF as a raw body with `Content-Type: model/3mf`. An STL uses `model/stl`.
+- The host sends the 3MF as a raw body with `Content-Type: model/3mf`. An STL uses `model/stl`,
+  and already sliced text G-code uses `text/x.gcode`.
 - For each machine action, the plugin's read step fetches a challenge from
   `POST /api/v1/confirmations` and returns its summary for the host's own confirmation
   dialog. Only after the person approves does the host attach a fresh `Plugin-Confirmation`
@@ -447,6 +452,8 @@ Angle brackets stand for names, ids, or numbers.
 | `This confirmation is no longer available. Ask for a new confirmation.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
 | `This action needs confirmation in SolidCraft (or --yes on the command line).` | An API call lacked a confirmation. Request a challenge first. |
 | `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.` | See [When something fails](#5-when-something-fails). Read the `prepared` job, check the printer, then `queue remove`. |
+| `This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer.` | Queue it for that printer. To print the part elsewhere, slice it for that printer and add that file, or add the 3MF or STL model. |
+| `This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model.` | Add the file without profiles, or add the model and let Print slice it. |
 | `This job is already queued.` | Each prepared job can be queued once. |
 | `The queue is full. Remove entries first.` | The queue holds 5,000 entries. |
 | `The queue has no room for all of these copies. Remove entries or ask for fewer copies.` | Nothing was added. The queue holds 5,000 entries; make room or lower `--copies`. |

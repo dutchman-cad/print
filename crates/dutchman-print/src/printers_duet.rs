@@ -199,7 +199,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.current_profiles(&target.job.printer).await? != target.profiles {
+        if self.profiles_changed(&target.job.printer, target).await? {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self

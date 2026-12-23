@@ -540,3 +540,50 @@ fn add_sends_an_stl_with_its_own_content_type() {
     let out = run("http://127.0.0.1:1", &args);
     assert!(String::from_utf8_lossy(&out.stderr).contains("Cannot open the STL file."));
 }
+
+#[test]
+fn a_sliced_file_is_queued_only_for_its_own_printer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lid.gcode");
+    std::fs::write(&file, b"G1 X0\n").unwrap();
+    let path = file.to_str().unwrap();
+    let target = |request: &str| {
+        let body: serde_json::Value =
+            serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+        body["target"].as_str().unwrap().to_owned()
+    };
+    let sliced = "{\"id\":\"job\",\"estimate\":{\"sliced\":true}}";
+    for extra in [&[][..], &["--target", "p"]] {
+        let args = [&["add", path, "--printer", "p"], extra].concat();
+        let (out, requests) = exchange(&args, &[(201, sliced), (201, "{}")]);
+        assert_eq!(out.status.code(), Some(0));
+        assert!(requests[0].starts_with("POST /api/v1/jobs?printer=p&name=lid%2Egcode "));
+        assert!(requests[0].contains("content-type: text/x.gcode\r\n"));
+        assert_eq!(target(&requests[1]), "p");
+    }
+    // Refused before anything is sent.
+    for (extra, message) in [
+        (
+            ["--target", "any"],
+            "Use --target p, or leave --target out.",
+        ),
+        (
+            ["--target", "other"],
+            "Use --target p, or leave --target out.",
+        ),
+        (["--profile", "Draft"], "Leave out --profile."),
+    ] {
+        let args = [&["add", path, "--printer", "p"], &extra[..]].concat();
+        let (out, _) = exchange(&args, &[]);
+        assert_eq!(out.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(error.contains(message), "{error}");
+    }
+    // Only the server can tell that a 3MF is already sliced.
+    let file = dir.path().join("lid.gcode.3mf");
+    std::fs::write(&file, b"synthetic").unwrap();
+    let args = ["add", file.to_str().unwrap(), "--printer", "p"];
+    let (out, requests) = exchange(&args, &[(201, sliced), (201, "{}")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(target(&requests[1]), "p");
+}

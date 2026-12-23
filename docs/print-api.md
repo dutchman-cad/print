@@ -1,6 +1,6 @@
 # Print job API version 1
 
-This is an open HTTP protocol for preparing 3MF and STL print jobs and controlling their execution.
+This is an open HTTP protocol for preparing 3MF, STL, and already sliced print jobs and controlling their execution.
 Any server can implement it; it does not require Dutchman or a particular printer backend.
 SolidCraft's host and standalone clients can use the same protocol. All paths below are
 relative to the server's base URL. JSON uses UTF-8 and `Content-Type: application/json`.
@@ -19,7 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
-| `POST /api/v1/jobs` | Raw 3MF, raw STL, or multipart, described below | 201, prepared job object |
+| `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
 | `POST /api/v1/confirmations` | Action, printer, optional job JSON | 201, confirmation challenge |
@@ -73,17 +73,19 @@ Content-Type: model/3mf
 ```
 
 An STL body, binary or text, uses `Content-Type: model/stl` with the same query parameters.
+Text G-code that is already sliced uses `Content-Type: text/x.gcode`, also with the same parameters.
+Leave out the three profile fields: they are refused with 409.
 
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
-ends in `.3mf` or `.stl`, and the following text parts. Multipart fields come from the body, not the
+ends in `.3mf`, `.stl`, or `.gcode`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
-preserving the `.3mf` or `.stl` ending; stored inputs use companion-built paths. An explicit
+preserving the `.3mf`, `.stl`, or `.gcode` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `printer` | string | Yes | Printer ID from the printer list |
-| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf` or `input.stl` for raw bodies |
+| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, or `input.gcode` for raw bodies |
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
@@ -107,6 +109,15 @@ is missing, naming the preset. It returns 400 when the STL has no triangles, its
 does not match the file length, a coordinate is not a finite number, a text line is over 1,024
 bytes, or the contents do not match the declared type. The upload size limit is the same as for
 3MF. See [STL files](print.md#stl-files).
+
+An already sliced file is kept as it is and passes the same checks as a freshly sliced one. Dutchman
+Print takes text G-code for printers that are sent text G-code, and a sliced 3MF, sent as an
+ordinary 3MF, for Bambu printers. It returns 400 for binary G-code, characters other than ASCII, a file
+without G-code commands, or contents that do not match the declared type. It returns 409 when
+the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
+fields. `estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
+confirmation say what was not checked. See
+[Already sliced files](print.md#already-sliced-files).
 
 ## Printer JSON
 
@@ -460,7 +471,8 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
-| `note` | string | Optional; what was assumed about the model, in plain words. Present for an STL. Show it when the job is reviewed; do not parse its wording |
+| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL and an already sliced file. Show it when the job is reviewed; do not parse its wording |
+| `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
 use the preview route.
@@ -755,7 +767,7 @@ returns 403 before resolving an unknown target. Queue dispatch first checks queu
 membership, returning 404 for an unknown entry; queue confirmation creation returns
 409 when the entry has no matching current proposal.
 
-Upload bodies are 3MF, STL, or multipart, not JSON. Unknown raw-upload query fields return
+Upload bodies are 3MF, STL, G-code, or multipart, not JSON. Unknown raw-upload query fields return
 400 with `Use each documented job field once.`; uploaded file bytes above the
 configured limit return 413. JSON syntax checks do not apply to uploads.
 Unknown job/printer ids return 404 on read routes. See [Job JSON and states](#job-json-and-states)
@@ -897,7 +909,7 @@ backend addresses. Clients branch on status codes rather than matching message t
 
 | Status | Meaning |
 |---|---|
-| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF or STL contents |
+| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF, STL, or G-code contents |
 | 401 | Authentication required or credentials refused |
 | 403 | Browser origin refused or machine confirmation header missing, malformed, or duplicated; missing challenge id |
 | 404 | Printer, job, preview, or route not found |
@@ -1220,6 +1232,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The printer did not accept the sign-in. Nothing was sent; check its access key, then confirm again. | Nothing was sent |
 | The printer has no active job. Read fresh status before another action. | Nothing was sent |
 | The printer is busy or its readiness is unknown. Check printer status before starting. | Check `sent` |
+| The file has no nozzle diameter, so it cannot be checked. In the slicer's start G-code, add the comment line ; nozzle_diameter = 0.4, with the size the file is sliced for. Then export the file again. | Check `sent` |
 | The printer reports a different mainboard than mainboard_id. Check the configured host. | Check `sent` |
 | The proposed printer changed. Ask for a new queue confirmation. | Check `sent` |
 | The right-aligned-five convention supports at most four filaments and slots 0–3. | Check `sent` |
@@ -1236,6 +1249,10 @@ does not say so, it adds “Nothing happened at the printer.”
 | The uploaded file differs from the reviewed file. Prepare and review the job again. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
+| This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
+| This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer. | Check `sent` |
+| This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
+| This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
 | This printer does not support this action. Choose a supported control. | Check `sent` |
@@ -1371,7 +1388,6 @@ printers.rs 4c644b6ef17e624505eb0a280e6af7466cedc4050a219f234ebabdb69a558946
 printers.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
 printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
 printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
-printers.rs 588b829310aa3405373546e9d6d3274f8696db14ee462733858c3507c4c9ec04
 printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
 printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
 printers.rs 5c8ed23fcb9509dff7c3760f328550b2a6a76858ef77d18ea2a46d559c0433e5
@@ -1411,6 +1427,7 @@ printers.rs c4cb3c9e80cc46782ecb3f3fb377f89ab4e4b7a63e8c717a5c988aa1394c78b2
 printers.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
 printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
+printers.rs da140960744c1f967746d32f575b9c78f27f204d68ec928fe0689b598a5af950
 printers.rs dafce18c18650cf35010e91277b83308f4a35ed39510fefaf026557471f333f9
 printers.rs de337211104385b11b4dd8bae17a921141fbd4a15040d1efe005ce64ed521405
 printers.rs e020798a7a4427eeb3b903983085755de28c4ae1117ba504c8ac469faa58b21f
@@ -1504,10 +1521,13 @@ prusalink.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 prusalink.rs fb81479f4c5d863a09b750ab401c4050f027b14459743b158c5b566cf4085924
 prusalink.rs fdb46877fea1cb1a68a9bbc94a52dc516e1ab27cb047462ed5a47922fb5bd268
 prusalink.rs fef9ea1e06520921b665cf65e25ad4d5957e956f286b93ba25599a50c495db6e
+queue.rs 05c0136e709a0451f774737d0d98039a7a96aaffe5b961a1201da6e31e895022
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
 queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
+queue.rs 3527bc08738778dd67023803311f856b6ae4c8d5418116db89f7f03bc1ce43bd
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
+queue.rs 3c6325b981aaddcb47cfb55dd10c54e2d638022741ec6d28c56b77bbf2e7eb93
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
 queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b
@@ -1647,6 +1667,12 @@ without an explicit confirmed dispatch.
 | `prepared` | string or null | Bound prepared job id |
 | `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
 | `copy` | object | Optional; present when one request queued several copies. See [Several copies](#several-copies) |
+
+### Already sliced jobs
+
+A job with `estimate.sliced: true` can only be queued for the printer it was prepared for. Nothing
+compares the file with another printer, so `POST /api/v1/queue` returns 409 for `any`, for another
+`target`, and for a `profile`. Set `target` to the job's `printer`. Copies work as below.
 
 ### Several copies
 

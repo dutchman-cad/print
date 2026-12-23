@@ -1652,3 +1652,20 @@ fn simulated_printers_refuse_preset_names_only_when_cura_slices() {
         Some(crate::slicer::CURA_NAMES)
     );
 }
+
+#[test]
+fn a_real_printer_without_a_slicer_says_so() {
+    let text = |tables: &str, choice: &str| {
+        format!("[backend]\nkind='printers'\n{tables}[[printers]]\nid='p'\nname='P'\nmodel='M'\nkind='prusalink'\nurl='http://127.0.0.1'\napi_key='key'\n{choice}")
+    };
+    let error = |tables, choice| Config::from_text(&text(tables, choice), None).err();
+    assert_eq!(error("", "slicer='none'\n"), None);
+    // Leaving the slicer out by mistake is still refused.
+    assert!(error("", "").is_some());
+    // A slicer table with that name is used as before.
+    let table = "[slicers.none]\nkind='orcaslicer'\n";
+    let names = format!("slicer='none'\n{PRESETS}");
+    assert!(error(table, &names)
+        .unwrap()
+        .contains("requires prusaslicer"));
+}

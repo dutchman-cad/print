@@ -18,14 +18,16 @@ pub(super) struct Flags {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Upload and prepare a 3MF or STL, then append it to the queue.
+    /// Upload and prepare a 3MF, an STL, or an already sliced file, then append it to the queue.
     Add {
         file: PathBuf,
         /// Printer whose presets are used for the initial preparation.
         #[arg(long)]
         printer: String,
-        #[arg(long, default_value = "any")]
-        target: String,
+        /// Printer that may print it, or any. Without this, a model may go to any matching
+        /// printer, and an already sliced file goes to --printer.
+        #[arg(long)]
+        target: Option<String>,
         #[arg(long)]
         profile: Option<String>,
         #[arg(long)]
@@ -60,17 +62,12 @@ enum Command {
 }
 
 /// The file's name as the job name, so the Start question says which part it is. Cut to the
-/// service's 256-byte field limit, keeping the `.3mf` ending.
+/// service's 256-byte field limit, keeping the ending.
 fn job_name(file: &std::path::Path) -> String {
     let full = file.file_name().unwrap_or_default().to_string_lossy();
-    let (stem, ending) = full
-        .len()
-        .checked_sub(4)
-        .and_then(|at| full.split_at_checked(at))
-        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"))
-        .unwrap_or((&full, ""));
+    let (stem, ending) = dutchman_print::upload::split_ending(&full);
     let mut name = dutchman_serve::upload::safe_name(stem);
-    while name.len() > 252 {
+    while name.len() + ending.len() > 256 {
         name.pop();
     }
     name.push_str(ending);
@@ -263,6 +260,18 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             let name = job_name(&file);
             // The server checks the contents against the type sent here.
             let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
+            if model == ModelKind::Gcode {
+                // Refused here as well as by the server, so that nothing is uploaded first.
+                if target.as_ref().is_some_and(|target| *target != printer) {
+                    return Err(format!(
+                        "This file is already sliced, so it can only be queued for the printer it was added for. Use --target {printer}, or leave --target out."
+                    )
+                    .into());
+                }
+                if profile.is_some() {
+                    return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
+                }
+            }
             let label = model.label();
             let mut bytes = Vec::new();
             tokio::fs::File::open(file)
@@ -288,6 +297,15 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     false,
                 )
                 .await?;
+            // Only the server can tell whether a 3MF is already sliced for its printer.
+            let sliced = job.pointer("/estimate/sliced") == Some(&Value::Bool(true));
+            let target = target.unwrap_or_else(|| {
+                if sliced {
+                    printer.clone()
+                } else {
+                    "any".into()
+                }
+            });
             let mut entry = json!({"job":job.get("id").ok_or("Cannot read the prepared job id.")?,"target":target,"profile":profile,"kind":kind});
             if copies > 1 {
                 if let Some(fields) = entry.as_object_mut() {
@@ -437,5 +455,9 @@ mod tests {
         assert_eq!(name.len(), 256);
         assert_eq!(job_name(Path::new("a\tb.3mf")), "a_b.3mf");
         assert_eq!(job_name(Path::new("part")), "part");
+        let long = format!("{}.gcode.3mf", "a".repeat(300));
+        let name = job_name(Path::new(&long));
+        assert!(name.len() <= 256 && name.ends_with("a.gcode.3mf"), "{name}");
+        assert_eq!(job_name(Path::new("a\tb.GCODE")), "a_b.GCODE");
     }
 }

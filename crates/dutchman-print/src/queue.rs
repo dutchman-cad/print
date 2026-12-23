@@ -146,6 +146,19 @@ pub(super) async fn add(
     if job.state != JobState::Ready || !app.saved.lock().await.contains_key(&input.job) {
         return Err(refused("Queue a prepared, ready service job."));
     }
+    if job.estimate.sliced {
+        // Nothing compares the file with another printer, so it stays with this one.
+        if input.target != job.printer {
+            return Err(refused(
+                "This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer.",
+            ));
+        }
+        if input.profile.is_some() {
+            return Err(refused(
+                "This file is already sliced, so a slicer profile does not apply to it. Leave out the profile.",
+            ));
+        }
+    }
     if input.target != "any" {
         app.backend
             .check_action(&input.target, "start")
@@ -369,7 +382,7 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
     let Ok(job) = app.backend.job(&entry.job).await else {
         return false;
     };
-    if job.state != JobState::Ready {
+    if job.state != JobState::Ready || (job.estimate.sliced && job.printer != printer.id) {
         return false;
     }
     let Some((source_kind, source)) = app.backend.queue_profile(&job.printer) else {
@@ -546,6 +559,10 @@ pub(super) async fn challenge(
         bound.clone()
     } else if source.printer == input.printer {
         entry.job.clone()
+    } else if source.estimate.sliced {
+        return Err(refused(
+            "This file is already sliced, so it can only go to the printer it was added for. Choose that printer.",
+        ));
     } else {
         if app.saved.lock().await.len() >= 5000 {
             return Err((
