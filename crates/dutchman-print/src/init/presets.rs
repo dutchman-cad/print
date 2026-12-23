@@ -177,6 +177,13 @@ impl<'a> Presets<'a> {
                     continue;
                 }
             }
+            // The config refuses such a name, so it is not taken here either.
+            if answer.starts_with('-') {
+                ask.say(&format!(
+                    "Print cannot use \"{shown}\", because profile names can't start with '-'. Choose another."
+                ))?;
+                continue;
+            }
             if !again {
                 let newer = newer(&all, found, &answer);
                 if !newer.is_empty() {
@@ -249,9 +256,6 @@ impl<'a> Presets<'a> {
                 "\"{name}\" is not among the {} presets in {}. Check its spelling in {app}.",
                 kind.name(),
                 found.folder
-            ),
-            Some(Doubt::SlicersOwn) => format!(
-                "\"{name}\" could not be checked: {app}'s own default presets are in no preset file."
             ),
             Some(Doubt::Linked) => format!(
                 "\"{name}\" could not be checked: links in your preset folder are not followed, so it may be there. Check its spelling in {app}."
@@ -501,13 +505,16 @@ mod tests {
     }
 
     #[test]
-    fn a_default_preset_is_never_said_to_be_missing() {
+    fn a_name_the_config_refuses_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         bundle(dir.path(), "[filament:PLA]\n");
         let slicer = slicer("prusaslicer", dir.path());
-        let (_, shown) = picked(&slicer, &["- default FFF -"]);
-        assert!(shown.contains("could not be checked"), "{shown}");
-        assert!(!shown.contains("is not among"), "{shown}");
+        let name = "- default FFF -";
+        // Giving it again does not use it either.
+        let (got, shown) = picked(&slicer, &[name, name, "1"]);
+        assert_eq!(got, "PLA");
+        assert_eq!(shown.matches("can't start with '-'").count(), 2, "{shown}");
+        assert!(!shown.contains("It is used as it is."), "{shown}");
     }
 
     #[cfg(unix)]

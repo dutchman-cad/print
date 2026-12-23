@@ -120,31 +120,63 @@ fn a_second_printer_shares_the_added_table() {
 
 #[test]
 fn monitoring_only_printers_stay_without_a_slicer() {
-    for extra in ["", "slicer = \"none\"\n"] {
-        let dir = tempfile::tempdir().unwrap();
-        let before = format!("# watch only\n{REAL}{}", watched(extra));
-        let path = config(dir.path(), &before);
-        let out = add(dir.path(), &path, KLIPPER);
-        assert!(out.status.success(), "{extra}: {}", stderr(&out));
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.starts_with(&before), "{after}");
+    let dir = tempfile::tempdir().unwrap();
+    let before = format!("# watch only\n{REAL}{}", watched(""));
+    let path = config(dir.path(), &before);
+    let out = add(dir.path(), &path, KLIPPER);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.starts_with(&before), "{after}");
+    assert_slicers(dir.path(), &path);
 
-        let out = cli(dir.path(), &path)
-            .args(["config-check", "--json"])
-            .output()
-            .unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(report["printers"][0]["slicer"].is_null(), "{report}");
-        assert_eq!(report["printers"][1]["slicer"], "slicer", "{report}");
-    }
+    // Such a printer takes no `slicer` line at all, so the file does not load.
+    let before = format!("{REAL}{}", watched("slicer = \"none\"\n"));
+    let path = config(dir.path(), &before);
+    let out = add(dir.path(), &path, KLIPPER);
+    assert!(!out.status.success());
+    let error = stderr(&out);
+    assert!(
+        error.contains("leave slicer and slicer profiles unset"),
+        "{error}"
+    );
+    assert!(error.contains("Nothing was written."), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// The first printer has no slicer, and the added one has the new table.
+fn assert_slicers(dir: &Path, path: &Path) {
+    let out = cli(dir, path)
+        .args(["config-check", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(report["printers"][0]["slicer"].is_null(), "{report}");
+    assert_eq!(report["printers"][1]["slicer"], "slicer", "{report}");
+}
+
+/// A Klipper printer with preset names and this `slicer` line.
+fn slicing(slicer: &str) -> String {
+    format!(
+        "{REAL}[[printers]]\nkind = \"moonraker\"\nid = \"first\"\nname = \"First\"\nmodel = \"m\"\nurl = \"http://127.0.0.1:1\"\nslicer = \"{slicer}\"\nprinter_profile = \"P\"\nprint_profile = \"Q\"\nfilament_profile = \"F\"\n"
+    )
+}
+
+#[test]
+fn a_printer_for_sliced_files_keeps_no_slicer_when_one_is_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = slicing("none");
+    let path = config(dir.path(), &before);
+    let out = add(dir.path(), &path, KLIPPER);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.starts_with(&before), "{after}");
+    assert_slicers(dir.path(), &path);
 }
 
 #[test]
 fn a_slicing_printer_with_an_unknown_slicer_name_is_refused_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    let before = format!(
-        "{REAL}[[printers]]\nkind = \"moonraker\"\nid = \"first\"\nname = \"First\"\nmodel = \"m\"\nurl = \"http://127.0.0.1:1\"\nslicer = \"none\"\nprinter_profile = \"P\"\nprint_profile = \"Q\"\nfilament_profile = \"F\"\n"
-    );
+    let before = slicing("missing");
     let path = config(dir.path(), &before);
     let out = add(dir.path(), &path, KLIPPER);
     assert!(!out.status.success());

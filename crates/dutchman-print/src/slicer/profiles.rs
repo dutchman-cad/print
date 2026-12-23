@@ -304,7 +304,7 @@ fn fill(
                 .filter(|new| new.len() <= 256)
                 .take(8)
                 .collect();
-            let doubt = doubt(orca, preset, &links, complete);
+            let doubt = doubt(preset, &links, complete);
             // Whether PrusaSlicer still accepts an old name is not known.
             let list = if doubt.is_none() && renamed_to.is_empty() {
                 &mut report.not_found
@@ -347,8 +347,6 @@ struct Names {
 
 /// Why a name that is no listed preset may still be one.
 pub(crate) enum Doubt {
-    /// PrusaSlicer has a few presets of its own, such as "- default FFF -", in no file.
-    SlicersOwn,
     /// A link that was not followed may be it.
     Linked,
     /// Some built-in presets were not read.
@@ -356,10 +354,8 @@ pub(crate) enum Doubt {
 }
 
 /// None when the name is certainly missing. `complete` says every vendor bundle was read.
-fn doubt(orca: bool, name: &str, links: &Links, complete: bool) -> Option<Doubt> {
-    if !orca && name.starts_with("- default ") {
-        Some(Doubt::SlicersOwn)
-    } else if links.may_be(name) {
+fn doubt(name: &str, links: &Links, complete: bool) -> Option<Doubt> {
+    if links.may_be(name) {
         Some(Doubt::Linked)
     } else if !complete {
         Some(Doubt::Unread)
@@ -426,7 +422,6 @@ pub(crate) struct Installed {
     /// Every preset file that could hold a name of this kind was read.
     pub(crate) complete: bool,
     pub(crate) names: Vec<InstalledName>,
-    orca: bool,
     links: Links,
     /// Every vendor bundle was read.
     bundles_read: bool,
@@ -437,7 +432,7 @@ pub(crate) struct Installed {
 impl Installed {
     /// Why a name that is not in `names` may still be a preset; none when it certainly is not.
     pub(crate) fn doubt(&self, name: &str) -> Option<Doubt> {
-        doubt(self.orca, name, &self.links, self.bundles_read)
+        doubt(name, &self.links, self.bundles_read)
     }
 }
 
@@ -510,7 +505,6 @@ impl Offer {
             complete: bundles_read && !links.any(),
             names,
             renamed,
-            orca: self.orca,
             links,
             bundles_read,
         })

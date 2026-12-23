@@ -562,9 +562,12 @@ fn cura_parents_beside_the_file_and_in_a_search_folder_are_found() {
     let c = Cura::new("middle");
     c.inherits("own/middle", "base");
     c.ends("own/base");
+    // The program, the definition and the settings file; parents that are found add nothing.
     let report = c.check(0, &[]);
-    assert_eq!(report["slicer_checks"].as_array().unwrap().len(), 4);
+    assert_eq!(report["slicer_checks"].as_array().unwrap().len(), 3);
+    assert_eq!(results(&report, "path"), ["found"]);
     assert_eq!(results(&report, ".definition"), ["found"]);
+    assert_eq!(results(&report, ".settings"), ["found"]);
 
     // The last parent moves to another folder, which only the search path names.
     std::fs::remove_file(c.path("own/base.def.json")).unwrap();

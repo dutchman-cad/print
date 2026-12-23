@@ -125,8 +125,16 @@ fn walk(config: &Config, search: &[PathBuf], visits: &mut Vec<Visit>) -> Result<
         let names = parents(&bytes);
         let json = names.is_some();
         let mut found = Vec::new();
+        let mut named = HashSet::new();
         // Every match counts, so the order in which the engine searches does not matter.
         for (name, extruder) in names.unwrap_or_default() {
+            // A name given twice is reported once, but still meets the limit on places.
+            if !named.insert(name.clone()) {
+                if inherited.len() >= MAX_FILES {
+                    return Err(TOO_LARGE.into());
+                }
+                continue;
+            }
             let mut parent = Parent {
                 name,
                 extruder,
@@ -169,14 +177,13 @@ fn present(file: &Path) -> Option<bool> {
     }
 }
 
-/// Definitions that a definition file takes values from, each once, and whether it is an
-/// extruder's. `None` for a file that is not JSON: the engine judges malformed files.
+/// Definitions that a definition file takes values from, as often as it names them, and whether
+/// each is an extruder's. `None` for a file that is not JSON: the engine judges malformed files.
 fn parents(bytes: &[u8]) -> Option<Vec<(String, bool)>> {
     let value = serde_json::from_slice::<Value>(bytes).ok()?;
     let trains = value
         .pointer("/metadata/machine_extruder_trains")
         .and_then(Value::as_object);
-    let mut seen = HashSet::new();
     Some(
         value
             .get("inherits")
@@ -189,7 +196,7 @@ fn parents(bytes: &[u8]) -> Option<Vec<(String, bool)>> {
                     .map(|name| (name, true)),
             )
             .filter_map(|(name, extruder)| Some((name.as_str()?, extruder)))
-            .filter(|(name, _)| !name.is_empty() && name.len() <= 256 && seen.insert(*name))
+            .filter(|(name, _)| !name.is_empty() && name.len() <= 256)
             .map(|(name, extruder)| (name.to_owned(), extruder))
             .collect(),
     )
@@ -372,23 +379,45 @@ mod tests {
             std::fs::write(dir.path().join(name), text).unwrap();
         };
         link("printer", "d0");
-        // The place that would be looked at last is the 256th.
-        for i in 0..MAX_FILES - 2 {
+        // 255 definitions: the last one's own parent is the 256th place looked at.
+        for i in 0..MAX_FILES - 1 {
             link(&format!("d{i}.def.json"), &format!("d{}", i + 1));
         }
-        // 254 definitions, with 3 configured files, are over the limit; one setting fewer is not.
         let mut fewer = config.clone();
         fewer.settings.clear();
-        assert_eq!(files(&config, None).unwrap_err(), TOO_LARGE);
         let read = inherited(&config, None);
         assert!(matches!(read.stopped, Some(FileState::TooLarge)));
-        // The last definition's own parent takes up the last place, so it is refused too.
+        // The last definition's own parent takes up the last place, so it is refused.
         assert_eq!(files(&fewer, None).unwrap_err(), TOO_LARGE);
-        std::fs::write(dir.path().join("d253.def.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("d254.def.json"), "{}").unwrap();
+        // The definition and 255 it inherits are 256 files; two settings more are too many.
         assert!(files(&fewer, None).is_ok());
+        assert_eq!(files(&config, None).unwrap_err(), TOO_LARGE);
         let read = inherited(&fewer, None);
         assert!(read.stopped.is_none());
-        assert_eq!(read.visits.len(), 255);
+        assert_eq!(read.visits.len(), MAX_FILES);
+    }
+
+    #[test]
+    fn a_name_given_twice_at_the_last_place_is_still_over_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let write = |path: PathBuf, text: String| std::fs::write(path, text).unwrap();
+        write(dir.path().join("printer"), r#"{"inherits":"d0"}"#.into());
+        // Each name is looked for beside its file and in the search folder: 127 names, 254 places.
+        for i in 0..126 {
+            let text = format!("{{\"inherits\":\"d{}\"}}", i + 1);
+            write(dir.path().join(format!("d{i}.def.json")), text);
+        }
+        write(shared.path().join("last.def.json"), "{}".into());
+        let search = Some(shared.path().as_os_str());
+        let end = dir.path().join("d126.def.json");
+        write(end.clone(), r#"{"inherits":"last"}"#.into());
+        assert!(files(&config, search).is_ok());
+        let twice = r#"{"inherits":"last","metadata":{"machine_extruder_trains":{"0":"last"}}}"#;
+        write(end, twice.into());
+        assert_eq!(files(&config, search).unwrap_err(), TOO_LARGE);
     }
 
     #[test]

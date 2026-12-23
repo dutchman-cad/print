@@ -589,14 +589,14 @@ question. They are the names [`profiles`](#preset-names) lists, read the same wa
   fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
 - An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
 - A name that is not in the list can still be used. `init` says either that it is not among the
-  installed presets or, when that is not certain (not every preset could be read, it may be
-  behind a link, or it is one of PrusaSlicer's `- default …` presets), that it could not be
-  checked.
+  installed presets or, when that is not certain (not every preset could be read, or it may be
+  behind a link), that it could not be checked.
   With more than 20 names, type it a second time to use it.
 - A name that more than one preset has is marked, because preparation cannot choose between
   them.
 - A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
-  in the slicer first.
+  in the slicer first. `init` does not take a typed name that starts with a hyphen, which also
+  rules out PrusaSlicer's `- default …` presets.
 - Without a data folder, or when it cannot be read or has no presets to list, `init` says why
   and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
   printer will use.
