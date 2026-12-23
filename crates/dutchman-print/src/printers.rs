@@ -2416,7 +2416,7 @@ impl Backend for Printers {
                         .map_err(|error| {
                             Error::Failed(format!(
                                 "Cannot slice this job. {}",
-                                crate::slicer::orca::public(&error)
+                                crate::slicer::advice_in(&error)
                                     .unwrap_or("Check the configured OrcaSlicer profiles.")
                             ))
                         })?
@@ -2517,7 +2517,7 @@ impl Backend for Printers {
                     .prepare(path, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
                     .map_err(|error| {
-                        Error::Failed(if let Some(advice) = crate::slicer::orca::public(&error) {
+                        Error::Failed(if let Some(advice) = crate::slicer::advice_in(&error) {
                             format!("Cannot slice this job. {advice}")
                         } else if cura {
                             "Cannot slice this job. Check slicer.path and the Cura definition and settings files.".into()

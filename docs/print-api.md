@@ -1105,6 +1105,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Elegoo connection unavailable. Check the printer's host, port, and network. | Check `sent` |
 | Elegoo status is stale. Wait for fresh reports. | Check `sent` |
 | Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone. | Check `sent` |
+| Flatpak could not start OrcaSlicer. Prepare the job again. | Check `sent` |
 | FTPS data TLS could not be verified. No print was started. | Check `sent` |
 | FTPS data TLS did not resume the control session. No file bytes were sent. | Check `sent` |
 | FTPS reply is too long. Check printer compatibility. | Check `sent` |
@@ -1134,6 +1135,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | No matching live job for this command. Read status to reconcile the printer. | Nothing was sent |
 | No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
 | No matching tracked job. Read status to reconcile the printer. | Nothing was sent |
+| No part fits completely inside the print volume. Choose a smaller model, or a printer profile for a larger printer. In a project with several plates, delete the empty plates. | Check `sent` |
 | No printing module is installed, so this machine is not a printer right now. | Check `sent` |
 | Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Nothing was sent |
 | OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | Check `sent` |
@@ -1145,6 +1147,8 @@ does not say so, it adds “Nothing happened at the printer.”
 | OctoPrint readiness is unknown, busy, or the serial connection is disconnected. Read fresh status and resolve the printer problem. | Check `sent` |
 | OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | Check `sent` |
 | Only a job that was never started can be copied. Prepare a new job. | Check `sent` |
+| OrcaSlicer cannot read the job folder. A Flatpak sees your home folder but not the system's temporary folder: set --data-dir to a folder in your home folder. | Check `sent` |
+| OrcaSlicer needs G92 E0 in the printer profile's before-layer-change G-code. Add it in OrcaSlicer and save the profile. | Check `sent` |
 | Pause and resume act on a job this companion started, and Print never starts resin jobs. Pause or resume on the printer, or use Stop. | Check `sent` |
 | Plate tool selection exceeds its filament metadata. Prepare and review again. | Check `sent` |
 | Prepare and review the original job again. | Check `sent` |
@@ -1245,6 +1249,8 @@ does not say so, it adds “Nothing happened at the printer.”
 | The live job changed. Read fresh status and confirm Stop again. | Nothing was sent |
 | The live job differs from the reviewed job or readiness is unknown. Read fresh status. | Nothing was sent |
 | The live job differs from the reviewed job. Read fresh status and confirm again. | Nothing was sent |
+| The model does not fit on the bed of the printer preset. Make it smaller, move it onto the bed in the slicer, or choose a larger printer. | Check `sent` |
+| The print profile is not made for this printer profile. Choose one that is; `dutchman-print profiles --kind print` lists the names. | Check `sent` |
 | The printer changed since you confirmed. Ask for a new confirmation. | Check `sent` |
 | The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
 | The printer connection was lost before the command was sent. It was not sent; read fresh status. | Nothing was sent |
@@ -1260,6 +1266,10 @@ does not say so, it adds “Nothing happened at the printer.”
 | The simulated {action} was not sent. Read fresh status before another action. | Nothing was sent |
 | The sliced filament material could not be read. Prepare again. | Check `sent` |
 | The sliced nozzle setting could not be read. Prepare again. | Check `sent` |
+| The slicer cannot open Print's job folder. A Flatpak or Snap slicer sees only some folders: set --data-dir to a folder below your home folder. | Check `sent` |
+| The slicer cannot read its data folder. Finish the slicer's setup, or set slicer.datadir to its data folder. A Flatpak or Snap slicer may not be allowed to open that folder. | Check `sent` |
+| The slicer cannot read the model. It may be damaged or empty: export it again. | Check `sent` |
+| The slicer does not have a preset, or the presets do not fit together. Run `dutchman-print profiles` to list the names, and choose print and filament presets made for the printer preset. | Check `sent` |
 | The Snapmaker connect reply carried no usable token. Read status again to retry. | Check `sent` |
 | The Snapmaker printer no longer accepts this connection. Read status again to request a new one, then approve it on the touchscreen. | Check `sent` |
 | The Snapmaker printer refused the connection request. Check the touchscreen, then read status again. | Check `sent` |
@@ -1291,7 +1301,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use a whole number from 1 in the plate field, such as 2. | Check `sent` |
 | Use plain filament names of at most 128 bytes. | Check `sent` |
 | Use text G-code. Binary G-code support is not established for this printer. | Check `sent` |
-| The G-code has a character that is not plain ASCII text on line {line}, outside a comment, which is not supported yet. Only comments after a ';' can have such characters, not commands or printer messages such as M117. Remove it from the slicer's custom G-code or preset names, then slice or export the file again. | Check `sent` |
+| The G-code has a character that is not plain ASCII text on line {line}, outside a comment, which is not supported yet. Only comments after a ';' and the object names that slicers write can have such characters, not other commands or printer messages such as M117. Remove it from the slicer's custom G-code or preset names, then slice or export the file again. | Check `sent` |
 | The G-code has a control or line break character on line {line} that is not supported yet. Remove it from the slicer's custom G-code, notes, or preset names, then slice or export the file again. | Check `sent` |
 | Use text plate G-code in the sliced 3MF. | Check `sent` |
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |

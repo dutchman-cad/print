@@ -7,7 +7,9 @@ use serde_json::{Map, Value};
 pub(super) const ALLOW_NEWER: &str = "--allow-newer-file=1";
 
 /// Added to the estimate when that was needed.
-pub(super) const NEWER_NOTE: &str = "OrcaSlicer's command line counts this project as saved by a newer version, also when the same OrcaSlicer saved it, and Print sliced it anyway. If a newer slicer saved it, settings that yours does not know may be left out.";
+pub(super) fn newer_note() -> String {
+    "OrcaSlicer's command line counts this project as saved by a newer version, also when the same OrcaSlicer saved it, and Print sliced it anyway. If a newer slicer saved it, settings that yours does not know may be left out.".into()
+}
 
 /// Added to the estimate of a project with several plates, which are all sliced.
 pub(super) fn plates_note(count: usize, plate: u32) -> String {

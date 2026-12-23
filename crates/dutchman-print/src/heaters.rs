@@ -8,7 +8,10 @@ use crate::gcode_lines;
 /// Which heaters the commands read so far leave on.
 #[derive(Default)]
 pub(crate) struct Heaters {
-    nozzle: bool,
+    /// The nozzles that a command with a `T` number left on, one bit each.
+    numbered: u64,
+    /// A command without a number left the selected nozzle on.
+    selected: bool,
     bed: bool,
 }
 
@@ -25,10 +28,38 @@ fn target(params: &[u8], letter: u8) -> Option<f64> {
     std::str::from_utf8(value.get(..length)?).ok()?.parse().ok()
 }
 
+/// The bit of the nozzle that `T` names.
+fn tool(params: &[u8]) -> Option<u64> {
+    let number = target(params, b'T').filter(|n| n.fract() == 0.0 && (0.0..64.0).contains(n))?;
+    // In range, as checked above.
+    1_u64.checked_shl(number as u32)
+}
+
 impl Heaters {
+    /// One nozzle can serve several `T` numbers, so a command without a number turns all of them
+    /// off, and one with a number also ends the heat that was set without one.
+    fn nozzle(&mut self, tool: Option<u64>, on: bool) {
+        match (tool, on) {
+            (Some(tool), true) => self.numbered |= tool,
+            (Some(tool), false) => {
+                self.numbered &= !tool;
+                self.selected = false;
+            }
+            (None, true) => self.selected = true,
+            (None, false) => {
+                self.numbered = 0;
+                self.selected = false;
+            }
+        }
+    }
+
     pub(crate) fn line(&mut self, line: &[u8]) {
         let word = gcode_lines::command(line);
-        if word.eq_ignore_ascii_case(b"TURN_OFF_HEATERS") {
+        // The usual names of the Klipper macro that ends a print show a complete end, whatever it does.
+        if ["TURN_OFF_HEATERS", "END_PRINT", "PRINT_END"]
+            .iter()
+            .any(|name| word.eq_ignore_ascii_case(name.as_bytes()))
+        {
             *self = Self::default();
             return;
         }
@@ -37,11 +68,11 @@ impl Heaters {
         };
         // Packed G-code may leave out the space, as in `M104S0`.
         let digits = number.iter().take_while(|b| b.is_ascii_digit()).count();
-        let (heater, wait) = match number.get(..digits) {
-            Some(b"104") => (&mut self.nozzle, false),
-            Some(b"109") => (&mut self.nozzle, true),
-            Some(b"140") => (&mut self.bed, false),
-            Some(b"190") => (&mut self.bed, true),
+        let (bed, wait) = match number.get(..digits) {
+            Some(b"104") => (false, false),
+            Some(b"109") => (false, true),
+            Some(b"140") => (true, false),
+            Some(b"190") => (true, true),
             _ => return,
         };
         let code = line.split(|b| *b == b';').next().unwrap_or_default();
@@ -54,14 +85,16 @@ impl Heaters {
             return;
         };
         let value = target(params, b'S').or_else(|| wait.then(|| target(params, b'R')).flatten());
-        if let Some(value) = value {
-            *heater = value > 0.0;
+        match value {
+            Some(value) if bed => self.bed = value > 0.0,
+            Some(value) => self.nozzle(tool(params), value > 0.0),
+            None => {}
         }
     }
 
     /// What the estimate and the Start question say when a heater is left on.
     pub(crate) fn sentence(&self) -> Option<String> {
-        let which = match (self.nozzle, self.bed) {
+        let which = match (self.selected || self.numbered != 0, self.bed) {
             (true, true) => "nozzle and bed",
             (true, false) => "nozzle",
             (false, true) => "bed",
@@ -79,7 +112,7 @@ mod tests {
         let mut heaters = Heaters::default();
         text.split(['\n', '\r'])
             .for_each(|line| heaters.line(line.as_bytes()));
-        (heaters.nozzle, heaters.bed)
+        (heaters.selected || heaters.numbered != 0, heaters.bed)
     }
 
     #[test]
@@ -93,11 +126,24 @@ mod tests {
             ("M104S200\nM104S0", (false, false)),
             ("N5 M104 T0 S215*33", (true, false)),
             ("M104 S200\nM190 S60\nTURN_OFF_HEATERS", (false, false)),
+            ("M104 S200\nM140 S60\nEND_PRINT", (false, false)),
+            ("M104 S200\nprint_end PARK=1", (false, false)),
+            ("END_PRINT\nM104 S200\n; END_PRINT", (true, false)),
             // A comment turns nothing on or off, and neither does a command without a target.
             ("; M104 S200", (false, false)),
             ("M104 S200 ; S0\n; M104 S0\nM104\nM104 T0", (true, false)),
             ("M104 S200\nM104 S", (true, false)),
             ("M1040 S200\nG1 S200", (false, false)),
+            // Turning off one nozzle does not hide that another one still heats.
+            ("M104 T0 S200\nM104 T1 S200\nM104 T1 S0", (true, false)),
+            (
+                "M104 T0 S200\nM109 T1 S200\nM104 T1 S0\nM104 S0 T0",
+                (false, false),
+            ),
+            // One nozzle with several filaments, turned on and off with and without a number.
+            ("M104 S200\nT3\nM104 T0 S0", (false, false)),
+            ("M104 T0 S200\nT3\nM109 S210\nM104 S0", (false, false)),
+            ("M104 T64 S200\nM104 T-1 S0", (false, false)),
         ] {
             assert_eq!(left(text), expected, "{text:?}");
         }

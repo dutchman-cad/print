@@ -1,7 +1,9 @@
 //! External slicer commands. Presets belong to the installed slicer.
 
 pub(crate) mod cura;
-pub(crate) mod orca;
+mod failure;
+mod flatpak;
+mod orca;
 #[doc(hidden)]
 pub mod output;
 mod placement;
@@ -146,6 +148,12 @@ pub struct Slicer {
     executable: PathBuf,
 }
 
+/// The advice inside a slicer error, which has no profile name and no path. A real printer's
+/// refusal shows only this part of the error.
+pub(crate) fn advice_in(error: &str) -> Option<&'static str> {
+    orca::public(error).or_else(|| failure::public(error))
+}
+
 impl Slicer {
     pub fn new(config: Config) -> Result<Self, String> {
         config.validate()?;
@@ -216,15 +224,17 @@ impl Slicer {
                 Err(e) => return Err(format!("Cannot clear slicer output: {e}")),
             }
         }
-        let mut command = tokio::process::Command::new(&self.executable);
+        let datadir = self.config.datadir.as_deref().map(absolute).transpose()?;
+        let shared: Vec<&Path> = std::iter::once(folder).chain(datadir.as_deref()).collect();
+        let mut command = flatpak::command(&self.executable, &shared);
         command
             .current_dir(folder)
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(datadir) = &self.config.datadir {
-            command.arg(flag_value("--datadir", absolute(datadir)?));
+        if let Some(datadir) = &datadir {
+            command.arg(flag_value("--datadir", datadir));
         }
         let profiles = profiles(printer, options);
         if self.config.kind == "prusaslicer" {
@@ -305,6 +315,9 @@ impl Slicer {
         loop {
             let (status, out, err) = self.run(&mut command, deadline).await?;
             if status.success() {
+                if !orca && !gcode.exists() {
+                    return Err(failure::no_output(&self.config.kind, &out, &err));
+                }
                 break;
             }
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
@@ -320,15 +333,7 @@ impl Slicer {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
-            let advice = orca
-                .then(|| orca::advice(&all_out, &all_err))
-                .flatten()
-                .unwrap_or("Check its profiles.");
-            return Err(format!(
-                "Slicer failed ({status}). {advice}\nstdout:\n{}\nstderr:\n{}",
-                last_lines(&out),
-                last_lines(&err)
-            ));
+            return Err(failure::failed(&self.config.kind, status, &out, &err));
         }
         let (mut prepared, plates, raised) = tokio::task::spawn_blocking(move || {
             let raised = (model == ModelKind::ThreeMf)
@@ -351,7 +356,7 @@ impl Slicer {
         }
         for note in [
             (plates > 1).then(|| orca::plates_note(plates, prepared.plate)),
-            newer.then(|| orca::NEWER_NOTE.into()),
+            newer.then(orca::newer_note),
             raised,
         ]
         .into_iter()
@@ -454,11 +459,18 @@ async fn tail(mut reader: impl AsyncRead + Unpin, result: &mut Vec<u8>) -> Resul
         result.drain(..excess);
     }
 }
+/// The most characters of one diagnostic line that are shown. A preset with settings the slicer
+/// does not know makes it write lines of several KiB.
+const MAX_LINE: usize = 400;
+
 fn last_lines(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut lines: Vec<_> = text.lines().rev().take(20).collect();
     lines.reverse();
     lines
+        .into_iter()
+        .map(|line| line.chars().take(MAX_LINE).collect::<String>())
+        .collect::<Vec<_>>()
         .join("\n")
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
