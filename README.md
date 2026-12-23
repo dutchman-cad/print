@@ -70,6 +70,8 @@ When a command fails, Print says whether nothing reached the printer or the outc
 uncertain, and never resends it; [Stop: read this first](docs/print.md#stop-read-this-first)
 says what to do in each case.
 
+Tried it on a real printer, or hit a problem? [Open an issue](https://github.com/dutchman-cad/print/issues/new/choose) using one of the forms.
+
 Print farms can keep a persistent FIFO job queue, review suitable idle printers,
 and dispatch each job with a fresh human confirmation. Queue commands support adding,
 listing, moving, removing, proposing, and dispatching jobs. Attempted dispatches
