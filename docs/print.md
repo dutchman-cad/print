@@ -380,16 +380,37 @@ comments. Print refuses:
   then export it again.
 - Printer, print, or filament profiles given with the file. Presets do not apply to it.
 - A file whose contents do not match its name, or that is over the upload limit or 512 MiB.
+- A 3MF with two zip entries of the same name, also when they differ only in upper and lower case
+  or in how the path is written.
+- A tool command that cannot be read where Print checks tools (a Snapmaker U1 and a Bambu), such
+  as `T` with no number. A line number such as `N12` before it is fine.
+- A lone carriage return or other unusual line break inside a line. Use normal line endings.
 
 Comments may hold other UTF-8 text, such as `PLA Weiß` or `210 °C` in a preset name. A comment
 runs from a `;` to the end of its line. A `;` inside quotes or parentheses, or after a `\`, does
 not count, because not every printer reads it as a comment. The same rule applies to files that
 Print slices. The printer gets the file's bytes unchanged.
 
-**Print does not compare the file with the printer's model, build volume, or material.** The
-estimate and the Start question say so. When the file names a printer model, they show it
-beside the configured one; compare the two before you confirm. For a Bambu printer, the material
-is compared with the loaded filament, but only before Start.
+**Printer model.** A file that names a printer model must be for this printer. Print reads the
+name from the slicer's `printer_model` or `TARGET_MACHINE.NAME` comment, and for a sliced 3MF
+also from the project's `printer_model` setting. Every name it finds must match `model` or a name
+in `sliced_for`; case and spaces do not count. Slicers often use a short or a different name, for
+example `MINI` in a file for a printer you named `Original Prusa MINI+`. If they are the same
+machine, say so:
+
+```toml
+model = "Original Prusa MINI+"
+sliced_for = ["MINI"]
+```
+
+A file for another model is refused, and the message gives both names and the line to set. After
+changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
+started, so add the file again. A file that names no model is accepted, and the estimate and the
+Start question say that it could not be compared. Files that Print slices itself are not compared.
+
+**Print does not compare the file with the printer's build volume or material.** The estimate and
+the Start question say so. For a Bambu printer, the material is compared with the loaded
+filament, but only before Start.
 
 **Plates.** For a Bambu printer, `--plate N` on `print`, `check --prepare`, and `queue add`, or the
 `plate` field of an upload, chooses the plate of a sliced 3MF:
@@ -399,8 +420,8 @@ dutchman-print print set.gcode.3mf --printer workbench --plate 2
 ```
 
 Without it, a file with one sliced plate prints that plate, whatever its number. A file with several
-prints plate 1, and is refused when it has no plate 1; the refusal lists its plates. The estimate and
-the Start question name the plate. The job keeps it for its queue copies and after a restart. A plate
+sliced plates is refused until you choose one; the refusal lists its plates. The estimate and the
+Start question name the plate. The job keeps it for its queue copies and after a restart. A plate
 number is refused for every other file and printer.
 
 For other printers, a sliced 3MF is treated as a project and sliced again. In the queue, an already
@@ -1660,6 +1681,7 @@ kind = "prusalink"
 id = "mini"
 name = "Workbench MINI"
 model = "Original Prusa MINI & MINI+"
+sliced_for = ["MINI"] # the name that sliced files give this machine
 url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"

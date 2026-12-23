@@ -503,7 +503,15 @@ impl Backend for Simulated {
                 self.check_stl(printer, &options)?;
             }
             let sliced = crate::sliced::read(input, profile, &options).await?;
-            let estimate = if let Some(sliced) = sliced {
+            let estimate = if let Some(mut sliced) = sliced {
+                let bytes = crate::safety::file_bytes(input).await?;
+                let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
+                crate::sliced_model::check(
+                    profile,
+                    &bytes,
+                    three_mf.then_some(sliced.plate),
+                    &mut sliced.estimate,
+                )?;
                 sliced.estimate
             } else if self.sliced_only.contains(printer) {
                 return Err(crate::sliced::needs_slicer());

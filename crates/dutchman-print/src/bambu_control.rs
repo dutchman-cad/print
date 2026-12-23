@@ -101,6 +101,8 @@ pub(super) fn check_materials(
     let gcode = entry(&mut zip, &plate_path(plate), 64 << 20)?;
     let text = std::str::from_utf8(&gcode)
         .map_err(|_| refuse("Use text plate G-code in the sliced 3MF."))?;
+    // Refuses lines that this check and the printer could read differently.
+    let _ = crate::gcode_lines::lines(text.as_bytes())?;
     let scalar = |v: &Value| -> Option<String> {
         let v = if let Some(a) = v.as_array() {
             if a.len() != 1 {
@@ -245,18 +247,19 @@ pub(crate) fn start_payload(
     // Tool selections must fit the declared list, even when settings omit unused tools.
     let text = std::str::from_utf8(&gcode)
         .map_err(|_| refuse("Use text plate G-code in the sliced 3MF."))?;
-    for line in text.lines() {
-        if let Some(tool) = line
-            .trim()
-            .strip_prefix('T')
-            .and_then(|s| s.split_whitespace().next())
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if tool < 254 && tool >= filaments.len() {
-                return Err(refuse(
-                    "Plate tool selection exceeds its filament metadata. Prepare and review again.",
-                ));
-            }
+    for line in crate::gcode_lines::lines(text.as_bytes())? {
+        let tool = match crate::gcode_lines::tool(crate::gcode_lines::command(line)) {
+            crate::gcode_lines::Tool::Other => continue,
+            crate::gcode_lines::Tool::Unreadable => None,
+            crate::gcode_lines::Tool::Select(digits) => std::str::from_utf8(digits)
+                .ok()
+                .and_then(|d| d.parse::<usize>().ok()),
+        };
+        let tool = tool.ok_or_else(|| Error::Refused(crate::gcode_lines::TOOL.into()))?;
+        if tool < 254 && tool >= filaments.len() {
+            return Err(refuse(
+                "Plate tool selection exceeds its filament metadata. Prepare and review again.",
+            ));
         }
     }
     let use_ams = !config.ams_mapping.is_empty();

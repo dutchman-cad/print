@@ -13,6 +13,8 @@ pub struct Fake {
     pub pem: String,
     pub credentials: Arc<AtomicUsize>,
     pub received: Arc<AtomicUsize>,
+    /// The bytes of the last upload.
+    pub contents: Arc<std::sync::Mutex<Vec<u8>>>,
     pub resumed: Arc<AtomicUsize>,
     pub deleted: Arc<AtomicUsize>,
     pub block_upload: Arc<AtomicBool>,
@@ -76,6 +78,8 @@ impl Fake {
         let credentials = Arc::new(AtomicUsize::new(0));
         let received = Arc::new(AtomicUsize::new(0));
         let resumed = Arc::new(AtomicUsize::new(0));
+        let contents = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stored = contents.clone();
         let deleted = Arc::new(AtomicUsize::new(0));
         let block_upload = Arc::new(AtomicBool::new(false));
         let entered = Arc::new(tokio::sync::Notify::new());
@@ -172,6 +176,7 @@ impl Fake {
                                     let _ = data.read_to_end(&mut bytes).await;
                                 }
                                 length.store(bytes.len(), Ordering::SeqCst);
+                                stored.lock().unwrap().clone_from(&bytes);
                                 if blocking.load(Ordering::SeqCst) {
                                     arrival.notify_one();
                                     continuation.notified().await;
@@ -228,6 +233,7 @@ impl Fake {
             pem,
             credentials,
             received,
+            contents,
             resumed,
             deleted,
             block_upload,

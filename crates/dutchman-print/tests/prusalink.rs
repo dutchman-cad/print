@@ -3089,3 +3089,9 @@ async fn sliced_gcode_starts_and_stops_without_a_slicer() {
     sliced::stop(&started).await;
     assert_eq!(f.count(Method::PUT).await, 1);
 }
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "GET /api/v1/storage").await;
+}
