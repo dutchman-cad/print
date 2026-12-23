@@ -80,8 +80,8 @@ pub struct Safety {
     starts: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     history_pending: Arc<crate::history_pending::Pending>,
     history_poll: Arc<Mutex<()>>,
-    // Prints found started when this run loaded them, and when it first looked.
-    history_awaiting: Arc<std::sync::Mutex<HashMap<String, std::time::Duration>>>,
+    // Prints found started when this run loaded them: their Start time, and when it first looked.
+    history_awaiting: Arc<std::sync::Mutex<HashMap<String, Awaiting>>>,
     history_tasks: Arc<tokio::sync::Semaphore>,
     history_retry: Arc<std::sync::Mutex<std::collections::VecDeque<HistoryTask>>>,
     #[cfg(test)]
@@ -585,6 +585,11 @@ impl Safety {
         let Some(root) = &self.history_root else {
             return Ok(());
         };
+        // Losing track of a print never overrides a Stop or Cancel.
+        let lost = outcome == Some("unresolved_after_restart");
+        if lost && self.stops.lock().await.contains_key(&job.id) {
+            return Ok(());
+        }
         // Stop marks its records under the same lock before it leaves flight, so a record read
         // here is either already marked or has its Stop still in flight.
         let (mut record, stopping) = {
@@ -602,6 +607,9 @@ impl Safety {
             JobState::Ended => "ended",
             _ => return Ok(()),
         };
+        if lost && stopping {
+            return Ok(());
+        }
         // The printer can report the job ended before its Stop returns. Leave the record
         // pending: the Stop's own history task, or the next poll, writes the outcome.
         if stopping && outcome.is_none() && terminal == "cancelled" && record.outcome != "stopped" {
@@ -609,9 +617,11 @@ impl Safety {
         }
         let stopped = terminal == "cancelled"
             && (record.outcome == "stopped" || self.stopped_elsewhere(&record).await);
-        record.outcome = outcome
-            .unwrap_or(if stopped { "stopped" } else { terminal })
-            .into();
+        if !(lost && record.outcome == "stopped") {
+            record.outcome = outcome
+                .unwrap_or(if stopped { "stopped" } else { terminal })
+                .into();
+        }
         record.ended_at = crate::history::now();
         record.duration_seconds = record.started_at.as_deref().and_then(|start| {
             let start = crate::history::parse_time(start).ok()?;
@@ -641,6 +651,15 @@ impl Safety {
     }
     async fn history_records(&self, restarting: bool) -> Vec<crate::history::Record> {
         let records = self.history_pending.records.lock().await;
+        // Forget prints that were recorded or whose job id has been used again.
+        self.history_awaiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|id, (started, _)| {
+                records
+                    .get(id)
+                    .is_some_and(|record| record.started_at.as_ref() == Some(started))
+            });
         records
             .values()
             .filter(|r| restarting || r.started_at.is_some())
@@ -732,21 +751,21 @@ impl Safety {
         record: &crate::history::Record,
         restarting: bool,
     ) -> Option<std::time::Duration> {
-        record.started_at.as_ref()?;
+        let started = record.started_at.as_ref()?;
         let id = record.job_id.as_ref()?;
         let mut awaiting = self
             .history_awaiting
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if restarting {
-            Some(
-                *awaiting
-                    .entry(id.clone())
-                    .or_insert_with(|| self.clock.now()),
-            )
-        } else {
-            awaiting.get(id).copied()
+            awaiting
+                .entry(id.clone())
+                .or_insert_with(|| (started.clone(), self.clock.now()));
         }
+        awaiting
+            .get(id)
+            .filter(|(first, _)| first == started)
+            .map(|(_, since)| *since)
     }
     async fn history_read(&self, printer: &str, id: &str, restored: bool) -> Result<Job, Error> {
         let job = self.inner.job(id).await?;
@@ -1701,6 +1720,9 @@ impl Backend for Safety {
 }
 
 /// A job the backend no longer knows. Its history record already holds the rest.
+/// A restored print's Start time, and when this run first looked for it.
+type Awaiting = (String, std::time::Duration);
+
 // A print loaded at a restart stays pending this long after its Start while it cannot be read.
 const UNRESOLVED_DAYS: i64 = 7;
 // An older one still waits this long in each run, as a computer often starts before its network.
@@ -2522,6 +2544,9 @@ mod tests {
 
     struct BlockingStart {
         unreachable: std::sync::atomic::AtomicBool,
+        hold_job: std::sync::atomic::AtomicBool,
+        job_entered: tokio::sync::Semaphore,
+        job_release: tokio::sync::Semaphore,
         command_lock: Mutex<()>,
         bounded_controls: std::sync::atomic::AtomicBool,
         reword_unsent: std::sync::atomic::AtomicBool,
@@ -2558,6 +2583,9 @@ mod tests {
                 bounded_controls: std::sync::atomic::AtomicBool::new(false),
                 reword_unsent: std::sync::atomic::AtomicBool::new(false),
                 unreachable: std::sync::atomic::AtomicBool::new(false),
+                hold_job: std::sync::atomic::AtomicBool::new(false),
+                job_entered: tokio::sync::Semaphore::new(0),
+                job_release: tokio::sync::Semaphore::new(0),
                 reported_state: std::sync::Mutex::new(None),
                 fleet: vec!["one".into(), "two".into()],
                 controls: Mutex::new(Vec::new()),
@@ -2819,6 +2847,14 @@ mod tests {
             Box::pin(async move {
                 if self.delayed_job.load(Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if self.hold_job.swap(false, Ordering::SeqCst) {
+                    self.job_entered.add_permits(1);
+                    timeout(Duration::from_secs(30), self.job_release.acquire())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .forget();
                 }
                 if self.unreachable.load(Ordering::SeqCst) {
                     return Err(Error::Unavailable);
@@ -4022,6 +4058,106 @@ mod tests {
             outcomes(&safety, dir.path()).await,
             ["unresolved_after_restart"]
         );
+    }
+
+    // The restart's read of job0 is left waiting for the printer's answer.
+    async fn held_restart_read(
+        dir: &Path,
+        backend: &Arc<BlockingStart>,
+    ) -> (Safety, tokio::task::JoinHandle<()>) {
+        let safety = restarted(dir, backend).await;
+        backend.hold_job.store(true, Ordering::SeqCst);
+        let poll = tokio::spawn({
+            let safety = safety.clone();
+            async move { safety.poll_history(true).await.unwrap() }
+        });
+        timeout(Duration::from_secs(30), backend.job_entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        (safety, poll)
+    }
+
+    #[tokio::test]
+    async fn stop_during_a_restart_read_is_recorded_as_stopped() {
+        // The read finds the job gone while Stop is still out, or ready after Stop returned.
+        for gone in [true, false] {
+            let (dir, backend) = started_before_restart().await;
+            if !gone {
+                backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ready;
+            }
+            let (safety, poll) = held_restart_read(dir.path(), &backend).await;
+            backend.hold_stop.store(usize::from(gone), Ordering::SeqCst);
+            let stop = tokio::spawn({
+                let safety = safety.clone();
+                async move { safety.stop("one", "", "", None).await }
+            });
+            if gone {
+                timeout(Duration::from_secs(30), backend.stop_entered.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .forget();
+                backend.jobs.lock().await.clear();
+                backend.job_release.add_permits(1);
+                poll.await.unwrap();
+                backend.stop_release.add_permits(1);
+                stop.await.unwrap().unwrap();
+            } else {
+                stop.await.unwrap().unwrap();
+                safety.flush_history().await;
+                backend.job_release.add_permits(1);
+                poll.await.unwrap();
+            }
+            assert_eq!(outcomes(&safety, dir.path()).await, ["stopped"], "{gone}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_during_a_restart_read_is_recorded_as_cancelled() {
+        let (dir, backend) = started_before_restart().await;
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ready;
+        let (safety, poll) = held_restart_read(dir.path(), &backend).await;
+        backend.hold_cancel_send.store(true, Ordering::SeqCst);
+        let cancel = tokio::spawn({
+            let safety = safety.clone();
+            async move { safety.cancel("job0").await }
+        });
+        timeout(Duration::from_secs(30), backend.cancel_entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        backend.job_release.add_permits(1);
+        poll.await.unwrap();
+        backend.cancel_release.add_permits(1);
+        cancel.await.unwrap().unwrap();
+        assert_eq!(outcomes(&safety, dir.path()).await, ["cancelled"]);
+    }
+
+    #[tokio::test]
+    async fn a_job_id_used_again_is_not_treated_as_restored() {
+        let (dir, backend) = started_before_restart().await;
+        backend.unreachable.store(true, Ordering::SeqCst);
+        let safety = restarted(dir.path(), &backend).await;
+        safety.poll_history(true).await.unwrap();
+        backend.unreachable.store(false, Ordering::SeqCst);
+        backend.jobs.lock().await.clear();
+        let path = dir.path().join("reviewed.3mf");
+        safety
+            .prepare("job0", &path, "one", Options::default())
+            .await
+            .unwrap();
+        safety.clear("one").await.unwrap();
+        backend.release.add_permits(1);
+        safety.start("job0").await.unwrap();
+        safety.flush_history().await;
+        // Just after Start the job can still read as ready.
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ready;
+        safety.poll_history(false).await.unwrap();
+        assert!(outcomes(&safety, dir.path()).await.is_empty());
+        assert!(safety.history_awaiting.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

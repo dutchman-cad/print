@@ -962,12 +962,13 @@ results are archived before expired snapshots are removed. A restart preserves h
 
 A print that was started before a restart stays pending while its printer cannot be read:
 switched off, out of reach, or not signed in yet. It gets its real outcome once the printer
-answers, also after more restarts. A single `unresolved_after_restart` record is written
-instead when the printer answers but the job cannot be matched, or when the printer still
-cannot be read seven days after Start (and at least ten minutes after the current run first
-looked). This does not change tracked machine state, authorize a control, or retry Start.
-Known active jobs stay tracked through normal service expiry until a terminal outcome is
-observed.
+answers, also after more restarts. For a print that finished while its printer could not be
+read, the end time and duration are those of when Print saw the answer. A single
+`unresolved_after_restart` record is written instead when the printer answers but the job
+cannot be matched, or when the printer still cannot be read seven days after Start (and at
+least ten minutes after the current run first looked). This does not change tracked machine
+state, authorize a control, or retry Start. Known active jobs stay tracked through normal
+service expiry until a terminal outcome is observed.
 
 Records contain metadata only: no file contents, credentials, confirmation values, backend
 addresses, or local directory paths. Input labels are basenames, limited to 256 bytes;
