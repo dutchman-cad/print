@@ -2151,8 +2151,8 @@ async fn a_saved_plate_survives_copies_and_restarts() {
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved[copy.as_str()]["plate"], 2);
-    assert_eq!(saved[one]["plate"], 1);
-    saved[one].as_object_mut().unwrap().remove("plate");
+    // Plate 1 is left out, as in jobs saved by earlier versions, and still starts plate 1 below.
+    assert!(saved[one].is_object() && saved[one].get("plate").is_none());
     saved[two]["plate"] = json!(3);
     std::fs::write(&path, saved.to_string()).unwrap();
     c.backend.shutdown().await.unwrap();
