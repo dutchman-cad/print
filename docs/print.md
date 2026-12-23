@@ -479,6 +479,7 @@ or vendor software; read fresh status and confirm again when the running job cha
 dutchman-print find
 dutchman-print init
 dutchman-print --config config.toml config-check
+dutchman-print --config config.toml config-check --slicer
 dutchman-print --config config.toml printers
 dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
@@ -557,7 +558,7 @@ checked with the same loader every other command uses; a refused answer shows th
 message and writes nothing. Credentials go only into the file, never into the output.
 `init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
 give `--read-certificate` or answer yes to that question. It never runs the slicer, and does not
-check that the slicer or the preset names exist. Its last lines name the next commands: `printers` to read
+check that the slicer or the preset names exist; `config-check --slicer` does. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
@@ -572,8 +573,25 @@ can do with each printer and with which slicer, and where each slicer's executab
 shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
 there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
 first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
-data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives the same report as
-`config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+data folder, or Bambu `ca_file`. Preset names are checked only with `--slicer`. `--json` gives the
+same report as `config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+
+`config-check --slicer` also looks for everything your slicers need: each slicer's program, even
+when no printer uses that slicer; the presets of every printer that slices; and Cura's definition
+and settings files, which must be valid JSON and at most 64 MiB together. It looks where preparing
+a job looks, and still starts no program, contacts no printer, and writes nothing. Each item gets
+one line:
+
+| Result | Meaning |
+|---|---|
+| `Found` | It is there. |
+| `Missing` | It is not there, or a Cura file is not valid JSON or too large. The line names the setting to change. The exit status is 1. |
+| `Cannot tell` | Print cannot be sure, and the line says why: a PrusaSlicer name that is not one of your own presets (it may be a system preset), two OrcaSlicer presets with the same name, or a file or folder that cannot be read. This alone does not change the exit status. |
+
+With `--json`, the items are in `slicer_checks`, each with `slicer`, `printer` (null for programs
+and Cura files), `key`, `value`, `result` (`found`, `missing`, or `cannot_tell`), and `message`
+(null when found). When the config itself is refused, presets are not checked, but programs and
+Cura files are if the file can be read as TOML.
 
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
