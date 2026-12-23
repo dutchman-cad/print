@@ -77,6 +77,17 @@ enum Command {
     Init(Box<dutchman_print::init::Flags>),
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// List the preset names installed for each configured slicer. Runs no slicer.
+    Profiles {
+        /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
+        #[arg(long, value_name = "NAME")]
+        slicer: Option<String>,
+        /// List only one kind of preset.
+        #[arg(long, value_enum)]
+        kind: Option<dutchman_print::slicer::profiles::Kind>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List printers.
     Printers {
         #[arg(long)]
@@ -282,7 +293,9 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         }
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
-            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
+            Some("check" | "history" | "printers" | "profiles" | "fingerprint") => {
+                values.any(|v| v == "--json")
+            }
             _ => false,
         };
     }
@@ -342,6 +355,20 @@ async fn run(args: Args) -> Result<(), CliError> {
         return Ok(());
     }
     let config = config::Config::load(&path)?;
+    if let Command::Profiles { slicer, kind, json } = &args.command {
+        let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
+        if *json {
+            output(&report)?;
+        } else {
+            print!("{}", report.text());
+        }
+        if report.failed() {
+            return Err(
+                "Some presets could not be listed. Fix the problem shown in the list.".into(),
+            );
+        }
+        return Ok(());
+    }
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
@@ -799,6 +826,7 @@ async fn command(
             Command::Init(_)
             | Command::Queue(_)
             | Command::Printers { .. }
+            | Command::Profiles { .. }
             | Command::Serve { .. }
             | Command::Fingerprint { .. } => {}
         }
