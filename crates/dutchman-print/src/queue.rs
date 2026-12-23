@@ -1924,6 +1924,7 @@ mod cura_matching_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let entry = Entry {
@@ -1935,6 +1936,7 @@ mod cura_matching_tests {
             reason: None,
             prepared: None,
             attempted: false,
+            copy: None,
         };
         for (id, _, expected) in printers {
             let mut printer = crate::backend::coverage_tests::printer();
