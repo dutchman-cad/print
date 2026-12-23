@@ -27,10 +27,12 @@ impl Observation {
     /// Whether the printer is still in the situation the person confirmed. Start and clear
     /// need the same observation; pause, resume and cancel need the same state and job, since
     /// progress and temperatures move while a print runs and stopping it must stay possible.
+    /// Stop needs only the same job: it may go from heating to printing, or pause, meanwhile.
+    /// Whether that job is still live is checked again before anything is sent.
     fn matches(&self, confirmed: &Observation, action: &str) -> bool {
         match action {
             "pause" | "resume" | "cancel" | "stop" => {
-                self.state == confirmed.state
+                (action == "stop" || self.state == confirmed.state)
                     && self.job_id == confirmed.job_id
                     && self.job_name == confirmed.job_name
                     && self.job_path == confirmed.job_path
@@ -970,6 +972,51 @@ mod coverage_tests {
                 ));
             } else {
                 assert!(matches!(result, Err(Error::NotSent(_))), "{change}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_stop_survives_a_state_change_of_the_same_job() {
+        use PrinterState::*;
+        for (action, before, after) in [
+            ("stop", Busy, Printing),
+            ("stop", Printing, Paused),
+            ("stop", Printing, Error),
+            ("pause", Printing, Busy),
+            ("resume", Paused, Printing),
+        ] {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = before;
+            printer.job_id = Some("live".into());
+            printer.job_name = Some("Part".into());
+            let input = Intent {
+                action: action.into(),
+                ..intent()
+            };
+            let c = Confirmations::new(None);
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer.clone(), None)));
+            let challenge = c
+                .issue(
+                    &safety,
+                    input.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(60),
+                )
+                .await
+                .unwrap();
+            printer.state = after;
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+            let result = c
+                .consume(&safety, &challenge.id, &input, None, Duration::ZERO)
+                .await;
+            if action == "stop" {
+                assert_eq!(result.unwrap().state, after, "{before} to {after}");
+            } else {
+                assert!(
+                    matches!(result, Err(super::Error::NotSent(_))),
+                    "{action}, {before} to {after}"
+                );
             }
         }
     }

@@ -691,8 +691,9 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
-live name, and optional live file path must still match.
+For cancel, Stop, pause, and resume, progress and detail may advance; live identity, live name,
+and optional live file path must still match. The state must match too, except for Stop: the same
+job can still be stopped after it goes from heating to printing, or pauses.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report [`sent: false`](#how-the-service-knows-nothing-was-sent) in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.

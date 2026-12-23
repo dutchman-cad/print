@@ -47,8 +47,8 @@ acknowledgement. It is available for a live job in the printing, paused, attenti
 error state where the printer's `controls` includes `stop`. The printer has to report which
 job it is. If it does not report the job's name, the question says the name is not known.
 With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
-use its own controls. A job that goes from busy to printing after you were asked counts as
-changed: nothing is sent, and you confirm again.
+use its own controls. Your confirmation still counts if the same job goes from busy to printing
+in the meantime. If another job is running by then, nothing is sent, and you confirm again.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
@@ -867,8 +867,8 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
-live job identity, name, and optional file path must still match.
+For Cancel, Stop, pause, and resume, progress and detail may change; the live job identity, name,
+and optional file path must still match. The printer state must match too, except for Stop.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report `sent: false` in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
