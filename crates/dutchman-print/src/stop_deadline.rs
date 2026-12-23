@@ -19,7 +19,7 @@ pub(crate) struct Budget {
 }
 tokio::task_local! { static CURRENT: Budget; }
 /// The only preliminary command under a Stop or Cancel budget is Duet's pause.
-pub(crate) const PAUSE_SENT: &str = "A pause was sent to the printer, but Stop was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls.";
+pub(crate) const PAUSE_SENT: &str = "A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls.";
 const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
 fn expired() -> Error {
     Error::NotSent(EXPIRED.into())
