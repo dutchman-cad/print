@@ -63,6 +63,7 @@ pub mod simulated;
 mod sliced;
 mod sliced_model;
 pub mod slicer;
+pub mod slicer_upload;
 pub mod snapmaker;
 mod status_detail;
 pub mod upload;

@@ -10,6 +10,8 @@ Not released yet. Tested against simulated printers.
 
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
+- Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), to review and
+  start in Print. Off by default, and not tried with a real slicer yet.
 - Review and confirm each machine action, with a bed check before every start.
   Only one Start per printer runs at a time; Stop never waits for it.
 - Keep persistent print history and bed-clear acknowledgements; filter them through

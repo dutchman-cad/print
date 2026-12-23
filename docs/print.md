@@ -133,6 +133,7 @@ IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. 
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
 to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+`slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
 `ams_mapping` defaults to an empty map. Named slicers are limited to 64.
@@ -429,6 +430,58 @@ For other printers, a sliced 3MF is treated as a project and sliced again. In th
 sliced file stays with [the printer it was added for](#print-farm-queue).
 
 This is tested with made-up files and simulated printers, not yet with files from real slicers.
+
+### Upload from a slicer
+
+PrusaSlicer and OrcaSlicer can send a sliced file to an OctoPrint host with their own Upload button.
+`serve` can take that upload, so the job appears in Print, ready for you to review and start.
+
+**Not tried with a real slicer yet.** The steps below, and the names in the slicers' windows, may
+differ in your version.
+
+1. Make a random key of 16 to 256 letters, digits, or symbols for each printer, for example with
+   `openssl rand -hex 16`. Do not reuse a password or a printer's own key.
+2. Add this to the [config](#config), with your printer ids, then restart `serve`:
+
+   ```toml
+   [slicer_upload]
+   enabled = true
+
+   [slicer_upload.keys]
+   workbench = "the key you made for workbench"
+   ```
+
+   The key decides which printer gets the file, so every printer needs its own.
+3. Enter the printer in the slicer:
+
+   | Setting | PrusaSlicer | OrcaSlicer |
+   |---|---|---|
+   | Where | Printers tab, the gear beside the printer, Add physical printer | The connection button beside the printer |
+   | Host Type | OctoPrint | Octo/Klipper |
+   | Hostname, IP or URL | `http://127.0.0.1:8730/slicer` | `http://127.0.0.1:8730/slicer` |
+   | API Key | The printer's key | The printer's key |
+
+   If Print runs on another computer, use its address instead of `127.0.0.1`, and see `--listen` in
+   [Server settings and hardening](#server-settings-and-hardening).
+4. Press Test. Then slice, send the file to the printer, and choose **Upload**, not "Upload and Print".
+5. Review and start the job in Print as usual.
+
+**An upload never starts a print.** "Upload and Print" is refused with a message and the file is not
+kept. Slicers show nothing about an upload that worked, so you would otherwise wait for a print that
+does not begin.
+
+- **Files.** The same [already sliced files](#already-sliced-files), checks, and limits as everywhere
+  else: text `.gcode`, or a sliced `.gcode.3mf` for a Bambu printer. For PrusaSlicer, turn off binary
+  G-code first. Print does not slice a project or an STL that arrives this way.
+- **With a service password.** A slicer sends only its key. The key replaces
+  `DUTCHMAN_PRINT_PASSWORD` for the test and the upload, and opens nothing else: it cannot list
+  printers, read jobs, or start or stop anything. Every other route still asks for the password.
+- **Wrong keys.** They are refused, but tries are not counted or slowed down; the same is true for the
+  password. Use a long random key.
+- **On a network.** The key and the file cross plain HTTP unencrypted. Use an HTTPS reverse proxy on a
+  network you do not trust.
+- **What does not work.** Only the test and the upload are there, so a slicer's printer page or live
+  status stays empty. Cura needs an add-on for OctoPrint that asks for more; it is not supported yet.
 
 ### Estimates and previews
 
@@ -1172,7 +1225,8 @@ CLI commands also close their connections after saving state.
 
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
-except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
+except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set. The two routes for
+[uploads from a slicer](#upload-from-a-slicer) take a printer's key instead.
 
 | Route | Result |
 |---|---|
@@ -1446,9 +1500,10 @@ dutchman-print --data-dir ~/print-data serve --log-file ~/print-data/print.log
 Each message still goes to the window, and to the file as one line that starts with the time
 in UTC.
 
-- **Private values.** Keys, passwords, access codes, serial numbers, and printer addresses from
-  the config, and the service password, become `[redacted]`. Values shorter than four
-  characters are hidden only as whole words. Printer ids and job ids stay.
+- **Private values.** Keys, including those for slicer uploads, passwords, access codes, serial
+  numbers, and printer addresses from the config, and the service password, become `[redacted]`.
+  Values shorter than four characters are hidden only as whole words. Printer ids and job ids
+  stay.
 - **Who can read it.** Only your account on Linux and macOS (mode `0600`). On Windows the file
   has the same access rules as its folder, so choose a folder only you can read.
 - **Size.** At 5 MB the file is renamed to `PATH.1`, replacing the older one, and a new file
