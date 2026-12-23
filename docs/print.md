@@ -2976,7 +2976,8 @@ envelopes. Repetier API-key reply validation is covered by its existing target. 
 
 `dutchman-print serve` can run a program of yours when a print ends or a printer needs
 attention. This is off unless the config has a `[notify]` table. This example works offline:
-it adds one line to a file for each event.
+it adds one line to a file for each event. Replace `/home/you` with your own home folder; do not
+use a folder that other people can write to, such as `/tmp`.
 
 ```toml
 [backend]
@@ -2989,7 +2990,7 @@ model = "Example printer"
 fail_after_seconds = 5
 
 [notify]
-command = ["/usr/bin/tee", "-a", "/tmp/print-events.jsonl"]
+command = ["/usr/bin/tee", "-a", "/home/you/print-events.jsonl"]
 events = ["done", "failed", "stopped", "attention"]
 timeout_seconds = 10
 ```
@@ -3014,7 +3015,8 @@ about ten more:
 | `failed` | `failed` | The print failed. |
 | `stopped` | `stopped` or `cancelled` | The print was ended by Stop or Cancel. A job cancelled before Start gives no event. |
 | `attention` | `attention` or `error` | The printer began to report that state. |
-| `attention` | `ended` or `unresolved_after_restart` | The print ended, but Print cannot tell how. Look at the printer. |
+| `attention` | `ended` | The print ended, but Print cannot tell how. Look at the printer. |
+| `attention` | `unresolved_after_restart` | Print lost track of this print around a restart. Look at the printer. |
 
 The program gets the event as one line of JSON on standard input. `job_name` is null when
 unknown, and `time` is UTC. The event has no addresses, keys, serial numbers, or file paths.

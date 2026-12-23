@@ -408,8 +408,12 @@ impl Notifier {
         }
         #[cfg(unix)]
         command.process_group(0);
-        // Starting a program from a slow disk must not hold up the service's own threads.
-        let mut child = tokio::task::spawn_blocking(move || command.spawn())
+        // Starting a program from a slow disk must not hold up the service or its shutdown.
+        let runtime = tokio::runtime::Handle::current();
+        let mut child = detached(move || {
+            let _runtime = runtime.enter();
+            command.spawn()
+        })
             .await
             .map_err(|_| "Cannot run the notification program. Printing is not affected.")?
             .map_err(|e| {
@@ -468,9 +472,10 @@ impl Notifier {
                 .map(|file| (file.len(), file.modified().ok()));
             // Read the journal only when it changed.
             if stamp.is_some() && stamp != last {
-                last = stamp;
                 match history::journal(&self.root).await {
                     Ok(records) => {
+                        // A failed read is tried again, though the file stays as it is.
+                        last = stamp;
                         failed = false;
                         if self.take_records(&records) {
                             self.save().await;
@@ -565,6 +570,22 @@ impl Notifier {
         }
         changed
     }
+}
+
+/// Runs on a thread of its own. At shutdown the runtime waits for its blocking pool without a
+/// limit, so work that may hang on a dead disk must not go there.
+async fn detached<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    let (send, result) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("notify-start".into())
+        .spawn(move || {
+            let _ = send.send(work());
+        })?;
+    result
+        .await
+        .map_err(|_| std::io::Error::other("the start did not finish"))
 }
 
 /// The event and outcome for a record, or None when no print ended.

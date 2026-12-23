@@ -8,6 +8,25 @@ fn config(notify: &str) -> Result<crate::config::Config, String> {
 }
 
 #[test]
+fn shutdown_does_not_wait_for_a_start_that_hangs() {
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let start = detached(move || blocked.recv_timeout(Duration::from_secs(60)).is_ok());
+        assert!(tokio::time::timeout(Duration::from_millis(10), start)
+            .await
+            .is_err());
+    });
+    let began = std::time::Instant::now();
+    drop(runtime);
+    assert!(began.elapsed() < Duration::from_secs(30));
+    drop(release);
+}
+
+#[test]
 fn off_unless_configured_and_defaults() {
     assert!(Settings::from_config(&config("").unwrap()).is_none());
     // Joined with the test folder so that the path is absolute on every system.
@@ -354,6 +373,32 @@ mod programs {
             drop(next);
             settle().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_journal_read_is_tried_again_while_the_file_is_unchanged() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (command, out) = program(root, APPEND);
+        let backend: Arc<dyn Backend> = backend();
+        let notifier = start(settings(command, 10), root.into(), &backend, TICK);
+        position_saved(root).await;
+        // The journal appears unreadable, then only its permissions change.
+        let other = tempfile::tempdir().unwrap();
+        let ended = record("new", "done", history::now());
+        history::append(other.path(), &ended).await.unwrap();
+        let ready = other.path().join("history.jsonl");
+        std::fs::set_permissions(&ready, std::fs::Permissions::from_mode(0o0)).unwrap();
+        let journal = root.join("history.jsonl");
+        std::fs::rename(&ready, &journal).unwrap();
+        until("the failed read", || {
+            !notifier.logged.lock().unwrap().is_empty()
+        })
+        .await;
+        std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600)).unwrap();
+        until("the event", || lines(&out).len() == 1).await;
+        assert_eq!(lines(&out)[0]["job_name"], "Part new");
     }
 
     #[tokio::test]
