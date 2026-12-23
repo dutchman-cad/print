@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt as _;
 use tower::ServiceExt as _;
 
-const FARM: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\n[[printers]]\nid='second'\nname='Second'\nmodel='Example'\n";
+const FARM: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example MK9'\n[[printers]]\nid='second'\nname='Second'\nmodel='Example MK9'\n";
 const GCODE: &str = "; estimated printing time (normal mode) = 1m\n; filament used [mm] = 120\nG1 X0\n; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
 
 #[derive(Default)]
@@ -298,7 +298,10 @@ fn the_jobs_command_lists_them_and_queue_add_takes_an_id() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir(&data).unwrap();
+    // The router starts its watchers on the runtime.
+    let entered = runtime.enter();
     let app = app(&data, Arc::default(), false);
+    drop(entered);
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
