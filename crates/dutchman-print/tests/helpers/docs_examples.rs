@@ -7,7 +7,7 @@ const FRAGMENTS: &[(usize, &str, &str)] = &[
     (
         3,
         "[slicer]",
-        "Cura table replaces the slicer in a complete configuration",
+        "Cura example names definition and settings files that must exist",
     ),
     (
         4,

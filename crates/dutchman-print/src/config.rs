@@ -624,6 +624,7 @@ impl Config {
                     );
                 }
                 if !sliceless(printer)
+                    && self.uses_preset_names(printer)
                     && [
                         &printer.printer_profile,
                         &printer.print_profile,
@@ -639,7 +640,18 @@ impl Config {
             }
             // Print never slices for monitoring-only kinds, so they take no slicer.
             if (self.backend.kind == "printers" || self.backend.slice) && !sliceless(printer) {
-                self.slicer_for(printer)?;
+                let slicer = self.slicer_for(printer)?;
+                if slicer.kind == "cura"
+                    && [
+                        &printer.printer_profile,
+                        &printer.print_profile,
+                        &printer.filament_profile,
+                    ]
+                    .iter()
+                    .any(|p| p.is_some())
+                {
+                    return Err(crate::slicer::CURA_NAMES.into());
+                }
             }
             for name in [
                 &printer.printer_profile,
@@ -672,6 +684,21 @@ impl Config {
             }
         }
         Ok(())
+    }
+    /// Whether this printer's slicer takes preset names; Cura uses its own files instead.
+    /// While the choice is unresolved and could be Cura, the slicer error comes first.
+    fn uses_preset_names(&self, printer: &Printer) -> bool {
+        match self.slicer_for(printer) {
+            Ok(slicer) => slicer.kind != "cura",
+            Err(_) => {
+                matches!(printer.kind.as_deref(), Some("prusalink" | "bambu"))
+                    || !self
+                        .slicer
+                        .iter()
+                        .chain(self.slicers.values())
+                        .any(|slicer| slicer.kind == "cura")
+            }
+        }
     }
     /// Resolves an explicit name or the sole compatible slicer.
     pub fn slicer_for(&self, printer: &Printer) -> Result<&crate::slicer::Config, String> {

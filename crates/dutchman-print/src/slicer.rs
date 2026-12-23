@@ -1,5 +1,6 @@
 //! External slicer commands. Presets belong to the installed slicer.
 
+pub(crate) mod cura;
 #[doc(hidden)]
 pub mod output;
 pub mod profiles;
@@ -13,6 +14,9 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::backend::{Estimate, Options};
+
+/// Refused wherever a preset name meets Cura: at load, for a job, and before slicing.
+pub(crate) const CURA_NAMES: &str = "Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.";
 
 // process_group(0) makes the child's PID its group ID. Keep this independent
 // of Child::id(), which becomes None after wait reaps a wrapper that exited.
@@ -119,6 +123,11 @@ impl Slicer {
         Ok(Self { config, executable })
     }
 
+    /// What tells this setup apart when it has no preset names.
+    pub(crate) fn setup(&self) -> Option<String> {
+        cura::setup(&self.config)
+    }
+
     /// Runs in the input's private job folder. The caller chooses the printer's file kind.
     pub async fn prepare(
         &self,
@@ -195,7 +204,7 @@ impl Slicer {
             }
         } else if self.config.kind == "cura" {
             if profiles.iter().any(|profile| profile.is_some()) {
-                return Err("Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.".into());
+                return Err(CURA_NAMES.into());
             }
             command.arg("slice");
             for path in self.config.definition.iter().chain(&self.config.settings) {

@@ -732,3 +732,19 @@ async fn printer_stop_matches_history_execution_and_filename() {
         .iter()
         .any(|(method, _, _)| method == "DELETE"));
 }
+
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = u1().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(config(&f), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}

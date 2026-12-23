@@ -485,6 +485,24 @@ impl Printers {
             serde_json::json!({"model":p.model,"printer":p.printer_profile,"print":p.print_profile,"material":p.filament_profile}),
         )
     }
+    /// The setup a prepared job is bound to. Preset names identify the other slicers' setups;
+    /// Cura has none, so its files stand in. Without them two Cura setups would look the same.
+    async fn current_profiles(&self, printer: &str) -> Result<Value, Error> {
+        let mut profiles = self.profiles(printer)?;
+        if let Some(slicer) = self.cura(printer) {
+            let files = crate::slicer::cura::fingerprint(slicer)
+                .await
+                .map_err(Error::Refused)?;
+            profiles
+                .as_object_mut()
+                .ok_or(Error::Unavailable)?
+                .insert("cura".into(), files.into());
+        }
+        Ok(profiles)
+    }
+    fn cura(&self, printer: &str) -> Option<&crate::slicer::Config> {
+        self.slicers.get(printer).filter(|s| s.kind == "cura")
+    }
     fn client(&self, printer: &str) -> Result<&Client, Error> {
         self.configs
             .iter()
@@ -1138,7 +1156,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.current_profiles(&target.job.printer).await? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self
@@ -1435,7 +1453,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.current_profiles(&target.job.printer).await? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self
@@ -1545,7 +1563,7 @@ impl Printers {
             if target.attempted || target.job.state != JobState::Ready {
                 return Err(refuse("Start was already attempted. Read status to reconcile it; Start will not be repeated."));
             }
-            if self.profiles(&target.job.printer)? != target.profiles {
+            if self.current_profiles(&target.job.printer).await? != target.profiles {
                 return Err(refuse(
                     "Printer profiles changed. Prepare and review again.",
                 ));
@@ -1588,7 +1606,7 @@ impl Printers {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         let client = self.client(&target.job.printer)?;
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.current_profiles(&target.job.printer).await? != target.profiles {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         ready(&client.snapshot().await?)?;
@@ -1687,6 +1705,10 @@ impl Backend for Printers {
                 name: None,
             },
         ))
+    }
+
+    fn queue_setup(&self, printer: &str) -> Option<String> {
+        crate::slicer::cura::setup(self.slicers.get(printer)?)
     }
 
     fn history_file<'a>(&'a self, id: &'a str) -> Reply<'a, Option<(String, u64)>> {
@@ -1838,7 +1860,9 @@ impl Backend for Printers {
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
-                    if hash(&bytes) != target.digest || self.profiles(printer)? != target.profiles {
+                    if hash(&bytes) != target.digest
+                        || self.current_profiles(printer).await? != target.profiles
+                    {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
                         ));
@@ -1882,7 +1906,7 @@ impl Backend for Printers {
                     check_nozzle(&bytes, &info)?;
                     if hash(&bytes) != target.digest
                         || info != target.info
-                        || self.profiles(printer)? != target.profiles
+                        || self.current_profiles(printer).await? != target.profiles
                     {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
@@ -1929,7 +1953,7 @@ impl Backend for Printers {
                     check_nozzle(&bytes, &info)?;
                     if hash(&bytes) != target.digest
                         || info != target.info
-                        || self.profiles(printer)? != target.profiles
+                        || self.current_profiles(printer).await? != target.profiles
                     {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
@@ -1979,7 +2003,7 @@ impl Backend for Printers {
                     check_nozzle(&bytes, &info)?;
                     if hash(&bytes) != target.digest
                         || info != target.info
-                        || self.profiles(printer)? != target.profiles
+                        || self.current_profiles(printer).await? != target.profiles
                     {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
@@ -2027,7 +2051,7 @@ impl Backend for Printers {
                 check_nozzle(&bytes, &info)?;
                 if hash(&bytes) != target.digest
                     || info != target.info
-                    || self.profiles(printer)? != target.profiles
+                    || self.current_profiles(printer).await? != target.profiles
                 {
                     return Err(refuse(
                         "Prepared file or printer changed. Prepare and review again.",
@@ -2238,6 +2262,14 @@ impl Backend for Printers {
             if let Some(client) = self.snapmaker.get(printer) {
                 return Err(client.refusal());
             }
+            let cura = self.cura(printer).is_some();
+            if cura
+                && (options.printer_profile.is_some()
+                    || options.print_profile.is_some()
+                    || options.filament_profile.is_some())
+            {
+                return Err(refuse(crate::slicer::CURA_NAMES));
+            }
             for (label, selected, configured) in [
                 (
                     "printer",
@@ -2352,21 +2384,36 @@ impl Backend for Printers {
             .map_err(|_| {
                 Error::Failed("Cannot find the slicer. Set slicer.path to its executable.".into())
             })?;
+            let profiles = self.current_profiles(printer).await?;
             let output = slicer
                 .prepare(path, profile, &options, crate::slicer::OutputKind::Gcode)
                 .await
                 .map_err(|_| {
-                    Error::Failed(
-                        "Cannot slice this job. Check the configured slicer profiles.".into(),
-                    )
+                    Error::Failed(if cura {
+                        "Cannot slice this job. Check slicer.path and the Cura definition and settings files.".into()
+                    } else {
+                        "Cannot slice this job. Check the configured slicer profiles.".into()
+                    })
                 })?;
+            if self.current_profiles(printer).await? != profiles {
+                return Err(refuse(
+                    "Cura definition or settings files changed during slicing. Prepare again.",
+                ));
+            }
             let bytes = file_bytes(&output.path).await?;
             if bytes.starts_with(b"GCDE") || bytes.contains(&0) || !bytes.is_ascii() {
                 return Err(refuse(
                     "Use text G-code. Binary G-code support is not established for this printer.",
                 ));
             }
-            check_nozzle(&bytes, &info)?;
+            check_nozzle(&bytes, &info).map_err(|error| match error {
+                Error::Refused(message)
+                    if cura && message.starts_with("Sliced nozzle diameter is missing.") =>
+                {
+                    refuse(CURA_NOZZLE)
+                }
+                error => error,
+            })?;
             let filename = format!("dutchman-{}.gcode", hash(id.as_bytes()));
             let job = Job {
                 detail: None,
@@ -2392,7 +2439,7 @@ impl Backend for Printers {
                     remote: None,
                     attempted: false,
                     filename,
-                    profiles: self.profiles(printer)?,
+                    profiles,
                     history: Value::Null,
                     staged: None,
                     cancelling: false,
@@ -2568,6 +2615,8 @@ pub(crate) fn rename(value: &mut Value, old: &str, new: &str) {
         _ => {}
     }
 }
+
+const CURA_NOZZLE: &str = "CuraEngine did not write the nozzle diameter, so it cannot be checked. Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files. Then prepare again.";
 
 // PrusaSlicer's text output includes the resolved printer setting in its comments.
 fn check_nozzle(bytes: &[u8], info: &Value) -> Result<(), Error> {

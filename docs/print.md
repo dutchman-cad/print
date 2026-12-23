@@ -236,13 +236,52 @@ path = "/path/to/CuraEngine"
 definition = "/path/to/printer.def.json"
 settings = ["/path/to/material.json", "/path/to/quality.json"]
 timeout_seconds = 600
+
+[[printers]]
+kind = "octoprint"
+id = "workbench"
+name = "Workbench printer"
+model = "Your commissioned printer model"
+url = "https://octoprint.example/printing"
+api_key = "REPLACE_WITH_YOUR_OCTOPRINT_USER_OR_APPLICATION_KEY"
+# No printer_profile, print_profile, or filament_profile: Cura uses the files above.
 ```
 
 Cura runs `slice -j <definition> -j <settings> ... -o <output> -l <input>`
 in the private job folder. Files are loaded in order; later settings override earlier
 ones. Paths resolve from Dutchman's working folder and must name existing files.
-At most 32 settings files are accepted. Do not set `datadir` or printer/print/filament
-profile names for Cura. Install any inherited definitions required by your files.
+At most 32 settings files are accepted. Do not set `datadir` for Cura. Install any inherited
+definitions required by your files.
+
+A printer whose slicer is Cura takes no `printer_profile`, `print_profile`, or
+`filament_profile`; the config is refused if one is set, and so is a job that names one. Every
+other slicer needs all three on a real printer. For printers that need different Cura files, add
+one `[slicers.<name>]` table for each set and choose it with `slicer`.
+
+On a real printer, a prepared job is bound to the `path`, `definition`, and ordered `settings`
+paths, and to the content of the definition and settings files. Definitions they inherit and the
+extruder definitions they name count too, when found next to the file naming them or in a
+`CURA_ENGINE_SEARCH_PATH` folder. If any of these changes, Start is refused: prepare and review
+the job again. Together these files may be at most 64 MiB. A change to the engine or wrapper
+program itself, or to other files a wrapper reads, is not noticed; prepare again after such a
+change. The queue offers a job to another printer only when both use the same `path`,
+`definition`, and `settings` paths in the same order.
+
+Preparation for a real printer needs the nozzle diameter in the sliced G-code, and CuraEngine
+does not write it. Add this line to `machine_start_gcode` in your Cura files, with the same size as
+their `machine_nozzle_size`:
+
+```gcode
+; nozzle_diameter = 0.4
+```
+
+Without it, preparation is refused. Dutchman compares the line with the printer's nozzle; it
+cannot tell whether the line agrees with `machine_nozzle_size`, so change both together. Keep a
+separate definition or settings file for each nozzle size. The Snapmaker U1 also needs the G-code
+to select its tool, for example `T0`. As with the other slicers, the printer's model, build volume, and
+G-code flavor are not compared with the G-code: set `machine_gcode_flavor` and the machine size in
+the Cura files for the printer, and check them before the first print.
+
 Without `path`, Dutchman searches for `CuraEngine` on PATH. It does not look inside the Cura
 app on macOS; set `path` to use that engine.
 The engine or wrapper must accept the submitted 3MF model through `-l`; engine
@@ -2699,6 +2738,7 @@ The queued job is named after the file (`bracket.3mf`), so its Start question sa
 part it is. `--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.
+Printers using Cura must share the same [Cura files](#slicer) instead.
 A different printer gets a separate preparation and tracked job before Start review,
 so its own tooling and readiness checks still apply. Review physical compatibility
 of printers sharing presets before confirming.
