@@ -748,17 +748,22 @@ checked with the loader before it replaces the file. Restart `serve` afterwards.
 
 When the printer needs a slicer that none of those tables has, or Cura files other than theirs,
 `--add` also writes a new `[slicers.<name>]` table and sets `slicer = "<name>"` on that printer
-only. A file without any slicer gets a table for CuraEngine this way, but not yet for
-PrusaSlicer or OrcaSlicer. A second Cura table takes over `path` when the file's Cura tables all
+only. A second Cura table takes over `path` when the file's Cura tables all
 set the same one. If the file already has a table with the same Cura files, the printer uses it;
 without a terminal and without `--definition`, it uses the file's one Cura table.
+
+A file without any slicer, such as one with only monitoring-only printers, gets the `[slicer]`
+table that plain `init` writes when the new printer uses PrusaSlicer or OrcaSlicer, and
+`[slicers.cura]` when it uses CuraEngine. Without a terminal and without `--slicer`, printers that
+accept any slicer get PrusaSlicer, as with plain `init`. The closing text names the added table.
 
 `--add` writes nothing and says what to do next when:
 
 - the file does not exist or does not load, or it changed while `init` was running;
 - the name or id is already used, or the file already has 64 printers;
 - the printer is simulated and the file holds real printers, or the reverse;
-- the file has no slicer at all and the printer needs PrusaSlicer or OrcaSlicer;
+- the file has no slicer at all and another printer in it would start using the new `[slicer]`
+  table. The message lists those printers;
 - the printer needs a second slicer and the file has one `[slicer]` table. Use
   `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not rewrite your file;
 - a new slicer table would leave another printer without a clear choice, because it uses the
