@@ -395,6 +395,7 @@ Control refusals explain the next step. Unsupported controls direct you to the p
 or vendor software; read fresh status and confirm again when the running job changes.
 
 ```sh
+dutchman-print find
 dutchman-print init
 dutchman-print --config config.toml config-check
 dutchman-print --config config.toml printers
@@ -412,6 +413,9 @@ dutchman-print resume workbench
 
 `dutchman printers …` runs `dutchman-print printers …`; `dutchman print …` runs
 `dutchman-print print …`. Other companion commands use `dutchman-print` directly.
+
+`find` lists printers that announce themselves on your network, with the `init` command for
+each; see [Find printers on your network](#find-printers-on-your-network).
 
 `init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
 more. On a terminal it asks for the printer
@@ -484,7 +488,7 @@ data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives th
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
 JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `profiles`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
+`printers`, `profiles`, `find`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
 and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
 subcommand. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
@@ -580,6 +584,58 @@ match, nothing is written and the message shows the printer's fingerprint:
 ```sh
 dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-code CODE --read-certificate --accept-certificate SHA256
 ```
+
+### Find printers on your network
+
+`find` listens for four seconds and lists the printers that announce themselves:
+
+```sh
+dutchman-print find
+dutchman-print find --seconds 10 --json
+```
+
+```text
+Workbench: octoprint at 192.168.1.30
+  dutchman-print init --kind octoprint --url http://192.168.1.30:5000
+```
+
+Run the line under a printer to write its config; `init` then asks for the key. The line has
+`init --add` when the config file already exists. A printer whose address and port are already in
+the config is marked with its id and gets no line. A printer that is configured through another
+port, such as a web server in front of it, is not recognized.
+
+**What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
+224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
+an address or port that an answer left out. It never connects to, signs in to, or commands a
+device. `find` is the only command that does this; `init` and `serve` never search.
+
+| Printer | Announced as | Found when |
+|---|---|---|
+| OctoPrint | `_octoprint._tcp` | its bundled Discovery plugin is on |
+| Klipper with Moonraker | `_moonraker._tcp` | `moonraker.conf` has a `[zeroconf]` section |
+
+Finding other kinds is not supported yet: PrusaLink, Duet, Repetier-Server, Snapmaker, Bambu, and
+Elegoo. Read the address on the printer's screen and give it to `init`. If a printer listed as
+`moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`.
+
+- **Nothing found.** Guest networks and other subnets hide printers, and so can a firewall on this
+  computer. The address on the printer's screen works without `find`.
+- **Several networks.** `find` asks over IPv4 on the network your computer uses by default. Asking
+  on every network interface is not supported yet; a VPN can also take the question elsewhere.
+- **IPv6.** An IPv6 address in an answer is used when there is no IPv4 address. Link-local
+  addresses (`fe80::`) are listed without an `init` line, because a config cannot hold them yet.
+- **Trust.** Any device on the network can announce any name and address. Compare the address with
+  the printer's screen before you give Print its key.
+
+| Option | Meaning |
+|---|---|
+| `--seconds` | How long to listen, from 1 to 30; 4 by default |
+| `--json` | Write one JSON document instead of text |
+
+The JSON has `printers`, `more` (whether more than the 64 listed printers answered), and `notes`
+(the advice shown under the list). Each printer has `name`, `kind`, `address`, `url`, `configured`
+(its id in the config), and `init` (the command); the last four can be `null`. Finding nothing
+is not an error: the exit code is 0.
 
 ### Add another printer
 
@@ -3010,7 +3066,7 @@ and displayed status messages use the same 64 KiB budget as JSON errors, reservi
 characters become spaces, except newlines in multiline messages. Short plain messages
 are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
-config (`init`, `queue`, and `service-file`) cannot fail because the global config file is missing.
+config (`init`, `find`, `queue`, and `service-file`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no
 printer unless you ask it to read a Bambu certificate.
 

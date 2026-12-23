@@ -77,6 +77,12 @@ enum Command {
     /// Write a config for one printer, or add one with --add. Contacts nothing, except to
     /// read a Bambu printer's certificate when you ask for it.
     Init(Box<dutchman_print::init::Flags>),
+    /// List printers that announce themselves on the local network.
+    ///
+    /// Sends the standard multicast DNS question (RFC 6762) for OctoPrint and Moonraker to the
+    /// local network, repeats it while listening, and reads the answers. It never connects to,
+    /// signs in to, or commands a device.
+    Find(dutchman_print::find::Flags),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {
         #[arg(long)]
@@ -303,7 +309,8 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
             Some(
-                "check" | "config-check" | "history" | "printers" | "profiles" | "fingerprint",
+                "check" | "config-check" | "find" | "history" | "printers" | "profiles"
+                | "fingerprint",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -313,6 +320,15 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
 async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
+    }
+    if let Command::Find(flags) = &args.command {
+        let report = dutchman_print::find::run(flags, args.config).await?;
+        if flags.json {
+            output(&report)?;
+        } else {
+            print!("{}", report.text());
+        }
+        return Ok(());
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
@@ -862,6 +878,7 @@ async fn command(
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Init(_)
+            | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
             | Command::Printers { .. }

@@ -359,11 +359,7 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         Some(existing) => existing.replace(&path, &setup.text)?,
         None => write(&path, &setup.text, flags.force)?,
     }
-    let config = if crate::config::default_path().ok().as_deref() == Some(path.as_path()) {
-        String::new()
-    } else {
-        format!(" --config {}", shell_path(&path))
-    };
+    let config = config_argument(&path);
     if existing.is_some() {
         println!(
             "Added {} ({}) to {}.",
@@ -600,6 +596,15 @@ fn append(original: &str, block: &str) -> String {
     text.push_str(end);
     text.push_str(&block.replace('\n', end));
     text
+}
+
+/// ` --config FILE` for the commands shown, or nothing for the default file.
+pub(crate) fn config_argument(path: &Path) -> String {
+    if crate::config::default_path().ok().as_deref() == Some(path) {
+        String::new()
+    } else {
+        format!(" --config {}", shell_path(path))
+    }
 }
 
 fn shell_path(path: &Path) -> String {
