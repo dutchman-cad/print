@@ -9,6 +9,9 @@ use serde::Serialize;
 use super::{Config as SlicerConfig, MAX_PRESET_ENTRIES};
 use crate::config::{Config, Printer};
 
+/// Follows a name that preparation could not choose by.
+pub(crate) const DUPLICATE: &str = "  (more than one preset has this name; rename one)";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -21,7 +24,7 @@ impl Kind {
     const ALL: [Self; 3] = [Self::Printer, Self::Print, Self::Filament];
 
     /// Also PrusaSlicer's preset folder name.
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Printer => "printer",
             Self::Print => "print",
@@ -180,17 +183,7 @@ fn fill(
         if only.is_some_and(|only| only != kind) {
             continue;
         }
-        // Each name with how many presets have it and whether all of them are base presets.
-        let mut names: BTreeMap<String, (usize, bool)> = BTreeMap::new();
-        for (preset, base) in if orca {
-            orca_names(&root, kind)?
-        } else {
-            prusa_names(&root, kind)?
-        } {
-            let entry = names.entry(preset).or_insert((0, true));
-            entry.0 += 1;
-            entry.1 &= base;
-        }
+        let names = counted(&root, orca, kind)?;
         let mut used: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for printer in printers {
             if let Some(wanted) = kind.configured(printer) {
@@ -200,10 +193,12 @@ fn fill(
         for (preset, (count, base)) in &names {
             let printers = used.remove(preset.as_str()).unwrap_or_default();
             // A base preset is shown only when the config names it.
-            let shown = clean(preset);
-            if (*base && printers.is_empty()) || shown.is_empty() || shown.len() > 256 {
+            if *base && printers.is_empty() {
                 continue;
             }
+            let Some(shown) = listed_name(preset) else {
+                continue;
+            };
             report.presets.push(Preset {
                 kind,
                 name: shown,
@@ -223,6 +218,64 @@ fn fill(
         }
     }
     Ok(())
+}
+
+/// Each name with how many presets have it and whether all of them are base presets.
+fn counted(root: &Path, orca: bool, kind: Kind) -> Result<BTreeMap<String, (usize, bool)>, String> {
+    let mut names = BTreeMap::new();
+    for (preset, base) in if orca {
+        orca_names(root, kind)?
+    } else {
+        prusa_names(root, kind)?
+    } {
+        let entry = names.entry(preset).or_insert((0, true));
+        entry.0 += 1;
+        entry.1 &= base;
+    }
+    Ok(names)
+}
+
+/// The name as it is listed, or none when it cannot be shown.
+fn listed_name(preset: &str) -> Option<String> {
+    Some(clean(preset)).filter(|shown| !shown.is_empty() && shown.len() <= 256)
+}
+
+/// The names of one kind that `init` offers.
+pub(crate) struct Installed {
+    pub(crate) folder: String,
+    pub(crate) names: Vec<InstalledName>,
+}
+
+pub(crate) struct InstalledName {
+    /// The name as the slicer has it, which can hold control characters.
+    pub(crate) raw: String,
+    pub(crate) shown: String,
+    pub(crate) duplicate: bool,
+}
+
+/// The presets `profiles` would list for a slicer whose config names none of them. `name` is
+/// its `[slicers.<name>]` table, or `slicer`.
+pub(crate) fn installed(
+    name: &str,
+    slicer: &SlicerConfig,
+    kind: Kind,
+) -> Result<Installed, String> {
+    let root = data_root(name, slicer)?;
+    let names = counted(&root, slicer.kind == "orcaslicer", kind)?
+        .into_iter()
+        .filter(|(_, (_, base))| !base)
+        .filter_map(|(raw, (count, _))| {
+            Some(InstalledName {
+                shown: listed_name(&raw)?,
+                raw,
+                duplicate: count > 1,
+            })
+        })
+        .collect();
+    Ok(Installed {
+        folder: crate::terminal_line(&root.display().to_string()),
+        names,
+    })
 }
 
 /// The folder preparation would use, found without running the slicer.
@@ -352,7 +405,7 @@ impl Report {
                         text.push_str(&format!("  [used by {}]", preset.printers.join(", ")));
                     }
                     if preset.duplicate {
-                        text.push_str("  (more than one preset has this name; rename one)");
+                        text.push_str(DUPLICATE);
                     }
                     text.push('\n');
                 }

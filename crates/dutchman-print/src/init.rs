@@ -6,6 +6,9 @@ use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::bambu::Fingerprint;
+use crate::slicer::profiles::Kind as PresetKind;
+
+mod presets;
 
 const MAX_ANSWER: u64 = 4096;
 
@@ -1615,27 +1618,56 @@ fn slicing(
         slicer_title(slicer),
         profile_place(slicer)
     ))?;
+    // The installed names come from the slicer table this printer will use.
+    let table = answers.slicer_table.as_deref();
+    let config = existing
+        .and_then(|e| match table {
+            Some(name) => e.config.slicers.get(name),
+            None => e.config.slicer.as_ref(),
+        })
+        .cloned()
+        .unwrap_or(crate::slicer::Config {
+            kind: slicer.into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: Vec::new(),
+            timeout_seconds: 600,
+        });
+    let mut presets = presets::Presets::new(table.unwrap_or("slicer"), &config);
+    let mut preset = |given: Option<&String>, flag, kind, prompt, default| {
+        if let (None, Some(ask)) = (given, session.ask.as_deref_mut()) {
+            if let Some(name) = presets.pick(ask, kind, prompt, default)? {
+                return Ok(name);
+            }
+        }
+        session.required(given, flag, prompt, Some(default))
+    };
     let [printer, print, filament] = defaults;
-    answers.profiles = Some([
-        session.required(
+    let profiles = [
+        preset(
             flags.printer_profile.as_ref(),
             "printer-profile",
+            PresetKind::Printer,
             "Printer preset",
-            Some(printer),
+            printer,
         )?,
-        session.required(
+        preset(
             flags.print_profile.as_ref(),
             "print-profile",
+            PresetKind::Print,
             "Print preset",
-            Some(print),
+            print,
         )?,
-        session.required(
+        preset(
             flags.filament_profile.as_ref(),
             "filament-profile",
+            PresetKind::Filament,
             "Filament preset",
-            Some(filament),
+            filament,
         )?,
-    ]);
+    ];
+    answers.profiles = Some(profiles);
     Ok(())
 }
 
