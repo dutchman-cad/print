@@ -84,6 +84,9 @@ pub struct Printer {
     pub id: String,
     pub name: String,
     pub model: String,
+    /// Other names that sliced files give this machine, such as `MINI`, besides `model`.
+    #[serde(default)]
+    pub sliced_for: Vec<String>,
     pub printer_profile: Option<String>,
     pub print_profile: Option<String>,
     pub filament_profile: Option<String>,
@@ -327,6 +330,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         }
                         "nozzle_diameter" => "Use a positive number in millimeters.",
                         "ams_mapping" => "Use a table of integer tray numbers.",
+                        "sliced_for" => "Use a list of printer model names, such as [\"MINI\", \"MINIIS\"].",
                         "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",
                         _ => "Use a string.",
                     }
@@ -742,6 +746,15 @@ impl Config {
             }
             if printer.model.len() > 256 || printer.model.chars().any(char::is_control) {
                 return Err("Give each printer a plain model of at most 256 bytes.".into());
+            }
+            if printer.sliced_for.len() > 16
+                || printer.sliced_for.iter().any(|name| {
+                    name.trim().is_empty()
+                        || name.len() > crate::sliced_model::NAME
+                        || name.chars().any(char::is_control)
+                })
+            {
+                return Err("Give each printer at most 16 plain names in sliced_for, of at most 128 bytes each.".into());
             }
         }
         Ok(())

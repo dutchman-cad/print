@@ -118,15 +118,18 @@ ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other than ASC
 contents, or by a `.bgcode` name in a form), such characters outside a comment, text that is not UTF-8, a file
 without G-code commands, or contents that do not match the declared type. It returns 409 when
 the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
-fields. `estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
-confirmation say what was not checked. See
+fields. It also returns 409 when the file names a printer model that matches neither the printer's
+`model` nor a name in its `sliced_for` setting, and when a tool command or a line break in it
+cannot be read for certain. A 3MF with two zip entries of one name is refused with 400.
+`estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
+confirmation say what was not checked, and whether the printer model could be compared. See
 [Already sliced files](print.md#already-sliced-files).
 
 A sliced 3MF can hold several plates. `plate` chooses one. Without it, a file with one sliced plate
-prints that plate, whatever its number, and a file with several prints plate 1. `estimate.note`, and
-so the summary of the Start confirmation, names the plate. The job keeps its plate for its queue
-copies and after a restart. It returns 409 when the file has no such plate, or has several and no
-plate 1, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
+prints that plate, whatever its number, and a file with several is refused until `plate` chooses
+one. `estimate.note`, and so the summary of the Start confirmation, names the plate. The job keeps
+its plate for its queue copies and after a restart. It returns 409 when the file has no such plate,
+or has several and `plate` is missing, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
 for a Bambu printer. It returns 400 when `plate` is not a whole number from 1.
 
 ## Printer JSON
@@ -1229,8 +1232,11 @@ does not say so, it adds “Nothing happened at the printer.”
 | Stop is not supported yet for this printer. Use the printer controls. | Nothing was sent |
 | Storage has insufficient or unknown free space. Check printer storage. | Check `sent` |
 | Stored file identity differs from the tracked job. Read fresh status. | Check `sent` |
+| The G-code has a lone carriage return or another unusual line break inside a line, so its tool and nozzle settings cannot be checked for certain. Slice or export the file again with normal line endings. | Check `sent` |
+| The G-code has a tool command that cannot be read, such as a T with no number or with extra characters. Slice the file again with plain T tool commands. | Check `sent` |
 | The active toolhead is unknown. Read fresh status and review the printer. | Check `sent` |
 | The Cura definition and settings files exceed 256 files or 64 MiB with their inherited definitions. Use smaller files, then prepare and review again. | Check `sent` |
+| The file names a printer model longer than 128 bytes, so it cannot be compared with this printer's. Slice the file again for this printer. | Check `sent` |
 | The installed head is not a printing head, so this machine is not a printer right now. | Check `sent` |
 | The job is already in that state. Read fresh status before another action. | Nothing was sent |
 | The live job changed. Confirm Stop again. | Nothing was sent |
@@ -1265,10 +1271,13 @@ does not say so, it adds “Nothing happened at the printer.”
 | This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer. | Check `sent` |
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
+| This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
+| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
 | This printer does not support this action. Choose a supported control. | Check `sent` |
 | This printer does not support {action}. Choose a supported control. | Nothing was sent |
+| This sliced 3MF has several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: {plates}. | Check `sent` |
 | Toolhead configuration is incomplete. Review the printer's extruder settings. | Check `sent` |
 | Uploaded file differs from the reviewed name or size. Prepare again. | Check `sent` |
 | Uploaded file metadata differs from the reviewed name or size. Prepare again. | Check `sent` |
@@ -1303,10 +1312,10 @@ bambu_control.rs 53b5af13bdd86bc37bf61f0fb9f3760638d70bea40b157f17da4f7b8afdd2da
 bambu_control.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
 bambu_control.rs 734768b21b2badd2f0c815dcc627c22a7501f7e0502da41d0d18c655b1e29e88
 bambu_control.rs 73a27c3398706a695d0544256cfb8134644faaa626006443f41aa454ad824f85
-bambu_control.rs 77548f6e418a3c375de2c7f10bdaf071cb4bdfa4622d787ae086264bc5700b59
 bambu_control.rs 807221b6e2dba2ec29ede3c7552d41d60cde39797cb4932254e9f7a55149cb4b
 bambu_control.rs 9fc1442c65e8c4f536178e5c566c6c148b51f85d8efaeaaf44479b090edfecc1
 bambu_control.rs ac6c6de4683255bdeea0a61c83fc332c85fe18ed1863c54740ad7bffd47eee39
+bambu_control.rs b549575313539eb7f572845b026b6ce7f934bc58cef67ae64e80cd9c85cddb7e
 bambu_control.rs b87759d31a94fa6a357277f22c5efa126f27699857ed5210f468d3a360ced1ab
 bambu_control.rs d661d4bf22bac2593068bf3638f9e9e217438d2443af07a1b1880ed908bdfc9d
 bambu_control.rs decfdcd591859e3edf4fd69c749dc3c99f10213a6b71aab64e6a4c4f8ebeb222
@@ -1402,6 +1411,7 @@ printers.rs 426fcb4f710727560bfcdbd6836886ff3cd8284f1d3fafb0fb9648c104b0182d
 printers.rs 4c644b6ef17e624505eb0a280e6af7466cedc4050a219f234ebabdb69a558946
 printers.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
 printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
+printers.rs 511f85c4cd9a8bbdfdd1590d754633e382cd648f07301164a44d80fbb9603880
 printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
 printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
@@ -1415,7 +1425,6 @@ printers.rs 6c085ea0fbd621cfe91fd5861bad675f39689a7afe593a7800e4fa4009b8aae6
 printers.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
 printers.rs 6cc8481895a5599e81d42cf461a4425344a46982c6c2527a9c2723a0316e1d55
 printers.rs 6d24534560283f369d01b9cbbadb45175fbe50cbb5303886e8fedafd9d9c10a8
-printers.rs 511f85c4cd9a8bbdfdd1590d754633e382cd648f07301164a44d80fbb9603880
 printers.rs 720896b964f0aaef24e0941c85a0134a12583cffafb137950d68fc0577190e57
 printers.rs 728bf12f1b10c6234185dfd16bdd1e2fb2dfc6ce0182aad41ab2d22b0997ae1a
 printers.rs 72a7c25ad8b3baaf29124d60e027499d2bf6d62c5f536960aae18296fa7067a6
@@ -1575,6 +1584,10 @@ simulated.rs 648caa6a90d314bd4a8f0c601f3a115cda2b56a3854d9d6516849e2805db76b3
 simulated.rs 95f71387259f903c7b14bf2a06e66000c75a72b73f95d7ecc3a7475a25f7432c
 simulated.rs 9b21535bd3853c2fc24f217caf308498eff8ab09e4e793f43f41ec38f751fb1e
 simulated.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
+sliced_model.rs 1e93407d0d49695ddb7b31e6f98ec4ce662f69d70933faa1e8c73d3f4ecbf15d
+sliced_model.rs 22394b67cb11d4a43d22bb72f300906983bcc584ecdb808af6f93ef140146a50
+sliced_model.rs c132f48e6b233a7e1e2d5b3a8ba56266f09cd1ec749b9bce0db295d1f4ffff3d
+sliced_model.rs d61962b1a7a9fd18a1fe8d231f577d1e72b451642d236f5b8cc80b5f548368a8
 snapmaker.rs 9432aca305390d9637a2f85055d432d5e23630e9d75a90cffedb8149a0ebccde
 stop_deadline.rs 5c1f21e548c74cf4c263bd2cf558acff431b5b42dfed09854649161c73a41f2d
 stop_deadline.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db

@@ -104,7 +104,7 @@ pub struct Options {
     pub print_profile: Option<String>,
     pub filament_profile: Option<String>,
     pub name: Option<String>,
-    /// The plate of an already sliced 3MF to print, from 1. Without it Print picks one.
+    /// The plate of an already sliced 3MF to print, from 1. Needed when the file has several sliced plates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plate: Option<u32>,
 }

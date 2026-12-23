@@ -416,6 +416,7 @@ impl Control {
                 id: "bambu".into(),
                 name: "Test printer".into(),
                 model: "Synthetic".into(),
+                sliced_for: vec!["Example A9".into()],
                 host: Some("127.0.0.1".into()),
                 port: Some(fake.port),
                 ftps_port: ftps.config.ftps_port,
@@ -1867,17 +1868,17 @@ async fn sliced_3mf_starts_and_stops_as_it_was_sliced() {
     let started = c.dir.path().join("started");
     std::fs::remove_file(&started).unwrap();
     let bytes = sliced_3mf(&[1, 2], "0.4", "PLA");
-    let (status, job) = upload(&c.app, "model/3mf", "name=part.gcode.3mf", bytes).await;
+    let query = "name=part.gcode.3mf&plate=1";
+    let (status, job) = upload(&c.app, "model/3mf", query, bytes).await;
     assert_eq!(status, 201, "{job}");
     assert_eq!(job["estimate"]["sliced"], true);
     assert_eq!(job["estimate"]["seconds"], 123);
     let note = job["estimate"]["note"].as_str().unwrap();
     for part in [
         "was sliced elsewhere",
-        "model or build volume",
+        "with this printer's build volume",
         "material is compared with the loaded filament only before Start",
-        "'Example A9'",
-        "configured as 'Synthetic'",
+        "names the printer model \"Example A9\", which matches this printer",
         "2 sliced plates; only plate 1",
     ] {
         assert!(note.contains(part), "{note}");
@@ -1930,7 +1931,13 @@ async fn sliced_3mf_passes_the_same_checks_as_a_fresh_one_before_start() {
             "model/3mf",
             "name=a.gcode.3mf",
             sliced_3mf(&[2, 3], "0.4", "PLA"),
-            "several sliced plates and no plate 1. Choose one with --plate or the plate field: 2, 3.",
+            "several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: 2, 3.",
+        ),
+        (
+            "model/3mf",
+            "name=a.gcode.3mf",
+            sliced_3mf(&[1, 2], "0.4", "PLA"),
+            "Choose one with --plate or the plate field: 1, 2.",
         ),
         (
             "model/3mf",
@@ -2128,7 +2135,7 @@ async fn a_saved_plate_survives_copies_and_restarts() {
     let bytes = plates_3mf(&[(1, "0.4", 0), (2, "0.4", 0)]);
     let (status, two) = upload(&c.app, "model/3mf", "name=a.3mf&plate=2", bytes.clone()).await;
     assert_eq!(status, 201, "{two}");
-    let (status, one) = upload(&c.app, "model/3mf", "name=a.3mf", bytes).await;
+    let (status, one) = upload(&c.app, "model/3mf", "name=a.3mf&plate=1", bytes).await;
     assert_eq!(status, 201, "{one}");
     let (two, one) = (two["id"].as_str().unwrap(), one["id"].as_str().unwrap());
     let copy = dutchman_print::new_job_id().unwrap();
@@ -2162,6 +2169,90 @@ async fn a_saved_plate_survives_copies_and_restarts() {
     assert!(received > 0);
     assert!(restarted.start(two).await.is_err());
     assert_eq!(c.fake.commands.lock().await.len(), count);
+    assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+    restarted.shutdown().await.unwrap();
+}
+
+/// The FTPS connection is opened only for the upload, after the stored file was read and
+/// checked. Rewriting the file then changes neither what is sent nor what is started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sliced_3mf_is_sent_as_it_was_checked() {
+    let mut c = Control::new().await;
+    // Comments with accents reach the printer as they were.
+    let gcode = "; nozzle_diameter = 0.4\n; filament = Wei\u{df} 210 \u{b0}C\nG1 X0\n";
+    let archive = |gcode: &str| {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("3D/3dmodel.model", "<model/>"),
+            (
+                "Metadata/project_settings.config",
+                "{\"filament_type\":[\"PLA\"]}",
+            ),
+            ("Metadata/plate_2.gcode", gcode),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let bytes = archive(gcode);
+    let changed = archive(&gcode.replace("X0", "X9"));
+    let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf", bytes.clone()).await;
+    assert_eq!(status, 201, "{job}");
+    let id = job["id"].as_str().unwrap();
+    let saved = c.dir.path().join("saved.json");
+    c.backend.save(&saved).await.unwrap();
+    let jobs: serde_json::Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    let file = std::path::PathBuf::from(jobs[id]["path"].as_str().unwrap());
+    c.backend.shutdown().await.unwrap();
+
+    let printer = c.ftps.config.ftps_port.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    c.config.printers[0].ftps_port = Some(listener.local_addr().unwrap().port());
+    let swapped = file.clone();
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        std::fs::write(swapped, changed).unwrap();
+        let mut server = tokio::net::TcpStream::connect(("127.0.0.1", printer))
+            .await
+            .unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+    });
+    let restarted = restarted(&c, &saved).await;
+    restarted.start(id).await.unwrap();
+    assert_ne!(
+        std::fs::read(&file).unwrap(),
+        bytes,
+        "The file was not rewritten"
+    );
+    assert_eq!(*c.ftps.contents.lock().unwrap(), bytes);
+    let commands = c.fake.commands.lock().await.clone();
+    assert_eq!(commands.len(), 1);
+    assert_started_plate(&commands[0], 2, gcode);
+    restarted.shutdown().await.unwrap();
+}
+
+/// A sliced job saved for one model is not started once the model or `sliced_for` differs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sliced_3mf_is_refused_when_the_printer_setup_changed_after_review() {
+    let mut c = Control::new().await;
+    let bytes = sliced_3mf(&[1], "0.4", "PLA");
+    let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf", bytes).await;
+    assert_eq!(status, 201, "{job}");
+    let saved = c.dir.path().join("saved.json");
+    c.backend.save(&saved).await.unwrap();
+    c.backend.shutdown().await.unwrap();
+    c.config.printers[0].sliced_for.push("Another".into());
+    let restarted = restarted(&c, &saved).await;
+    let error = restarted
+        .start(job["id"].as_str().unwrap())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("profiles changed"), "{error}");
+    assert!(c.fake.commands.lock().await.is_empty());
     assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
     restarted.shutdown().await.unwrap();
 }
