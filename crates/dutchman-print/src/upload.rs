@@ -90,6 +90,12 @@ pub fn refused_name(path: &Path, otherwise: &'static str) -> &'static str {
     }
 }
 
+/// Whether sliced text G-code names no printer model, so that it can only go to the printer it is
+/// added for. A name that cannot be read is left to the server, which explains it.
+pub fn names_no_printer(gcode: &[u8]) -> bool {
+    matches!(crate::sliced_model::name(gcode, None), Ok(None))
+}
+
 const ENDINGS: [&str; 4] = [".gcode.3mf", ".3mf", ".stl", ".gcode"];
 
 /// Splits a file name before the ending that says what it holds, so that shortening the name

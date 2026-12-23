@@ -25,8 +25,7 @@ const NOT_AN_STL: &str =
     "This is text G-code, not an STL. Name it .gcode, or send it as text/x.gcode.";
 const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced file, or set a slicer for this printer in the configuration.";
 const PLATE_ONLY: &str = "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.";
-const QUEUE: &str =
-    "This file is already sliced, so it can only be queued for the printer it was added for.";
+const QUEUE: &str = "This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer.";
 const CONFIG: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n";
 const TEXT_STL: &str = "solid part\nfacet normal 0 0 1\n outer loop\n  vertex 0 0 0\n  vertex 10 0 0\n  vertex 0 10 0\n endloop\nendfacet\nendsolid part\n";
 
@@ -317,15 +316,16 @@ async fn bad_uploads_name_the_problem_and_leave_no_files() {
 async fn a_sliced_file_stays_with_its_printer_in_the_queue() {
     let root = tempfile::tempdir().unwrap();
     let app = app(root.path(), CONFIG, 1 << 20);
-    let job = reply(&app, form("part.gcode", "", GCODE.as_bytes()), 201).await;
+    // Another printer needs a file that names its model.
+    let unnamed = GCODE.replace("; printer_model = Example MK9\n", "");
+    let job = reply(&app, form("part.gcode", "", unnamed.as_bytes()), 201).await;
     for target in ["any", "twin"] {
         let entry = json!({"job":job["id"],"target":target});
         let error = post(&app, "/api/v1/queue", entry, 409).await;
-        assert_eq!(
-            error["error"],
-            format!("{QUEUE} Set the target to that printer.")
-        );
+        assert!(error["error"].as_str().unwrap().starts_with(QUEUE));
     }
+    // Even a file that names it stays with its own printer unless the target says otherwise.
+    let job = reply(&app, form("part.gcode", "", GCODE.as_bytes()), 201).await;
     let entry = json!({"job":job["id"],"target":"demo","profile":"Draft"});
     let error = post(&app, "/api/v1/queue", entry, 409).await;
     assert!(error["error"].as_str().unwrap().contains("slicer profile"));

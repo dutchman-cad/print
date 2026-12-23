@@ -2256,3 +2256,78 @@ async fn a_sliced_3mf_is_refused_when_the_printer_setup_changed_after_review() {
     assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
     restarted.shutdown().await.unwrap();
 }
+
+/// A second printer with its own mock gets the plate that was chosen for the first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sliced_3mf_for_any_printer_keeps_its_plate() {
+    let (first, second) = (Control::new().await, Control::new().await);
+    let mut config = copy_config(&first.config);
+    let mut other = copy_config(&second.config).printers.remove(0);
+    other.id = "second".into();
+    config.printers.push(other);
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let app = dutchman_print::router(Arc::new(Printers::new(config).unwrap()), settings);
+    let post = |path: String, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let request = Request::post(path)
+                .header("Content-Type", "application/json")
+                .header(
+                    "Plugin-Confirmation",
+                    dutchman_print::new_job_id().unwrap().repeat(2),
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+            let reply: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            assert!((200..300).contains(&status), "{status} {reply}");
+            reply
+        }
+    };
+    let bytes = sliced_3mf(&[1, 2], "0.4", "PLA");
+    let mut entries = Vec::new();
+    for bytes in [sliced_3mf(&[1, 2], "0.8", "PLA"), bytes] {
+        let (status, job) = upload(&app, "model/3mf", "name=set.3mf&plate=2", bytes).await;
+        assert_eq!(status, 201, "{job}");
+        let body = json!({"job":job["id"],"target":"any"});
+        entries.push(post("/api/v1/queue".into(), body).await);
+    }
+    let ask = json!({"action":"clear","printer":"second"});
+    let asked = post("/api/v1/confirmations".into(), ask).await;
+    let confirmed = json!({"confirmation":asked["id"]});
+    post("/api/v1/printers/second/clear".into(), confirmed).await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/queue/proposals")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let proposals: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    // The first entry needs another nozzle.
+    assert_eq!(proposals[0]["printer"], serde_json::Value::Null);
+    assert_eq!(proposals[1]["printer"], "second");
+    let path = format!("/api/v1/queue/{}", entries[1]["id"].as_str().unwrap());
+    let ask = json!({"printer":"second"});
+    let asked = post(format!("{path}/confirmations"), ask).await;
+    let question = asked["summary"].as_str().unwrap();
+    assert!(question.contains("only plate 2"), "{question}");
+    let confirmed = json!({"confirmation":asked["id"]});
+    let job = post(format!("{path}/dispatch"), confirmed).await;
+    assert_eq!(job["printer"], "second");
+    let commands = second.fake.commands.lock().await.clone();
+    assert_eq!(commands[0]["print"]["param"], "Metadata/plate_2.gcode");
+    assert!(first.fake.commands.lock().await.is_empty());
+}

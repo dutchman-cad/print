@@ -152,7 +152,7 @@ pub struct Estimate {
     /// What was assumed about the file or not checked, for the person reviewing the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// The file was already sliced when Print got it, so it belongs to the job's printer.
+    /// The file was already sliced when Print got it, so no slicer settings apply to it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sliced: bool,
     // Local paths stay in the companion; the API serves the preview separately.
@@ -210,6 +210,22 @@ pub trait Backend: Send + Sync {
     /// Identity of a slicer setup that has no preset names, such as Cura's files. The queue
     /// matches two printers only when both this and their preset names agree.
     fn queue_setup(&self, _printer: &str) -> Option<String> {
+        None
+    }
+    /// Whether an already sliced file that was prepared for another printer passes this one's
+    /// checks too. Anything unclear is an error. Prepares nothing: a printer that is chosen gets
+    /// its own preparation. `files` names the folder that holds `file`, which never changes.
+    fn check_sliced<'a>(
+        &'a self,
+        _files: &'a str,
+        _file: &'a Path,
+        _printer: &'a str,
+        _options: &'a Options,
+    ) -> Reply<'a, ()> {
+        Box::pin(async { Err(Error::Unavailable) })
+    }
+    /// The last answer of `check_sliced`, without reading the file or the printer.
+    fn sliced_fit(&self, _files: &str, _printer: &str) -> Option<Result<(), String>> {
         None
     }
     fn printer_kind(&self, _printer: &str) -> &str {

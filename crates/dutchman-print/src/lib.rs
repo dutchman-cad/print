@@ -62,6 +62,7 @@ mod server;
 pub mod service_file;
 pub mod simulated;
 mod sliced;
+mod sliced_fit;
 mod sliced_model;
 pub mod slicer;
 pub mod snapmaker;

@@ -63,7 +63,7 @@ fn list(plates: &BTreeSet<u32>) -> String {
 }
 
 /// The one plate that everything about a sliced 3MF is read from, and what to tell the person.
-fn choose(plates: &BTreeSet<u32>, chosen: Option<u32>) -> Result<(u32, String), String> {
+pub(crate) fn choose(plates: &BTreeSet<u32>, chosen: Option<u32>) -> Result<(u32, String), String> {
     let count = plates.len();
     let plate = match chosen {
         Some(plate) if plates.contains(&plate) => plate,

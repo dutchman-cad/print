@@ -158,9 +158,10 @@ dutchman-print queue add bracket.3mf --printer mini --copies 20
 
 - `--target` is a printer id or `any` (the default for a 3MF or STL). A named target limits the
   job to that printer.
-- An [already sliced file](print.md#already-sliced-files) belongs to the printer in `--printer`, and
-  is only proposed to that one. Print cannot tell whether it fits another printer, so it refuses
-  `--target any`, another target, and `--profile`. `--copies` works as usual.
+- An [already sliced file](print.md#already-sliced-files) goes only to the printer in `--printer`
+  unless you add `--target`. With `--target any`, or another printer's id, one file serves all
+  identical printers: `queue add part.gcode --printer mini --target any`. See
+  [Sliced files on several printers](#sliced-files-on-several-printers).
 - `--kind` and `--profile` are optional filters that narrow which printers may take the job:
   `--kind` matches a printer's `kind`, and `--profile` matches its `printer_profile`.
 - Printers must share the preparation printer's kind and its resolved printer, print, and
@@ -179,6 +180,25 @@ dutchman-print queue add bracket.3mf --printer mini --copies 20
 To drop one copy, use `queue remove ENTRY_ID`; the others stay. To drop the rest of a batch, add
 `--unstarted-copies` with the id of any copy still in the queue. Copies that may have been
 started stay until you [reconcile](#5-when-something-fails) and remove them one by one.
+
+#### Sliced files on several printers
+
+Slice a part once and print it on any printer it was sliced for. The file must name its printer
+model, as described in [Already sliced files](print.md#already-sliced-files); a file that names
+none is refused for any target but its own printer. An entry is proposed to another printer only if:
+
+- the printer has the same `kind` as the one in `--printer`,
+- the model named in the file matches its `model` or a name in its `sliced_for`,
+- the file passes its nozzle and tool checks, and on a Bambu the plate and loaded filament checks.
+
+Slicer presets do not count, because nothing is sliced again. If anything cannot be read or does
+not match, the entry waits. For a named target, `queue proposals` says why. Give every identical
+printer the same `model` or `sliced_for`. Before its Start question, the chosen printer gets its own
+preparation of the same file with every check. A bed check and a confirmed Start are needed as
+always.
+
+If you remove the printer in `--printer` from the configuration, its entries wait: add the file
+again for a printer that is still there.
 
 ### 2. Read the queue and the proposals
 
@@ -484,7 +504,8 @@ Angle brackets stand for names, ids, or numbers.
 | `This confirmation is no longer available. Ask for a new confirmation.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
 | `This action needs confirmation in SolidCraft (or --yes on the command line).` | An API call lacked a confirmation. Request a challenge first. |
 | `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.` | See [When something fails](#5-when-something-fails). Read the `prepared` job, check the printer, then `queue remove`. |
-| `This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer.` | Queue it for that printer. To print the part elsewhere, slice it for that printer and add that file, or add the 3MF or STL model. |
+| `This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer.` | Queue it for that printer. To print it on others, export it from a printer preset that writes the model as a `printer_model` comment, then add it again. |
+| `This file was added for a printer that is no longer in the configuration, so Print cannot tell which printers are of the same kind. Remove this entry and add the file again for a configured printer.` | Remove the entry, then add the file with a printer that is still in the configuration. |
 | `This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model.` | Add the file without profiles, or add the model and let Print slice it. |
 | `This job is already queued.` | Each prepared job can be queued once. |
 | `The queue is full. Remove entries first.` | The queue holds 5,000 entries. |

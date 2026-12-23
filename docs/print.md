@@ -412,6 +412,8 @@ A file for another model is refused, and the message gives both names and the li
 changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
 started, so add the file again. A file that names no model is accepted, and the estimate and the
 Start question say that it could not be compared. Files that Print slices itself are not compared.
+In the [queue](#print-farm-queue), the name also decides which other printers may take the file with
+`--target any`.
 
 **Print does not compare the file with the printer's build volume or material.** The estimate and
 the Start question say so. For a Bambu printer, the material is compared with the loaded
@@ -3194,8 +3196,10 @@ every printer first. Control characters in names are shown as spaces.
 `add` uploads through the existing preparation route using `--printer`'s presets;
 The queued job is named after the file (`bracket.3mf`), so its Start question says which
 part it is. `--target` is a printer id or `any` (the default for a model). An
-[already sliced file](#already-sliced-files) can only go to `--printer`, which is then the default:
-nothing compares it with another printer, so any other target, `any`, and `--profile` are refused.
+[already sliced file](#already-sliced-files) goes to `--printer` by default. If it names a printer
+model, `--target any` or another printer's id lets it go to other printers of the same kind that it
+was sliced for; see [Sliced files on several printers](farm.md#sliced-files-on-several-printers).
+A file that names no model is refused for another target, and `--profile` is refused for every one.
 Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.

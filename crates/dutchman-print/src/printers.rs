@@ -18,6 +18,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 mod duet;
 #[path = "printers_repetier.rs"]
 mod repetier;
+#[path = "printers_sliced.rs"]
+mod sliced;
 #[path = "printers_stop.rs"]
 mod stop;
 
@@ -69,6 +71,9 @@ pub struct Printers {
     // Non-cancel operations remain ordered through their outcome waits. Stop bypasses
     // this gate. Printer Stop has its own command mutex so held replies cannot block it.
     transitions: BTreeMap<String, Mutex<()>>,
+    // What the queue learned about sliced files on other printers. Never used for a Start.
+    fits: crate::sliced_fit::Fits,
+    setups: sliced::Setups,
 }
 /// The same configuration support used by reports and action guards.
 pub(crate) fn configured_controls(printer: &crate::config::Printer) -> Vec<&'static str> {
@@ -253,6 +258,8 @@ impl Printers {
             slicers,
             jobs: Mutex::new(BTreeMap::new()),
             store: None,
+            fits: Default::default(),
+            setups: Default::default(),
         })
     }
     pub fn with_store(mut self, path: PathBuf) -> Self {
@@ -2325,6 +2332,18 @@ impl Backend for Printers {
         }
         crate::sliced::check_gcode(profile, options)
     }
+    fn check_sliced<'a>(
+        &'a self,
+        files: &'a str,
+        file: &'a Path,
+        printer: &'a str,
+        options: &'a Options,
+    ) -> Reply<'a, ()> {
+        Box::pin(self.check_other(files, file, printer, options))
+    }
+    fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
+        self.fits.last(files, printer)
+    }
     fn prepare<'a>(
         &'a self,
         id: &'a str,
@@ -2457,29 +2476,7 @@ impl Backend for Printers {
                 );
                 return Ok(output.estimate);
             }
-            let info = if let Some(client) = self.moonraker.get(printer) {
-                let snapshot = client.snapshot().await?;
-                crate::moonraker::ready(&snapshot)?;
-                client.review(&snapshot).await?
-            } else if let Some(client) = self.octoprint.get(printer) {
-                let snapshot = client.snapshot().await?;
-                crate::octoprint::ready(&snapshot)?;
-                client.review(&snapshot).await?
-            } else if let Some(client) = self.duet.get(printer) {
-                crate::duet::ready(&client.snapshot().await?)?;
-                client.review().await?
-            } else if let Some(client) = self.repetier.get(printer) {
-                crate::repetier::ready(&client.snapshot().await?)?;
-                client.review().await?
-            } else {
-                let client = self.client(printer)?;
-                client.snapshot().await?;
-                let info = self.review_info(client).await?;
-                if info.pointer("/info/mmu").and_then(Value::as_bool) != Some(false) {
-                    return Err(refuse("Material slot assignments are not supported yet. Use a commissioned single-material printer."));
-                }
-                info
-            };
+            let info = self.review_ready(printer).await?;
             let (mut output, profiles) = if let Some(sliced) = sliced {
                 (sliced, self.sliced_profiles(printer)?)
             } else {

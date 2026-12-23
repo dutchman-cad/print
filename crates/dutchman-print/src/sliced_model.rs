@@ -79,6 +79,8 @@ fn key(name: &str) -> String {
 
 struct Comparison<'a> {
     printer: &'a Printer,
+    /// Only finds the name, without comparing it.
+    any: bool,
     accepted: Vec<String>,
     /// The first name that matched.
     found: Option<String>,
@@ -92,6 +94,7 @@ impl<'a> Comparison<'a> {
             .collect();
         Self {
             printer,
+            any: false,
             accepted,
             found: None,
         }
@@ -106,7 +109,7 @@ impl<'a> Comparison<'a> {
         if name.len() > NAME {
             return Err(refused(LONG));
         }
-        if !self.accepted.contains(&key(&name)) {
+        if !self.any && !self.accepted.contains(&key(&name)) {
             let line = self
                 .printer
                 .sliced_for
@@ -123,6 +126,13 @@ impl<'a> Comparison<'a> {
         }
         self.found.get_or_insert(name);
         Ok(())
+    }
+
+    fn file(&mut self, bytes: &[u8], plate: Option<u32>) -> Result<(), Error> {
+        match plate {
+            Some(plate) => self.archive(bytes, plate),
+            None => self.gcode(bytes),
+        }
     }
 
     fn comment(&mut self, line: &[u8]) -> Result<(), Error> {
@@ -221,15 +231,29 @@ pub(crate) fn check(
         return Ok(());
     }
     let mut comparison = Comparison::new(printer);
-    match plate {
-        Some(plate) => comparison.archive(bytes, plate)?,
-        None => comparison.gcode(bytes)?,
-    }
+    comparison.file(bytes, plate)?;
     estimate
         .note
         .get_or_insert_with(String::new)
         .push_str(&comparison.sentence());
     Ok(())
+}
+
+/// The first printer model that a sliced file names.
+pub(crate) fn name(bytes: &[u8], plate: Option<u32>) -> Result<Option<String>, Error> {
+    let printer = Printer::default();
+    let mut comparison = Comparison::new(&printer);
+    comparison.any = true;
+    comparison.file(bytes, plate)?;
+    Ok(comparison.found)
+}
+
+/// Whether a sliced file names this printer's model: false when it names none, and an error
+/// when it names another.
+pub(crate) fn matches(printer: &Printer, bytes: &[u8], plate: Option<u32>) -> Result<bool, Error> {
+    let mut comparison = Comparison::new(printer);
+    comparison.file(bytes, plate)?;
+    Ok(comparison.found.is_some())
 }
 
 /// Exercise the name scan without files.
