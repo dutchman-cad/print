@@ -5385,7 +5385,8 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         .unwrap();
     let during: Vec<_> = settled_names(dir.path())
         .into_iter()
-        .filter(|name| !before.contains(name))
+        // A background save can add its own file meanwhile; a job is a folder.
+        .filter(|name| !before.contains(name) && dir.path().join(name).is_dir())
         .collect();
     assert_eq!(during.len(), 1);
     let abandoned = during[0].to_str().unwrap();
@@ -5414,7 +5415,14 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         StatusCode::NOT_FOUND
     );
     let after = settled_names(dir.path());
-    assert_eq!(after, before);
+    assert!(before.is_subset(&after), "{after:?}");
+    for added in after.difference(&before) {
+        // Only the service's own state files may be new.
+        assert!(
+            added.to_str().unwrap().ends_with(".json") && dir.path().join(added).is_file(),
+            "{added:?}"
+        );
+    }
     assert_eq!(
         accepted(
             &app,

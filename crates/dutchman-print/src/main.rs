@@ -275,7 +275,12 @@ async fn main() -> ExitCode {
                     &serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."}),
                 );
             }
-            let _ = err.print();
+            match hidden_init_error(&raw).filter(|_| code != 0) {
+                Some(message) => eprintln!("dutchman-print: {message}"),
+                None => {
+                    let _ = err.print();
+                }
+            }
             return ExitCode::from(u8::try_from(code).unwrap_or(2));
         }
     };
@@ -305,6 +310,34 @@ fn needs_not_sent_notice(message: &str) -> bool {
     !["nothing was sent", "not sent", "was not sent"]
         .iter()
         .any(|phrase| message.contains(phrase))
+}
+
+/// clap's messages repeat arguments. For `init` with a flag for a secret, this one does not.
+fn hidden_init_error(raw: &[std::ffi::OsString]) -> Option<&'static str> {
+    let mut values = raw.iter().skip(1);
+    loop {
+        let value = values.next()?;
+        if value == "--config" || value == "--data-dir" {
+            let _ = values.next();
+        } else if !value.to_string_lossy().starts_with('-') {
+            if value != "init" {
+                return None;
+            }
+            break;
+        }
+    }
+    // Misspelled flags count too, such as --apikey or -password.
+    let secret = values.any(|value| {
+        let value = value.to_string_lossy().to_ascii_lowercase();
+        let flag = value.split('=').next().unwrap_or_default();
+        flag.starts_with('-')
+            && ["secret", "key", "pass", "access", "code"]
+                .iter()
+                .any(|word| flag.contains(word))
+    });
+    secret.then_some(
+        "init cannot read these arguments. They are not repeated here, because one may be a key, password, or access code. --secret-stdin takes no value: leave the secret out of the command and send it on standard input, as in init --secret-stdin < key.txt. See dutchman-print init --help. Nothing was written.",
+    )
 }
 
 // Recognize the output contract even when clap cannot construct Args. Skip global

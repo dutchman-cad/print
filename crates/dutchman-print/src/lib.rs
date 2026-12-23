@@ -48,6 +48,7 @@ mod log_limit;
 pub mod moonraker;
 pub mod octoprint;
 pub mod printers;
+mod private_write;
 mod progress;
 mod proxy;
 pub mod prusalink;
@@ -409,6 +410,8 @@ pub mod service;
 mod api_field_docs;
 
 mod stop_deadline;
+#[cfg(unix)]
+mod terminal_echo;
 
 #[cfg(test)]
 extern crate self as dutchman_print;

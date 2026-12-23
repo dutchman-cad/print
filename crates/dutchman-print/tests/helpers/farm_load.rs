@@ -124,11 +124,19 @@ async fn exercise() {
         polled.recv().await.unwrap();
     }
     let stalled_history = stalled_save::StalledSave::new(root.path().join("history-pending.new"));
-    // Preparing a further record starts a real durable history checkpoint.
-    safety
-        .prepare("history", &input, "p10", Options::default())
-        .await
-        .unwrap();
+    // Preparing further records starts real durable history checkpoints. Each one gives up after
+    // its own time limit, so several keep history saving on a busy test machine too.
+    for i in 10..14 {
+        safety
+            .prepare(
+                &format!("history{i}"),
+                &input,
+                &format!("p{i}"),
+                Options::default(),
+            )
+            .await
+            .unwrap();
+    }
     let history_backend = safety.clone();
     let history = tokio::spawn(async move { history_backend.flush_history().await });
     tokio::time::sleep(Duration::from_millis(100)).await;

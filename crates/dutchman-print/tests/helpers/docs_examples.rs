@@ -123,7 +123,11 @@ fn command_examples(markdown: &str) -> Vec<(usize, String)> {
 }
 
 fn check_command(source: &str, line: usize, command: &str) -> bool {
-    let command = command.trim();
+    // The shell takes `< file` away before the program sees its arguments.
+    let command = match command.trim().rsplit_once(" < ") {
+        Some((command, file)) if !file.contains([' ', '"', '\'']) => command,
+        _ => command.trim(),
+    };
     if !command.starts_with("dutchman-print ") {
         return false; // Binary names, paths and commands belonging to other programs.
     }
