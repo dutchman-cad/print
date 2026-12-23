@@ -1039,6 +1039,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Cannot read sliced 3MF metadata. | Check `sent` |
 | Cannot read sliced filament settings. Prepare again. | Check `sent` |
 | Cannot read sliced settings. Prepare again. | Check `sent` |
+| Cannot read the Cura definition or settings files. Check slicer.definition and slicer.settings, then prepare and review again. | Check `sent` |
 | Cannot read the FTPS reply. Check printer compatibility. | Check `sent` |
 | Cannot read the printer. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
 | Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname. | Check `sent` |
@@ -1052,6 +1053,9 @@ does not say so, it adds “Nothing happened at the printer.”
 | Connected, but the printer has not answered the SACP module-info request. Snapmaker has not published how J1 and Artisan printers pair with network clients, so Print cannot complete a pairing step; check the touchscreen for a connection request. | Check `sent` |
 | Connecting to the Snapmaker printer. | Check `sent` |
 | Controller firmware information is missing. Read fresh status and review the printer. | Check `sent` |
+| Cura definition or settings files changed during slicing. Prepare again. | Check `sent` |
+| Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings. | Check `sent` |
+| CuraEngine did not write the nozzle diameter, so it cannot be checked. Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files. Then prepare again. | Check `sent` |
 | Duet does not report its nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
 | Duet has no free sessions. Close another connected client or wait for its session to expire, then read status again. | Check `sent` |
 | Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software. | Check `sent` |
@@ -1188,6 +1192,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Storage has insufficient or unknown free space. Check printer storage. | Check `sent` |
 | Stored file identity differs from the tracked job. Read fresh status. | Check `sent` |
 | The active toolhead is unknown. Read fresh status and review the printer. | Check `sent` |
+| The Cura definition and settings files exceed 256 files or 64 MiB with their inherited definitions. Use smaller files, then prepare and review again. | Check `sent` |
 | The installed head is not a printing head, so this machine is not a printer right now. | Check `sent` |
 | The job is already in that state. Read fresh status before another action. | Nothing was sent |
 | The live job changed. Confirm Stop again. | Nothing was sent |
@@ -1351,6 +1356,7 @@ printers.rs 4c644b6ef17e624505eb0a280e6af7466cedc4050a219f234ebabdb69a558946
 printers.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
 printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
 printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
+printers.rs 588b829310aa3405373546e9d6d3274f8696db14ee462733858c3507c4c9ec04
 printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
 printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
 printers.rs 5f37364deef4aa945a25a5f0b1ddfcbd9eeec343698e62f6c3624b5aadefb083
@@ -1375,6 +1381,7 @@ printers.rs 8a5beb59a41902f9696fadc03188b5565eb58077f6e6cd20304ed60448396498
 printers.rs 8f0ef858aa1a0b70d2ae9f701c7879be7f5051d5111b81b5f0940f86716ca0b5
 printers.rs 9f1878478be909c756e86051bc419b7c959781ae62ad980bc47826b22ff7e230
 printers.rs aa7c539860e5f00b3fd8ca872f21f5955e1248330df553e1c5010ef8d34e0cb1
+printers.rs aba6927181f633f1e71bd06a5bcf4682fbc2fdbc92daa4fdb75dca52a991a5e0
 printers.rs adcf83157c06a456c2b633f90c33e3b6f3da992048f2a4952922dc5a586360bc
 printers.rs b0f72f7dca32a3491388e0c6742b97d551e63f45e52bde331cab2e369be5ad9e
 printers.rs b465b7afbd58dbe388e52858a09be06ba6c8f8ad97faf16ce2c2aa70064c6205
@@ -1389,6 +1396,7 @@ printers.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
 printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
 printers.rs dafce18c18650cf35010e91277b83308f4a35ed39510fefaf026557471f333f9
+printers.rs de337211104385b11b4dd8bae17a921141fbd4a15040d1efe005ce64ed521405
 printers.rs e020798a7a4427eeb3b903983085755de28c4ae1117ba504c8ac469faa58b21f
 printers.rs e4b8d4b3403c88558a41c4c31e99e9c616b4851042d30c45d34966d8eaa2c61e
 printers.rs e4f196a125859be21f75108d07bbd8be8126e7f9a2158849a8af4b3f847fd8b0
@@ -1652,7 +1660,8 @@ This explains bed checks after Stop, cancellation of a started job, or service r
 Matching reads fresh
 printer status, requires `idle`, `needs_clearing: false`, and `start` in `controls`,
 and compares backend kind and resolved printer, print, and filament preset names
-against the original preparation. Absent presets must match absent presets. Optional
+against the original preparation. Absent presets must match absent presets. Printers using
+Cura must also share its engine path, definition, and ordered settings paths. Optional
 profile/kind filters must match too. Candidates use configured printer order; each
 printer is proposed at most once, assigned to its earliest compatible entry. Entries
 without a match do not prevent later entries matching different printers. Matching
@@ -1705,7 +1714,9 @@ not followed. The JSON schemas are unchanged.
 
 Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
 Their G-code TIME seconds and filament metres populate the existing estimate seconds
-and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
+and filament_mm fields; FLAVOR adds no report field. A job for a Cura printer that sets
+`printer_profile`, `print_profile`, or `filament_profile` is refused with 409. On a real printer,
+Start is refused after a change to the Cura files. See [the guide](print.md#slicer).
 
 The standalone `check <printer>` command uses fresh backend printer reports twice and
 optional local preparation without any machine action or upload. The [HTTP checklist route](#read-only-checklist) returns the same status report,

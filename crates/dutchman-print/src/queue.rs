@@ -218,6 +218,7 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
         .as_ref()
         .or(source.printer_profile.as_ref());
     source_kind == kind
+        && app.backend.queue_setup(&job.printer) == app.backend.queue_setup(&printer.id)
         && profile == target.printer_profile.as_ref()
         && saved
             .options
@@ -1634,6 +1635,115 @@ mod damage_regressions {
             }
             let bytes = serde_json::to_vec(&value).unwrap();
             assert_eq!(parse_queue(&bytes).is_err(), wrong_type);
+        }
+    }
+}
+
+#[cfg(test)]
+mod cura_matching_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::backend::{coverage_tests::Bare, Backend, Estimate, Reply};
+
+    /// Real configuration behind a job that was prepared for printer `a`.
+    struct Prepared(crate::simulated::Simulated);
+    macro_rules! unused {
+        ($($name:ident),*) => {$(
+            fn $name<'a>(&'a self, _: &'a str) -> Reply<'a, Job> {
+                Box::pin(async { Err(Error::Unavailable) })
+            }
+        )*};
+    }
+    impl Backend for Prepared {
+        fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
+            self.0.queue_profile(printer)
+        }
+        fn queue_setup(&self, printer: &str) -> Option<String> {
+            self.0.queue_setup(printer)
+        }
+        fn printers(&self) -> Reply<'_, Vec<Printer>> {
+            self.0.printers()
+        }
+        fn prepare<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a std::path::Path,
+            _: &'a str,
+            _: Options,
+        ) -> Reply<'a, Estimate> {
+            Box::pin(async { Err(Error::Unavailable) })
+        }
+        fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
+            Box::pin(async move {
+                let mut job = Bare.job(id).await?;
+                job.printer = "a".into();
+                job.state = JobState::Ready;
+                Ok(job)
+            })
+        }
+        fn forget<'a>(&'a self, _: &'a str) -> Reply<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        unused!(start, cancel, pause, resume);
+    }
+
+    #[tokio::test]
+    async fn printers_match_only_with_the_same_cura_files_in_the_same_order() {
+        let dir = tempfile::tempdir().unwrap();
+        // The engine is looked up but never run; any executable serves.
+        let engine = std::env::current_exe().unwrap();
+        let mut text = String::from("[backend]\nkind='simulated'\nslice=true\n");
+        for (name, definition, settings) in [
+            ("one", "Cargo.toml", "'Cargo.toml','src/lib.rs'"),
+            ("same", "Cargo.toml", "'Cargo.toml','src/lib.rs'"),
+            ("definition", "src/lib.rs", "'Cargo.toml','src/lib.rs'"),
+            ("settings", "Cargo.toml", "'Cargo.toml'"),
+            ("order", "Cargo.toml", "'src/lib.rs','Cargo.toml'"),
+        ] {
+            text.push_str(&format!("[slicers.{name}]\nkind='cura'\npath='{}'\ndefinition='{definition}'\nsettings=[{settings}]\n", engine.display()));
+        }
+        let printers = [
+            ("a", "one", true),
+            ("shared", "one", true),
+            ("b", "same", true),
+            ("c", "definition", false),
+            ("d", "settings", false),
+            ("e", "order", false),
+        ];
+        for (id, slicer, _) in printers {
+            text.push_str(&format!(
+                "[[printers]]\nid='{id}'\nname='P'\nmodel='M'\nslicer='{slicer}'\n"
+            ));
+        }
+        let raw = crate::simulated::Simulated::new(
+            crate::config::Config::from_text(&text, None).unwrap(),
+            Arc::new(crate::simulated::SystemClock::default()),
+        )
+        .unwrap();
+        // The app wraps this in Safety, as the service does.
+        let app = super::super::coverage_tests::app_with(dir.path(), Arc::new(Prepared(raw)));
+        app.saved.lock().await.insert(
+            "ready".into(),
+            Saved {
+                options: Options::default(),
+                created: Duration::ZERO,
+                preview: None,
+            },
+        );
+        let entry = Entry {
+            id: "a".repeat(32),
+            job: "ready".into(),
+            target: "any".into(),
+            profile: None,
+            kind: None,
+            reason: None,
+            prepared: None,
+            attempted: false,
+        };
+        for (id, _, expected) in printers {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.id = id.into();
+            assert_eq!(matches(&app, &entry, &printer).await, expected, "{id}");
         }
     }
 }

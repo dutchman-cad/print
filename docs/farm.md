@@ -144,6 +144,8 @@ dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
 - Printers must share the preparation printer's kind and its resolved printer, print, and
   filament preset names. A job prepared on `mini` will not be proposed to `klipper`
   because the kinds differ. To run a part on `klipper`, queue it with `--printer klipper`.
+- CuraEngine has no presets. Printers using it must share the same engine path, definition, and
+  settings files, in the same order, and `--profile` never matches them.
 - A different printer of the same kind and presets gets its own preparation before its Start
   review, so its tooling and readiness checks still apply. Check yourself that printers
   sharing presets are physically compatible (nozzle, plate, loaded material).

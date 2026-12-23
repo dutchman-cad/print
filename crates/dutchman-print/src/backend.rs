@@ -172,6 +172,11 @@ pub trait Backend: Send + Sync {
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
         None
     }
+    /// Identity of a slicer setup that has no preset names, such as Cura's files. The queue
+    /// matches two printers only when both this and their preset names agree.
+    fn queue_setup(&self, _printer: &str) -> Option<String> {
+        None
+    }
     fn printer_kind(&self, _printer: &str) -> &str {
         "simulated"
     }
