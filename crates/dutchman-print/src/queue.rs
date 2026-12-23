@@ -278,6 +278,12 @@ pub(super) async fn add(
     if job.state != JobState::Ready || !app.saved.lock().await.contains_key(&input.job) {
         return Err(refused("Queue a prepared, ready service job."));
     }
+    // After a start with a lost reply the job can still be ready, and it may be printing.
+    let id = input.job.as_str();
+    let waiting = app.backend.waiting_jobs(&[id]).await;
+    if !waiting.map_err(backend_error)?.contains_key(id) || app.is_starting(id) {
+        return Err(refused("Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again."));
+    }
     if job.estimate.sliced {
         // Nothing compares the file with another printer, so it stays with this one.
         if input.target != job.printer {

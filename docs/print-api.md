@@ -1223,6 +1223,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Proxy reply is too large. Check proxy configuration. | Check `sent` |
 | Proxy requires authentication. Check proxy credentials. | Check `sent` |
 | Queue a prepared, ready service job. | Check `sent` |
+| Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again. | Check `sent` |
 | Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | Check `sent` |
 | Repetier-Server does not report a nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
 | Repetier-Server printer configuration lists no extruders. Review the printer configuration. | Check `sent` |
@@ -1589,6 +1590,7 @@ queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
 queue.rs 3527bc08738778dd67023803311f856b6ae4c8d5418116db89f7f03bc1ce43bd
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
 queue.rs 3c6325b981aaddcb47cfb55dd10c54e2d638022741ec6d28c56b77bbf2e7eb93
+queue.rs 6f17b6a81a398bb70f88cc653515846c20f20070203404289a53af7c534066fa
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
 queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b
