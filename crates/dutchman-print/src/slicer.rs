@@ -353,7 +353,7 @@ impl Slicer {
         }
         for note in [
             (plates > 1).then(|| orca::plates_note(plates, prepared.plate)),
-            newer.then(|| orca::NEWER_NOTE.into()),
+            newer.then(orca::newer_note),
         ]
         .into_iter()
         .flatten()
