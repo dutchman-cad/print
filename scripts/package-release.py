@@ -48,6 +48,10 @@ def package(target: str, version: str, root: Path = Path(".")) -> Path:
     for path, _ in files:
         if not path.is_file() or path.stat().st_size == 0:
             raise ValueError(f"Missing or empty package input: {path}")
+    # .cargo/config.toml links the C runtime into it; a RUSTFLAGS variable would undo that.
+    if "windows" in target and b"vcruntime" in (built / binary).read_bytes().lower():
+        raise ValueError(f"{binary} needs the Visual C++ runtime, which a clean Windows does not have. "
+                         "Build it with the settings in .cargo/config.toml and without RUSTFLAGS.")
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
     archive = dist / filename

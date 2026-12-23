@@ -149,6 +149,23 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing or empty package input: .*RUST-LIBRARY-NOTICES.html"):
             packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
 
+    def test_package_refuses_a_windows_program_that_needs_the_visual_c_runtime(self):
+        windows, linux = "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"
+        for target, binary, refused in ((windows, "dutchman-print.exe", True), (linux, "dutchman-print", False)):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                built = root / "target" / target / "release"
+                built.mkdir(parents=True)
+                (built / binary).write_bytes(b"MZ\0VCRUNTIME140.dll\0")
+                for path in (built / packaging.NOTICES, built / packaging.RUST_NOTICES, root / "README.md",
+                             root / "LICENSE", root / "NOTICE", root / "release-notes.md"):
+                    path.write_text("synthetic\n", encoding="utf-8")
+                if refused:
+                    with self.assertRaisesRegex(ValueError, "Visual C"):
+                        packaging.package(target, "1.2.3", root)
+                else:
+                    packaging.package(target, "1.2.3", root)
+
     def test_package_refuses_missing_inputs_and_invalid_version(self):
         with self.assertRaises(ValueError):
             packaging.package(packaging.TARGETS[0], "0.1.0", self.root)
