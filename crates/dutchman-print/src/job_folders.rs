@@ -47,8 +47,45 @@ impl Drop for Unfinished {
         let (app, id, dir) = (self.app.clone(), self.id.clone(), self.dir.clone());
         runtime.spawn(async move {
             let _ = app.backend.forget(&id).await;
-            let _ = tokio::fs::remove_dir_all(&dir).await;
+            let _ = tokio::task::spawn_blocking(move || remove(&dir)).await;
         });
+    }
+}
+
+/// Removes a job folder, its marker last. If something still writes there and the folder stays,
+/// the next start can find it again.
+pub(super) fn remove(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut left = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            left = true;
+            continue;
+        };
+        if entry.file_name() == MARKER {
+            continue;
+        }
+        // Links are removed, not followed.
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(entry.path()),
+            Ok(_) => std::fs::remove_file(entry.path()),
+            Err(error) => Err(error),
+        };
+        left |= removed.is_err();
+    }
+    if left {
+        return;
+    }
+    let marker = dir.join(MARKER);
+    let marked = marker.symlink_metadata().is_ok();
+    if marked && std::fs::remove_file(&marker).is_err() {
+        return;
+    }
+    // Something was written in between: mark the folder again for the next start.
+    if std::fs::remove_dir(dir).is_err() && marked {
+        let _ = std::fs::write(marker, b"");
     }
 }
 
@@ -165,6 +202,38 @@ mod tests {
         );
         state(data, "simulation-1.json", format!(r#"["{}"]"#, id('1')));
         assert_eq!(orphans(data), [orphan]);
+    }
+
+    #[test]
+    fn a_folder_is_removed_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(root.path(), 'a', true);
+        std::fs::create_dir(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("inner/file"), "x").unwrap();
+        remove(&dir);
+        assert!(!dir.exists());
+        remove(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_emptied_keeps_its_marker() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let dir = folder(root.path(), 'a', true);
+        let inner = dir.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(inner.join("file"), "x").unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // The superuser can remove it anyway.
+        let locked = std::fs::write(inner.join("other"), "x").is_err();
+        remove(&dir);
+        assert_eq!(dir.join(MARKER).exists(), locked);
+        if locked {
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+            remove(&dir);
+            assert!(!dir.exists());
+        }
     }
 
     #[test]

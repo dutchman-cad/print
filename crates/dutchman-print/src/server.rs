@@ -96,6 +96,8 @@ struct App {
     backend: Arc<crate::safety::Safety>,
     // Stop uses this while the saved files cannot be read: it never reads or writes them.
     stateless: Arc<crate::safety::Safety>,
+    /// Jobs whose direct start is under way. The queue does not take them.
+    starting: std::sync::Mutex<Vec<String>>,
     raw: Arc<dyn Backend>,
     initialized: Mutex<bool>,
     actions: Mutex<()>,
@@ -240,6 +242,7 @@ pub fn router_with_shutdown(
     let app = Arc::new(App {
         backend: safety.clone(),
         stateless: Arc::new(crate::safety::Safety::new(backend.clone())),
+        starting: Default::default(),
         raw: backend,
         initialized: Mutex::new(false),
         actions: Mutex::new(()),
@@ -491,7 +494,7 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         };
         tokio::task::spawn_blocking(move || {
             for folder in orphans {
-                let _ = std::fs::remove_dir_all(folder);
+                job_folders::remove(&folder);
             }
         });
         *initialized = true;
@@ -1243,8 +1246,42 @@ async fn start(
             "This job belongs to the queue. Use queue dispatch.".into(),
         ));
     }
+    // Claimed before the queue is free again, so a job is never queued and started at once.
+    let _claim = Starting::new(&app, &id);
     drop(queue);
     action(&app, &id, headers, request, "start").await
+}
+/// A direct start under way, until it is answered or its request goes away.
+struct Starting {
+    app: Shared,
+    id: String,
+}
+impl Starting {
+    fn new(app: &Shared, id: &str) -> Self {
+        app.starting().push(id.into());
+        Self {
+            app: app.clone(),
+            id: id.into(),
+        }
+    }
+}
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let mut starting = self.app.starting();
+        if let Some(at) = starting.iter().position(|id| *id == self.id) {
+            starting.swap_remove(at);
+        }
+    }
+}
+impl App {
+    fn starting(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.starting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn is_starting(&self, id: &str) -> bool {
+        self.starting().iter().any(|started| started == id)
+    }
 }
 async fn cancel(
     State(app): State<Shared>,
@@ -1423,6 +1460,7 @@ mod coverage_tests {
         Arc::new(App {
             backend: Arc::new(crate::safety::Safety::new(raw.clone())),
             stateless: Arc::new(crate::safety::Safety::new(raw.clone())),
+            starting: Default::default(),
             raw,
             initialized: Mutex::new(true),
             actions: Mutex::new(()),
