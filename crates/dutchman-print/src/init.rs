@@ -6,6 +6,7 @@ use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::bambu::Fingerprint;
+use crate::private_write::Pending;
 
 const MAX_ANSWER: u64 = 4096;
 
@@ -273,53 +274,8 @@ impl Ask for Terminal {
 
 #[cfg(windows)]
 use crate::console_echo::EchoOff;
-
-/// Hides typed characters until dropped, and restores them if Ctrl-C ends the program first.
 #[cfg(unix)]
-struct EchoOff(rustix::termios::Termios);
-
-#[cfg(unix)]
-fn restore(saved: &rustix::termios::Termios) {
-    let _ = rustix::termios::tcsetattr(
-        std::io::stdin(),
-        rustix::termios::OptionalActions::Now,
-        saved,
-    );
-}
-
-#[cfg(unix)]
-impl EchoOff {
-    fn new() -> Option<Self> {
-        use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
-        let stdin = std::io::stdin();
-        let saved = tcgetattr(&stdin).ok()?;
-        let mut quiet = saved.clone();
-        quiet.local_modes.remove(LocalModes::ECHO);
-        quiet.local_modes.insert(LocalModes::ECHONL);
-        // Listening for Ctrl-C replaces its default action for the rest of the run, so the
-        // listener stays until exit; restoring the saved settings again is harmless.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let saved = saved.clone();
-            runtime.spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    restore(&saved);
-                    eprintln!();
-                    eprintln!("Stopped. No file was written.");
-                    std::process::exit(130);
-                }
-            });
-        }
-        tcsetattr(&stdin, OptionalActions::Now, &quiet).ok()?;
-        Some(Self(saved))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for EchoOff {
-    fn drop(&mut self) {
-        restore(&self.0);
-    }
-}
+use crate::terminal_echo::EchoOff;
 
 fn finish_answer(answer: &str) -> Result<String, String> {
     if answer.is_empty() {
@@ -452,18 +408,19 @@ impl Existing {
             )
         };
         let staged = staged_path(&self.target);
-        let result = write_new(&staged, text).and_then(|()| {
+        // Dropping `pending` removes the staged file, only if this run created it.
+        let result = Pending::create(&staged, text).and_then(|pending| {
             #[cfg(unix)]
-            std::fs::set_permissions(&staged, std::fs::metadata(&self.target)?.permissions())?;
+            std::fs::set_permissions(
+                pending.path(),
+                std::fs::metadata(&self.target)?.permissions(),
+            )?;
             if read_bounded(&self.target)? != self.text.as_bytes() {
                 return Ok(false);
             }
-            std::fs::rename(&staged, &self.target)?;
+            pending.rename(&self.target)?;
             Ok(true)
         });
-        if !matches!(result, Ok(true)) {
-            let _ = std::fs::remove_file(&staged);
-        }
         match result {
             Ok(true) => Ok(()),
             Ok(false) => Err(changed()),
@@ -1825,13 +1782,9 @@ pub fn write(path: &Path, text: &str, force: bool) -> Result<(), String> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(format!("{shown} is a folder. Choose a file with --output."));
     }
-    let staged = staged_path(path);
-    let result = write_new(&staged, text).and_then(|()| std::fs::rename(&staged, path));
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&staged);
-        return Err(format!("Cannot write {shown}: {err}"));
-    }
-    Ok(())
+    Pending::create(&staged_path(path), text)
+        .and_then(|pending| pending.rename(path))
+        .map_err(|err| format!("Cannot write {shown}: {err}"))
 }
 
 fn staged_path(path: &Path) -> PathBuf {
@@ -1841,19 +1794,7 @@ fn staged_path(path: &Path) -> PathBuf {
 }
 
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    if written.is_err() {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-    }
-    written
+    Pending::create(path, text).map(Pending::keep)
 }
 
 #[cfg(test)]
@@ -1870,7 +1811,14 @@ mod tests {
         runtime.block_on(async {
             let mut terminal = Terminal::new();
             assert_eq!(terminal.secret("Secret: ").unwrap(), "synthetic-answer");
-            assert_eq!(case, "answer");
+            // The signals that end the program never get this far.
+            assert!(
+                matches!(
+                    case.as_str(),
+                    "answer" | "stop" | "continued" | "ctrl-z-without-job-control"
+                ),
+                "{case}"
+            );
         });
     }
 
@@ -1890,6 +1838,123 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Answers every question of any kind. Hidden answers are marked, so that a secret asked
+    /// any other way shows in the file.
+    struct Marked {
+        /// Leave the first hidden question empty, to reach the other way in, where one exists.
+        skip_first: bool,
+        hidden: usize,
+    }
+
+    impl Ask for Marked {
+        fn say(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn line(&mut self, prompt: &str) -> Result<String, String> {
+            let answer = if prompt.ends_with("]: ") || prompt.contains("leave empty") {
+                ""
+            } else if prompt.starts_with("Printer address") {
+                "http://127.0.0.1:9"
+            } else if prompt.starts_with("Printer IP address") {
+                "127.0.0.1"
+            } else if prompt.starts_with("Installed nozzle") {
+                "0.4"
+            } else if prompt.starts_with("Elegoo printer") {
+                "1"
+            } else {
+                "shown"
+            };
+            Ok(answer.into())
+        }
+
+        fn secret(&mut self, _: &str) -> Result<String, String> {
+            self.hidden += 1;
+            assert!(self.hidden < 10, "a hidden question keeps repeating");
+            if self.skip_first && self.hidden == 1 {
+                return Ok(String::new());
+            }
+            Ok("hidden-answer".into())
+        }
+    }
+
+    #[test]
+    fn every_kind_asks_each_key_password_and_code_without_showing_it() {
+        const SECRETS: [&str; 5] = ["key", "password", "code", "token", "secret"];
+        for kind in &KINDS {
+            let mut asked = std::collections::BTreeSet::new();
+            for skip_first in [false, true] {
+                let flags = Flags {
+                    kind: Some(kind.name.into()),
+                    ..Flags::default()
+                };
+                let mut ask = Marked {
+                    skip_first,
+                    hidden: 0,
+                };
+                let setup = build(&flags, Some(&mut ask)).unwrap();
+                let file: toml::Table = setup.text.parse().unwrap();
+                let printers = file.get("printers").and_then(|p| p.as_array()).unwrap();
+                for (key, value) in printers[0].as_table().unwrap() {
+                    if SECRETS.iter().any(|word| key.contains(word)) {
+                        // An example value stands in when nothing was typed.
+                        assert_eq!(
+                            value.as_str(),
+                            Some("hidden-answer"),
+                            "{}: {key}",
+                            kind.name
+                        );
+                        asked.insert(key.clone());
+                    }
+                }
+            }
+            // Every secret flag the kind takes must also be a hidden question.
+            let given = Some("synthetic".to_owned());
+            for (key, flags) in [
+                (
+                    "api_key",
+                    Flags {
+                        api_key: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+                (
+                    "password",
+                    Flags {
+                        password: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+                (
+                    "access_code",
+                    Flags {
+                        access_code: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    check_flags(&flags, kind).is_ok(),
+                    asked.contains(key),
+                    "{}: {key}",
+                    kind.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_keeps_a_staged_file_this_run_did_not_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_new(&path, "old").unwrap();
+        let staged = staged_path(&path);
+        std::fs::write(&staged, "someone else's").unwrap();
+        assert!(write(&path, "new", true).is_err());
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "someone else's");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
     }
 
     #[test]
