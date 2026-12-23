@@ -65,6 +65,7 @@ mod sliced_model;
 pub mod slicer;
 pub mod snapmaker;
 mod status_detail;
+mod thumbnail;
 pub mod upload;
 
 pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};

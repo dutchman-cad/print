@@ -68,7 +68,7 @@ matrix in `.github/workflows/fuzz.yml`. CI checks agreement with
 | upload_bgcode | binary G-code blocks, checksums, decompression and MeatPack |
 | bambu | Telemetry::report (newline-separated sequences) |
 | ftps | parse_reply_line, passive_port |
-| slicer | output::parse, numbers, time, thumbnail, printer_model, plate_number; upload::gcode::check |
+| slicer | output::parse, numbers, time, thumbnail; thumbnail::fuzz (PNG and QOI pictures); printer_model, plate_number; upload::gcode::check |
 | config | Config::from_text and validation |
 | sacp | Decoder::push/next_packet, parse_modules, parse_machine, Reader |
 | snapmaker_http | Machine::from_connect, status |

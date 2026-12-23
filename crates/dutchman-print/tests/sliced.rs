@@ -604,3 +604,68 @@ async fn binary_gcode_must_name_this_printer_in_every_block() {
         assert!(note.ends_with(&end), "{note}");
     }
 }
+
+/// A QOI picture with every pixel written in full.
+fn qoi(width: u32, height: u32) -> Vec<u8> {
+    let mut out = b"qoif".to_vec();
+    out.extend(width.to_be_bytes());
+    out.extend(height.to_be_bytes());
+    out.extend([4, 0]);
+    for n in 0..width * height {
+        out.extend([0xff, (n % 251) as u8, 7, 9, 200]);
+    }
+    out.extend([0, 0, 0, 0, 0, 0, 0, 1]);
+    out
+}
+
+#[tokio::test]
+async fn qoi_thumbnails_are_served_as_png() {
+    use base64::Engine as _;
+    let picture = qoi(24, 10);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&picture);
+    let mut comments = format!("; thumbnail_QOI begin 24x10 {}\n", encoded.len());
+    for line in encoded.as_bytes().chunks(78) {
+        comments.push_str(&format!("; {}\n", std::str::from_utf8(line).unwrap()));
+    }
+    comments.push_str("; thumbnail_QOI end\n");
+    let text = format!("{comments}{GCODE}").into_bytes();
+    let jpg = String::from_utf8(text.clone())
+        .unwrap()
+        .replace("thumbnail_QOI", "thumbnail_JPG")
+        .into_bytes();
+    let binary = |format, data: &[u8]| {
+        bgcode::container(&[
+            bgcode::metadata(bgcode::PRINTER_METADATA, bgcode::PRINTER),
+            bgcode::thumbnail(format, data),
+            bgcode::metadata(bgcode::PRINT_METADATA, bgcode::PRINT),
+            bgcode::metadata(bgcode::SLICER_METADATA, bgcode::SLICER),
+            bgcode::gcode(bgcode::COMMANDS, bgcode::HEATSHRINK_12, 2),
+        ])
+    };
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), CONFIG, 1 << 20);
+    for (name, bytes, served) in [
+        ("part.gcode", text, true),
+        ("part.gcode", jpg, false),
+        ("part.bgcode", binary(2, &picture), true),
+        ("part.bgcode", binary(2, &picture[..90]), false),
+        ("part.bgcode", binary(1, &picture), false),
+    ] {
+        let job = reply(&app, form(name, "", &bytes), 201).await;
+        let id = job["id"].as_str().unwrap();
+        let request = Request::get(format!("/api/v1/jobs/{id}/preview.png"))
+            .header("host", "127.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        if !served {
+            assert_eq!(response.status(), 404, "{name}");
+            continue;
+        }
+        assert_eq!(response.status(), 200, "{name}");
+        assert_eq!(response.headers()["content-type"], "image/png");
+        let png = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "{name}");
+        assert_eq!(png[16..24], [0, 0, 0, 24, 0, 0, 0, 10], "{name}");
+    }
+}
