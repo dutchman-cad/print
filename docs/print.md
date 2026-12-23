@@ -403,7 +403,8 @@ cut exactly between two G-code blocks looks like a shorter file and is not refus
 
 **A file without a complete end.** A text or binary file that was cut short can stop before the
 commands that turn the heaters off. When a heating command (`M104`, `M109`, `M140`, or `M190`) with a
-temperature above 0 is not followed by one that sets it to 0 (or by Klipper's `TURN_OFF_HEATERS`),
+temperature above 0 is not followed by one that sets it to 0 (or by Klipper's
+`TURN_OFF_HEATERS`, or an `END_PRINT` or `PRINT_END` macro),
 the estimate and the Start question say that the file does not show a complete end. It is not
 refused, because a printer or a macro may turn the heaters off itself, and a file can also be cut
 after it turned them off, so no note does not prove that the file is whole. Each nozzle that the

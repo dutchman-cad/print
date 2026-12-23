@@ -55,7 +55,11 @@ impl Heaters {
 
     pub(crate) fn line(&mut self, line: &[u8]) {
         let word = gcode_lines::command(line);
-        if word.eq_ignore_ascii_case(b"TURN_OFF_HEATERS") {
+        // The usual names of the Klipper macro that ends a print show a complete end, whatever it does.
+        if ["TURN_OFF_HEATERS", "END_PRINT", "PRINT_END"]
+            .iter()
+            .any(|name| word.eq_ignore_ascii_case(name.as_bytes()))
+        {
             *self = Self::default();
             return;
         }
@@ -122,6 +126,9 @@ mod tests {
             ("M104S200\nM104S0", (false, false)),
             ("N5 M104 T0 S215*33", (true, false)),
             ("M104 S200\nM190 S60\nTURN_OFF_HEATERS", (false, false)),
+            ("M104 S200\nM140 S60\nEND_PRINT", (false, false)),
+            ("M104 S200\nprint_end PARK=1", (false, false)),
+            ("END_PRINT\nM104 S200\n; END_PRINT", (true, false)),
             // A comment turns nothing on or off, and neither does a command without a target.
             ("; M104 S200", (false, false)),
             ("M104 S200 ; S0\n; M104 S0\nM104\nM104 T0", (true, false)),
