@@ -2460,9 +2460,10 @@ impl Backend for Printers {
                 (output, profiles)
             };
             let bytes = file_bytes(&output.path).await?;
-            if !crate::upload::text_gcode(&bytes) {
-                return Err(refuse(
-                    "Use text G-code. Binary G-code support is not established for this printer.",
+            if let Err(message) = crate::upload::text_gcode(&bytes) {
+                return Err(message.map_or_else(
+                    || refuse("Use text G-code. Binary G-code support is not established for this printer."),
+                    Error::Refused,
                 ));
             }
             check_nozzle(&bytes, &info).map_err(|error| match error {
