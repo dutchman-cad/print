@@ -790,20 +790,12 @@ fn upload_error(error: &axum::extract::multipart::MultipartError, message: &str)
 fn upload_name(original: &str) -> String {
     let name = upload::safe_name(original);
     let original = original.trim();
-    let ending = original
-        .len()
-        .checked_sub(4)
-        .and_then(|at| original.split_at_checked(at))
-        .filter(|(_, ending)| {
-            ending.eq_ignore_ascii_case(".3mf") || ending.eq_ignore_ascii_case(".stl")
-        });
-    match ending {
-        Some((stem, ending)) if original.chars().count() > 196 => {
-            let stem: String = upload::safe_name(stem).chars().take(196).collect();
-            format!("{stem}{ending}")
-        }
-        _ => name,
+    let (stem, ending) = crate::upload::split_ending(original);
+    if ending.is_empty() || original.chars().count() <= 196 {
+        return name;
     }
+    let stem: String = upload::safe_name(stem).chars().take(196).collect();
+    format!("{stem}{ending}")
 }
 
 async fn create_in(
@@ -825,6 +817,7 @@ async fn create_in(
             Some(ModelKind::ThreeMf)
         }
         "model/stl" => Some(ModelKind::Stl),
+        "text/x.gcode" => Some(ModelKind::Gcode),
         _ => None,
     };
     // A form names its file later.
@@ -858,7 +851,7 @@ async fn create_in(
         if content_type != "multipart/form-data" {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, or use multipart/form-data.".into(),
+                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, or use multipart/form-data.".into(),
             ));
         }
         let mut form = Multipart::from_request(request, &())
@@ -881,7 +874,7 @@ async fn create_in(
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
                 );
                 model = ModelKind::from_name(std::path::Path::new(&name))
-                    .ok_or_else(|| bad("Choose one .3mf or .stl file."))?;
+                    .ok_or_else(|| bad("Choose one .3mf, .stl, or text .gcode file."))?;
                 path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
@@ -931,11 +924,12 @@ async fn create_in(
         print_profile: fields.remove("print_profile"),
         filament_profile: fields.remove("filament_profile"),
     };
-    if model == ModelKind::Stl {
-        app.backend
-            .check_stl(&printer, &options)
-            .map_err(backend_error)?;
+    match model {
+        ModelKind::ThreeMf => Ok(()),
+        ModelKind::Stl => app.backend.check_stl(&printer, &options),
+        ModelKind::Gcode => app.backend.check_gcode(&printer, &options),
     }
+    .map_err(backend_error)?;
     let checked = path.clone();
     let scratch = dir.join("check");
     let limits = app.config.storage.zip;

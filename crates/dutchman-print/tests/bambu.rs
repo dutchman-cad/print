@@ -1814,3 +1814,138 @@ async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
     };
     tokio::join!(case("stop"), case("pause"), case("resume"));
 }
+
+/// A sliced 3MF as a slicer window exports it, with G-code for these plates.
+fn sliced_3mf(plates: &[u32], nozzle: &str, filament: &str) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let gcode = format!("; printer_model = Example A9\n; total estimated time: 2m 3s\n; nozzle_diameter = {nozzle}\nG1 X0\n");
+    let mut entries = vec![
+        ("3D/3dmodel.model".to_owned(), "<model/>".to_owned()),
+        (
+            "Metadata/project_settings.config".into(),
+            json!({ "filament_type": [filament] }).to_string(),
+        ),
+    ];
+    for plate in plates {
+        entries.push((format!("Metadata/plate_{plate}.gcode"), gcode.clone()));
+    }
+    for (name, text) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+async fn upload(
+    app: &axum::Router,
+    content_type: &str,
+    query: &str,
+    bytes: Vec<u8>,
+) -> (u16, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/jobs?printer=bambu&{query}"))
+                .header("Content-Type", content_type)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sliced_3mf_starts_and_stops_as_it_was_sliced() {
+    let c = Control::new().await;
+    // The slicer would fail now, so the job can only come from the uploaded file.
+    let started = c.dir.path().join("started");
+    std::fs::remove_file(&started).unwrap();
+    let bytes = sliced_3mf(&[1, 2], "0.4", "PLA");
+    let (status, job) = upload(&c.app, "model/3mf", "name=part.gcode.3mf", bytes).await;
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(job["estimate"]["sliced"], true);
+    assert_eq!(job["estimate"]["seconds"], 123);
+    let note = job["estimate"]["note"].as_str().unwrap();
+    for part in [
+        "was sliced elsewhere",
+        "model or build volume",
+        "material is compared with the loaded filament only before Start",
+        "'Example A9'",
+        "configured as 'Synthetic'",
+        "2 sliced plates; only plate 1",
+    ] {
+        assert!(note.contains(part), "{note}");
+    }
+    let id = job["id"].as_str().unwrap();
+    let refusal = c.machine("start", Some(id)).await.unwrap_err();
+    assert!(refusal.contains("confirm it is clear"), "{refusal}");
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.clear().await.unwrap();
+    let job = c.machine("start", Some(id)).await.unwrap();
+    assert_eq!(job["state"], "printing");
+    let job = c.machine("cancel", Some(id)).await.unwrap();
+    assert_eq!(job["state"], "cancelled");
+    let commands = c.fake.commands.lock().await.clone();
+    assert_eq!(commands[0]["print"]["command"], "project_file");
+    assert_eq!(commands[1]["print"]["command"], "stop");
+    assert_eq!(commands.len(), 2);
+    assert!(!started.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sliced_3mf_passes_the_same_checks_as_a_fresh_one_before_start() {
+    let c = Control::new().await;
+    c.clear().await.unwrap();
+    for (nozzle, filament, message) in [
+        ("0.8", "PLA", "Sliced nozzle diameter 0.8 mm differs"),
+        ("0.4", "PETG", "PETG"),
+    ] {
+        let bytes = sliced_3mf(&[1], nozzle, filament);
+        let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf", bytes).await;
+        assert_eq!(status, 201, "{job}");
+        let error = c.machine("start", job["id"].as_str()).await.unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+    let gcode = b"; nozzle_diameter = 0.4\nG1 X0\n".to_vec();
+    for (content_type, query, bytes, message) in [
+        (
+            "text/x.gcode",
+            "name=a.gcode",
+            gcode,
+            "Bambu printers need a sliced 3MF",
+        ),
+        (
+            "model/3mf",
+            "name=a.gcode.3mf",
+            sliced_3mf(&[], "0.4", "PLA"),
+            "has no sliced plate.",
+        ),
+        (
+            "model/3mf",
+            "name=a.gcode.3mf",
+            sliced_3mf(&[2], "0.4", "PLA"),
+            "has no sliced plate 1",
+        ),
+        (
+            "model/3mf",
+            "print_profile=Draft",
+            sliced_3mf(&[1], "0.4", "PLA"),
+            "slicer presets do not apply",
+        ),
+    ] {
+        let (status, reply) = upload(&c.app, content_type, query, bytes).await;
+        assert_eq!(status, 409, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    assert!(c.fake.commands.lock().await.is_empty());
+    assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+}
