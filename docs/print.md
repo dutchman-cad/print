@@ -965,10 +965,22 @@ reads the printer to settle it and never sends it again. Saved jobs stay availab
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
 
+On Windows, Ctrl-C, Ctrl-Break, console window close, logoff, and system shutdown
+request the same graceful shutdown. Each listener registers independently; an unavailable
+listener does not disable the others or stop the service. Windows may allow only about
+five seconds after console close, and logoff or system shutdown may allow less or deliver
+no console notification in some environments. The six-second limit remains the service's
+own budget, not a Windows guarantee: forced termination can cut short a confirmed Stop
+or Cancel, printer disconnection, or history writes. Prefer Ctrl-C and wait for exit before
+closing the console. After an interrupted shutdown, check printer status and saved history;
+never assume a Stop succeeded or resend an uncertain Start.
+
 When installing `serve` under a service manager or container runtime, give it at least
 **ten seconds** after the graceful stop signal before a forced kill. Keep any longer
 existing timeout. The repository does not ship service units, container definitions, or
-Windows service wrappers; apply these settings to your own deployment:
+Windows service wrappers. Start from the examples in
+[Run the service in the background](#run-the-service-in-the-background), or apply these
+settings to your own deployment:
 
 | Deployment | Stop settings |
 |---|---|
@@ -980,6 +992,212 @@ Windows service wrappers; apply these settings to your own deployment:
 Use the manager's normal stop command and wait for process exit before restarting.
 Avoid immediate forced termination such as SIGKILL or `docker kill`: it skips the
 six-second shutdown and can interrupt a confirmed Stop or Cancel already in flight.
+
+## Run the service in the background
+
+These examples start `serve` when you log in, or at boot on Linux. They are starting points:
+they have not been tested on every system. Change the paths to match yours before using them.
+
+Before you install one:
+
+1. Put `dutchman-print` in a permanent place, and give the slicer `path` in your config file
+   in full. Background programs often get a shorter `PATH` than your terminal.
+2. Keep the config file private: `chmod 600` on Linux and macOS, or a folder only your account can
+   read on Windows. Printer keys and passwords belong in that file, never on the command line,
+   where other programs can see them.
+3. Run the same `serve` command once in a terminal and fix anything it reports. Press Ctrl-C to
+   stop it; only one server can use a data folder.
+
+Each example uses a permanent data folder. The default one is in the system temporary folder,
+which a restart can empty. [Move, back up or remove an install](#move-back-up-or-remove-an-install)
+says what the data folder and config file hold.
+
+**Stopping the service does not stop a print.** The printer carries on without it. The
+service finishes requests it is already answering, such as a confirmed Stop, and exits within
+six seconds, so the Linux and macOS examples wait ten before forcing it. A job still being
+prepared has to be prepared again. To end a print, use [Stop](#stop-read-this-first) first.
+
+**Restarting never sends Start again.** This also holds after a crash or a power cut. The
+service reloads its saved jobs and compares them with what each printer reports. Queued
+jobs wait for you to confirm them. If Start was being sent when the service ended, the
+printer may have received it: look at the printer before doing anything else. After any restart,
+check the bed and acknowledge it again, and ask for new confirmations.
+
+To check that the service is up, on any system:
+
+```sh
+dutchman-print status --server http://127.0.0.1:8730
+```
+
+### Linux: systemd user unit
+
+Save this as `~/.config/systemd/user/dutchman-print.service`. systemd replaces `%h` with your
+home folder.
+
+```ini
+[Unit]
+Description=Dutchman Print
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecStart="%h/.local/bin/dutchman-print" --config "%h/.config/dutchman-print/config.toml" serve --listen 127.0.0.1:8730 --data-dir "%h/.local/share/dutchman-print"
+# To ask for a password, remove the # below and create the file:
+# EnvironmentFile=%h/.config/dutchman-print/serve.env
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+mkdir -p ~/.local/share
+mkdir -m 700 ~/.local/share/dutchman-print
+systemctl --user daemon-reload
+systemctl --user enable --now dutchman-print
+loginctl enable-linger
+```
+
+The last command starts the service at boot; without it, the service runs only while you are
+logged in. `systemctl --user stop dutchman-print` stops it, and
+`journalctl --user -u dutchman-print` shows its messages. systemd restarts it after a crash, but
+gives up after five starts in a minute, for example because of a config mistake. Fix the
+mistake, then run `systemctl --user reset-failed dutchman-print` and start it again.
+
+For a password, put `DUTCHMAN_PRINT_PASSWORD=...` in `serve.env` and run `chmod 600` on that file.
+
+### macOS: launchd agent
+
+Save this as `~/Library/LaunchAgents/local.dutchman-print.plist`. Replace `YOU` with your
+account name; launchd does not expand `~`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.dutchman-print</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/bin/dutchman-print</string>
+    <string>--config</string>
+    <string>/Users/YOU/Library/Application Support/dutchman-print/config.toml</string>
+    <string>serve</string>
+    <string>--listen</string>
+    <string>127.0.0.1:8730</string>
+    <string>--data-dir</string>
+    <string>/Users/YOU/Library/Application Support/dutchman-print/data</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ExitTimeOut</key><integer>10</integer>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/dutchman-print.log</string>
+</dict>
+</plist>
+```
+
+```sh
+mkdir -m 700 ~/Library/"Application Support"/dutchman-print/data
+chmod 600 ~/Library/LaunchAgents/local.dutchman-print.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dutchman-print.plist
+```
+
+The agent starts when you log in. `launchctl bootout gui/$(id -u)/local.dutchman-print` stops it.
+launchd starts it again after a crash or an error, and keeps trying: if it does not come up, read
+the log file, which grows until you delete it.
+
+For a password, add an `EnvironmentVariables` dictionary containing `DUTCHMAN_PRINT_PASSWORD` to
+the plist, and keep the plist at `chmod 600`.
+
+### Windows: Task Scheduler
+
+Run this in PowerShell as the user who will print. If Windows refuses to register the task, open
+PowerShell as administrator under the same account.
+
+```powershell
+$exe = "$env:LOCALAPPDATA\Programs\dutchman-print\dutchman-print.exe"
+$config = "$env:APPDATA\dutchman-print\config.toml"
+$data = "$env:LOCALAPPDATA\dutchman-print"
+$user = "$env:USERDOMAIN\$env:USERNAME"
+$arguments = "--config `"$config`" serve --listen 127.0.0.1:8730 --data-dir `"$data`""
+$action = New-ScheduledTaskAction -Execute $exe -Argument $arguments
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "Dutchman Print" -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName "Dutchman Print"
+```
+
+The time limit of zero matters: by default Task Scheduler ends a task after three days.
+
+`serve` runs in a console window. To stop it, press Ctrl-C in that window and wait for it to
+close. Closing the window or logging off also asks it to stop cleanly, but Windows may end it
+sooner. Choosing End in Task Scheduler can cut it off at once. Either way, a Stop you have just
+confirmed may not go out: check the printer. This example does not restart the
+service after a crash; run the `Start-ScheduledTask` line again.
+
+For a password, add `DUTCHMAN_PRINT_PASSWORD` under "Edit environment variables for your
+account" in Windows settings, then log off and on. Do not put it in the task's arguments.
+
+## Move, back up or remove an install
+
+Print keeps everything in two places:
+
+- **The config file**, `config.toml` unless you chose another with `--config`. It can hold printer
+  passwords, API keys and access codes.
+- **The data folder**, the one you pass as `--data-dir`. It holds your jobs, queue, history and
+  safety records, including the private designs in them. [Saved service state](#saved-service-state)
+  lists every file. Without `--data-dir` or `DUTCHMAN_PRINT_DATA` it is in the system temporary
+  folder, which a restart can empty, so choose a permanent folder first.
+
+### Back up
+
+1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown).
+   Stopping it doesn't stop a print that is running on the printer. Let any other Print command
+   finish too. A copy made while Print runs can mix old and new files.
+2. Copy the config file and the whole data folder.
+3. Copy the slicer profiles, certificates and keys that your config file names, if they are stored
+   somewhere else. A service password set through the environment isn't in the config
+   file or data folder, even if you keep it in `serve.env` or the plist from the
+   [background examples](#run-the-service-in-the-background).
+4. Keep the backup where only you can read it.
+
+### Move to another computer
+
+1. Make a backup as above. On the old computer, also turn off
+   [automatic starting](#run-the-service-in-the-background). Never let two
+   computers control the same printer.
+2. Install Print and your slicer on the new computer.
+3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
+   paths in the config file. The command line finds its jobs by the config file's path, so with a new
+   path it starts with an empty job list. If a prepared job can't be used after the move, prepare it
+   again.
+4. Start Print and read the status of each printer.
+5. Look at each bed, then confirm that it is clear. Print asks again after every restart.
+
+A move counts as a restart: Print never sends Start again by itself, and confirmations you asked
+for before the move no longer work. [Run the service in the background](#run-the-service-in-the-background)
+says what else to expect after a restart.
+
+### Go back to an older version
+
+Make a backup first. An older version ignores saved fields it doesn't know and can drop them when it
+saves. If it refuses a file, go back to the newer version or restore the backup.
+
+### Remove Print
+
+1. Check that no print you still want to follow is running. Removing Print neither stops a print nor
+   deletes files on the printer; see [Stop a printer and clean staged files](#stop-a-printer-and-clean-staged-files).
+2. Stop the service, wait until it has exited, and remove its
+   [automatic start entry](#run-the-service-in-the-background).
+3. Delete the program and any integration you installed.
+4. Delete the config file and the data folder only if you no longer need the passwords, jobs, queue and
+   history in them.
+
+Don't delete `safety.json`, `confirmations.json` or lock files such as `serve.lock` to repair an
+install; see [Damaged private state](#damaged-private-state).
 
 ## Server settings and hardening
 
