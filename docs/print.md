@@ -409,12 +409,12 @@ lower-case `e` in `M117` display text as `E`; the printer gets the file as it is
 name from the slicer's `printer_model` or `TARGET_MACHINE.NAME` comment, and for a sliced 3MF
 also from the project's `printer_model` setting; for a `.bgcode` file, from its settings blocks too. Every name it finds must match `model` or a name
 in `sliced_for`; case and spaces do not count. Slicers often use a short or a different name, for
-example `MINI` in a file for a printer you named `Original Prusa MINI+`. If they are the same
-machine, say so:
+example `MINI`, or `MINIIS` with the input shaper profile, in a file for a printer you named
+`Original Prusa MINI+`. If they are the same machine, say so:
 
 ```toml
 model = "Original Prusa MINI+"
-sliced_for = ["MINI"]
+sliced_for = ["MINI", "MINIIS"]
 ```
 
 A file for another model is refused, and the message gives both names and the line to set. After
@@ -1819,7 +1819,7 @@ kind = "prusalink"
 id = "mini"
 name = "Workbench MINI"
 model = "Original Prusa MINI & MINI+"
-sliced_for = ["MINI"] # the name that sliced files give this machine
+sliced_for = ["MINI", "MINIIS"] # the names that sliced files give this machine
 url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
