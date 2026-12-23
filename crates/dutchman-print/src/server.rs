@@ -1582,7 +1582,8 @@ mod coverage_tests {
             .body(axum::body::Body::from("GCDE"))
             .unwrap();
         let id = "a".repeat(32);
-        let mut create = std::pin::pin!(create_in(&app, &id, dir.path(), request));
+        let folder = kept(&app, &dir);
+        let mut create = std::pin::pin!(create_in(&app, &id, dir.path(), request, &folder));
         // The broken file is not even read while every run is taken.
         let wait = Duration::from_millis(200);
         assert!(tokio::time::timeout(wait, &mut create).await.is_err());
