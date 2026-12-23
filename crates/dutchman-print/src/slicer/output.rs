@@ -142,6 +142,8 @@ fn printer_model(text: &str) -> Option<String> {
             crate::terminal_line(value.trim_matches('"'))
                 .trim()
                 .chars()
+                // Comments may hold any text, also characters that hide or reorder it.
+                .filter(|c| !crate::find::invisible(*c))
                 .take(128)
                 .collect::<String>()
         })
@@ -702,6 +704,10 @@ mod tests {
             (";TARGET_MACHINE.NAME:Example S5\n", Some("Example S5")),
             ("; printer_model = \n; printer_model = \"A9\"\n", Some("A9")),
             ("; printer_model = A\u{1b}[2J\n", Some("A [2J")),
+            (
+                "; printer_model = Wei\u{df} \u{202e}MK9\u{200b}\n",
+                Some("Wei\u{df} MK9"),
+            ),
             ("printer_model = MK9\n; other = MK9\n", None),
         ] {
             assert_eq!(printer_model(text).as_deref(), expected, "{text:?}");

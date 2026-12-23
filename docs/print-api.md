@@ -112,7 +112,9 @@ bytes, or the contents do not match the declared type. The upload size limit is 
 
 An already sliced file is kept as it is and passes the same checks as a freshly sliced one. Dutchman
 Print takes text G-code for printers that are sent text G-code, and a sliced 3MF, sent as an
-ordinary 3MF, for Bambu printers. It returns 400 for binary G-code, characters other than ASCII, a file
+ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other than ASCII only in comments
+(see [Already sliced files](print.md#already-sliced-files)). It returns 400 for binary G-code, such
+characters outside a comment, text that is not UTF-8, a file
 without G-code commands, or contents that do not match the declared type. It returns 409 when
 the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
 fields. `estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
@@ -1264,6 +1266,8 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use a sliced .gcode.3mf basename and at most 200 MiB of prepared bytes. | Check `sent` |
 | Use plain filament names of at most 128 bytes. | Check `sent` |
 | Use text G-code. Binary G-code support is not established for this printer. | Check `sent` |
+| The G-code has a character that is not plain ASCII text on line {line}, outside a comment, which is not supported yet. Only comments after a ';' can have such characters, not commands or printer messages such as M117. Remove it from the slicer's custom G-code or preset names, then slice or export the file again. | Check `sent` |
+| The G-code has a control or line break character on line {line} that is not supported yet. Remove it from the slicer's custom G-code, notes, or preset names, then slice or export the file again. | Check `sent` |
 | Use text plate G-code in the sliced 3MF. | Check `sent` |
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
@@ -1400,7 +1404,7 @@ printers.rs 6c085ea0fbd621cfe91fd5861bad675f39689a7afe593a7800e4fa4009b8aae6
 printers.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
 printers.rs 6cc8481895a5599e81d42cf461a4425344a46982c6c2527a9c2723a0316e1d55
 printers.rs 6d24534560283f369d01b9cbbadb45175fbe50cbb5303886e8fedafd9d9c10a8
-printers.rs 71f2d43f327c66b12f5fd5f08b2da1190f381bcb813d2220a27c9018c202baff
+printers.rs 511f85c4cd9a8bbdfdd1590d754633e382cd648f07301164a44d80fbb9603880
 printers.rs 720896b964f0aaef24e0941c85a0134a12583cffafb137950d68fc0577190e57
 printers.rs 728bf12f1b10c6234185dfd16bdd1e2fb2dfc6ce0182aad41ab2d22b0997ae1a
 printers.rs 72a7c25ad8b3baaf29124d60e027499d2bf6d62c5f536960aae18296fa7067a6

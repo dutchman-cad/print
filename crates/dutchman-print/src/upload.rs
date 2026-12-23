@@ -1,5 +1,6 @@
 //! Bounded 3MF, STL and G-code checks before job preparation.
 
+mod comments;
 mod gcode;
 mod stl;
 

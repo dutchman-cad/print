@@ -370,12 +370,18 @@ a Snapmaker U1, and every check before a Bambu Start. Time and filament come fro
 comments. Print refuses:
 
 - Binary G-code (`.bgcode`), which is not supported yet. Turn it off in the slicer's printer settings.
-- G-code with characters other than plain ASCII, with the line to correct.
+- G-code with characters other than plain ASCII outside a comment, such as an `M117` message with
+  accents, or text that is not UTF-8. The message names the line to correct.
 - A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
   G-code, add the comment line `; nozzle_diameter = 0.4` with the size the file is sliced for,
   then export it again.
 - Printer, print, or filament profiles given with the file. Presets do not apply to it.
 - A file whose contents do not match its name, or that is over the upload limit or 512 MiB.
+
+Comments may hold other UTF-8 text, such as `PLA Weiß` or `210 °C` in a preset name. A comment
+runs from a `;` to the end of its line. A `;` inside quotes or parentheses, or after a `\`, does
+not count, because not every printer reads it as a comment. The same rule applies to files that
+Print slices. The printer gets the file's bytes unchanged.
 
 **Print does not compare the file with the printer's model, build volume, or material.** The
 estimate and the Start question say so. When the file names a printer model, they show it

@@ -259,6 +259,29 @@ async fn both_upload_forms_take_sliced_gcode() {
 }
 
 #[tokio::test]
+async fn comments_may_hold_text_in_any_language_and_commands_may_not() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), CONFIG, 1 << 20);
+    let gcode = GCODE.replace("Example MK9", "Pr\u{fc}f \u{202e}MK9")
+        + "; filament_settings_id = \"PLA Wei\u{df} \u{1f525} 210 \u{b0}C\"\n";
+    let job = reply(&app, form("part.gcode", "", gcode.as_bytes()), 201).await;
+    let note = job["estimate"]["note"].as_str().unwrap();
+    assert!(note.contains("'Pr\u{fc}f MK9'"), "{note}");
+    assert!(!note.contains('\u{202e}'), "{note}");
+    let folder = root.path().join(job["id"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read(folder.join("input.gcode")).unwrap(),
+        gcode.as_bytes()
+    );
+
+    let command = format!("{GCODE}M117 Wei\u{df}\n");
+    let request = raw("text/x.gcode", "", command.into_bytes());
+    let error = reply(&app, request, 400).await;
+    let error = error["error"].as_str().unwrap();
+    assert!(error.contains("on line 6, outside a comment"), "{error}");
+}
+
+#[tokio::test]
 async fn bad_uploads_name_the_problem_and_leave_no_files() {
     let big = "The upload is too big. Choose a smaller G-code file.";
     let slicing = slicing_config();
