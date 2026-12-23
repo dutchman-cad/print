@@ -32,6 +32,7 @@ pub mod backend;
 pub mod bambu;
 pub mod check;
 pub mod config;
+pub mod config_check;
 pub mod confirmation;
 pub mod duet;
 pub mod elegoo_sdcp;

@@ -167,7 +167,7 @@ impl ServerCertVerifier for Identity {
     }
 }
 
-fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
     use std::io::Read as _;
     let provider = crate::tls_provider();
     let ca = if let Some(path) = &p.ca_file {
