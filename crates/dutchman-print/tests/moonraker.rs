@@ -3799,3 +3799,31 @@ async fn stop_reaches_a_live_job_while_busy_or_in_error() {
         assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
     }
 }
+
+#[tokio::test]
+async fn stop_confirmed_twice_at_once_sends_one_command() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+    }
+    let live = b.printer("test").await.unwrap();
+    let stop = || {
+        b.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        )
+    };
+    let (first, second) = tokio::join!(stop(), stop());
+    // The later one waits, then finds that the job it was confirmed for is gone.
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    let refused = first.err().or(second.err()).unwrap();
+    assert!(matches!(refused, Error::NotSent(_)), "{refused:?}");
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}

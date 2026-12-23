@@ -78,6 +78,10 @@ Stop takes priority over pending commands, uploads and saves.
 Damaged history or unavailable private storage does not block it.
 While Stop is pending, that printer cannot Start or accept a bed acknowledgement.
 
+Pressing Stop again while one is pending sends no second command to a job that has already ended.
+Each confirmation works once. If the first outcome was uncertain and the job is still live, a new
+confirmed Stop is sent again.
+
 | Result | What it means | What to do next |
 |---|---|---|
 | Explicit “nothing was sent” | This attempt sent no command. It is not recorded as stopped and adds no bed check. | Read fresh status and confirm again. Existing bed-check requirements still apply. If Stop still cannot go out, use the printer's own control. |
