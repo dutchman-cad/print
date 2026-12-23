@@ -17,7 +17,7 @@ const TWIN_KEY: &str = "synthetic-twin-key-0002";
 const BAMBU_KEY: &str = "synthetic-bambu-key-003";
 const WRONG_KEY: &str = "synthetic-wrong-key-004";
 const GCODE: &str = "; estimated printing time (normal mode) = 1m\n; filament used [mm] = 120\nG1 X0\n; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
-const PRINTERS: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\nexternal_job='Part'\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\n[[printers]]\nid='bambu'\nname='Bambu'\nmodel='Example'\nkind='bambu'\n";
+const PRINTERS: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example MK9'\nexternal_job='Part'\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example MK9'\n[[printers]]\nid='bambu'\nname='Bambu'\nmodel='Example MK9'\nkind='bambu'\n";
 const VERSION: &str = "/slicer/api/version";
 const FILES: &str = "/slicer/api/files/local";
 
