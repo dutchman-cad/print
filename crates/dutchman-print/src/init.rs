@@ -2662,7 +2662,7 @@ mod tests {
     }
 
     #[test]
-    fn write_refusals_preserve_existing_files_and_clean_staging() {
+    fn write_refusals_preserve_existing_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "original").unwrap();
@@ -2698,7 +2698,8 @@ mod tests {
         assert!(write(&path, "replacement", true)
             .unwrap_err()
             .starts_with(&format!("Cannot write {}:", path.display())));
-        assert!(!staged.exists());
+        // This run did not create that file, so it is left alone.
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "stale");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
     }
 
