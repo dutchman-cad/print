@@ -467,6 +467,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     } = args.command
     {
         let _server_lock = server_lock(&data_dir)?;
+        let notify = notify_settings(&config, &data_dir);
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -485,6 +486,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -524,6 +526,18 @@ fn server_lock(data: &Path) -> Result<Lock, String> {
         "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
     })
 }
+/// The service's `[notify]` settings. Its position is forgotten while it is not configured.
+fn notify_settings(
+    config: &config::Config,
+    data: &Path,
+) -> Option<dutchman_print::notify::Settings> {
+    let settings = dutchman_print::notify::Settings::from_config(config);
+    if settings.is_none() {
+        dutchman_print::notify::forget(data);
+    }
+    settings
+}
+
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};
     let config = std::fs::canonicalize(config).map_err(|_| "Cannot locate the config file.")?;
@@ -931,6 +945,7 @@ async fn real_commands(
             return stop_without_state(cmd, config, data).await;
         }
     }
+    let settings = config.clone();
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -956,7 +971,7 @@ async fn real_commands(
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), data, &state).await;
+    let result = real_command(cmd, backend.clone(), &settings, data, &state).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1001,6 +1016,7 @@ use dutchman_print::service::serve_until;
 async fn real_command(
     cmd: Command,
     backend: Arc<dutchman_print::printers::Printers>,
+    config: &config::Config,
     data: &Path,
     state: &Path,
 ) -> Result<(), CliError> {
@@ -1053,6 +1069,7 @@ async fn real_command(
     } = cmd
     {
         let _server_lock = server_lock(data)?;
+        let notify = notify_settings(config, data);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
             .filter(|v| !v.is_empty())
@@ -1069,6 +1086,7 @@ async fn real_command(
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

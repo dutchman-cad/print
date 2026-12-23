@@ -31,6 +31,7 @@ pub mod history;
 mod history_pending;
 pub mod init;
 pub mod moonraker;
+pub mod notify;
 pub mod octoprint;
 pub mod printers;
 mod progress;
