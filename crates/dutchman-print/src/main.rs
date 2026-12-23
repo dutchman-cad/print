@@ -456,8 +456,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         // Listing also reflects jobs prepared by earlier CLI commands when storage exists.
         let state = state_path(&data_dir, &path)?;
         if data_dir.exists() {
-            dutchman_serve::prepare_data_dir(&data_dir)
-                .map_err(|_| "Cannot use the private data folder.")?;
+            dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
         }
         let _lock = if data_dir.exists() {
             let path = state.with_extension("lock");
@@ -683,8 +682,12 @@ async fn confirm_action(
 
 /// Why the data folder cannot be used; a missing one is usually a place the user cannot write.
 fn data_dir_refusal(data: &std::path::Path) -> &'static str {
-    if data.symlink_metadata().is_ok() {
-        "Cannot use the private data folder."
+    if let Ok(found) = data.symlink_metadata() {
+        if found.is_dir() {
+            "Cannot use the private data folder. It must belong to you, and nobody else may write to it. Correct that, for example with chmod go-w, or choose another folder with --data-dir."
+        } else {
+            "Cannot use the private data folder. Choose a folder with --data-dir, not a file or a link."
+        }
     } else {
         "Cannot create the data folder. Choose a folder you can write to with --data-dir."
     }
@@ -1052,8 +1055,7 @@ async fn real_commands(
     let serving = matches!(cmd, Command::Serve { .. });
     // Keep the CLI lock through cleanup, including older Duet IP-based authentication.
     if !serving && lock.is_none() && !matches!(cmd, Command::Printers { .. }) {
-        dutchman_serve::prepare_data_dir(data)
-            .map_err(|_| "Cannot use the private data folder.")?;
+        dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
         lock = Some(
             Lock::take(state.with_extension("lock"))
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
@@ -1109,8 +1111,7 @@ async fn real_command(
 ) -> Result<(), CliError> {
     if let Command::Printers { json } = cmd {
         if data.exists() {
-            dutchman_serve::prepare_data_dir(data)
-                .map_err(|_| "Cannot use the private data folder.")?;
+            dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
         }
         let _lock = if data.exists() {
             let path = state.with_extension("lock");
