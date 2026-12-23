@@ -76,7 +76,7 @@ enum Command {
         csv: bool,
     },
     /// Write a config for one printer, or add one with --add. Contacts nothing, except to
-    /// read a Bambu printer's certificate when you ask for it.
+    /// look for printers on the network or read a Bambu printer's certificate when you ask for it.
     Init(Box<dutchman_print::init::Flags>),
     /// List printers that announce themselves on the local network.
     ///

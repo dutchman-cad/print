@@ -515,8 +515,10 @@ Pausing a hidden question with Ctrl-Z and continuing with `fg` keeps your typing
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
-`init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
-give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
+`init` contacts nothing, with two exceptions. On a terminal, it
+[looks for printers on your network](#look-for-printers-during-init) when you answer yes to that
+question, and it reads a Bambu printer's certificate when you give `--read-certificate` or answer
+yes to that question. It never runs the slicer, does not
 check that the slicer exists, and never refuses a preset name for not being installed; without a
 terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
@@ -679,7 +681,8 @@ port, such as a web server in front of it, is not recognized.
 **What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
 224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
 an address or port that an answer left out. It never connects to, signs in to, or commands a
-device. `find` is the only command that does this; `init` and `serve` never search.
+device. `init` runs the same search only when you answer yes to its question; `serve` never
+searches.
 
 | Printer | Announced as | Found when |
 |---|---|---|
@@ -708,6 +711,25 @@ The JSON has `printers`, `more` (whether more than the 64 listed printers answer
 (the advice shown under the list). Each printer has `name`, `kind`, `address`, `url`, `configured`
 (its id in the config), and `init` (the command); the last four can be `null`. Finding nothing
 is not an error: the exit code is 0.
+
+### Look for printers during init
+
+On a terminal, when the kind is `octoprint` or `moonraker` and you gave no `--url`, `init` asks
+"Look for printers on this network?". The default is no. After a yes it runs the same four-second
+search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
+
+```text
+OctoPrint printers that answered:
+  1. http://192.168.1.30:5000  Workbench
+  2. Type the address myself
+Any device can announce any name. Check the address on the printer's screen before you give Print its key.
+Printer (number) [2]:
+```
+
+Choosing a printer fills in its address only. `init` shows that address, does not connect to it,
+and asks every other question as usual. With `--add`, a printer already in the file is marked with
+its id. When no printer of that kind answers, or the search fails, `init` says so and asks you to
+type the address. Without a terminal, `init` never searches.
 
 ### Add another printer
 
@@ -3228,7 +3250,8 @@ are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init`, `find`, `queue`, and `service-file`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no
-printer unless you ask it to read a Bambu certificate.
+printer unless you ask it to read a Bambu certificate, and a network search that fails during
+`init` is not an error.
 
 Success means the requested command completed, rather than that a physical print
 finished. Listing can succeed with offline printers in its report. Declining an

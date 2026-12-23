@@ -22,6 +22,8 @@ const MAX_JUMPS: usize = 16;
 const MAX_FOUND: usize = crate::config::MAX_PRINTERS;
 const MAX_ADDRESSES: usize = 16;
 const MAX_PATH: usize = 128;
+/// How long `find` and `init` listen unless told otherwise.
+pub(crate) const DEFAULT_SECONDS: u64 = 4;
 /// Questions about incomplete answers, added when the search asks again.
 const MAX_FOLLOW_UPS: usize = 32;
 
@@ -34,6 +36,7 @@ const CLASS_IN: u16 = 1;
 
 struct Service {
     kind: &'static str,
+    title: &'static str,
     /// The first label of the service type; `_tcp.local` follows it.
     label: &'static str,
 }
@@ -41,10 +44,12 @@ struct Service {
 const SERVICES: [Service; 2] = [
     Service {
         kind: "octoprint",
+        title: "OctoPrint",
         label: "_octoprint",
     },
     Service {
         kind: "moonraker",
+        title: "Moonraker",
         label: "_moonraker",
     },
 ];
@@ -61,7 +66,7 @@ impl Service {
 #[derive(clap::Args)]
 pub struct Flags {
     /// How long to listen, from 1 to 30 seconds.
-    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u64).range(1..=30))]
+    #[arg(long, default_value_t = DEFAULT_SECONDS, value_parser = clap::value_parser!(u64).range(1..=30))]
     pub seconds: u64,
     #[arg(long)]
     pub json: bool,
@@ -119,8 +124,35 @@ impl Report {
 /// Asks the local network once a person has typed `find`.
 pub async fn run(flags: &Flags, config: Option<PathBuf>) -> Result<Report, String> {
     let known = Known::read(config);
-    let search = search(MULTICAST, Duration::from_secs(flags.seconds)).await?;
+    let search = search(MULTICAST, Duration::from_secs(flags.seconds))
+        .await
+        .map_err(|err| {
+            format!(
+                "Cannot search the local network: {err}. Check that this computer is connected, \
+                 or run dutchman-print init with the address on the printer's screen."
+            )
+        })?;
     Ok(report(&search, &known))
+}
+
+/// The search for `init`, once a person has said yes to it. `adding` is the config that the
+/// printer goes into; printers already in it are marked.
+pub(crate) async fn for_init(adding: Option<PathBuf>) -> Result<Report, String> {
+    let known = adding
+        .map(|path| Known::read(Some(path)))
+        .unwrap_or_default();
+    let search = search(MULTICAST, Duration::from_secs(DEFAULT_SECONDS))
+        .await
+        .map_err(|err| format!("Cannot search the local network: {err}."))?;
+    Ok(report(&search, &known))
+}
+
+/// The product name of a printer kind that announces itself, or `None` for other kinds.
+pub(crate) fn title(kind: &str) -> Option<&'static str> {
+    SERVICES
+        .iter()
+        .find(|service| service.kind == kind)
+        .map(|service| service.title)
 }
 
 /// What the config says about printers that are already set up.
@@ -437,14 +469,9 @@ impl Search {
     }
 }
 
-/// Asks `target` and collects answers until `wait` is over. Only `run` passes the real group.
-async fn search(target: SocketAddr, wait: Duration) -> Result<Search, String> {
-    let cannot = |err: std::io::Error| {
-        format!(
-            "Cannot search the local network: {err}. Check that this computer is connected, or \
-             run dutchman-print init with the address on the printer's screen."
-        )
-    };
+/// Asks `target` and collects answers until `wait` is over. Only `run` and `for_init`
+/// pass the real group.
+async fn search(target: SocketAddr, wait: Duration) -> std::io::Result<Search> {
     let local = if target.ip().is_loopback() {
         Ipv4Addr::LOCALHOST
     } else {
@@ -452,9 +479,7 @@ async fn search(target: SocketAddr, wait: Duration) -> Result<Search, String> {
     };
     // A port of our own makes this a one-shot question, answered directly to this socket
     // (RFC 6762, sections 5.1 and 6.7), so a responder on this computer keeps port 5353.
-    let socket = tokio::net::UdpSocket::bind((local, 0))
-        .await
-        .map_err(cannot)?;
+    let socket = tokio::net::UdpSocket::bind((local, 0)).await?;
     let mut search = Search::default();
     let start = Instant::now();
     let deadline = start + wait;
@@ -467,7 +492,7 @@ async fn search(target: SocketAddr, wait: Duration) -> Result<Search, String> {
         }
     }
     if let (false, Some(err)) = (sent, failure) {
-        return Err(cannot(err));
+        return Err(err);
     }
     // Ask again after 1, 3, 7 and 15 seconds: datagrams get lost, and answers can be partial.
     let mut pause = Duration::from_secs(1);

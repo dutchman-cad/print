@@ -1,6 +1,7 @@
 //! `init`: writes a commented config for one printer, or with `--add` appends one printer to a
-//! config. It never runs a slicer, and contacts nothing unless asked to read a Bambu printer's
-//! certificate. It only writes the file after the config loader accepts it.
+//! config. It never runs a slicer, and contacts nothing unless asked to look for printers on
+//! the network or to read a Bambu printer's certificate. It only writes the file after the config
+//! loader accepts it.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,8 @@ use crate::private_write::Pending;
 use crate::slicer::profiles::Kind as PresetKind;
 
 mod presets;
+
+mod search;
 
 const MAX_ANSWER: u64 = 4096;
 
@@ -334,7 +337,8 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else {
         None
     };
-    let setup = build_onto(&flags, ask, existing.as_ref(), &read_certificate)?;
+    let search = || search_network(flags.add.then(|| path.clone()));
+    let setup = build_with(&flags, ask, existing.as_ref(), &read_certificate, &search)?;
     match &existing {
         Some(existing) => existing.replace(&path, &setup.text)?,
         None => write(&path, &setup.text, flags.force)?,
@@ -363,6 +367,8 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         println!("The simulated printer contacts nothing.");
     } else if setup.read_certificate {
         println!("init only read the printer's certificate; it sent no access code or command.");
+    } else if setup.searched {
+        println!("init only asked the network which printers are there; it has not connected to the printer.");
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
     }
@@ -719,6 +725,8 @@ pub struct Setup {
     pub needs_trust: bool,
     /// The certificate was read from the printer, accepted or not.
     pub read_certificate: bool,
+    /// The network was asked which printers are there.
+    pub searched: bool,
     /// The printer slices with CuraEngine, which needs its nozzle comment.
     pub uses_cura: bool,
     /// The `[slicers.<name>]` table that `--add` wrote for this printer.
@@ -728,15 +736,24 @@ pub struct Setup {
 /// Reads a Bambu printer's certificate; tests replace it.
 type ReadCertificate<'a> = &'a dyn Fn(&crate::config::Printer) -> Result<Fingerprint, String>;
 
-/// The `fingerprint` command's read, from code that is not async.
-fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, String> {
+/// Waits for async work from code that is not async, or returns `None` where that cannot be done.
+fn wait_for<T>(work: impl std::future::Future<Output = T>) -> Option<T> {
     use tokio::runtime::{Handle, RuntimeFlavor};
     // Blocking here is allowed only on this kind of runtime, which `main` starts.
     let runtime = Handle::try_current()
         .ok()
-        .filter(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)
-        .ok_or("Cannot start reading the certificate.")?;
-    tokio::task::block_in_place(|| runtime.block_on(crate::bambu::fingerprint(printer)))
+        .filter(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)?;
+    Some(tokio::task::block_in_place(|| runtime.block_on(work)))
+}
+
+/// The `fingerprint` command's read.
+fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, String> {
+    wait_for(crate::bambu::fingerprint(printer)).ok_or("Cannot start reading the certificate.")?
+}
+
+/// The `find` command's search. `adding` is the config that `--add` extends.
+fn search_network(adding: Option<PathBuf>) -> Result<crate::find::Report, String> {
+    wait_for(crate::find::for_init(adding)).ok_or("Cannot start searching the network.")?
 }
 
 #[derive(Default)]
@@ -753,6 +770,8 @@ struct Answers {
     ca_file: Option<String>,
     /// The certificate was read from the printer, accepted or not.
     read_certificate: bool,
+    /// The network was asked which printers are there.
+    searched: bool,
     profile: Option<String>,
     nozzle_diameter: Option<f64>,
     storage: Option<String>,
@@ -1070,6 +1089,17 @@ fn build_onto(
     existing: Option<&Existing>,
     read: ReadCertificate<'_>,
 ) -> Result<Setup, String> {
+    build_with(flags, ask, existing, read, &|| search_network(None))
+}
+
+/// `build_onto` with the network search that an interactive `init` offers.
+fn build_with(
+    flags: &Flags,
+    ask: Option<&mut dyn Ask>,
+    existing: Option<&Existing>,
+    read: ReadCertificate<'_>,
+    search: search::Search<'_>,
+) -> Result<Setup, String> {
     let mut session = Session { ask };
     let kind = match &flags.kind {
         Some(name) => kind_by_name(&name.to_ascii_lowercase())?,
@@ -1111,8 +1141,13 @@ fn build_onto(
     }
     match kind.address {
         Address::Url => {
+            let offer = match &flags.url {
+                Some(_) => search::Offer::default(),
+                None => search::offer(&mut session, kind.name, search)?,
+            };
+            answers.searched = offer.searched;
             let url = session.required(
-                flags.url.as_ref(),
+                flags.url.as_ref().or(offer.url.as_ref()),
                 "url",
                 "Printer address, such as http://192.168.1.30",
                 None,
@@ -1256,6 +1291,7 @@ fn build_onto(
         name: answers.name,
         needs_trust,
         read_certificate: answers.read_certificate,
+        searched: answers.searched,
         uses_cura: answers.slicer == Some("cura"),
         added_slicer,
     })
@@ -3090,6 +3126,7 @@ mod tests {
     fn interactive_cura_asks_again_for_missing_files_and_no_preset_names() {
         let mut script = Script::new(&[
             "moonraker",
+            "", // no search
             "http://klipper.local",
             "", // API key
             "", // name
@@ -3169,7 +3206,7 @@ mod tests {
         assert_eq!(config.printers[0].profile.as_deref(), Some("resin"));
         assert!(config.slicer.is_none());
 
-        let mut short = Script::new(&["octoprint", "http://octopi.local"]);
+        let mut short = Script::new(&["octoprint", "", "http://octopi.local"]);
         assert!(build(&Flags::default(), Some(&mut short)).is_err());
     }
 
