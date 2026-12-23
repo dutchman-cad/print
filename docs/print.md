@@ -524,9 +524,10 @@ kept. Slicers show nothing about an upload that worked, so you would otherwise w
 does not begin.
 
 - **Files.** The same [already sliced files](#already-sliced-files), checks, and limits as everywhere
-  else: text `.gcode`, or a sliced `.gcode.3mf` for a Bambu printer. A `.gcode.3mf` must hold one
-  sliced plate, because a slicer cannot say which to print. For PrusaSlicer, turn off binary G-code
-  first. Print does not slice a project or an STL that arrives this way.
+  else: text `.gcode`, binary `.bgcode` for a PrusaLink printer, or a sliced `.gcode.3mf` for a
+  Bambu printer. A `.gcode.3mf` must hold one sliced plate, because a slicer cannot say which to
+  print. In PrusaSlicer, turn off binary G-code first for any printer but a PrusaLink one. Print
+  does not slice a project or an STL that arrives this way.
 - **With a service password.** A slicer sends only its key. The key replaces
   `DUTCHMAN_PRINT_PASSWORD` for the test and the upload, and opens nothing else: it cannot list
   printers, read jobs, or start or stop anything. Every other route still asks for the password.

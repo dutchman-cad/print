@@ -191,8 +191,8 @@ OctoPrint's documented REST API that this needs, for slicers only; other clients
 `GET /slicer/api/version` returns `api`, `server`, and `text`, all strings. `text` starts with
 `OctoPrint`, which slicers look for, and names Dutchman Print.
 
-`POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, or a sliced
-3MF for a Bambu printer. It follows the rules, limits, and errors of an
+`POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, binary
+G-code for a PrusaLink printer, or a sliced 3MF for a Bambu printer. It follows the rules, limits, and errors of an
 [already sliced upload](#prepare-a-job), and the file name becomes the job name. A project that still
 needs slicing, an STL, a 3MF with several sliced plates (the route takes no `plate`), or a 3MF for a
 printer that takes text G-code returns 400. Another content
