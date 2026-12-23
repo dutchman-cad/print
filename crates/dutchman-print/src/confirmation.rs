@@ -347,10 +347,17 @@ impl Confirmations {
             .unwrap_or_default();
         let challenge = Challenge {
             id: crate::new_job_id().map_err(Error::Failed)?,
-            summary: format!(
-                "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?",
-                printer.name
-            ),
+            summary: if intent.action == "clear" {
+                format!(
+                    "Have you checked that the bed on {} is clear? ({detail}{live}{file_path}{progress})",
+                    printer.name
+                )
+            } else {
+                format!(
+                    "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?",
+                    printer.name
+                )
+            },
             observed: printer.into(),
             intent,
             expires_at: now.saturating_add(ttl).as_secs(),
@@ -1354,7 +1361,7 @@ mod coverage_tests {
         assert!(c.ledger.lock().await.is_none());
     }
     #[tokio::test]
-    async fn issue_summary_distinguishes_clear_and_uncleared_beds() {
+    async fn clear_summary_asks_about_the_bed_without_stating_its_saved_state() {
         for clear in [Some(false), Some(true), None] {
             let mut printer = crate::backend::coverage_tests::printer();
             printer.needs_clearing = clear;
@@ -1364,16 +1371,52 @@ mod coverage_tests {
                 .issue(&safety, intent(), Duration::ZERO, Duration::from_secs(60))
                 .await
                 .unwrap();
-            let bed = if clear == Some(false) {
-                "bed clear"
-            } else {
-                "bed clearance required"
-            };
+            // The saved bed state must not answer the question for the person.
             assert_eq!(
                 challenge.summary,
-                format!("Acknowledge the checked, clear bed on Printer (idle, {bed}, 12%)?")
+                "Have you checked that the bed on Printer is clear? (idle, 12%)"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn issue_summary_keeps_start_and_stop_wording() {
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.needs_clearing = Some(false);
+        printer.controls.push("stop".into());
+        printer.state = PrinterState::Printing;
+        printer.job_id = Some("j1".into());
+        printer.job_name = Some("bracket".into());
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+        let c = Confirmations::new(None);
+        let stop = c
+            .issue(
+                &safety,
+                Intent {
+                    action: "stop".into(),
+                    ..intent()
+                },
+                Duration::ZERO,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            stop.summary,
+            "Stop printing 'bracket' on Printer (printing, job j1, 12%)?"
+        );
+        let idle = Safety::new(std::sync::Arc::new(Telemetry(
+            crate::backend::coverage_tests::printer(),
+            None,
+        )));
+        let clear = c
+            .issue(&idle, intent(), Duration::ZERO, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(
+            clear.summary,
+            "Have you checked that the bed on Printer is clear? (idle, 12%)"
+        );
     }
 
     #[tokio::test]

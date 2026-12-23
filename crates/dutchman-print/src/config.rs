@@ -98,6 +98,12 @@ pub struct Printer {
     /// Simulated backend only: pause has an uncertain outcome; Stop remains available.
     #[serde(default)]
     pub pause_uncertain: bool,
+    /// Simulated backend only: these controls are refused before anything is sent.
+    #[serde(default)]
+    pub unsent_controls: Vec<String>,
+    /// Simulated backend only: these controls fail with an uncertain outcome.
+    #[serde(default)]
+    pub uncertain_controls: Vec<String>,
     /// Simulated backend only: a sensor reports a clear bed, so no acknowledgement is needed.
     #[serde(default)]
     pub bed_sensor: bool,
@@ -161,6 +167,8 @@ impl Printer {
             || self.fail_after_seconds.is_some()
             || self.bed_sensor
             || self.pause_uncertain
+            || !self.unsent_controls.is_empty()
+            || !self.uncertain_controls.is_empty()
     }
 
     fn validate_scenario(&self) -> Result<(), String> {
@@ -189,6 +197,31 @@ impl Printer {
         {
             return Err(format!(
                 "Printer {} sets fail_after_seconds outside 1 to 31536000. Choose a value in that range.",
+                self.id
+            ));
+        }
+        for (key, list) in [
+            ("unsent_controls", &self.unsent_controls),
+            ("uncertain_controls", &self.uncertain_controls),
+        ] {
+            if list.len() > 5
+                || list.iter().any(|c| {
+                    !matches!(c.as_str(), "start" | "pause" | "resume" | "cancel" | "stop")
+                })
+            {
+                return Err(format!(
+                    "Printer {} sets an unsupported {key} list. Use only start, pause, resume, cancel, and stop.",
+                    self.id
+                ));
+            }
+        }
+        if self
+            .unsent_controls
+            .iter()
+            .any(|c| self.uncertain_controls.contains(c))
+        {
+            return Err(format!(
+                "Printer {} lists a control in both unsent_controls and uncertain_controls. Choose one.",
                 self.id
             ));
         }
@@ -288,6 +321,9 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                             "Use true or false."
                         }
                         "fail_after_seconds" => "Use a positive integer.",
+                        "unsent_controls" | "uncertain_controls" => {
+                            "Use a list of control names: start, pause, resume, cancel, stop."
+                        }
                         "nozzle_diameter" => "Use a positive number in millimeters.",
                         "ams_mapping" => "Use a table of integer tray numbers.",
                         "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",

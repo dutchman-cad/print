@@ -1,6 +1,9 @@
 //! Connection failures are observations, not evidence that a command was not sent.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{body::Body, http::Request};
 use dutchman_print::{backend::Backend, config::Config, printers::Printers};
 use serde_json::{json, Value};
@@ -219,7 +222,7 @@ async fn exercise(kind: &str, host: &str, port: u16, tls: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn refused_connections_keep_offline_api_and_cli_results() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = synthetic_server::listen_std();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     for kind in [
@@ -268,7 +271,7 @@ async fn bambu_keeps_the_offline_reason_while_a_retry_is_unanswered() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tls_failures_keep_offline_api_and_cli_results() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         loop {
