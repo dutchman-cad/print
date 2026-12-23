@@ -18,6 +18,8 @@ pub(super) struct Presets<'a> {
     offer: Option<Offer>,
     /// The last reason for not showing a list, so it is not repeated for the next question.
     reason: Option<String>,
+    /// An empty answer took the name in brackets from a list, so nobody named that preset.
+    pub(super) kept_default: bool,
 }
 
 impl<'a> Presets<'a> {
@@ -27,6 +29,7 @@ impl<'a> Presets<'a> {
             slicer,
             offer: None,
             reason: None,
+            kept_default: false,
         }
     }
 
@@ -63,16 +66,25 @@ impl<'a> Presets<'a> {
         Ok(None)
     }
 
+    /// The printer model of a PrusaSlicer printer preset, if its files say which.
+    pub(super) fn printer_model(&mut self, preset: &str) -> Option<String> {
+        self.offer().ok()?.printer_model(preset)
+    }
+
     fn read(&mut self, kind: Kind) -> Result<Installed, String> {
+        self.offer()?.presets(kind)
+    }
+
+    fn offer(&mut self) -> Result<&Offer, String> {
         let offer = match self.offer.take() {
             Some(offer) => offer,
             None => Offer::open(self.table, self.slicer)?,
         };
-        self.offer.insert(offer).presets(kind)
+        Ok(self.offer.insert(offer))
     }
 
     fn choose(
-        &self,
+        &mut self,
         ask: &mut dyn Ask,
         kind: Kind,
         prompt: &str,
@@ -123,6 +135,7 @@ impl<'a> Presets<'a> {
             let answer = ask.line(&format!("{prompt} (number or name) [{default}]: "))?;
             let again = last.as_ref() == Some(&answer);
             if answer.is_empty() {
+                self.kept_default |= kind == Kind::Printer;
                 if let Some(preset) = exact(&all, default) {
                     self.note_duplicate(ask, kind, preset)?;
                     return Ok(default.to_owned());
@@ -640,6 +653,17 @@ mod tests {
 
     /// `init --add` to a file whose slicer has the data folder `root`.
     fn add(root: &Path, flags: Flags, answers: &[&str]) -> (crate::config::Config, String) {
+        let (config, shown, _) = add_setup(root, flags, answers);
+        (config, shown)
+    }
+
+    /// `add`, also saying whether `init` ends with the line about sliced files. A model given
+    /// in `flags` is kept, and then only the answers that are needed are asked for.
+    fn add_setup(
+        root: &Path,
+        flags: Flags,
+        answers: &[&str],
+    ) -> (crate::config::Config, String, bool) {
         let text = format!(
             "[backend]\nkind = \"printers\"\n[slicer]\nkind = \"prusaslicer\"\npath = '{}'\ndatadir = '{}'\n",
             root.join("absent-slicer").display(),
@@ -656,7 +680,7 @@ mod tests {
             api_key: Some("synthetic".into()),
             name: Some("Bench".into()),
             id: Some("bench".into()),
-            model: Some("Bench".into()),
+            model: flags.model.clone().or(Some("Bench".into())),
             slicer: Some("prusaslicer".into()),
             ..flags
         };
@@ -673,7 +697,7 @@ mod tests {
         .unwrap();
         assert!(script.answers.is_empty(), "{}", script.shown);
         let config = crate::config::Config::from_text(&setup.text, None).unwrap();
-        (config, script.shown)
+        (config, script.shown, setup.sliced_hint)
     }
 
     #[test]
@@ -713,5 +737,107 @@ mod tests {
         assert_eq!(printer.filament_profile.as_deref(), Some("Typed too"));
         assert_eq!(shown.matches("cannot be listed").count(), 1, "{shown}");
         assert!(shown.contains("\nPrint preset [0.20mm QUALITY @MINI]: \n"));
+    }
+
+    /// Adds a printer whose printer preset is `preset`, answering the preset questions on a
+    /// terminal, with all three presets taken from flags.
+    fn chosen(root: &Path, preset: &str, model: &str) -> (crate::config::Config, bool) {
+        let flags = Flags {
+            printer_profile: Some(preset.into()),
+            print_profile: Some("Fine".into()),
+            filament_profile: Some("PLA".into()),
+            model: Some(model.into()),
+            ..Flags::default()
+        };
+        let (config, _, hint) = add_setup(root, flags, &[]);
+        (config, hint)
+    }
+
+    fn sliced_for(config: &crate::config::Config) -> Vec<String> {
+        config.printers[0].sliced_for.clone()
+    }
+
+    #[test]
+    fn the_chosen_presets_model_is_written_from_its_own_or_inherited_line() {
+        let dir = tempfile::tempdir().unwrap();
+        bundle(
+            dir.path(),
+            "[printer:*common*]\nprinter_model = MINI\n\
+             [printer:*other*]\nprinter_model = MK4\n\
+             [printer:*plain*]\n\
+             [printer:Direct]\nprinter_model = XL\n\
+             [printer:Inherited]\ninherits = *common*; *plain*\n\
+             [printer:Disagrees]\ninherits = *common*; *other*\n\
+             [printer:Orphan]\ninherits = *gone*\n\
+             [printer:Loop]\ninherits = Loop\n\
+             [printer:Bare]\n",
+        );
+        for (preset, model) in [("Direct", "XL"), ("Inherited", "MINI")] {
+            let (config, hint) = chosen(dir.path(), preset, "OctoPrint printer");
+            assert_eq!(sliced_for(&config), [model]);
+            assert!(!hint);
+        }
+        for preset in ["Disagrees", "Orphan", "Loop", "Bare", "Not installed"] {
+            let (config, hint) = chosen(dir.path(), preset, "OctoPrint printer");
+            assert!(sliced_for(&config).is_empty(), "{preset}");
+            assert!(hint, "{preset}");
+            // A typed model needs no line.
+            assert!(!chosen(dir.path(), preset, "MK3S").1);
+        }
+    }
+
+    #[test]
+    fn an_own_presets_model_is_read_and_must_agree_with_a_built_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            &dir.path().join("printer/Mine.ini"),
+            "# saved\nprinter_model = MINI\n",
+        );
+        let (config, _) = chosen(dir.path(), "Mine", "OctoPrint printer");
+        assert_eq!(sliced_for(&config), ["MINI"]);
+        bundle(dir.path(), "[printer:Mine]\nprinter_model = MK4\n");
+        assert!(sliced_for(&chosen(dir.path(), "Mine", "OctoPrint printer").0).is_empty());
+        // A path is not a preset name.
+        write(&dir.path().join("out.ini"), "printer_model = MINI\n");
+        assert!(sliced_for(&chosen(dir.path(), "../out", "OctoPrint printer").0).is_empty());
+    }
+
+    #[test]
+    fn a_model_that_is_not_a_plain_name_is_not_written() {
+        let long = "a".repeat(200);
+        for value in [
+            "",
+            "A\"]\nkind = \"x",
+            "\"MINI\"",
+            "MI'NI",
+            "MI\rNI",
+            "MI\u{1b}[2JNI",
+            "MI\u{202e}NI",
+            long.as_str(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            write(
+                &dir.path().join("printer/Mine.ini"),
+                &format!("printer_model = {value}\n"),
+            );
+            let (config, hint) = chosen(dir.path(), "Mine", "OctoPrint printer");
+            assert!(sliced_for(&config).is_empty(), "{value:?}");
+            assert!(hint);
+        }
+    }
+
+    #[test]
+    fn an_example_preset_left_in_place_writes_no_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "Original Prusa MINI & MINI+";
+        bundle(
+            dir.path(),
+            &format!("[printer:{name}]\nprinter_model = MINI\n[print:Fine]\n[filament:PLA]\n"),
+        );
+        // Enter keeps the example; its number names it.
+        let (config, _) = add(dir.path(), Flags::default(), &["", "1", "1"]);
+        assert!(sliced_for(&config).is_empty());
+        let (config, _) = add(dir.path(), Flags::default(), &["1", "1", "1"]);
+        assert_eq!(sliced_for(&config), ["MINI"]);
     }
 }

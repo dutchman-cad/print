@@ -1,6 +1,7 @@
 //! Names of the built-in presets installed in a PrusaSlicer data folder, and which filaments
 //! are enabled there. Only section names, `renamed_from` and the `[filaments]` list are read:
-//! inheritance is not resolved and no preset setting is kept.
+//! inheritance is not resolved and no preset setting is kept. `printer_model` reads one printer
+//! preset's model with the same file limits.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -11,12 +12,12 @@ use super::profiles::Kind;
 use super::MAX_PRESET_ENTRIES;
 
 /// Vendor bundles are a few MiB.
-const MAX_BUNDLE_BYTES: u64 = 32 << 20;
-const MAX_TOTAL_BYTES: u64 = 128 << 20;
-const MAX_SETTINGS_BYTES: u64 = 4 << 20;
+pub(super) const MAX_BUNDLE_BYTES: u64 = 32 << 20;
+pub(super) const MAX_TOTAL_BYTES: u64 = 128 << 20;
+pub(super) const MAX_SETTINGS_BYTES: u64 = 4 << 20;
 /// Longer lines hold settings, never a preset name, and are passed over.
 const MAX_LINE_BYTES: usize = 4096;
-const MAX_NAMES: usize = 20000;
+pub(super) const MAX_NAMES: usize = 20000;
 
 pub(super) struct Installed {
     /// One entry for each bundle that has the name.
@@ -103,7 +104,7 @@ pub(super) fn read(root: &Path) -> Installed {
 }
 
 /// The `.ini` files and links directly in the vendor folder, in name order.
-fn bundles(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn bundles(folder: &Path) -> Result<Vec<PathBuf>, String> {
     match std::fs::symlink_metadata(folder) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err("it is a link, and links are not followed".into())
@@ -137,7 +138,7 @@ fn bundles(folder: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Opens a regular file of at most `limit` bytes. Links are not followed.
-fn open(path: &Path, limit: u64) -> Result<(File, u64), String> {
+pub(super) fn open(path: &Path, limit: u64) -> Result<(File, u64), String> {
     let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !metadata.file_type().is_file() {
         return Err("it is a link or not a regular file".into());
@@ -150,7 +151,7 @@ fn open(path: &Path, limit: u64) -> Result<(File, u64), String> {
 }
 
 /// Calls `each` with every line of at most `MAX_LINE_BYTES`, without holding the file.
-fn lines(
+pub(super) fn lines(
     mut reader: impl BufRead,
     mut each: impl FnMut(&str) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -189,7 +190,7 @@ fn lines(
     }
 }
 
-fn section(line: &str) -> Option<&str> {
+pub(super) fn section(line: &str) -> Option<&str> {
     line.strip_prefix('[')?.strip_suffix(']')
 }
 

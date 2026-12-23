@@ -389,6 +389,13 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     println!("  dutchman-print{config} printers");
     println!("Then start the job API for the SolidCraft plugin:");
     println!("  dutchman-print{config} serve");
+    if setup.sliced_hint {
+        println!(
+            "An already sliced file is only accepted if it names this printer's model. To set that name, change model or add sliced_for = [\"NAME\"] for printer {} in {}.",
+            setup.id,
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -731,6 +738,8 @@ pub struct Setup {
     pub uses_cura: bool,
     /// The `[slicers.<name>]` table that `--add` wrote for this printer.
     pub added_slicer: Option<String>,
+    /// The model is a placeholder, so an already sliced file would be refused.
+    pub sliced_hint: bool,
 }
 
 /// Reads a Bambu printer's certificate; tests replace it.
@@ -785,6 +794,8 @@ struct Answers {
     id: String,
     name: String,
     model: String,
+    /// The printer model of the chosen PrusaSlicer preset.
+    sliced_for: Option<String>,
 }
 
 struct Session<'a> {
@@ -1284,7 +1295,13 @@ fn build_with(
             ));
         }
     }
+    // The Snapmaker U1 default is the machine's real name, not a placeholder.
+    let sliced_hint = kind.slicing != Slicing::None
+        && kind.name != "snapmaker-u1"
+        && answers.model == kind.model
+        && answers.sliced_for.is_none();
     Ok(Setup {
+        sliced_hint,
         text,
         kind: kind.name,
         id: answers.id,
@@ -1628,6 +1645,7 @@ fn slicing(
             timeout_seconds: 600,
         });
     let mut presets = presets::Presets::new(table.unwrap_or("slicer"), &config);
+    let asked = session.ask.is_some();
     let mut preset = |given: Option<&String>, flag, kind, prompt, default| {
         if let (None, Some(ask)) = (given, session.ask.as_deref_mut()) {
             if let Some(name) = presets.pick(ask, kind, prompt, default)? {
@@ -1660,6 +1678,13 @@ fn slicing(
             filament,
         )?,
     ];
+    // Only a preset somebody named says what the machine is, not the example left in place.
+    let [printer, ..] = &profiles;
+    if slicer == "prusaslicer"
+        && (flags.printer_profile.is_some() || (asked && !presets.kept_default))
+    {
+        answers.sliced_for = presets.printer_model(printer);
+    }
     answers.profiles = Some(profiles);
     Ok(())
 }
@@ -1982,6 +2007,13 @@ fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
     t.string("name", &a.name);
     t.comment("Printer model, as free text.");
     t.string("model", &a.model);
+    if let Some(name) = &a.sliced_for {
+        t.comment(
+            "The name that already sliced files give this model, from the printer preset.\n\
+             Remove this line if the printer is another machine.",
+        );
+        t.line(&format!("sliced_for = [{}]", quote(name)));
+    }
     printer_fields(t, kind, a);
     if let (Some(slicer), Some([printer, print, filament])) = (a.slicer, &a.profiles) {
         t.comment(&format!(

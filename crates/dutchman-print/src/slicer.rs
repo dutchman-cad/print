@@ -3,6 +3,7 @@
 pub(crate) mod cura;
 #[doc(hidden)]
 pub mod output;
+mod printer_model;
 pub mod profiles;
 mod vendor;
 
