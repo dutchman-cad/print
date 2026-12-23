@@ -116,7 +116,7 @@ impl<'a> Comparison<'a> {
                 .collect::<Vec<_>>()
                 .join(", ");
             let (name, id) = (quoted(&name), &self.printer.id);
-            let configured = quoted(&plain(&self.printer.model));
+            let configured = quoted(plain(&self.printer.model));
             return Err(refused(format!(
                 "This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}]"
             )));
