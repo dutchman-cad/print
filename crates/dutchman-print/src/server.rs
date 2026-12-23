@@ -1232,6 +1232,7 @@ async fn stop(
             .stateless
             .stop(&id, identity, name, observed.job_path.as_deref())
             .await;
+        crate::log_stop(&id, stopped.is_ok()).await;
         return Ok(Json(stopped.map_err(backend_error)?));
     }
     let result = app
@@ -1239,6 +1240,7 @@ async fn stop(
         .stop(&id, identity, name, observed.job_path.as_deref())
         .await;
     let saved = action_checkpoint(&app, "stop").await;
+    crate::log_stop(&id, result.is_ok()).await;
     let printer = result.map_err(backend_error)?;
     saved.map_err(|_| sent_action_save_error("stop"))?;
     Ok(Json(printer))
