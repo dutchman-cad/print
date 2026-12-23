@@ -3089,3 +3089,94 @@ async fn sliced_gcode_starts_and_stops_without_a_slicer() {
     sliced::stop(&started).await;
     assert_eq!(f.count(Method::PUT).await, 1);
 }
+
+/// Prepares these `.bgcode` bytes for the mock printer, without a slicer run.
+async fn prepare_binary(
+    fake: &Fake,
+    dir: &Path,
+    bytes: &[u8],
+) -> (Arc<Safety>, Result<(), String>) {
+    let input = dir.join("input.bgcode");
+    std::fs::write(&input, bytes).unwrap();
+    let backend = Arc::new(Safety::new(Arc::new(Printers::new(fake.config()).unwrap())));
+    let result = backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string());
+    (backend, result)
+}
+
+#[tokio::test]
+async fn binary_gcode_is_sent_as_it_is_with_its_own_ending_and_stops() {
+    let fake = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = sliced::bgcode::file(sliced::bgcode::COMMANDS);
+    let (b, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+    prepared.unwrap();
+    assert!(
+        b.start("one").await.is_err(),
+        "Start still needs the bed check"
+    );
+    b.clear("test").await.unwrap();
+    assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+    let m = fake.shared.machine.lock().await;
+    let upload = m
+        .records
+        .iter()
+        .find(|r| r.method == Method::PUT && r.path.starts_with("/api/v1/files/"))
+        .unwrap();
+    assert!(upload.path.ends_with(".bgcode"), "{}", upload.path);
+    assert_eq!(upload.headers["Content-Type"], "application/octet-stream");
+    assert_eq!(upload.headers["Print-After-Upload"], "?0");
+    assert_eq!(upload.body.as_ref(), bytes);
+    assert!(m
+        .records
+        .iter()
+        .any(|r| r.method == Method::DELETE && r.path == "/api/v1/job/41"));
+}
+
+#[tokio::test]
+async fn binary_gcode_gets_the_nozzle_checks_of_text_gcode() {
+    use sliced::bgcode as make;
+    let commands = || make::gcode(make::COMMANDS, make::DEFLATE, 1);
+    for (printer, expected) in [
+        ("nozzle_diameter=0.6\n", "0.6 mm"),
+        (
+            "printer_model=Example MK9\n",
+            "add the comment line ; nozzle_diameter = 0.4",
+        ),
+    ] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = make::file_with(printer, commands());
+        let (_, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+        let error = prepared.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fake.count(Method::PUT).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn changed_binary_gcode_or_nozzle_after_review_is_not_sent() {
+    for mode in ["bytes", "nozzle"] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = sliced::bgcode::file(sliced::bgcode::COMMANDS);
+        let (b, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+        prepared.unwrap();
+        b.clear("test").await.unwrap();
+        if mode == "bytes" {
+            let other = sliced::bgcode::file("G28\n");
+            std::fs::write(dir.path().join("input.bgcode"), other).unwrap();
+        } else {
+            fake.shared.machine.lock().await.info["nozzle_diameter"] = json!(0.6);
+        }
+        let error = b.start("one").await.unwrap_err().to_string();
+        let expected = if mode == "bytes" { "changed" } else { "nozzle" };
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fake.count(Method::PUT).await, 0);
+        assert_eq!(fake.count(Method::POST).await, 0);
+    }
+}

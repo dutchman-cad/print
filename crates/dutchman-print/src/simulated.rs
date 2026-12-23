@@ -463,6 +463,9 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        crate::sliced::check_bgcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
     fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
         crate::sliced::check_gcode(self.config(printer).ok_or(Error::NotFound)?, options)
     }

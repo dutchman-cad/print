@@ -1043,6 +1043,9 @@ impl Backend for Safety {
     fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
         self.inner.check_gcode(printer, options)
     }
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        self.inner.check_bgcode(printer, options)
+    }
 
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {

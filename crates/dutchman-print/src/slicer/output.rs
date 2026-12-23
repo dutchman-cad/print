@@ -122,11 +122,45 @@ pub(crate) fn sliced(
     };
     let orca = kind == OutputKind::ThreeMf;
     let mut prepared = finish_plate(input, gcode, input, kind, orca, plate)?;
-    let named = printer_model(&comment_regions(gcode)?);
-    prepared.estimate.sliced = true;
-    let note = sliced_note(kind, named.as_deref(), model) + plate_note;
-    prepared.estimate.note = Some(note);
+    let regions = comment_regions(gcode)?;
+    mark_sliced(&mut prepared.estimate, &regions, kind, model, plate_note);
     Ok(prepared)
+}
+
+/// Reads a `.bgcode` file as `sliced` reads text G-code, from the text it unpacks to. The file
+/// that is kept and sent stays the original.
+pub(crate) fn sliced_binary(input: &Path, model: &str) -> Result<Prepared> {
+    let folder = input.parent().ok_or("Cannot locate job folder.")?;
+    let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
+    let decoded = crate::upload::decode_binary(&bytes)?;
+    let size = decoded.text.len() as u64;
+    let regions = regions(std::io::Cursor::new(decoded.text), size)?;
+    let mut estimate = parse(&regions);
+    mark_sliced(&mut estimate, &regions, OutputKind::Gcode, model, "");
+    if let Some(png) = decoded.preview {
+        let preview = folder.join("preview.png");
+        if std::fs::write(&preview, png).is_ok() {
+            estimate.preview = Some(preview);
+        }
+    }
+    Ok(Prepared {
+        path: input.into(),
+        estimate,
+        plate: 1,
+    })
+}
+
+/// Notes on the estimate that the file was sliced elsewhere, and the model it names.
+fn mark_sliced(
+    estimate: &mut Estimate,
+    regions: &str,
+    kind: OutputKind,
+    model: &str,
+    plate_note: &str,
+) {
+    let named = printer_model(regions);
+    estimate.sliced = true;
+    estimate.note = Some(sliced_note(kind, named.as_deref(), model) + plate_note);
 }
 
 fn sliced_note(kind: OutputKind, named: Option<&str>, model: &str) -> String {
@@ -216,8 +250,13 @@ fn png_file(path: &Path) -> Result<bool> {
         && bytes == PNG)
 }
 fn comment_regions(path: &Path) -> Result<String> {
-    let mut file = File::open(path).map_err(io_error)?;
+    let file = File::open(path).map_err(io_error)?;
     let size = file.metadata().map_err(io_error)?.len();
+    regions(file, size)
+}
+
+/// The start and the end of G-code of this size, where slicers put their comments.
+fn regions(mut file: impl Read + Seek, size: u64) -> Result<String> {
     if size > MAX_GCODE {
         return Err("Slicer G-code exceeds 512 MiB.".into());
     }

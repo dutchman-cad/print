@@ -283,6 +283,11 @@ pub trait Backend: Send + Sync {
     fn check_stl(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
         Err(stl_needs_slicing())
     }
+    /// Whether binary G-code (`.bgcode`) can be prepared for this printer. Only PrusaLink
+    /// printers take it.
+    fn check_bgcode(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
+        Err(Error::Refused(crate::upload::BINARY_GCODE.into()))
+    }
     /// Whether text G-code that is already sliced can be prepared for this printer. Slicer
     /// presets cannot apply to it.
     fn check_gcode(&self, _printer: &str, _options: &Options) -> Result<(), Error> {

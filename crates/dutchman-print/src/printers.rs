@@ -1645,7 +1645,12 @@ impl Printers {
                 "Prepared file changed. Prepare and review the job again.",
             ));
         }
-        check_nozzle(&bytes, &current_info)?;
+        let text = if target.filename.ends_with(".bgcode") {
+            crate::upload::binary_text(bytes.clone()).await?
+        } else {
+            bytes.clone()
+        };
+        check_nozzle(&text, &current_info)?;
         if current_info != target.info {
             return Err(refuse(
                 "Machine identity, firmware, or tooling changed. Prepare and review the job again.",
@@ -2303,6 +2308,14 @@ impl Backend for Printers {
         }
         crate::sliced::check_gcode(profile, options)
     }
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        let profile = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        crate::sliced::check_bgcode(profile, options)
+    }
     fn prepare<'a>(
         &'a self,
         id: &'a str,
@@ -2475,13 +2488,21 @@ impl Backend for Printers {
                 (output, profiles)
             };
             let bytes = file_bytes(&output.path).await?;
-            if let Err(message) = crate::upload::text_gcode(&bytes) {
-                return Err(message.map_or_else(
-                    || refuse("Use text G-code. Binary G-code support is not established for this printer."),
-                    Error::Refused,
-                ));
-            }
-            check_nozzle(&bytes, &info).map_err(|error| match error {
+            // Binary G-code is sent as it is, and checked as the text it unpacks to.
+            let binary =
+                crate::upload::ModelKind::from_name(path) == Some(crate::upload::ModelKind::Bgcode);
+            let text = if binary {
+                crate::upload::binary_text(bytes.clone()).await?
+            } else {
+                if let Err(message) = crate::upload::text_gcode(&bytes) {
+                    return Err(message.map_or_else(
+                        || refuse("Use text G-code. Binary G-code support is not established for this printer."),
+                        Error::Refused,
+                    ));
+                }
+                bytes.clone()
+            };
+            check_nozzle(&text, &info).map_err(|error| match error {
                 error if output.estimate.sliced => crate::sliced::explain_nozzle(error),
                 Error::Refused(message)
                     if cura && message.starts_with("Sliced nozzle diameter is missing.") =>
@@ -2490,7 +2511,9 @@ impl Backend for Printers {
                 }
                 error => error,
             })?;
-            let filename = format!("dutchman-{}.gcode", hash(id.as_bytes()));
+            // The printer tells the two apart by the ending.
+            let ending = if binary { "bgcode" } else { "gcode" };
+            let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));
             let job = Job {
                 detail: None,
                 id: id.into(),

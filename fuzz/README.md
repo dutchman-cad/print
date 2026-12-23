@@ -65,6 +65,7 @@ matrix in `.github/workflows/fuzz.yml`. CI checks agreement with
 | upload_3mf | 3MF archive entry names, model-part selection and entry limit |
 | upload_stl | upload::stl::check (binary length and numbers, text lines) |
 | slicer_archive | bounded archive decompression and embedded G-code metadata |
+| upload_bgcode | binary G-code blocks, checksums, decompression and MeatPack |
 | bambu | Telemetry::report (newline-separated sequences) |
 | ftps | parse_reply_line, passive_port |
 | slicer | output::parse, numbers, time, thumbnail, printer_model, plate_number; upload::gcode::check |

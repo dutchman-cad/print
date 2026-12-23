@@ -267,6 +267,7 @@ impl Printers {
             // Persisted paths must still address exactly the unique name made for this job.
             let expected = format!("dutchman-{}", hash(target.job.id.as_bytes()));
             if target.filename != format!("{expected}.gcode")
+                && target.filename != format!("{expected}.bgcode")
                 && target.filename != format!("{expected}.gcode.3mf")
             {
                 return Err(Error::Unavailable);
