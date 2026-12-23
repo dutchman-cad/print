@@ -2,14 +2,14 @@
 //! sent. The printer gets the original bytes; what is decoded here is only read.
 //!
 //! Where the knowledge came from: all three parts started from general knowledge of the published
-//! formats and were checked against files we made ourselves (one invented slab sliced twice, as
-//! text and as binary G-code). Container: the header, block layout, CRC32 coverage and zlib
-//! wrapping were confirmed on those files; block types and order of thumbnails are general
-//! knowledge. Heatshrink: 12/4 was confirmed on those files; 11/4 is general knowledge. MeatPack:
-//! the table, signal bytes 247, 250 and 251 and the newline padding were confirmed or worked out
-//! on those files; signal byte 246 and packing without comments are general knowledge, as is
-//! how more than one G-code block behaves. No source of libbgcode, of a slicer, or of printer
-//! firmware was opened.
+//! formats and were checked against files we made ourselves (an invented slab sliced twice, as
+//! text and as binary G-code, then three more invented shapes with up to 35 G-code blocks, arcs
+//! and comments). Container: the header, block layout, CRC32 coverage, zlib wrapping and several
+//! G-code blocks were confirmed on those files; thumbnail blocks and their place are general
+//! knowledge. Heatshrink: 12/4 was confirmed; 11/4 is general knowledge. MeatPack: the table,
+//! signal bytes 247, 250 and 251 and the newline padding were confirmed or worked out on those
+//! files; signal byte 246 and packing without comments are general knowledge. No source of
+//! libbgcode, of a slicer, or of printer firmware was opened.
 //!
 //! Anything that is not understood makes the whole file unusable: a printer must not run commands
 //! that were not checked.
