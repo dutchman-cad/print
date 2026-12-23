@@ -2256,3 +2256,51 @@ async fn a_sliced_3mf_is_refused_when_the_printer_setup_changed_after_review() {
     assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
     restarted.shutdown().await.unwrap();
 }
+
+/// The plate that is printed is compared, with lines counted in that plate's G-code.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_plate_of_a_sliced_3mf_must_fit_the_build_volume() {
+    let mut c = Control::new().await;
+    let saved = c.dir.path().join("saved.json");
+    c.backend.save(&saved).await.unwrap();
+    c.backend.shutdown().await.unwrap();
+    c.config.printers[0].build_volume = Some(vec![256.0, 256.0, 256.0]);
+    let printers = restarted(&c, &saved).await;
+    let plate = |x: u32| {
+        format!("; printer_model = Example A9\n; nozzle_diameter = 0.4\nG28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X{x} E3\n")
+    };
+    let bytes = {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("3D/3dmodel.model", "<model/>".to_owned()),
+            (
+                "Metadata/project_settings.config",
+                json!({ "filament_type": ["PLA"] }).to_string(),
+            ),
+            ("Metadata/plate_1.gcode", plate(400)),
+            ("Metadata/plate_2.gcode", plate(200)),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let input = c.dir.path().join("volume.3mf");
+    std::fs::write(&input, bytes).unwrap();
+    let prepare = |id: &'static str, plate| {
+        let options = Options {
+            plate: Some(plate),
+            ..Default::default()
+        };
+        printers.prepare(id, &input, "bambu", options)
+    };
+    let error = prepare("one", 1).await.unwrap_err().to_string();
+    let expected = "Line 7 of the G-code extrudes at X 400 mm, but this printer's build volume ends at X 256 mm, so the file was not prepared.";
+    assert!(error.starts_with(expected), "{error}");
+    let note = prepare("two", 2).await.unwrap().note.unwrap();
+    assert!(note.contains("fit this printer's build volume"), "{note}");
+    assert!(note.contains("settings. Its material is"), "{note}");
+    printers.shutdown().await.unwrap();
+}

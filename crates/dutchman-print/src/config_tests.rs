@@ -1669,3 +1669,33 @@ fn a_real_printer_without_a_slicer_says_so() {
         .unwrap()
         .contains("requires prusaslicer"));
 }
+
+#[test]
+fn a_build_volume_is_checked_when_the_config_is_read() {
+    let read = |backend: &str, setting: &str| {
+        let text = format!(
+            "backend={{kind='{backend}'}}\n[[printers]]\nid='p'\nname='P'\nmodel='M'\n{setting}\n"
+        );
+        Config::from_text(&text, None).map(|config| config.printers[0].build_volume.clone())
+    };
+    assert_eq!(read("simulated", ""), Ok(None));
+    // Whole numbers and fractions.
+    let size = Ok(Some(vec![250.0, 210.5, 220.0]));
+    assert_eq!(read("simulated", "build_volume=[250, 210.5, 220]"), size);
+    let delta = "build_volume=[250, 210.5, 220]\nbuild_volume_origin=[-125, -105.25]";
+    assert_eq!(read("simulated", delta), size);
+    for (setting, message) in [
+        ("build_volume=[250, 210]", "Printer p needs three numbers in build_volume: the width, depth, and height in mm, each over 0 and at most 10000, such as [250, 210, 220]."),
+        ("build_volume=250", "Printer p: build_volume has the wrong type. Use the width, depth, and height in mm, such as [250, 210, 220]."),
+        ("build_volume_origin=[0, 0]", "Printer p sets build_volume_origin without build_volume. Set build_volume too, or remove it."),
+        ("build_volume_origin='x'", "Printer p: build_volume_origin has the wrong type. Use the lowest X and Y of the bed in mm, such as [-125, -125]."),
+        ("build_volume=[1, 1, 1]\nbuild_volume_origin=[nan, 0]", "Printer p needs two numbers in build_volume_origin: the lowest X and Y of the bed in mm, such as [-125, -125]."),
+    ] {
+        assert_eq!(read("simulated", setting).unwrap_err(), message);
+    }
+    let monitored = "kind='elegoo-sdcp'\nprofile='resin'\nhost='127.0.0.1'\nbuild_volume=[1, 1, 1]";
+    assert_eq!(
+        read("printers", monitored).unwrap_err(),
+        "Set build_volume only for printers that Print sends files to."
+    );
+}

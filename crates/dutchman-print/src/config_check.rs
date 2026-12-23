@@ -31,6 +31,9 @@ pub struct PrinterCheck {
     pub kind: String,
     pub can: Vec<&'static str>,
     pub slicer: Option<String>,
+    /// What extruding moves are compared with. Left out when it is not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_volume: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -137,6 +140,10 @@ fn inspect(config: &Config, report: &mut Report) {
             },
             can,
             slicer,
+            build_volume: crate::build_volume::Volume::of(printer)
+                .ok()
+                .flatten()
+                .map(|volume| volume.describe()),
             id: id.clone(),
         });
         if real {
@@ -240,12 +247,16 @@ impl Report {
         }
         for p in &self.printers {
             text.push_str(&format!(
-                "Printer {}: {} ({}); can {}; slicer {}\n",
+                "Printer {}: {} ({}); can {}; slicer {}{}\n",
                 p.id,
                 p.name,
                 p.kind,
                 p.can.join(", "),
-                p.slicer.as_deref().unwrap_or("none")
+                p.slicer.as_deref().unwrap_or("none"),
+                p.build_volume
+                    .as_ref()
+                    .map(|volume| format!("; build volume {volume}"))
+                    .unwrap_or_default()
             ));
         }
         for s in &self.slicers {

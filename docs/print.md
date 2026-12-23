@@ -349,6 +349,54 @@ an STL is not supported yet.
 
 STL preparation is tested with a fake slicer only, not yet with the real slicers.
 
+### Build volume
+
+A file sliced for a bigger printer can drive the head into the frame. Set the printer's build
+volume, and Print refuses a file that extrudes outside it:
+
+```toml
+build_volume = [250, 210, 220] # width, depth, and height in mm
+```
+
+This is optional and off by default. It counts for already sliced files (text, binary, and the
+printed plate of a sliced 3MF) and for files that Print slices itself. The volume starts at X 0, Y 0
+unless you say otherwise. A Delta printer usually has its zero in the middle of the bed, so also
+give the lowest X and Y of the bed, which are then negative:
+
+```toml
+build_volume = [250, 250, 300]
+build_volume_origin = [-125, -125]
+```
+
+The height always starts at Z 0. The volume is a box: on a round bed, Print does not notice a move
+in the corners. `config-check` shows the volume. After changing it, restart Print; a job prepared
+before the change is not started, so add the file again.
+
+The refusal names the first such line, with its axis, position, and limit. In a sliced 3MF the line is
+counted in the plate's G-code, and in a `.bgcode` file in the text it unpacks to.
+
+**What is compared.** Every `G0`, `G1`, `G2`, and `G3` that extrudes while it moves, from its start to
+its end, and for an arc everything in between. Print follows `G90`/`G91`, `M82`/`M83`, `G92`,
+`G20`/`G21`, and `G28`. A move may pass a limit by 0.5 mm. Up to 1 mm above the bed it may
+pass the sides by 10 mm, because many printers prime just outside the bed, for example at Y -3.
+The estimate says when a file does. A printer that primes farther out needs a larger volume here.
+
+**What is not compared.**
+
+- Travel moves, and extruding on the spot, such as priming over a waste chute.
+- What a macro such as `START_PRINT`, a tool change, or the printer's own homing and filament
+  change do. Print cannot see those moves. It takes a macro to leave the coordinates and modes
+  as they were, and the position as uncertain until the file gives it again.
+- Clips, fans, and other things on the bed, and the size of the print head.
+
+**When Print cannot be sure**, it does not refuse the file. The estimate and the Start question then say
+that the file could not be compared with the build volume, with the line and the reason. That happens
+with another coordinate system (`G54`, `G10 L2`, `SET_GCODE_OFFSET`), `G18` or `G19` arcs, curves
+(`G5`), two commands on one line, a command that cannot be read, an extruding move before the file
+gives its position, and a move that is outside only if a macro left the printer where it was.
+
+This is tested with invented files only, not yet with a real printer or files from every slicer.
+
 ### Already sliced files
 
 `print`, `check --prepare`, `queue add`, and both upload forms also take a file that a slicer has
@@ -422,9 +470,13 @@ changing `model` or `sliced_for`, restart Print; a sliced job prepared before th
 started, so add the file again. A file that names no model is accepted, and the estimate and the
 Start question say that it could not be compared. Files that Print slices itself are not compared.
 
-**Print does not compare the file with the printer's build volume or material.** The estimate and
-the Start question say so. For a Bambu printer, the material is compared with the loaded
-filament, but only before Start.
+**Material.** Print does not compare the file with the printer's material, and the estimate and the
+Start question say so. For a Bambu printer, the material is compared with the loaded filament, but
+only before Start.
+
+**Build volume.** Print compares the file with the printer's build volume only when you set it; see
+[Build volume](#build-volume). Without the setting, the estimate and the Start question say that it
+was not compared.
 
 **Plates.** For a Bambu printer, `--plate N` on `print`, `check --prepare`, and `queue add`, or the
 `plate` field of an upload, chooses the plate of a sliced 3MF:
@@ -602,7 +654,7 @@ written as monitoring only, without a slicer.
 
 `config-check` loads the config as every command does, without contacting a printer or starting
 a program. It shows which file was used and why, whether others can access it (Unix), what Print
-can do with each printer and with which slicer, and where each slicer's executable is. It never
+can do with each printer, with which slicer, and in which build volume, and where each slicer's executable is. It never
 shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
 there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
 first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
@@ -1794,6 +1846,7 @@ id = "mini"
 name = "Workbench MINI"
 model = "Original Prusa MINI & MINI+"
 sliced_for = ["MINI", "MINIIS"] # the names that sliced files give this machine
+# build_volume = [180, 180, 180] # refuse files that extrude outside it
 url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"

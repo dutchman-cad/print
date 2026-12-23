@@ -121,7 +121,10 @@ a comment, text that is not UTF-8, a file without G-code commands, or contents t
 declared type. It returns 409 when the file does not fit the printer's nozzle or tool, has no nozzle
 diameter, comes with profile fields, or is binary G-code for another kind of printer. It also returns
 409 when the file names a printer model that matches neither the printer's `model` nor a name in its
-`sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. A 3MF
+`sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. For a
+printer with a `build_volume` setting, it returns 409 for any file that extrudes outside it, also one
+that Dutchman Print sliced; `estimate.note` then says whether the file could be compared (see
+[Build volume](print.md#build-volume)). A 3MF
 with two zip entries of one name is refused with 400. `estimate.sliced` is then `true`, and
 `estimate.note` and the summary of the Start confirmation say what was not checked, and whether the
 printer model could be compared. See
@@ -486,7 +489,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
-| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL and an already sliced file. Show it when the job is reviewed; do not parse its wording |
+| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, and any file for a printer with a `build_volume` setting. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
@@ -1276,6 +1279,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer. | Check `sent` |
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
+| Line {line} of the G-code extrudes at {axis} {position} mm, but this printer's build volume {starts or ends} at {axis} {limit} mm, so the file was not prepared. Slice it with a profile for this printer. If the printer can print there, correct build_volume or build_volume_origin for printer {id} in the configuration file, restart Print, and add the file again. | Check `sent` |
 | This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |

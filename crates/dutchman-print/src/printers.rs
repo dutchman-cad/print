@@ -490,9 +490,15 @@ impl Printers {
             .iter()
             .find(|p| p.id == printer)
             .ok_or(Error::NotFound)?;
-        Ok(
-            serde_json::json!({"model":p.model,"printer":p.printer_profile,"print":p.print_profile,"material":p.filament_profile}),
-        )
+        let mut profiles = serde_json::json!({"model":p.model,"printer":p.printer_profile,"print":p.print_profile,"material":p.filament_profile});
+        // Left out when not set, so that jobs saved without the setting still match.
+        if let Some(volume) = crate::build_volume::Volume::of(p).map_err(Error::Refused)? {
+            profiles
+                .as_object_mut()
+                .ok_or(Error::Unavailable)?
+                .insert("build_volume".into(), volume.describe().into());
+        }
+        Ok(profiles)
     }
     /// The setup of a job for an already sliced file, which also depends on the names that the
     /// file's printer model was compared with.
@@ -2425,12 +2431,13 @@ impl Backend for Printers {
                 } else {
                     Value::Null
                 };
-                crate::sliced_model::check(
+                crate::sliced_model::check_file(
                     profile,
                     &bytes,
                     Some(output.plate),
                     &mut output.estimate,
-                )?;
+                )
+                .await?;
                 let profiles = if output.estimate.sliced {
                     self.sliced_profiles(printer)?
                 } else {
@@ -2545,7 +2552,7 @@ impl Backend for Printers {
                 error => error,
             })?;
             // The text that was unpacked, so that a binary file's model is read too.
-            crate::sliced_model::check(profile, &text, None, &mut output.estimate)?;
+            crate::sliced_model::check_file(profile, &text, None, &mut output.estimate).await?;
             // The printer tells the two apart by the ending.
             let ending = if binary { "bgcode" } else { "gcode" };
             let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));
