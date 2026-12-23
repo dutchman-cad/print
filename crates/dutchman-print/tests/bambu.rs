@@ -323,6 +323,7 @@ fn copy_config(config: &Config) -> Config {
         },
         slicer: config.slicer.clone(),
         slicers: config.slicers.clone(),
+        notify: config.notify.clone(),
         printers: config.printers.clone(),
     }
 }
@@ -411,6 +412,7 @@ impl Control {
                 .unwrap(),
             ),
             slicers: Default::default(),
+            notify: None,
             printers: vec![dutchman_print::config::Printer {
                 kind: Some("bambu".into()),
                 id: "bambu".into(),
@@ -1302,6 +1304,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
             timeout_seconds: 600,
         }),
         slicers: Default::default(),
+        notify: None,
         printers: vec![dutchman_print::config::Printer {
             kind: Some("bambu".into()),
             id: "bambu".into(),
