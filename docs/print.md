@@ -474,6 +474,20 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 
 Replace the example preset names with names installed in the selected slicer before slicing.
 
+On a terminal, `init` lists the installed PrusaSlicer or OrcaSlicer presets at each preset
+question. They are the names [`profiles`](#preset-names) lists, read the same way:
+
+- Answer with a number from the list or with a name. An empty answer takes the name in brackets.
+- At most 20 names are shown at once. When there are more, type part of a name to see the names
+  that contain it, in upper or lower case. To use exactly what you typed instead, type it again.
+- A name that is not in the list is accepted after a warning, because PrusaSlicer system presets
+  are not listed yet. A name that more than one preset has is marked; rename one of them.
+- A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
+  in the slicer first.
+- Without a data folder, or when it cannot be read or has no presets to list, `init` says why
+  and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
+  printer will use.
+
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
 Everyone on the computer can see a running command's flags, and flags can end up in your shell
@@ -491,8 +505,9 @@ given `--force`. On Unix the file is created with mode 0600. Before writing, the
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
 `init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
-give `--read-certificate` or answer yes to that question. It never runs the slicer, and does not
-check that the slicer or the preset names exist. Its last lines name the next commands: `printers` to read
+give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
+check that the slicer exists, and never refuses a preset name for not being installed; without a
+terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
