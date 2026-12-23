@@ -80,6 +80,8 @@ pub struct Safety {
     starts: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     history_pending: Arc<crate::history_pending::Pending>,
     history_poll: Arc<Mutex<()>>,
+    // Prints found started when this run loaded them, and when it first looked.
+    history_awaiting: Arc<std::sync::Mutex<HashMap<String, std::time::Duration>>>,
     history_tasks: Arc<tokio::sync::Semaphore>,
     history_retry: Arc<std::sync::Mutex<std::collections::VecDeque<HistoryTask>>>,
     #[cfg(test)]
@@ -357,6 +359,7 @@ impl Safety {
             starts: Arc::new(Mutex::new(HashMap::new())),
             history_pending: Arc::new(crate::history_pending::Pending::default()),
             history_poll: Arc::new(Mutex::new(())),
+            history_awaiting: Arc::default(),
             history_tasks: Arc::new(tokio::sync::Semaphore::new(64)),
             history_retry: Arc::default(),
             #[cfg(test)]
@@ -662,21 +665,25 @@ impl Safety {
         use futures_util::StreamExt as _;
         let reads = futures_util::stream::iter(records)
             .map(|record| async move {
+                let since = self.awaiting_since(&record, restarting);
                 let result = match record.job_id.as_deref() {
-                    Some(id) => tokio::time::timeout_at(deadline, self.inner.job(id)).await,
+                    Some(id) => {
+                        let read = self.history_read(&record.printer, id, since.is_some());
+                        tokio::time::timeout_at(deadline, read).await
+                    }
                     None => Ok(Err(Error::NotFound)),
                 };
-                (record, result)
+                (record, since, result)
             })
             .buffer_unordered(64);
         tokio::pin!(reads);
-        while let Some((record, result)) = reads.next().await {
+        while let Some((record, since, result)) = reads.next().await {
             let Some(id) = record.job_id.as_deref() else {
                 continue;
             };
             match result {
                 Ok(Ok(mut job)) => {
-                    if restarting && record.started_at.is_some() && job.state == JobState::Ready {
+                    if since.is_some() && job.state == JobState::Ready {
                         job.state = JobState::Ended;
                         self.record_job(&job, Some("unresolved_after_restart"))
                             .await?;
@@ -698,15 +705,71 @@ impl Safety {
                         self.checkpoint_history(&records);
                     }
                 }
-                _ if restarting && record.started_at.is_some() => {
+                // The backend answers and no longer has the job.
+                Ok(Err(Error::NotFound)) if since.is_some() => {
                     let job = ended_job(id, JobState::Ended);
                     self.record_job(&job, Some("unresolved_after_restart"))
                         .await?;
+                }
+                // Anything else says nothing about the print: keep it pending, up to a limit.
+                _ if since.is_some_and(|since| self.gave_up(&record, since)) => {
+                    if record.outcome == "stopped" {
+                        self.record_job(&ended_job(id, JobState::Cancelled), None)
+                            .await?;
+                    } else {
+                        let job = ended_job(id, JobState::Ended);
+                        self.record_job(&job, Some("unresolved_after_restart"))
+                            .await?;
+                    }
                 }
                 _ => {}
             }
         }
         Ok(())
+    }
+    fn awaiting_since(
+        &self,
+        record: &crate::history::Record,
+        restarting: bool,
+    ) -> Option<std::time::Duration> {
+        record.started_at.as_ref()?;
+        let id = record.job_id.as_ref()?;
+        let mut awaiting = self
+            .history_awaiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if restarting {
+            Some(
+                *awaiting
+                    .entry(id.clone())
+                    .or_insert_with(|| self.clock.now()),
+            )
+        } else {
+            awaiting.get(id).copied()
+        }
+    }
+    async fn history_read(&self, printer: &str, id: &str, restored: bool) -> Result<Job, Error> {
+        let job = self.inner.job(id).await?;
+        if !restored || job.state != JobState::Ready {
+            return Ok(job);
+        }
+        // Some backends answer with the saved job while the printer is out of reach.
+        if self.inner.printer(printer).await?.state == PrinterState::Offline {
+            return Err(Error::Unavailable);
+        }
+        self.inner.job(id).await
+    }
+    fn gave_up(&self, record: &crate::history::Record, since: std::time::Duration) -> bool {
+        if self.clock.now().saturating_sub(since) < UNRESOLVED_GRACE {
+            return false;
+        }
+        let time = |text: &str| crate::history::parse_time(text).ok();
+        record
+            .started_at
+            .as_deref()
+            .and_then(time)
+            .zip(time(&crate::history::now()))
+            .is_some_and(|(start, now)| (now - start).whole_days() >= UNRESOLVED_DAYS)
     }
     pub async fn history_source(&self, id: &str, source: &str) -> Result<(), Error> {
         let mut records = self.history_pending.records.lock().await;
@@ -1638,6 +1701,11 @@ impl Backend for Safety {
 }
 
 /// A job the backend no longer knows. Its history record already holds the rest.
+// A print loaded at a restart stays pending this long after its Start while it cannot be read.
+const UNRESOLVED_DAYS: i64 = 7;
+// An older one still waits this long in each run, as a computer often starts before its network.
+const UNRESOLVED_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
+
 fn ended_job(id: &str, state: JobState) -> Job {
     Job {
         id: id.into(),
@@ -2453,6 +2521,7 @@ mod tests {
     }
 
     struct BlockingStart {
+        unreachable: std::sync::atomic::AtomicBool,
         command_lock: Mutex<()>,
         bounded_controls: std::sync::atomic::AtomicBool,
         reword_unsent: std::sync::atomic::AtomicBool,
@@ -2488,6 +2557,7 @@ mod tests {
                 command_lock: Mutex::new(()),
                 bounded_controls: std::sync::atomic::AtomicBool::new(false),
                 reword_unsent: std::sync::atomic::AtomicBool::new(false),
+                unreachable: std::sync::atomic::AtomicBool::new(false),
                 reported_state: std::sync::Mutex::new(None),
                 fleet: vec!["one".into(), "two".into()],
                 controls: Mutex::new(Vec::new()),
@@ -2749,6 +2819,9 @@ mod tests {
             Box::pin(async move {
                 if self.delayed_job.load(Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                if self.unreachable.load(Ordering::SeqCst) {
+                    return Err(Error::Unavailable);
                 }
                 self.jobs
                     .lock()
@@ -3822,6 +3895,133 @@ mod tests {
         let safety = safety.with_store(bad_path);
         assert!(matches!(safety.start("job0").await, Err(Error::NotSaved)));
         assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    // A print was started, then the service was restarted.
+    async fn started_before_restart() -> (tempfile::TempDir, Arc<BlockingStart>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviewed.3mf");
+        tokio::fs::write(&path, b"synthetic reviewed bytes")
+            .await
+            .unwrap();
+        let backend = Arc::new(BlockingStart::new());
+        let safety = Safety::new(backend.clone())
+            .with_history(dir.path().into())
+            .with_store(dir.path().join("safety.json"));
+        safety
+            .prepare("job0", &path, "one", Options::default())
+            .await
+            .unwrap();
+        safety.clear("one").await.unwrap();
+        backend.release.add_permits(1);
+        safety.start("job0").await.unwrap();
+        safety.flush_history().await;
+        safety.save(&dir.path().join("safety.json")).await.unwrap();
+        (dir, backend)
+    }
+
+    async fn restarted(dir: &Path, backend: &Arc<BlockingStart>) -> Safety {
+        let safety = Safety::new(backend.clone())
+            .with_history(dir.into())
+            .with_store(dir.join("safety.json"));
+        safety.restore(&dir.join("safety.json")).await.unwrap();
+        at(safety, 0)
+    }
+
+    fn at(safety: Safety, seconds: u64) -> Safety {
+        safety.timing(
+            Arc::new(FixedClock(Duration::from_secs(seconds))),
+            Duration::from_secs(5),
+            Duration::from_secs(900),
+        )
+    }
+
+    async fn outcomes(safety: &Safety, dir: &Path) -> Vec<String> {
+        safety.flush_history().await;
+        crate::history::query(dir, &crate::history::Filter::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|record| record.outcome)
+            .filter(|outcome| outcome != "bed_clear")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_a_print_pending_while_its_printer_is_unreachable() {
+        for answer in [Some(JobState::Done), None] {
+            let (dir, backend) = started_before_restart().await;
+            backend.unreachable.store(true, Ordering::SeqCst);
+            // Two restarts with the printer out of reach.
+            for _ in 0..2 {
+                let safety = restarted(dir.path(), &backend).await;
+                safety.poll_history(true).await.unwrap();
+                safety.poll_history(false).await.unwrap();
+                assert!(outcomes(&safety, dir.path()).await.is_empty());
+            }
+            let safety = restarted(dir.path(), &backend).await;
+            safety.poll_history(true).await.unwrap();
+            backend.unreachable.store(false, Ordering::SeqCst);
+            let expected = if let Some(state) = answer {
+                backend.jobs.lock().await.get_mut("job0").unwrap().state = state;
+                "done"
+            } else {
+                backend.jobs.lock().await.clear();
+                "unresolved_after_restart"
+            };
+            // The ordinary poll finishes the job; no further restart is needed.
+            for _ in 0..3 {
+                safety.poll_history(false).await.unwrap();
+            }
+            assert_eq!(outcomes(&safety, dir.path()).await, [expected]);
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_waits_while_a_saved_ready_job_comes_from_an_offline_printer() {
+        let (dir, backend) = started_before_restart().await;
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Ready;
+        *backend.reported_state.lock().unwrap() = Some(PrinterState::Offline);
+        let safety = restarted(dir.path(), &backend).await;
+        safety.poll_history(true).await.unwrap();
+        assert!(outcomes(&safety, dir.path()).await.is_empty());
+        *backend.reported_state.lock().unwrap() = Some(PrinterState::Idle);
+        safety.poll_history(false).await.unwrap();
+        assert_eq!(
+            outcomes(&safety, dir.path()).await,
+            ["unresolved_after_restart"]
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_gives_up_on_a_silent_printer_only_after_the_limit() {
+        let (dir, backend) = started_before_restart().await;
+        backend.unreachable.store(true, Ordering::SeqCst);
+        let safety = restarted(dir.path(), &backend).await;
+        safety.poll_history(true).await.unwrap();
+        // A recent print is kept however long this run has waited.
+        let safety = at(safety, 1_000_000);
+        safety.poll_history(false).await.unwrap();
+        assert!(outcomes(&safety, dir.path()).await.is_empty());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .get_mut("job0")
+            .unwrap()
+            .started_at = Some("2026-01-01T00:00:00Z".into());
+        // An old print still gets ten minutes after a start for the network to come up.
+        let safety = at(safety, 599);
+        safety.poll_history(false).await.unwrap();
+        assert!(outcomes(&safety, dir.path()).await.is_empty());
+        let safety = at(safety, 600);
+        safety.poll_history(false).await.unwrap();
+        safety.poll_history(false).await.unwrap();
+        assert_eq!(
+            outcomes(&safety, dir.path()).await,
+            ["unresolved_after_restart"]
+        );
     }
 
     #[tokio::test]

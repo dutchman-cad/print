@@ -958,11 +958,16 @@ and UTC RFC 3339 times. Start
 is the companion's Start-attempt time; end is when it observes the terminal result.
 Duration is elapsed wall-clock seconds, including pauses, and is absent without a start.
 History is polled while the server runs, also on requests and CLI commands. CLI simulation
-results are archived before expired snapshots are removed. A restart preserves history;
-if an attempted job cannot be reconciled during startup's bounded read, a single
-`unresolved_after_restart` record states that uncertainty. This does not change tracked
-machine state, authorize a control, or retry Start. Known active jobs stay tracked through
-normal service expiry until a terminal outcome is observed.
+results are archived before expired snapshots are removed. A restart preserves history.
+
+A print that was started before a restart stays pending while its printer cannot be read:
+switched off, out of reach, or not signed in yet. It gets its real outcome once the printer
+answers, also after more restarts. A single `unresolved_after_restart` record is written
+instead when the printer answers but the job cannot be matched, or when the printer still
+cannot be read seven days after Start (and at least ten minutes after the current run first
+looked). This does not change tracked machine state, authorize a control, or retry Start.
+Known active jobs stay tracked through normal service expiry until a terminal outcome is
+observed.
 
 Records contain metadata only: no file contents, credentials, confirmation values, backend
 addresses, or local directory paths. Input labels are basenames, limited to 256 bytes;
