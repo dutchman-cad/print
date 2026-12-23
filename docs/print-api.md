@@ -1060,11 +1060,13 @@ does not say so, it adds “Nothing happened at the printer.”
 | Elegoo connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
 | Elegoo connection unavailable. Check the printer's host, port, and network. | Check `sent` |
 | Elegoo status is stale. Wait for fresh reports. | Check `sent` |
+| Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone. | Check `sent` |
 | FTPS data TLS could not be verified. No print was started. | Check `sent` |
 | FTPS data TLS did not resume the control session. No file bytes were sent. | Check `sent` |
 | FTPS reply is too long. Check printer compatibility. | Check `sent` |
 | FTPS TLS identity could not be verified. Check this printer's CA or fingerprint. | Check `sent` |
 | Invalid proxy reply. Check proxy configuration. | Check `sent` |
+| Job storage has no room for these copies. Remove queue entries or ask for fewer copies. | Check `sent` |
 | Job storage is full or this id is already in use. | Check `sent` |
 | Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again. | Nothing was sent |
 | Live file identity is missing. Read fresh status. | Nothing was sent |
@@ -1098,6 +1100,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | OctoPrint printer profile is missing. Review its configuration. | Check `sent` |
 | OctoPrint readiness is unknown, busy, or the serial connection is disconnected. Read fresh status and resolve the printer problem. | Check `sent` |
 | OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | Check `sent` |
+| Only a job that was never started can be copied. Prepare a new job. | Check `sent` |
 | Pause and resume act on a job this companion started, and Print never starts resin jobs. Pause or resume on the printer, or use Stop. | Check `sent` |
 | Plate tool selection exceeds its filament metadata. Prepare and review again. | Check `sent` |
 | Prepare and review the original job again. | Check `sent` |
@@ -1353,6 +1356,7 @@ printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
 printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
 printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
 printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
+printers.rs 5c8ed23fcb9509dff7c3760f328550b2a6a76858ef77d18ea2a46d559c0433e5
 printers.rs 5f37364deef4aa945a25a5f0b1ddfcbd9eeec343698e62f6c3624b5aadefb083
 printers.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
 printers.rs 66e9864feff7db238fd078299971ac2d32bd0fe51ea1b88fc1bf5e8cc612e6b3
@@ -1399,6 +1403,7 @@ printers.rs eba356358a01718ca7913563b34e4579ed466cfa449cd6ce3bb0751cdd1661ae
 printers.rs ebcdf45fc4da85d172d30a25af470d23911ffe33955bf613da6ae7958cc29de3
 printers.rs ef8b40d1ae691ddaeafb502e43ab3c05995c25e9c60119bcb8192eef3c0c7bff
 printers.rs f552c31098676013457d303b544f10472ee21dc98f6419eaec01668cd666456c
+printers.rs f5c808aa04f298c03421f8ed0508eb206157ab5a2b6c639d43bf04ebb452ecf5
 printers.rs f8c84e3bc678027d6ba5746b7e7a4b46a5f8efcf7007125047e9983e00d52ec3
 printers.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 printers.rs ff77743ef70519324f9d320831ce2c4dd0eab0adc0ce9f4eab0175e53db55c6e
@@ -1481,6 +1486,7 @@ prusalink.rs fdb46877fea1cb1a68a9bbc94a52dc516e1ab27cb047462ed5a47922fb5bd268
 prusalink.rs fef9ea1e06520921b665cf65e25ad4d5957e956f286b93ba25599a50c495db6e
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
+queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
@@ -1598,8 +1604,8 @@ without an explicit confirmed dispatch.
 | Method and path | Request | Success |
 |---|---|---|
 | `GET /api/v1/queue` | No body | 200, entry array in FIFO order |
-| `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}` | 201, entry |
-| `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained |
+| `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}`, optionally with `"copies":20` | 201, entry; with `copies`, an array of the new entries |
+| `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained. With `?copies=unstarted`, 200 and an array of the removed entries |
 | `POST /api/v1/queue/{id}/move` | `{"position":0}` (zero-based, within queue) | 200, ordered entry array |
 | `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order |
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
@@ -1620,6 +1626,36 @@ without an explicit confirmed dispatch.
 | `reason` | string or null | Safe refusal explanation |
 | `prepared` | string or null | Bound prepared job id |
 | `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
+| `copy` | object | Optional; present when one request queued several copies. See [Several copies](#several-copies) |
+
+### Several copies
+
+`copies` in `POST /api/v1/queue` queues a prepared job 1 to 100 times. Other numbers return 400.
+The first entry uses the given job. Each other entry gets a tracked job of its own, with its own
+job id, review, and history record; the jobs share one set of uploaded and sliced files. Every
+rule below applies to each entry on its own: it needs its own confirmation and bed check, and
+its job is started at most once. A copy for a different printer is prepared for that printer first.
+
+The reply is an array whenever `copies` is present, even for 1. Without `copies`, one entry is
+added and returned as an object.
+
+Either all copies are added or none. If the queue has too little room (503), too many jobs are
+saved (503), disk space is short (503), or a save fails (500), the queue stays as it was. After a
+restart in the middle, the queue holds all of the copies or none.
+
+With more than one copy, `copy` in each entry holds:
+
+- `number` (integer): which copy this is, from 1.
+- `of` (integer): how many copies were added together.
+- `batch` (string): an id shared by those copies.
+- `label` (string): job name and numbers, for example `bracket.3mf, 3 of 20`.
+
+The numbers do not change when other copies leave the queue.
+
+`DELETE /api/v1/queue/{id}?copies=unstarted` removes every copy from the same request as entry
+`{id}`, except entries with `attempted: true`. It returns 409 if only attempted copies are left,
+and 400 if the entry is not one of several copies. Shared files are deleted when the last job
+that uses them expires; queued, printing, and paused jobs do not expire.
 
 ### Queue proposal fields
 

@@ -272,6 +272,25 @@ pub trait Backend: Send + Sync {
         Box::pin(async move { Ok(self.job(job).await?.printer) })
     }
     fn job<'a>(&'a self, job_id: &'a str) -> Reply<'a, Job>;
+    /// Add one ready job per id that prints the source job's prepared file, without reading a
+    /// printer or slicing again. The jobs share that file. Adds a job for every id or for none.
+    fn copy_job<'a>(&'a self, _job: &'a str, _ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async {
+            Err(Error::Refused(
+                "Several copies are not supported yet for this printer. Queue one copy at a time."
+                    .into(),
+            ))
+        })
+    }
+    /// Undo `copy_job` for jobs that nobody could start yet, without waiting for a printer.
+    fn drop_copies<'a>(&'a self, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            for id in ids {
+                self.forget(id).await?;
+            }
+            Ok(())
+        })
+    }
     /// Release expired job state as well as its files.
     fn forget<'a>(&'a self, job_id: &'a str) -> Reply<'a, ()>;
 }

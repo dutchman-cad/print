@@ -385,6 +385,20 @@ mod tests {
     }
 
     #[test]
+    fn renamed_payload_matches_one_made_for_the_copy() {
+        for archive_url in ["sdcard", "ftp"] {
+            let mut config = crate::config::Printer::default();
+            config.start_profile.archive_url = archive_url.into();
+            let bytes = archive(json!(["PLA"]));
+            let payload =
+                |stem: &str| start_payload(&config, &format!("{stem}.gcode.3mf"), stem, &bytes);
+            let mut copy = payload("dutchman-old").unwrap();
+            crate::printers::rename(&mut copy, "old", "new");
+            assert_eq!(copy, payload("dutchman-new").unwrap());
+        }
+    }
+
+    #[test]
     fn exact_default_and_all_disputed_options() {
         let mut config = crate::config::Printer::default();
         let bytes = archive(json!(["PLA"]));
