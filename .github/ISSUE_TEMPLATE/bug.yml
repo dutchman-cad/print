@@ -1,5 +1,6 @@
 name: Something went wrong
 description: An error, a crash or an unexpected result.
+labels: [bug]
 body:
   - type: markdown
     attributes:
