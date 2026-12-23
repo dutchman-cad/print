@@ -26,8 +26,8 @@ pub(super) fn finish(
     finish_plate(input, gcode, archive, kind, orca, 1)
 }
 
-/// As `finish`, with the plate to read from an archive. Fresh slicer output is always plate 1.
-fn finish_plate(
+/// As `finish`, with the plate to read from an archive.
+pub(super) fn finish_plate(
     input: &Path,
     gcode: &Path,
     archive: &Path,

@@ -33,6 +33,9 @@ const PRUSA: &[(&[&str], &str)] = &[
 ];
 
 fn advice(kind: &str, out: &str, err: &str) -> Option<&'static str> {
+    if kind == "orcaslicer" {
+        return super::orca::advice(out, err);
+    }
     let known = if kind == "prusaslicer" { PRUSA } else { &[] };
     known
         .iter()
@@ -42,6 +45,14 @@ fn advice(kind: &str, out: &str, err: &str) -> Option<&'static str> {
                 .any(|phrase| out.contains(phrase) || err.contains(phrase))
         })
         .map(|(_, advice)| *advice)
+}
+
+/// The advice of this module that an error contains.
+pub(super) fn public(error: &str) -> Option<&'static str> {
+    PRUSA
+        .iter()
+        .map(|(_, advice)| *advice)
+        .find(|advice| error.contains(advice))
 }
 
 fn with_output(message: &str, out: &str, err: &str) -> String {
@@ -105,10 +116,14 @@ mod tests {
             ),
             ("No such file: /example/input.stl", "--data-dir"),
         ] {
+            assert_eq!(public(output), None);
             for (out, err) in [(output, ""), ("", output)] {
                 let message = no_output("prusaslicer", out.as_bytes(), err.as_bytes());
                 assert!(message.contains(expected), "{message}");
                 assert!(message.contains(output), "{message}");
+                // A real printer's refusal shows the advice without the slicer's own words.
+                let shown = public(&message).unwrap();
+                assert!(shown.contains(expected) && !shown.contains(output), "{shown}");
             }
         }
     }

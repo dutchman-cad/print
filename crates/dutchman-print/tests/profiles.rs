@@ -489,3 +489,27 @@ fn prusa_empty_vendor_folder_says_what_to_do_and_checks_nothing() {
     assert_eq!(slicer["not_found"], serde_json::json!([]));
     assert_eq!(slicer["not_checked"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn orca_printer_models_are_not_listed_as_presets() {
+    let dir = tempfile::tempdir().unwrap();
+    let machine = dir.path().join("presets/system/Vendor/machine");
+    write(
+        &machine.join("Example A9.json"),
+        r#"{"type":"machine_model","name":"Example A9","nozzle_diameter":"0.4"}"#,
+    );
+    write(
+        &machine.join("Example A9 0.4 nozzle.json"),
+        r#"{"type":"machine","name":"Example A9 0.4 nozzle"}"#,
+    );
+    let config = config(
+        dir.path(),
+        "orcaslicer",
+        &printer("bench", ["Example A9", "P", "F"]),
+    );
+    let report = json(&profiles(&config, &["--json", "--kind", "printer"]));
+    let slicer = &report["slicers"][0];
+    assert_eq!(slicer["presets"].as_array().unwrap().len(), 1);
+    assert_eq!(slicer["presets"][0]["name"], "Example A9 0.4 nozzle");
+    assert_eq!(slicer["not_found"][0]["name"], "Example A9");
+}

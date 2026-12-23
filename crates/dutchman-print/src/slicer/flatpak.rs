@@ -1,19 +1,25 @@
-//! Starting a PrusaSlicer that was installed as a Flatpak.
+//! Starting a PrusaSlicer or OrcaSlicer that was installed as a Flatpak.
 //!
 //! Its launcher script cannot be used as it is, as tried with 2.9.8: the slicer sees only the
 //! home folder and removable media, so not Print's default data folder, and the launcher exits
 //! with 0 even when slicing failed. So Print starts the same app through `flatpak run`, shares
-//! only the folders of this job with it, and runs the slicer program itself.
+//! only the folders of this job with it, and runs the slicer program itself. OrcaSlicer 2.3.0 sees
+//! the same folders.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const PRUSASLICER: &str = "com.prusa3d.PrusaSlicer";
+/// Each app, and the slicer program in it. Without one, the app's own start command is used.
+const APPS: &[(&str, Option<&str>)] = &[
+    ("com.prusa3d.PrusaSlicer", Some("prusa-slicer")),
+    ("io.github.softfever.OrcaSlicer", Some("orca-slicer")),
+    // Not tried yet, so nothing is assumed about its programs.
+    ("com.orcaslicer.OrcaSlicer", None),
+];
 
 /// The installation a launcher in Flatpak's `exports/bin` folder belongs to.
 fn installation(launcher: &Path) -> Option<&'static str> {
-    if launcher.file_name()? != PRUSASLICER || !launcher.parent()?.ends_with("flatpak/exports/bin")
-    {
+    if !launcher.parent()?.ends_with("flatpak/exports/bin") {
         return None;
     }
     let system = launcher.starts_with("/var/lib/flatpak");
@@ -23,11 +29,11 @@ fn installation(launcher: &Path) -> Option<&'static str> {
 /// The arguments that come before the slicer's own. Nothing for another program, or for a folder
 /// that `--filesystem` could read as something else.
 fn arguments(launcher: &Path, folders: &[&Path]) -> Option<Vec<OsString>> {
-    let mut arguments: Vec<OsString> = vec![
-        "run".into(),
-        installation(launcher)?.into(),
-        "--command=prusa-slicer".into(),
-    ];
+    let (app, program) = APPS
+        .iter()
+        .find(|(app, _)| launcher.file_name().is_some_and(|name| name == *app))?;
+    let mut arguments: Vec<OsString> = vec!["run".into(), installation(launcher)?.into()];
+    arguments.extend(program.map(|program| format!("--command={program}").into()));
     for folder in folders {
         let text = folder.to_str()?;
         if !folder.is_absolute() || text.contains('\\') {
@@ -36,7 +42,7 @@ fn arguments(launcher: &Path, folders: &[&Path]) -> Option<Vec<OsString>> {
         // An unescaped colon starts a permission, such as `:ro`.
         arguments.push(format!("--filesystem={}", text.replace(':', "\\:")).into());
     }
-    arguments.push(PRUSASLICER.into());
+    arguments.push((*app).into());
     Some(arguments)
 }
 
@@ -88,6 +94,30 @@ mod tests {
             .map(OsString::from)
             .collect();
             assert_eq!(arguments(Path::new(launcher), &folders), Some(expected));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn both_orcaslicer_apps_are_started_with_the_job_folder_shared() {
+        for (app, program) in [
+            (
+                "io.github.softfever.OrcaSlicer",
+                Some("--command=orca-slicer"),
+            ),
+            ("com.orcaslicer.OrcaSlicer", None),
+        ] {
+            let launcher = Path::new("/var/lib/flatpak/exports/bin").join(app);
+            let expected: Vec<OsString> = ["run", "--system"]
+                .into_iter()
+                .chain(program)
+                .chain(["--filesystem=/tmp/job", app])
+                .map(OsString::from)
+                .collect();
+            assert_eq!(
+                arguments(&launcher, &[Path::new("/tmp/job")]),
+                Some(expected)
+            );
         }
     }
 

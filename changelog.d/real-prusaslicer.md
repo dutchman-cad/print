@@ -1,6 +1,6 @@
 ### Command line and install
 
-- Slice with a Flatpak PrusaSlicer from any data folder, including the default one, which the
+- Slice with a Flatpak PrusaSlicer or OrcaSlicer from any data folder, including the default one, which the
   Flatpak could not see. When PrusaSlicer refuses a preset or a model, or writes nothing because
   the model does not fit on the bed, say so and what to do next.
 - Print G-code and binary G-code sliced from a model whose file name has accents, such as

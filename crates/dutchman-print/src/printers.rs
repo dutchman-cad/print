@@ -2413,11 +2413,12 @@ impl Backend for Printers {
                     slicer
                         .prepare(path, profile, &options, crate::slicer::OutputKind::ThreeMf)
                         .await
-                        .map_err(|_| {
-                            Error::Failed(
-                                "Cannot slice this job. Check the configured OrcaSlicer profiles."
-                                    .into(),
-                            )
+                        .map_err(|error| {
+                            Error::Failed(format!(
+                                "Cannot slice this job. {}",
+                                crate::slicer::advice_in(&error)
+                                    .unwrap_or("Check the configured OrcaSlicer profiles.")
+                            ))
                         })?
                 };
                 let bytes = file_bytes(&output.path).await?;
@@ -2515,8 +2516,10 @@ impl Backend for Printers {
                 let output = slicer
                     .prepare(path, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
-                    .map_err(|_| {
-                        Error::Failed(if cura {
+                    .map_err(|error| {
+                        Error::Failed(if let Some(advice) = crate::slicer::advice_in(&error) {
+                            format!("Cannot slice this job. {advice}")
+                        } else if cura {
                             "Cannot slice this job. Check slicer.path and the Cura definition and settings files.".into()
                         } else {
                             "Cannot slice this job. Check the configured slicer profiles.".into()

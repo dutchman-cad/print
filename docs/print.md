@@ -226,13 +226,13 @@ Both Orca IDs are public; the newer ID is listed on
 [Flathub](https://github.com/flathub/com.orcaslicer.OrcaSlicer).
 These exports are executable launcher scripts and receive the same slicer arguments.
 
-**PrusaSlicer as a Flatpak.** Print finds it without a `path`, or set
-`path = "/var/lib/flatpak/exports/bin/com.prusa3d.PrusaSlicer"`. A Flatpak sees only your home folder
-and removable media, and its launcher reports success even when slicing failed. So when `flatpak` is
-on PATH, Print starts the same app with `flatpak run`, shares only the job folder and `datadir` with
-it, and runs its `prusa-slicer` program. It needs no display. If you set `path` to a wrapper script
-of your own, let the script share Print's data folder (`--filesystem=<folder>`), or set `--data-dir`
-to a folder below your home folder: the default is in the temporary folder, which a Flatpak does not see.
+**A slicer installed as a Flatpak.** Print finds PrusaSlicer or OrcaSlicer without a `path`, or set
+`path` to one of the launchers above. A Flatpak sees only your home folder and removable media, and
+PrusaSlicer's launcher reports success even when slicing failed. So when `flatpak` is on PATH, Print
+starts the same app with `flatpak run` and shares only the job folder and `datadir` with it. If you
+set `path` to a wrapper script of your own, let the script share Print's data folder
+(`--filesystem=<folder>`), or set `--data-dir` to a folder below your home folder: the default is in
+the temporary folder, which a Flatpak does not see.
 
 For other locations, including AppImages, set `slicer.path` to the executable file.
 A missing executable error tells you to set that field. Relative paths use the companion's
@@ -321,13 +321,43 @@ settings files. Orca CLI settings files need inherited values resolved. Dutchman
 catalog, and writes merged settings into the private job folder. Child values override
 parent values. Chains are limited to 32 presets; cycles, missing parents, ambiguous
 parents and merged settings above 1 MiB produce an error. The 64 MiB read limit includes
-inheritance reads. Profile lookup failures ask you to check names, inheritance and
+inheritance reads. Printer model descriptions, which OrcaSlicer keeps in the same folder as the
+printer presets, are not presets and are left out. Profile lookup failures ask you to check names, inheritance and
 `slicer.datadir` without printing profile values or searched local directories.
 
 Backends choose plain text G-code or a 3MF containing `Metadata/plate_1.gcode`.
 PrusaSlicer runs with binary G-code off. Its G-code can be packaged with an input 3MF, but not with an STL;
 Orca receives an export filename relative to `--outputdir` and exports a sliced 3MF, from which plain G-code can also be retained. The simulator
 chooses plain G-code. Preparation never starts a print.
+
+### What OrcaSlicer's command line needs
+
+These come from trying OrcaSlicer 2.3.0; its Linux Flatpak calls itself 2.0.0 in the package and
+01.10.01.50 in its help.
+
+- **Extruder reset.** It refuses a printer preset with relative extrusion that has no `G92 E0` in
+  its layer-change G-code, including its own `Bambu Lab A1 0.4 nozzle`. Print adds `G92 E0` to the
+  before-layer-change G-code in the job's copy of such a preset. With relative extrusion the
+  command moves nothing. The installed preset stays as it is.
+- **Its own projects.** It refuses a 3MF project that OrcaSlicer 2.3.0 saved as made by a newer
+  version. When it says so, Print runs it once more with `--allow-newer-file=1`, and the
+  estimate and the Start question say that this was needed. If a newer slicer did save the
+  project, settings that yours does not know may be left out.
+- **Several plates.** It slices every plate of a project, and Print uses the first. The estimate
+  and the Start question say so. For another plate, export it from OrcaSlicer as a sliced file.
+  A project with an empty plate is refused; delete the empty plate.
+- **Position.** It may move the parts: a single part lands in the middle of the bed, wherever it
+  was in the file.
+- **Presets that do not fit together.** It refuses a print preset made for another printer, and
+  Print says so. It does not refuse a filament preset made for another printer, so check that name.
+- **Previews.** It needs a display to draw the plate picture. Without one, as in a service or over
+  SSH, it slices normally and the job has no preview.
+- **Flatpak.** Print shares the job folder with it; see
+  [a slicer installed as a Flatpak](#slicer) for wrapper scripts.
+
+For a real printer, a failed preparation shows only what to do next, because the slicer's own
+output can hold private paths. To see that output, prepare the file with the
+[simulator](#slicer) and `slice = true`.
 
 ### STL files
 
@@ -357,8 +387,9 @@ Bambu printers need a sliced 3MF. OrcaSlicer writes that itself, so an STL works
 Packaging G-code from PrusaSlicer or CuraEngine into a 3MF needs an input 3MF; making one from
 an STL is not supported yet.
 
-STL preparation was tried with PrusaSlicer 2.9.8. With OrcaSlicer and CuraEngine it is tested with a
-fake slicer only.
+With OrcaSlicer 2.3.0, STL and 3MF files were prepared for a Bambu Lab A1, a P1S, and a Klipper
+printer, and with PrusaSlicer 2.9.8 for a MINI and an MK4, all without a printer. With CuraEngine, STL
+preparation is tested with a fake slicer only.
 
 ### Already sliced files
 
@@ -465,7 +496,9 @@ sliced file stays with [the printer it was added for](#print-farm-queue).
 Text and binary files from PrusaSlicer 2.9.8 were tried with simulated printers: MINI, MK4, and MK4S
 presets, preset and model names with accents, arcs, `M117` messages, and a filament change (`M600`).
 The commands unpacked from each `.bgcode` file were the same as in the text file. Not tried: files
-with thumbnails, because its command line wrote none, and sliced 3MFs from a real slicer.
+with thumbnails, because its command line wrote none. Files that OrcaSlicer 2.3.0 sliced were started
+on simulated Bambu and Klipper printers: with one plate, with three, with two of three plates sliced,
+and with accents in a preset name. No file has been tried on a real printer yet.
 
 ### Estimates and previews
 
@@ -1773,21 +1806,16 @@ The temporary Prusa data folder registers the MINI model and PLA filament in
 presets selected. Set up the required printer and filament in PrusaSlicer before using
 your own data folder.
 
-The installed legacy Orca Flatpak reports 2.0.0 in its package metadata and
-`OrcaSlicer-01.10.01.50` in CLI help. Its bundled `Bambu Lab A1 0.4 nozzle`,
-`0.20mm Standard @BBL A1`, and `Generic PLA @BBL A1` presets fail validation: relative
-extrusion is enabled, but `before_layer_change_gcode` is empty. Orca asks for `G92 E0`
-to reset extrusion at every layer and exits with status 205 before slicing; Dutchman
-reports this slicer failure with exit status 1.
+For OrcaSlicer, `scripts/try-real-orcaslicer.sh` repeats most of the tries behind
+[What OrcaSlicer's command line needs](#what-orcaslicers-command-line-needs). It makes its own
+shapes, presets folder, and data folder, contacts no printer, and gives the Flatpak no network:
 
-To use that installation, save an A1 printer preset with `G92 E0` in its before-layer-change
-G-code, and select the saved preset's name. The manual test can verify this correction by
-setting `DUTCHMAN_PRINT_REAL_SLICER_ORCA_LAYER_RESET=1`; it changes only a temporary copy
-of the bundled machine preset. That corrected copy passed both output checks with
-1,338 seconds, 1,214.72 mm, 3.62 g and 100 layers. A run without that variable still
-exposes the installed preset's validation failure. Dutchman does not change installed
-presets or skip validation. Missing display access prevented Orca thumbnails in this
-check; G-code and sliced 3MF estimates were available.
+```sh
+scripts/try-real-orcaslicer.sh /path/to/dutchman-print all
+```
+
+Use `slice`, `plates`, or `refusals` instead of `all` for one part. Set `ORCA` and `ORCA_PROFILES`
+for an installation that is not a Flatpak.
 
 Set `DUTCHMAN_PRINT_REAL_SLICER_KEEP=1` to retain the temporary model, preset copies,
 resolved settings and output for inspection. Orca's effective settings are exported as
