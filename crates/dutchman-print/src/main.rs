@@ -476,7 +476,10 @@ async fn run(args: Args) -> Result<(), CliError> {
             .await
             .map_err(|err| format!("Cannot listen on {listen}: {err}"))?;
         if login.is_none() && !listen.ip().is_loopback() {
-            eprintln!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password");
+            {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr(), "dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password");
+            }
         }
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
@@ -491,7 +494,13 @@ async fn run(args: Args) -> Result<(), CliError> {
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        eprintln!("dutchman-print: listening on http://{address}");
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "dutchman-print: listening on http://{address}"
+            );
+        }
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|err| err.to_string().into());
@@ -1058,7 +1067,13 @@ async fn real_command(
             .filter(|v| !v.is_empty())
             .map(|password| (user, password));
         if login.is_none() && !listen.ip().is_loopback() {
-            eprintln!("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
+            {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions"
+                );
+            }
         }
         let listener = tokio::net::TcpListener::bind(listen)
             .await
@@ -1078,7 +1093,13 @@ async fn real_command(
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        eprintln!("dutchman-print: listening on http://{address}");
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "dutchman-print: listening on http://{address}"
+            );
+        }
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());

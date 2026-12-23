@@ -532,7 +532,7 @@ the pending Start from being sent.
 | `*/input.3mf`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
-| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; repeated failures may produce diagnostics on each poll, and an external log collector may store them |
+| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
 
 The table includes CLI files and temporary files that may disappear before a directory listing.
 `*` denotes a generated name or archive entry; external slicers may also create their own
