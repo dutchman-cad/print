@@ -232,7 +232,8 @@ normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
 When the time runs out, or you press Ctrl-C while `print` is slicing, Linux and macOS also
 end the programs a wrapper script started. Windows ends only the program in `slicer.path`.
 
-For CuraEngine, configure the public command line directly (or a local wrapper):
+For CuraEngine, [`init` writes the config](#set-up-curaengine-during-init), or configure the
+public command line directly (or a local wrapper):
 
 ```toml
 [slicer]
@@ -485,10 +486,11 @@ each; see [Find printers on your network](#find-printers-on-your-network).
 `init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
 more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
-and, for printers Print slices for, the slicer (PrusaSlicer or OrcaSlicer) and its printer,
-print, and filament preset names. Keys, passwords, and access codes are hidden as you type.
-If your terminal cannot hide them, `init` says so before it asks. Every answer also has a
-flag, for scripts:
+and, for printers Print slices for, the slicer (PrusaSlicer, OrcaSlicer, or
+[CuraEngine](#set-up-curaengine-during-init)) and its printer, print, and filament preset
+names; CuraEngine takes files instead of names. Keys, passwords, and access codes are hidden
+as you type. If your terminal cannot hide them, `init` says so before it asks. Every answer also
+has a flag, for scripts:
 
 ```sh
 dutchman-print init --kind prusalink --url http://192.168.1.30 --secret-stdin --name "Workbench MINI" < key.txt
@@ -511,16 +513,16 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 | `--nozzle-diameter` | PrusaLink fallback, Duet (either kind), or Repetier-Server installed nozzle, in millimetres |
 | `--storage` | PrusaLink storage path name, such as `local` or `usb`; omit for automatic selection |
 | `--slug` | Repetier-Server printer slug, from the server's printer settings |
-| `--slicer` | `prusaslicer` (default) or `orcaslicer`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--slicer` | `prusaslicer` (default), `orcaslicer`, or `cura`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--definition FILE` | CuraEngine only: the printer definition JSON file; required without a terminal |
+| `--settings FILE` | CuraEngine only: a settings JSON file; repeat it for more, in order |
 | `--printer-profile`, `--print-profile`, `--filament-profile` | Preset names; they default to the MINI or A1 examples on this page |
 | `--name`, `--id`, `--model` | Defaults come from the kind; the id defaults to the name in lower case with hyphens |
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
 | `--add` | Add a printer to an existing file; not with `--force` |
 
-CuraEngine configuration is written by hand using the CuraEngine example above;
-`init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
-names with names installed in the selected slicer before slicing.
+Replace the example preset names with names installed in the selected slicer before slicing.
 
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
@@ -631,6 +633,25 @@ Profile names affect slicing only when it is enabled. Started jobs progress with
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
+### Set up CuraEngine during init
+
+`init` offers CuraEngine for OctoPrint, Moonraker, Snapmaker U1, Duet (either kind), and
+Repetier-Server printers. It asks for one definition file, then for settings files one at a
+time until you leave the answer empty. Later settings files override earlier ones.
+
+```sh
+dutchman-print init --kind moonraker --url http://klipper.local:7125 --slicer cura --definition printer.def.json --settings material.json --settings quality.json
+```
+
+- Each file must exist. The config gets absolute paths, because `serve` may start in another
+  folder. The files themselves are not read, so their contents are not checked.
+- There are no preset names; `--printer-profile`, `--print-profile`, and `--filament-profile`
+  are refused with CuraEngine.
+- One step is left to you, because CuraEngine does not write its nozzle size: Add the comment
+  line `; nozzle_diameter = 0.4`, with the size in `machine_nozzle_size`, to
+  `machine_start_gcode` in the Cura files. Without it, every job for a real printer is refused.
+- Set `path` in the written file when `CuraEngine` is not on PATH.
+
 ### Read a Bambu certificate during init
 
 Print talks to a Bambu printer only after you trust its certificate. On a terminal, `init` asks
@@ -723,14 +744,23 @@ and the file keeps its mode. A default name or id that is taken gets a number. W
 has `[slicers.<name>]` tables, the new printer names the one it uses. The whole result is
 checked with the loader before it replaces the file. Restart `serve` afterwards.
 
+When the printer needs a slicer that none of those tables has, or Cura files other than theirs,
+`--add` also writes a new `[slicers.<name>]` table and sets `slicer = "<name>"` on that printer
+only. A file without any slicer gets a table for CuraEngine this way, but not yet for
+PrusaSlicer or OrcaSlicer. A second Cura table takes over `path` when the file's Cura tables all
+set the same one. If the file already has a table with the same Cura files, the printer uses it;
+without a terminal and without `--definition`, it uses the file's one Cura table.
+
 `--add` writes nothing and says what to do next when:
 
 - the file does not exist or does not load, or it changed while `init` was running;
 - the name or id is already used, or the file already has 64 printers;
 - the printer is simulated and the file holds real printers, or the reverse;
-- the file has no table for the printer's slicer. A file with one `[slicer]` table for another
-  slicer needs `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not
-  rewrite your file;
+- the file has no slicer at all and the printer needs PrusaSlicer or OrcaSlicer;
+- the printer needs a second slicer and the file has one `[slicer]` table. Use
+  `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not rewrite your file;
+- a new slicer table would leave another printer without a clear choice, because it uses the
+  file's one slicer without naming it. The message lists those printers and the line to add;
 - a Bambu printer has no trusted certificate (not supported yet). Use `--read-certificate`,
   `--cert-sha256`, or `--ca-file`;
 - a certificate read with `--read-certificate` is not accepted, or the printer cannot be reached;
