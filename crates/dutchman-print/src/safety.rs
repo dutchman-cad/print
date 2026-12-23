@@ -74,6 +74,7 @@ pub struct Safety {
     checkpoint_hook: Arc<crate::history_pending::WriteHook>,
     store: Option<std::path::PathBuf>,
     history_root: Option<std::path::PathBuf>,
+    history_log: Arc<crate::log_limit::LogLimit>,
     clock: Arc<dyn crate::simulated::Clock>,
     interval: std::time::Duration,
     expiry: std::time::Duration,
@@ -350,6 +351,7 @@ impl Safety {
             checkpoint_hook: Arc::default(),
             store: None,
             history_root: None,
+            history_log: Arc::default(),
             clock: Arc::new(crate::simulated::SystemClock::default()),
             interval: std::time::Duration::from_secs(5),
             expiry: std::time::Duration::from_secs(900),
@@ -380,6 +382,8 @@ impl Safety {
         if retry.len() < 5000 {
             retry.push_back(task);
         } else {
+            // Stop queues history through here: never write while holding the retry lock.
+            drop(retry);
             crate::history::log_error();
         }
     }
@@ -409,7 +413,7 @@ impl Safety {
                     HistoryTask::Job(job, outcome) => safety.record_job(&job, outcome).await,
                     HistoryTask::Clear(record) => {
                         if let Some(root) = &safety.history_root {
-                            crate::history::append(root, &record).await?;
+                            safety.append_history(root, &record).await?;
                         }
                         Ok(())
                     }
@@ -417,9 +421,13 @@ impl Safety {
                         for id in ids {
                             let job = match safety.inner.job(&id).await {
                                 // An old job may be gone once Stop has ended it.
-                                Err(Error::NotFound) if sent => ended_job(&id, JobState::Cancelled),
-                                job => job?,
+                                Err(Error::NotFound) if sent => {
+                                    Ok(ended_job(&id, JobState::Cancelled))
+                                }
+                                job => job,
                             };
+                            safety.log_history_read(&id, job.as_ref().err()).await;
+                            let job = job?;
                             safety.record_job(&job, None).await?;
                         }
                         Ok(())
@@ -438,11 +446,55 @@ impl Safety {
                 }
             }
             .await;
+            // Each failure was logged where it happened, once per change.
             if result.is_err() {
                 safety.retain_history(retry);
-                crate::history::log_error();
             }
         });
+    }
+    /// A retried history task reads the job on every poll while its printer is away.
+    async fn log_history_read(&self, id: &str, error: Option<&Error>) {
+        use crate::log_limit::Problem;
+        let printer = self
+            .history_pending
+            .records
+            .lock()
+            .await
+            .get(id)
+            .map(|record| record.printer.clone());
+        let subject = match printer {
+            Some(printer) => format!("job {id} on {printer}"),
+            None => format!("job {id}"),
+        };
+        let now = self.clock.now();
+        match error {
+            Some(error) => {
+                self.history_log
+                    .failed(Problem::Read, id, &subject, &error.to_string(), now)
+            }
+            None => self.history_log.recovered(Problem::Read, id, &subject, now),
+        }
+    }
+    /// A record that cannot be stored is retried on every poll.
+    async fn append_history(
+        &self,
+        root: &std::path::Path,
+        record: &crate::history::Record,
+    ) -> Result<(), Error> {
+        use crate::log_limit::Problem;
+        let result = crate::history::append(root, record).await;
+        let printer = &record.printer;
+        let now = self.clock.now();
+        match &result {
+            Ok(()) => self
+                .history_log
+                .recovered(Problem::Write, printer, printer, now),
+            Err(error) => {
+                self.history_log
+                    .failed(Problem::Write, printer, printer, &error.to_string(), now)
+            }
+        }
+        result
     }
     fn record_job_best_effort(&self, job: &Job) {
         if matches!(
@@ -551,7 +603,7 @@ impl Safety {
             let end = crate::history::parse_time(&record.ended_at).ok()?;
             u64::try_from((end - start).whole_seconds()).ok()
         });
-        crate::history::append(root, &record).await?;
+        self.append_history(root, &record).await?;
         let mut records = self.history_pending.records.lock().await;
         // An older result must not remove a new execution of the same job id.
         if records
@@ -699,9 +751,8 @@ impl Safety {
             loop {
                 tokio::time::sleep(interval).await;
                 let Some(safety) = weak.upgrade() else { break };
-                if safety.poll_history(false).await.is_err() {
-                    crate::history::log_error();
-                }
+                // Failures are logged where they happen, once per change.
+                let _ = safety.poll_history(false).await;
             }
         });
     }
@@ -1081,6 +1132,8 @@ impl Backend for Safety {
                     records.insert(id.into(), record);
                     self.checkpoint_history(&records);
                 } else {
+                    // Stop needs this lock: never write while holding it.
+                    drop(records);
                     crate::history::log_error();
                 }
             }
@@ -1840,6 +1893,72 @@ mod tests {
         tokio::time::advance(Duration::from_secs(3)).await;
         drop(guard);
         assert_eq!(read.await.unwrap().unwrap().len(), 2);
+    }
+
+    fn logged(safety: &Safety) -> Vec<String> {
+        safety
+            .history_log
+            .lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn history_that_cannot_be_written_logs_once_until_it_recovers() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        // A file where the history folder belongs makes every write fail.
+        let root = dir.path().join("history");
+        tokio::fs::write(&root, b"not a folder").await.unwrap();
+        let safety = safety.with_history(root.clone());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", true));
+        backend.jobs.lock().await.get_mut("job0").unwrap().state = JobState::Done;
+        for _ in 0..20 {
+            assert!(safety.poll_history(false).await.is_err());
+        }
+        let lines = logged(&safety);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("Cannot write print history for one: "));
+        tokio::fs::remove_file(&root).await.unwrap();
+        tokio::fs::create_dir(&root).await.unwrap();
+        safety.poll_history(false).await.unwrap();
+        let lines = logged(&safety);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].starts_with("Print history is written again for one, after "));
+    }
+
+    #[tokio::test]
+    async fn a_retried_stop_history_read_logs_once_until_the_job_answers() {
+        let (dir, safety, backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().to_path_buf());
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("job0".into(), pending_record("one", "job0", true));
+        let mut job = backend.jobs.lock().await.remove("job0").unwrap();
+        safety.queue_history(HistoryTask::Stop(vec!["job0".into()], false));
+        safety.flush_history().await;
+        for _ in 0..5 {
+            safety.poll_history(false).await.unwrap();
+            safety.flush_history().await;
+        }
+        let lines = logged(&safety);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("Cannot read job job0 on one for print history: "));
+        job.state = JobState::Done;
+        backend.jobs.lock().await.insert("job0".into(), job);
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        let lines = logged(&safety);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].starts_with("Print history can read job job0"));
     }
 
     fn pending_record(printer: &str, id: &str, started: bool) -> crate::history::Record {
