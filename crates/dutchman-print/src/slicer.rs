@@ -363,6 +363,27 @@ fn executable(config: &Config) -> Result<PathBuf, String> {
     .and_then(|path| absolute(&path))
 }
 
+/// The executable a slicer would start, and where it was looked for: the configured path, or
+/// the folders searched. Starts nothing.
+pub(crate) fn locate(config: &Config) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut searched = executable_candidates(
+        config,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref().map(Path::new),
+    )
+    .unwrap_or_default();
+    if config.path.is_none() {
+        let mut seen = std::collections::HashSet::new();
+        searched = searched
+            .iter()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter(|folder| seen.insert(folder.clone()))
+            .take(64)
+            .collect();
+    }
+    (executable(config).ok(), searched)
+}
+
 fn executable_candidates(
     config: &Config,
     paths: Option<&std::ffi::OsStr>,

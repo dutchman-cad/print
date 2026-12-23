@@ -75,6 +75,11 @@ enum Command {
     },
     /// Write a config for one printer, asking on a terminal. Contacts nothing.
     Init(Box<dutchman_print::init::Flags>),
+    /// Check the config without contacting a printer or starting a program.
+    ConfigCheck {
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
     /// List printers.
@@ -282,7 +287,9 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         }
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
-            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
+            Some("check" | "config-check" | "history" | "printers" | "fingerprint") => {
+                values.any(|v| v == "--json")
+            }
             _ => false,
         };
     }
@@ -311,6 +318,9 @@ async fn run(args: Args) -> Result<(), CliError> {
             }
         }
         return Ok(());
+    }
+    if let Command::ConfigCheck { json } = args.command {
+        return config_check(args.config, json);
     }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
@@ -517,6 +527,30 @@ async fn run(args: Args) -> Result<(), CliError> {
     safety_saved?;
     jobs_saved?;
     result
+}
+fn config_check(config: Option<PathBuf>, json: bool) -> Result<(), CliError> {
+    use dutchman_print::config_check::{check, ChosenBy};
+    // Clap merges the flag and the variable, so look for the flag itself.
+    let flag = std::env::args_os().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "--config" || arg.starts_with("--config=")
+    });
+    let (path, chosen_by) = match config {
+        Some(path) if flag => (path, ChosenBy::Flag),
+        Some(path) => (path, ChosenBy::Environment),
+        None => (config::default_path()?, ChosenBy::Default),
+    };
+    let report = check(&path, chosen_by);
+    if json {
+        output(&report)?;
+    } else {
+        print!("{}", report.summary());
+    }
+    if report.ok {
+        Ok(())
+    } else {
+        Err("Fix the config problems listed by config-check, then run it again.".into())
+    }
 }
 fn server_lock(data: &Path) -> Result<Lock, String> {
     let path = data.join("serve.lock");
@@ -780,6 +814,7 @@ async fn command(
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Init(_)
+            | Command::ConfigCheck { .. }
             | Command::Queue(_)
             | Command::Printers { .. }
             | Command::Serve { .. }

@@ -305,6 +305,7 @@ or vendor software; read fresh status and confirm again when the running job cha
 
 ```sh
 dutchman-print init
+dutchman-print --config config.toml config-check
 dutchman-print --config config.toml printers
 dutchman-print --config config.toml clear workbench --yes
 dutchman printers --config config.toml --json
@@ -368,6 +369,15 @@ the printer, then `serve`. Bambu printers are written with `lan_control = false`
 `--cert-sha256` or `--ca-file`, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
 written as monitoring only, without a slicer.
+
+`config-check` loads the config as every command does, without contacting a printer or starting
+a program. It shows which file was used and why, whether others can access it (Unix), what Print
+can do with each printer and with which slicer, and where each slicer's executable is. It never
+shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
+there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
+first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
+data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives the same report as
+`config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
 
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
