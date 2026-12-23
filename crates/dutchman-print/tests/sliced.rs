@@ -413,10 +413,12 @@ fn a_plate_is_refused_for_text_gcode_and_other_printers() {
     std::fs::write(root.path().join("part.gcode"), GCODE).unwrap();
     std::fs::write(root.path().join("part.3mf"), archive()).unwrap();
     for file in ["part.gcode", "part.3mf"] {
+        let path = root.path().join(file);
+        let path = path.to_str().unwrap();
         let output = cli(
             root.path(),
             CONFIG,
-            &["print", file, "--printer", "demo", "--plate", "2", "--json"],
+            &["print", path, "--printer", "demo", "--plate", "2", "--json"],
         );
         assert!(!output.status.success(), "{file}");
         assert!(stderr(&output).contains(PLATE_ONLY), "{}", stderr(&output));

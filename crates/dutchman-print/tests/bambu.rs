@@ -2049,7 +2049,7 @@ async fn the_chosen_plate_is_read_and_started() {
         .app
         .clone()
         .oneshot(
-            Request::get(format!("/api/v1/jobs/{id}/preview"))
+            Request::get(format!("/api/v1/jobs/{id}/preview.png"))
                 .body(Body::empty())
                 .unwrap(),
         )
