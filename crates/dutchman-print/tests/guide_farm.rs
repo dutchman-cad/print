@@ -106,7 +106,7 @@ fn farm_walk_matches_what_the_commands_print() {
     // Following the guide as written gave different text, or a folder a user cannot create.
     let doc = include_str!("../../../docs/farm.md");
     for fact in [
-        "`Shelf MINI: idle, Bed check needed: Check the bed, then confirm it is clear.`",
+        "\nShelf MINI: idle, Bed check needed: Check the bed, then confirm it is clear.\n",
         "--data-dir \"$HOME/print-data\"",
         "history --csv",
         "`queue proposals` does not name the printer (`printer` is `null`)",
