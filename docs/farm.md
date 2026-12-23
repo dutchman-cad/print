@@ -143,6 +143,7 @@ The full description is [Print farm queue](print.md#print-farm-queue); the route
 dutchman-print queue add bracket.3mf --printer mini
 dutchman-print queue add lid.3mf --printer mini --target mini
 dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
+dutchman-print queue add bracket.3mf --printer mini --copies 20
 ```
 
 - `--target` is a printer id or `any` (the default). A named target limits the job to that
@@ -155,6 +156,14 @@ dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
 - A different printer of the same kind and presets gets its own preparation before its Start
   review, so its tooling and readiness checks still apply. Check yourself that printers
   sharing presets are physically compatible (nozzle, plate, loaded material).
+
+- `--copies` queues a part 1 to 100 times from one upload. Either all copies are added or none.
+  Each copy is its own entry: check the bed and confirm Start for every one. `queue list` shows
+  which is which, for example `bracket.3mf, 3 of 20`.
+
+To drop one copy, use `queue remove ENTRY_ID`; the others stay. To drop the rest of a batch, add
+`--unstarted-copies` with the id of any copy still in the queue. Copies that may have been
+started stay until you [reconcile](#5-when-something-fails) and remove them one by one.
 
 ### 2. Read the queue and the proposals
 
@@ -437,6 +446,9 @@ Angle brackets stand for names, ids, or numbers.
 | `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.` | See [When something fails](#5-when-something-fails). Read the `prepared` job, check the printer, then `queue remove`. |
 | `This job is already queued.` | Each prepared job can be queued once. |
 | `The queue is full. Remove entries first.` | The queue holds 5,000 entries. |
+| `The queue has no room for all of these copies. Remove entries or ask for fewer copies.` | Nothing was added. The queue holds 5,000 entries; make room or lower `--copies`. |
+| `The server has too little storage for these copies. Free space, then add them again.` | Nothing was added. Free disk space in the data folder, then run `queue add` again. |
+| `Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone.` | Reconcile each copy as under [When something fails](#5-when-something-fails), then `queue remove` it without `--unstarted-copies`. |
 | `Queue entry not found. List the queue again.` | Run `queue list` for current ids. |
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
 | `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |

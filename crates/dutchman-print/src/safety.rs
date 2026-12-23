@@ -1491,6 +1491,69 @@ impl Backend for Safety {
             Ok(job)
         })
     }
+    fn copy_job<'a>(&'a self, id: &'a str, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let review = self.state.lock().await.reviews.get(id).cloned();
+            let review = review.ok_or_else(|| {
+                Error::Refused(
+                    "This job has no saved review. Prepare and review the job again.".into(),
+                )
+            })?;
+            self.inner.copy_job(id, ids).await?;
+            {
+                let mut state = self.state.lock().await;
+                for id in ids {
+                    state.reviews.insert(id.clone(), review.clone());
+                }
+            }
+            if self.history_root.is_none() {
+                return Ok(());
+            }
+            let mut names = Vec::new();
+            for id in ids {
+                names.push(self.inner.history_file(id).await.ok().flatten());
+            }
+            let mut records = self.history_pending.records.lock().await;
+            // As in preparation, missing history never holds up a print.
+            let source = records.get(id).cloned();
+            match source {
+                Some(source) if records.len().saturating_add(ids.len()) <= 5000 => {
+                    for (id, name) in ids.iter().zip(names) {
+                        let mut record = source.clone();
+                        record.job_id = Some(id.clone());
+                        if let Some((name, size)) = name {
+                            record.file_name = Some(crate::history::label(&name));
+                            record.file_size = Some(size);
+                        }
+                        records.insert(id.clone(), record);
+                    }
+                    self.checkpoint_history(&records);
+                }
+                _ => crate::history::log_error(),
+            }
+            Ok(())
+        })
+    }
+    fn drop_copies<'a>(&'a self, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let result = self.inner.drop_copies(ids).await;
+            {
+                let mut records = self.history_pending.records.lock().await;
+                let before = records.len();
+                for id in ids {
+                    records.remove(id);
+                }
+                if records.len() != before {
+                    self.checkpoint_history(&records);
+                }
+            }
+            let mut state = self.state.lock().await;
+            for id in ids {
+                state.reviews.remove(id);
+            }
+            result
+        })
+    }
     fn forget<'a>(&'a self, id: &'a str) -> Reply<'a, ()> {
         Box::pin(async move {
             let job = self.inner.job(id).await.ok();

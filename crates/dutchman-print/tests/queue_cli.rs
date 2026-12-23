@@ -170,6 +170,38 @@ fn add_uploads_before_queueing_and_requires_job_id() {
 }
 
 #[test]
+fn copies_are_uploaded_once_and_queued_in_one_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("wall bracket.3mf");
+    std::fs::write(&file, b"synthetic model").unwrap();
+    let path = file.to_str().unwrap();
+    let args = ["add", path, "--printer", "p", "--copies", "20"];
+    let (out, requests) = exchange(&args, &[(201, "{\"id\":\"job\"}"), (201, "[]")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(requests[0].starts_with("POST /api/v1/jobs?printer=p&name=wall%20bracket%2E3mf "));
+    let body: serde_json::Value =
+        serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"job":"job","target":"any","profile":null,"kind":null,"copies":20})
+    );
+    for copies in ["0", "101"] {
+        let args = ["add", path, "--printer", "p", "--copies", copies];
+        let (out, _) = exchange(&args, &[]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("1..=100"));
+    }
+}
+
+#[test]
+fn remove_can_take_every_unstarted_copy() {
+    let args = ["remove", "entry", "--unstarted-copies"];
+    let (out, requests) = exchange(&args, &[(200, "[]")]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(requests[0].starts_with("DELETE /api/v1/queue/entry?copies=unstarted "));
+}
+
+#[test]
 fn dispatch_confirmation_fields_and_bed_clear_order() {
     for bed in [false, true] {
         let mut args = vec!["dispatch", "entry", "--printer", "p", "--yes"];

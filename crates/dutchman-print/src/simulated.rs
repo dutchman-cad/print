@@ -187,9 +187,15 @@ impl Simulated {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.save_inner(path, false)
+    }
+
+    fn save_inner(&self, path: &Path, service: bool) -> Result<(), String> {
         let mut jobs = self.jobs().map_err(|error| error.to_string())?;
         jobs.retain(|id, r| {
-            let keep = matches!(r.job.state, JobState::Printing | JobState::Paused)
+            // The service expires jobs itself: only it knows which are queued or share files.
+            let keep = service
+                || matches!(r.job.state, JobState::Printing | JobState::Paused)
                 || self.clock.now().saturating_sub(r.created) <= Duration::from_secs(3600);
             if !keep {
                 remove_job_files(path, id);
@@ -369,7 +375,7 @@ impl Backend for Simulated {
         })
     }
     fn persist_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
-        Box::pin(async move { self.save(path).map_err(Error::Failed) })
+        Box::pin(async move { self.save_inner(path, true).map_err(Error::Failed) })
     }
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {
@@ -513,6 +519,42 @@ impl Backend for Simulated {
                 },
             );
             Ok(estimate)
+        })
+    }
+
+    fn copy_job<'a>(&'a self, job: &'a str, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let mut jobs = self.jobs()?;
+            let source = jobs.get(job).ok_or(Error::NotFound)?.job.clone();
+            if source.state != JobState::Ready {
+                return Err(Error::Refused(
+                    "Only a job that was never started can be copied. Prepare a new job.".into(),
+                ));
+            }
+            if ids.iter().any(|id| jobs.contains_key(id)) {
+                return Err(Error::Refused("This job id is already in use.".into()));
+            }
+            if jobs.len().saturating_add(ids.len()) > 5000 {
+                return Err(Error::Refused(
+                    "Too many saved jobs. Wait for jobs to expire.".into(),
+                ));
+            }
+            let created = self.clock.now();
+            for id in ids {
+                jobs.insert(
+                    id.clone(),
+                    Running {
+                        job: Job {
+                            id: id.clone(),
+                            ..source.clone()
+                        },
+                        created,
+                        elapsed: Duration::ZERO,
+                        since: None,
+                    },
+                );
+            }
+            Ok(())
         })
     }
 

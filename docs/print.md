@@ -2685,11 +2685,13 @@ Start the server with the farm's config, then use another terminal:
 
 ```sh
 dutchman-print queue add bracket.3mf --printer workbench --target any
+dutchman-print queue add bracket.3mf --printer workbench --copies 20
 dutchman-print queue list
 dutchman-print queue proposals
 dutchman-print queue move ENTRY_ID 0
 dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear --yes
 dutchman-print queue remove ENTRY_ID
+dutchman-print queue remove ENTRY_ID --unstarted-copies
 ```
 
 `add` uploads through the existing preparation route using `--printer`'s presets;
@@ -2700,6 +2702,14 @@ resolved printer, print, and filament presets; absent presets must also match.
 A different printer gets a separate preparation and tracked job before Start review,
 so its own tooling and readiness checks still apply. Review physical compatibility
 of printers sharing presets before confirming.
+
+`--copies` queues the part 1 to 100 times (default 1) from one upload and one slicing run.
+Each copy is its own entry with its own tracked job, so each needs its own Start review and
+bed check, is started at most once, and gets its own history record. Either all copies are
+added or none, also after a failed save or a restart. `list` numbers them in `copy.label`, for
+example `bracket.3mf, 3 of 20`; the numbers stay when other copies leave the queue. The copies
+share their files, which are deleted when no queued or tracked job needs them. A copy that goes
+to a different printer is prepared for that printer first, as described above.
 
 Proposals walk entries in FIFO order and configured printers in order. They skip
 busy, offline, uncleared, incompatible, and monitoring-only printers, and propose each
@@ -2712,6 +2722,8 @@ so the printer gets no proposals until then:
 read the tracked job, check the printer, and then run `queue remove`. Matching fails closed if an attempted entry's bound printer cannot be resolved.
 Positions for `move` are zero-based.
 `remove` removes queue membership, retaining prepared and tracked job records.
+With `--unstarted-copies` it removes every copy queued together with that entry, except those
+that may have been started. Any of the copies can name the group.
 `list` and `proposals` send GET requests; `remove` sends DELETE. These CLI requests
 send no body.
 

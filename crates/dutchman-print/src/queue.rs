@@ -14,6 +14,19 @@ pub(super) struct Entry {
     pub reason: Option<String>,
     pub prepared: Option<String>,
     pub attempted: bool,
+    /// Set when one request queued several copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<CopyOf>,
+}
+/// Which copy of a part this entry prints. The numbers stay when other copies leave the queue.
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+pub(super) struct CopyOf {
+    number: usize,
+    of: usize,
+    /// The same for all copies of one request.
+    batch: String,
+    /// For example `bracket.3mf, 3 of 20`.
+    label: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +35,12 @@ pub(super) struct Add {
     target: String,
     profile: Option<String>,
     kind: Option<String>,
+    copies: Option<usize>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Removal {
+    copies: Option<String>,
 }
 #[derive(Serialize)]
 pub(super) struct Proposal {
@@ -86,7 +105,7 @@ pub(super) async fn list(State(app): State<Shared>) -> Json<Vec<Entry>> {
 pub(super) async fn add(
     State(app): State<Shared>,
     Json(input): Json<Add>,
-) -> Result<impl IntoResponse, Problem> {
+) -> Result<Response, Problem> {
     crate::validate_job_id(&input.job).map_err(bad)?;
     for text in [&input.job, &input.target]
         .into_iter()
@@ -99,11 +118,22 @@ pub(super) async fn add(
             ));
         }
     }
+    let count = input.copies.unwrap_or(1);
+    if !(1..=100).contains(&count) {
+        return Err(bad("Choose 1 to 100 copies."));
+    }
     let mut entries = app.queue.lock().await;
     if entries.len() >= 5000 {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "The queue is full. Remove entries first.".into(),
+        ));
+    }
+    if entries.len().saturating_add(count) > 5000 {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The queue has no room for all of these copies. Remove entries or ask for fewer copies."
+                .into(),
         ));
     }
     if entries
@@ -124,22 +154,162 @@ pub(super) async fn add(
             return Err(bad("Choose a configured printer or any."));
         }
     }
-    let entry = Entry {
-        id: crate::new_job_id().map_err(internal)?,
-        job: input.job,
-        target: input.target,
-        profile: input.profile,
-        kind: input.kind,
-        reason: None,
-        prepared: None,
-        attempted: false,
-    };
-    entries.push(entry.clone());
-    if let Err(error) = save(&app, &entries).await {
-        entries.pop();
+    let batch = crate::new_job_id().map_err(internal)?;
+    let mut added = Vec::new();
+    for number in 1..=count {
+        added.push(Entry {
+            id: crate::new_job_id().map_err(internal)?,
+            job: if number == 1 {
+                input.job.clone()
+            } else {
+                crate::new_job_id().map_err(internal)?
+            },
+            target: input.target.clone(),
+            profile: input.profile.clone(),
+            kind: input.kind.clone(),
+            reason: None,
+            prepared: None,
+            attempted: false,
+            copy: (count > 1).then(|| CopyOf {
+                number,
+                of: count,
+                batch: batch.clone(),
+                label: format!("{}, {number} of {count}", job.name),
+            }),
+        });
+    }
+    // The first copy prints the uploaded job. Every other copy gets a job of its own.
+    let copies: Vec<String> = added.iter().skip(1).map(|e| e.job.clone()).collect();
+    if !copies.is_empty() {
+        copy_jobs(&app, &input.job, &copies).await?;
+    }
+    // Replacing queue.json adds every copy at once. Until then a restart finds none of them,
+    // and their jobs expire like any other job that was never queued.
+    let mut next = entries.clone();
+    next.extend(added.iter().cloned());
+    if let Err(error) = save(&app, &next).await {
+        // A failed save can still have replaced the file. Drop the copies' jobs only once the
+        // file is known to list none of them; otherwise leave them to expire.
+        if !copies.is_empty() && save(&app, &entries).await.is_ok() {
+            discard(&app, &copies).await;
+        }
         return Err(error);
     }
-    Ok((StatusCode::CREATED, Json(entry)))
+    *entries = next;
+    if input.copies.is_some() {
+        return Ok((StatusCode::CREATED, Json(added)).into_response());
+    }
+    let entry = added.pop().ok_or_else(missing)?;
+    Ok((StatusCode::CREATED, Json(entry)).into_response())
+}
+/// Track one ready job per id, sharing the source job's files, or change nothing. The caller
+/// holds the queue lock, which keeps those files from expiring meanwhile.
+async fn copy_jobs(app: &App, job: &str, ids: &[String]) -> Result<(), Problem> {
+    let storage = app.config.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        hardening::check_storage(&storage.data_dir, storage.max_data, storage.min_free)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(|_| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The server has too little storage for these copies. Free space, then add them again."
+                .into(),
+        )
+    })?;
+    if app
+        .backend
+        .review_digest(Some(job))
+        .await
+        .map_err(backend_error)?
+        .is_none()
+    {
+        return Err(refused("Prepare and review the original job again."));
+    }
+    {
+        let mut saved = app.saved.lock().await;
+        if saved.len().saturating_add(ids.len()) > 5000 {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Too many saved jobs. Remove entries and wait for jobs to expire.".into(),
+            ));
+        }
+        let source = saved.get(job).ok_or_else(missing)?;
+        let (options, preview) = (source.options.clone(), source.preview.clone());
+        let files = source.folder(job).to_owned();
+        for id in ids {
+            saved.insert(
+                id.clone(),
+                Saved {
+                    options: options.clone(),
+                    created: app.config.clock.now(),
+                    preview: preview.clone(),
+                    files: Some(files.clone()),
+                },
+            );
+        }
+    }
+    let kept: Result<(), Problem> = async {
+        // First the list that expiry works from, so that no crash can leave a job behind that
+        // nothing removes.
+        {
+            let _write = app.actions.lock().await;
+            write_saved(app).await?;
+        }
+        app.backend
+            .copy_job(job, ids)
+            .await
+            .map_err(backend_error)?;
+        checkpoint(app).await
+    }
+    .await;
+    if kept.is_err() {
+        discard(app, ids).await;
+    }
+    kept
+}
+/// Forget copies that never reached the queue. Their files belong to the source job.
+async fn discard(app: &App, ids: &[String]) {
+    let _ = app.backend.drop_copies(ids).await;
+    app.saved.lock().await.retain(|id, _| !ids.contains(id));
+    // A failed save is tried again on the next expiry tick.
+    let _ = checkpoint(app).await;
+}
+pub(super) async fn remove_request(
+    State(app): State<Shared>,
+    Path(id): Path<String>,
+    Query(input): Query<Removal>,
+) -> Result<Response, Problem> {
+    match input.copies.as_deref() {
+        None => Ok(remove(State(app), Path(id)).await?.into_response()),
+        Some("unstarted") => Ok(Json(remove_unstarted(&app, &id).await?).into_response()),
+        Some(_) => Err(bad(
+            "Use copies=unstarted to remove the copies that were not started.",
+        )),
+    }
+}
+/// Remove every copy queued with this entry, except those whose Start may have been sent.
+async fn remove_unstarted(app: &App, id: &str) -> Result<Vec<Entry>, Problem> {
+    let mut entries = app.queue.lock().await;
+    let entry = entries.iter().find(|e| e.id == id).ok_or_else(missing)?;
+    let batch = entry
+        .copy
+        .as_ref()
+        .map(|c| c.batch.clone())
+        .ok_or_else(|| {
+            bad("This entry is not one of several copies. Remove it by its id alone.")
+        })?;
+    let (removed, kept): (Vec<Entry>, Vec<Entry>) = entries
+        .iter()
+        .cloned()
+        .partition(|e| !e.attempted && e.copy.as_ref().is_some_and(|copy| copy.batch == batch));
+    if removed.is_empty() {
+        return Err(refused("Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone."));
+    }
+    save(app, &kept).await?;
+    *entries = kept;
+    Ok(removed)
 }
 pub(super) async fn remove(
     State(app): State<Shared>,
@@ -405,13 +575,21 @@ pub(super) async fn challenge(
         {
             return Err(refused("Prepare and review the original job again."));
         }
+        let files = app
+            .saved
+            .lock()
+            .await
+            .get(&entry.job)
+            .ok_or_else(missing)?
+            .folder(&entry.job)
+            .to_owned();
         let new_id = crate::new_job_id().map_err(internal)?;
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
         let preparation = async {
             tokio::fs::create_dir(&dir).await.map_err(internal)?;
             let path = dir.join("input.3mf");
             tokio::fs::copy(
-                crate::job_dir(&app.config.storage.data_dir, &entry.job)
+                crate::job_dir(&app.config.storage.data_dir, &files)
                     .map_err(internal)?
                     .join("input.3mf"),
                 &path,
@@ -446,6 +624,7 @@ pub(super) async fn challenge(
                 options,
                 created: app.config.clock.now(),
                 preview: None,
+                files: None,
             },
         );
         new_id
@@ -605,6 +784,7 @@ mod coverage_tests {
             reason: None,
             prepared: None,
             attempted: false,
+            copy: None,
         }
     }
     #[test]
@@ -667,6 +847,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let profile = "x".repeat(256);
@@ -677,6 +858,7 @@ mod coverage_tests {
                 target: "any".into(),
                 profile: Some(profile.clone()),
                 kind: None,
+                copies: None,
             })
         )
         .await
@@ -695,6 +877,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let mut e = entry("profiled");
@@ -873,6 +1056,7 @@ mod coverage_tests {
                 target: "p".into(),
                 profile: None,
                 kind: None,
+                copies: None,
             })
         };
         assert_eq!(
@@ -890,6 +1074,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         assert_eq!(
@@ -930,6 +1115,7 @@ mod lifecycle_gap_tests {
             reason: None,
             prepared: None,
             attempted: false,
+            copy: None,
         };
         assert!(!matches(&app, &entry, &printer).await);
         app.saved.lock().await.insert(
@@ -938,6 +1124,7 @@ mod lifecycle_gap_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         assert!(matches(&app, &entry, &printer).await);
@@ -957,6 +1144,7 @@ mod cross_printer_tests {
             reason: None,
             prepared: None,
             attempted: false,
+            copy: None,
         }
     }
     fn app(dir: &std::path::Path, stall: bool) -> Shared {
@@ -979,6 +1167,7 @@ mod cross_printer_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
     }
@@ -1213,6 +1402,7 @@ mod cross_printer_tests {
                     target: "any".into(),
                     profile: None,
                     kind: None,
+                    copies: None,
                 }),
             ),
         )
@@ -1227,6 +1417,7 @@ mod cross_printer_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let added = tokio::time::timeout(
@@ -1238,6 +1429,7 @@ mod cross_printer_tests {
                     target: "any".into(),
                     profile: None,
                     kind: None,
+                    copies: None,
                 }),
             ),
         )
@@ -1536,6 +1728,7 @@ mod cross_printer_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let mut e = entry();
@@ -1587,6 +1780,7 @@ mod cross_printer_tests {
                             options: Options::default(),
                             created: Duration::ZERO,
                             preview: None,
+                            files: None,
                         },
                     );
                 }
@@ -1677,6 +1871,12 @@ mod field_docs {
                 reason: Some("Check printer status.".into()),
                 prepared: Some("prepared".into()),
                 attempted: true,
+                copy: Some(super::CopyOf {
+                    number: 3,
+                    of: 20,
+                    batch: "batch".into(),
+                    label: "bracket.3mf, 3 of 20".into(),
+                }),
             },
             "### Queue entry fields",
         );

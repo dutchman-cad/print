@@ -29,10 +29,16 @@ enum Command {
         profile: Option<String>,
         #[arg(long)]
         kind: Option<String>,
+        /// Queue this many copies, 1 to 100, from one upload. Each copy is its own entry.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
+        copies: u8,
     },
     List,
     Remove {
         id: String,
+        /// Remove every copy queued with this entry, except those that may have been started.
+        #[arg(long)]
+        unstarted_copies: bool,
     },
     /// Move an entry to a zero-based position.
     Move {
@@ -220,11 +226,19 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                 .json(Method::GET, "/api/v1/queue/proposals", Value::Null, false)
                 .await?
         }
-        Command::Remove { id } => {
+        Command::Remove {
+            id,
+            unstarted_copies,
+        } => {
+            let query = if unstarted_copies {
+                "?copies=unstarted"
+            } else {
+                ""
+            };
             client
                 .json(
                     Method::DELETE,
-                    &format!("/api/v1/queue/{}", segment(&id)),
+                    &format!("/api/v1/queue/{}{query}", segment(&id)),
                     Value::Null,
                     false,
                 )
@@ -246,6 +260,7 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             target,
             profile,
             kind,
+            copies,
         } => {
             use tokio::io::AsyncReadExt as _;
             let name = job_name(&file);
@@ -273,7 +288,15 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     false,
                 )
                 .await?;
-            client.json(Method::POST, "/api/v1/queue", json!({"job":job.get("id").ok_or("Cannot read the prepared job id.")?,"target":target,"profile":profile,"kind":kind}), false).await?
+            let mut entry = json!({"job":job.get("id").ok_or("Cannot read the prepared job id.")?,"target":target,"profile":profile,"kind":kind});
+            if copies > 1 {
+                if let Some(fields) = entry.as_object_mut() {
+                    fields.insert("copies".into(), copies.into());
+                }
+            }
+            client
+                .json(Method::POST, "/api/v1/queue", entry, false)
+                .await?
         }
         Command::Dispatch {
             id,

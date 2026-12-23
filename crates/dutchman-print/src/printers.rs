@@ -2404,6 +2404,62 @@ impl Backend for Printers {
             Ok(output.estimate)
         })
     }
+    fn copy_job<'a>(&'a self, id: &'a str, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let mut jobs = self.jobs.lock().await;
+            let source = jobs.get(id).ok_or(Error::NotFound)?;
+            if source.job.state != JobState::Ready
+                || source.attempted
+                || source.cancelling
+                || source.staged.is_some()
+            {
+                return Err(refuse(
+                    "Only a job that was never started can be copied. Prepare a new job.",
+                ));
+            }
+            if jobs.len().saturating_add(ids.len()) > 5000
+                || ids.iter().any(|id| jobs.contains_key(id))
+            {
+                return Err(refuse("Job storage is full or this id is already in use."));
+            }
+            // The name on the printer comes from the job id. Each copy needs its own, so that
+            // status and Stop can tell the copies apart.
+            let old = hash(id.as_bytes());
+            let mut next = jobs.clone();
+            for id in ids {
+                let new = hash(id.as_bytes());
+                let mut copy = source.clone();
+                copy.job.id = id.clone();
+                copy.filename = copy.filename.replace(&old, &new);
+                rename(&mut copy.info, &old, &new);
+                copy.revision = 0;
+                copy.incarnation = Arc::new(());
+                next.insert(id.clone(), copy);
+            }
+            // A state file over this size is refused at the next restart.
+            if serde_json::to_vec(&next)
+                .map_err(|_| Error::Unavailable)?
+                .len()
+                > 16 << 20
+            {
+                return Err(refuse(
+                    "Job storage has no room for these copies. Remove queue entries or ask for fewer copies.",
+                ));
+            }
+            self.checkpoint(&next).await.map_err(|_| Error::NotSaved)?;
+            *jobs = next;
+            Ok(())
+        })
+    }
+    fn drop_copies<'a>(&'a self, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let mut jobs = self.jobs.lock().await;
+            for id in ids {
+                jobs.remove(id);
+            }
+            self.checkpoint(&jobs).await
+        })
+    }
     fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let printer = self.tracked(id).await?.job.printer;
@@ -2503,6 +2559,16 @@ impl Backend for Printers {
     }
 }
 
+/// Replace one job's file name in the reviewed start settings.
+pub(crate) fn rename(value: &mut Value, old: &str, new: &str) {
+    match value {
+        Value::String(text) if text.contains(old) => *text = text.replace(old, new),
+        Value::Array(values) => values.iter_mut().for_each(|v| rename(v, old, new)),
+        Value::Object(values) => values.values_mut().for_each(|v| rename(v, old, new)),
+        _ => {}
+    }
+}
+
 // PrusaSlicer's text output includes the resolved printer setting in its comments.
 fn check_nozzle(bytes: &[u8], info: &Value) -> Result<(), Error> {
     if let Some(tools) = info.pointer("/info/tools").and_then(Value::as_array) {
@@ -2561,6 +2627,63 @@ mod locking_tests {
         })).unwrap();
         backend.jobs.lock().await.insert("one".into(), target);
         backend
+    }
+
+    #[tokio::test]
+    async fn copies_get_their_own_file_name_and_are_added_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("jobs.json");
+        let backend = fixture(store.clone()).await;
+        let name = |id: &str| format!("dutchman-{}.gcode.3mf", hash(id.as_bytes()));
+        {
+            let mut jobs = backend.jobs.lock().await;
+            let source = jobs.get_mut("one").unwrap();
+            source.filename = name("one");
+            source.info =
+                serde_json::json!({"print":{"url":format!("file:///sdcard/{}", name("one"))}});
+        }
+        let ids = ["two".to_owned(), "three".to_owned()];
+        backend.copy_job("one", &ids).await.unwrap();
+        let restored = fixture(store.clone()).await;
+        restored.restore(&store).await.unwrap();
+        for id in &ids {
+            let copy = restored.tracked(id).await.unwrap();
+            assert_eq!(copy.job.id, *id);
+            assert_eq!(copy.job.state, JobState::Ready);
+            assert_eq!(copy.filename, name(id));
+            assert_eq!(
+                copy.info["print"]["url"],
+                format!("file:///sdcard/{}", name(id))
+            );
+            assert_eq!(copy.path, PathBuf::from("synthetic.gcode"));
+            assert!(!copy.attempted);
+        }
+        // An id already in use adds none of the copies.
+        let ids = ["four".to_owned(), "two".to_owned()];
+        assert!(backend.copy_job("one", &ids).await.is_err());
+        assert_eq!(backend.jobs.lock().await.len(), 3);
+
+        backend.drop_copies(&ids).await.unwrap();
+        assert_eq!(backend.jobs.lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn attempted_jobs_and_failed_saves_make_no_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = fixture(dir.path().join("missing/jobs.json")).await;
+        let ids = ["two".to_owned()];
+        let error = backend.copy_job("one", &ids).await.unwrap_err();
+        assert!(matches!(error, Error::NotSaved));
+        assert_eq!(backend.jobs.lock().await.len(), 1);
+
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        backend.jobs.lock().await.get_mut("one").unwrap().attempted = true;
+        let error = backend.copy_job("one", &ids).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Only a job that was never started can be copied. Prepare a new job."
+        );
+        assert_eq!(backend.jobs.lock().await.len(), 1);
     }
 
     #[tokio::test]

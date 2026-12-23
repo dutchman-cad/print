@@ -78,6 +78,14 @@ struct Saved {
     options: Options,
     created: Duration,
     preview: Option<PathBuf>,
+    /// The job whose folder holds this copy's files. A job without it has its own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<String>,
+}
+impl Saved {
+    fn folder<'a>(&'a self, id: &'a str) -> &'a str {
+        self.files.as_deref().unwrap_or(id)
+    }
 }
 struct App {
     backend: Arc<crate::safety::Safety>,
@@ -250,7 +258,10 @@ pub fn router_with_shutdown(
                 .layer(DefaultBodyLimit::max(4096)),
         )
         .route("/api/v1/queue/proposals", get(queue::proposals))
-        .route("/api/v1/queue/{id}", axum::routing::delete(queue::remove))
+        .route(
+            "/api/v1/queue/{id}",
+            axum::routing::delete(queue::remove_request),
+        )
         .route(
             "/api/v1/queue/{id}/move",
             post(queue::move_entry).layer(DefaultBodyLimit::max(4096)),
@@ -438,8 +449,9 @@ async fn initialize(app: &App) -> Result<(), Problem> {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
                     serde_json::from_slice(&bytes).map_err(|_| saved_state_error())?;
-                for id in saved.keys() {
+                for (id, job) in &saved {
                     crate::validate_job_id(id).map_err(internal)?;
+                    crate::validate_job_id(job.folder(id)).map_err(internal)?;
                 }
                 *app.saved.lock().await = saved;
             }
@@ -499,6 +511,10 @@ async fn save_state(app: &App) -> Result<(), Problem> {
         .save(&app.config.storage.data_dir.join("safety.json"))
         .await
         .map_err(internal)?;
+    write_saved(app).await
+}
+/// The caller holds the `actions` lock.
+async fn write_saved(app: &App) -> Result<(), Problem> {
     let saved = app.saved.lock().await;
     let bytes = serde_json::to_vec(&*saved).map_err(internal)?;
     crate::safety::write_state(&app.config.storage.data_dir.join("saved.json"), &bytes)
@@ -583,10 +599,22 @@ async fn expire(app: &App) -> Result<(), Problem> {
         app.expiry_dirty
             .store(true, std::sync::atomic::Ordering::SeqCst);
         app.backend.forget(&id).await.map_err(backend_error)?;
-        let _ = tokio::fs::remove_dir_all(
-            crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?,
-        )
-        .await;
+        // Copies share one folder: the last job that uses it takes it along. The held queue
+        // lock keeps new copies from being added meanwhile.
+        let unused = {
+            let saved = app.saved.lock().await;
+            let folder = saved.get(&id).map_or(id.as_str(), |job| job.folder(&id));
+            let shared = saved
+                .iter()
+                .any(|(other, job)| *other != id && job.folder(other) == folder);
+            (!shared).then(|| folder.to_owned())
+        };
+        if let Some(folder) = unused {
+            let _ = tokio::fs::remove_dir_all(
+                crate::job_dir(&app.config.storage.data_dir, &folder).map_err(internal)?,
+            )
+            .await;
+        }
         app.saved.lock().await.remove(&id);
     }
     Ok(())
@@ -956,6 +984,7 @@ async fn create_in(
             created: app.config.clock.now(),
             preview,
             options,
+            files: None,
         },
     );
     drop(saved);
@@ -965,11 +994,12 @@ async fn create_in(
 
 async fn preview(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response, Problem> {
     let saved = app.saved.lock().await;
-    saved
+    let folder = saved
         .get(&id)
-        .and_then(|saved| saved.preview.as_ref())
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "This job has no preview.".into()))?;
-    let path = crate::job_dir(&app.config.storage.data_dir, &id)
+        .filter(|saved| saved.preview.is_some())
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "This job has no preview.".into()))?
+        .folder(&id);
+    let path = crate::job_dir(&app.config.storage.data_dir, folder)
         .map_err(bad)?
         .join("preview.png");
     let metadata = tokio::fs::metadata(&path).await.map_err(internal)?;
@@ -1347,6 +1377,7 @@ mod coverage_tests {
                     options: Options::default(),
                     created: Duration::ZERO,
                     preview: None,
+                    files: None,
                 },
             );
         }
@@ -1432,6 +1463,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: app.config.clock.now(),
                 preview: None,
+                files: None,
             },
         );
         if action_name == "cancel" {
@@ -1650,6 +1682,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let guard = app.expiring.lock().await;
@@ -1671,6 +1704,7 @@ mod coverage_tests {
                     options: Options::default(),
                     created: Duration::ZERO,
                     preview: None,
+                    files: None,
                 },
             );
         }
