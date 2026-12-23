@@ -325,26 +325,10 @@ pub async fn setup_change_refuses_start(config: Config) {
             settings.storage.min_free = 0;
             settings
         };
-        let mut config = dutchman_print::config::Config {
-            backend: dutchman_print::config::Backend {
-                kind: config.backend.kind.clone(),
-                slice: config.backend.slice,
-            },
-            slicer: None,
-            slicers: config.slicers.clone(),
-            printers: config.printers.clone(),
-        };
+        let mut config = config.clone();
         let job = {
-            let copy = dutchman_print::config::Config {
-                backend: dutchman_print::config::Backend {
-                    kind: config.backend.kind.clone(),
-                    slice: config.backend.slice,
-                },
-                slicer: None,
-                slicers: config.slicers.clone(),
-                printers: config.printers.clone(),
-            };
-            let app = dutchman_print::router(Arc::new(Printers::new(copy).unwrap()), settings());
+            let printers = Printers::new(config.clone()).unwrap();
+            let app = dutchman_print::router(Arc::new(printers), settings());
             let path = "/api/v1/jobs?printer=test&name=part.gcode";
             let (status, job) = send(&app, Method::POST, path, "text/x.gcode", GCODE).await;
             assert_eq!(status, 201, "{job}");
