@@ -330,7 +330,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         }
                         "nozzle_diameter" => "Use a positive number in millimeters.",
                         "ams_mapping" => "Use a table of integer tray numbers.",
-                        "sliced_for" => "Use a list of printer model names, such as [\"MINI\"].",
+                        "sliced_for" => "Use a list of printer model names, such as [\"MINI\", \"MINIIS\"].",
                         "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",
                         _ => "Use a string.",
                     }
