@@ -1141,6 +1141,18 @@ service after a crash; run the `Start-ScheduledTask` line again.
 For a password, add `DUTCHMAN_PRINT_PASSWORD` under "Edit environment variables for your
 account" in Windows settings, then log off and on. Do not put it in the task's arguments.
 
+### Turn off automatic starting
+
+These commands also stop the service. They leave your config file and data folder alone.
+
+- Linux: `systemctl --user disable --now dutchman-print`, then delete
+  `~/.config/systemd/user/dutchman-print.service`.
+- macOS: `launchctl bootout gui/$(id -u)/local.dutchman-print`, then delete
+  `~/Library/LaunchAgents/local.dutchman-print.plist`. If you only run the command, the service
+  starts again at your next login.
+- Windows: press Ctrl-C in the service's window and wait for it to close, then run
+  `Unregister-ScheduledTask -TaskName "Dutchman Print"` in PowerShell.
+
 ## Move, back up or remove an install
 
 Print keeps everything in two places:
@@ -1167,7 +1179,7 @@ Print keeps everything in two places:
 ### Move to another computer
 
 1. Make a backup as above. On the old computer, also turn off
-   [automatic starting](#run-the-service-in-the-background). Never let two
+   [automatic starting](#turn-off-automatic-starting). Never let two
    computers control the same printer.
 2. Install Print and your slicer on the new computer.
 3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
@@ -1191,7 +1203,7 @@ saves. If it refuses a file, go back to the newer version or restore the backup.
 1. Check that no print you still want to follow is running. Removing Print neither stops a print nor
    deletes files on the printer; see [Stop a printer and clean staged files](#stop-a-printer-and-clean-staged-files).
 2. Stop the service, wait until it has exited, and remove its
-   [automatic start entry](#run-the-service-in-the-background).
+   [automatic start entry](#turn-off-automatic-starting).
 3. Delete the program and any integration you installed.
 4. Delete the config file and the data folder only if you no longer need the passwords, jobs, queue and
    history in them.
