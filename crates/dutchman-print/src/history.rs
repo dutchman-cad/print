@@ -98,7 +98,7 @@ pub(crate) fn label(value: &str) -> String {
         .collect()
 }
 pub fn log_error() {
-    eprintln!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
+    log_line!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
 }
 fn storage_error(_: impl std::fmt::Display) -> Error {
     Error::Failed("Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.".into())

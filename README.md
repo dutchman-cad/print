@@ -25,7 +25,10 @@ Not released yet. Tested against simulated printers.
    dutchman-print init
    ```
 
-3. Check that Print can read the printer:
+   For each further printer, run `dutchman-print init --add`.
+
+3. Run `dutchman-print config-check` to check the file without contacting anything, then check
+   that Print can read the printer:
 
    ```sh
    dutchman-print printers
@@ -69,6 +72,8 @@ setup and what still needs checking on real hardware.
 When a command fails, Print says whether nothing reached the printer or the outcome is
 uncertain, and never resends it; [Stop: read this first](docs/print.md#stop-read-this-first)
 says what to do in each case.
+
+Tried it on a real printer, or hit a problem? [Open an issue](https://github.com/dutchman-cad/print/issues/new/choose) using one of the forms.
 
 Print farms can keep a persistent FIFO job queue, review suitable idle printers,
 and dispatch each job with a fresh human confirmation. Queue commands support adding,

@@ -2,6 +2,7 @@
 
 #[doc(hidden)]
 pub mod output;
+pub mod profiles;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -363,6 +364,27 @@ fn executable(config: &Config) -> Result<PathBuf, String> {
     .and_then(|path| absolute(&path))
 }
 
+/// The executable a slicer would start, and where it was looked for: the configured path, or
+/// the folders searched. Starts nothing.
+pub(crate) fn locate(config: &Config) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut searched = executable_candidates(
+        config,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref().map(Path::new),
+    )
+    .unwrap_or_default();
+    if config.path.is_none() {
+        let mut seen = std::collections::HashSet::new();
+        searched = searched
+            .iter()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter(|folder| seen.insert(folder.clone()))
+            .take(64)
+            .collect();
+    }
+    (executable(config).ok(), searched)
+}
+
 fn executable_candidates(
     config: &Config,
     paths: Option<&std::ffi::OsStr>,
@@ -467,18 +489,26 @@ fn flatpak_candidates(kind: &str, home: Option<&Path>) -> Vec<PathBuf> {
 
 fn orca_data_folder(executable: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
-    if let Some(id) = executable.file_name().and_then(|n| n.to_str()) {
-        if ORCA_FLATPAK_IDS.contains(&id) {
-            return std::env::var_os("HOME").map(|home| {
-                PathBuf::from(home)
-                    .join(".var/app")
-                    .join(id)
-                    .join("config/OrcaSlicer")
-            });
-        }
+    if let Some(folder) = flatpak_data_folder(executable, ORCA_FLATPAK_IDS, "OrcaSlicer") {
+        return Some(folder);
     }
     let _ = executable;
     data_folder("OrcaSlicer")
+}
+
+#[cfg(target_os = "linux")]
+fn flatpak_data_folder(executable: &Path, ids: &[&str], app: &str) -> Option<PathBuf> {
+    let id = executable.file_name().and_then(|n| n.to_str())?;
+    if !ids.contains(&id) {
+        return None;
+    }
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join(".var/app")
+            .join(id)
+            .join("config")
+            .join(app)
+    })
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -511,23 +541,26 @@ fn data_folder(app: &str) -> Option<PathBuf> {
     base.map(|p| p.join(app))
 }
 
-fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
+struct CatalogEntry {
+    path: PathBuf,
+    name: String,
+    /// A base preset other presets inherit from; the slicer does not offer it for selection.
+    base: bool,
+}
+
+const MAX_PRESET_ENTRIES: usize = 20000;
+
+/// Every named Orca preset of one category below the data folder's `user` and `system`.
+fn catalog(
+    root: &Path,
+    category: &str,
+    total_bytes: &mut usize,
+    searched: &str,
+) -> Result<Vec<CatalogEntry>, String> {
     let roots = [root.join("user"), root.join("system")];
-    let searched = format!(
-        "{} and {} (category {category})",
-        roots
-            .first()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
-        roots
-            .last()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    );
     let mut stack: Vec<_> = roots.into_iter().map(|p| (p, 0)).collect();
     let mut count = 0;
     let mut catalog = Vec::new();
-    let mut total_bytes = 0usize;
     while let Some((dir, depth)) = stack.pop() {
         if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
             continue;
@@ -544,7 +577,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         };
         for entry in entries {
             count += 1;
-            if count > 20000 {
+            if count > MAX_PRESET_ENTRIES {
                 return Err(format!("Too many Orca preset files. Searched {searched}."));
             }
             let entry = entry.map_err(|e| format!("Cannot list Orca presets: {e}"))?;
@@ -568,15 +601,41 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
             {
                 continue;
             }
-            let value = read_preset(&path, &mut total_bytes)?;
+            let value = read_preset(&path, total_bytes)?;
             if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
-                catalog.push((path, name.to_string()));
+                let base = value.get("instantiation").and_then(|v| v.as_str()) == Some("false");
+                catalog.push(CatalogEntry {
+                    path,
+                    name: name.to_string(),
+                    base,
+                });
             }
         }
     }
+    Ok(catalog)
+}
+
+fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
+    let roots = [root.join("user"), root.join("system")];
+    let searched = format!(
+        "{} and {} (category {category})",
+        roots
+            .first()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        roots
+            .last()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    );
+    let mut total_bytes = 0usize;
+    let catalog: Vec<_> = catalog(root, category, &mut total_bytes, &searched)?
+        .into_iter()
+        .map(|entry| (entry.path, entry.name))
+        .collect();
     let missing = |name: &str| {
         format!(
-            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder.", crate::terminal_line(name)
+            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names.", crate::terminal_line(name)
         )
     };
     let choose = |name: &str, vendor: Option<&Path>| -> Result<usize, String> {
@@ -865,7 +924,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("a.json"), br#"{"name":"A"}"#).unwrap();
         std::os::unix::fs::symlink(dir.path().join("outside"), dir.path().join("user")).unwrap();
-        assert_eq!(preset(dir.path(), "machine", "A", dir.path()).unwrap_err(), format!("Orca profile \"A\" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder.", dir.path().join("user").display(), dir.path().join("system").display()));
+        assert_eq!(preset(dir.path(), "machine", "A", dir.path()).unwrap_err(), format!("Orca profile \"A\" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names.", dir.path().join("user").display(), dir.path().join("system").display()));
     }
 
     #[tokio::test]
@@ -1364,7 +1423,7 @@ mod plain_profile_text_tests {
         assert_eq!(
             error,
             format!(
-                r#"Orca profile "A\B" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder."#,
+                r#"Orca profile "A\B" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names."#,
                 dir.path().join("user").display(),
                 dir.path().join("system").display()
             )

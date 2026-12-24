@@ -175,7 +175,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("Repetier-Server {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("Repetier-Server {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {
