@@ -1,5 +1,5 @@
-//! `find` against built packets and a fake responder on loopback. Nothing here calls `run`,
-//! the only function that asks the real network.
+//! `find` against built packets and a fake responder on loopback. Nothing here calls `run`
+//! or `for_init`, the only functions that ask the real network.
 use super::*;
 
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));

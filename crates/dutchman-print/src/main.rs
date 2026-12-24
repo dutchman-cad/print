@@ -79,7 +79,7 @@ enum Command {
         csv: bool,
     },
     /// Write a config for one printer, or add one with --add. Contacts nothing, except to
-    /// read a Bambu printer's certificate when you ask for it.
+    /// look for printers on the network or read a Bambu printer's certificate when you ask for it.
     Init(Box<dutchman_print::init::Flags>),
     /// List printers that announce themselves on the local network.
     ///
@@ -89,6 +89,9 @@ enum Command {
     Find(dutchman_print::find::Flags),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {
+        /// Also look for each slicer's program, presets, and Cura files.
+        #[arg(long)]
+        slicer: bool,
         #[arg(long)]
         json: bool,
     },
@@ -262,8 +265,33 @@ impl Drop for Lock {
 
 use dutchman_print::error_reply::CliError;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// The stack of each thread. Windows gives the main thread only 1 MB, which a command such as
+/// `stop` can use up. The memory is taken only as it is needed.
+const STACK: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let started = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .thread_stack_size(STACK)
+                .enable_all()
+                .build()
+                .map(|runtime| runtime.block_on(whole_command()))
+        });
+    match started.map(std::thread::JoinHandle::join) {
+        Ok(Ok(Ok(code))) => code,
+        // The thread said why before it ended. This is the exit status of a panic.
+        Ok(Err(_)) => ExitCode::from(101),
+        Ok(Ok(Err(err))) | Err(err) => {
+            eprintln!("dutchman-print: Cannot start: {err}. Close other programs, then try again.");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn whole_command() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().collect();
     let json = json_requested(&raw);
     let args = match Args::try_parse_from(&raw) {
@@ -396,8 +424,8 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    if let Command::ConfigCheck { json } = args.command {
-        return config_check(args.config, json);
+    if let Command::ConfigCheck { slicer, json } = args.command {
+        return config_check(args.config, slicer, json);
     }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
@@ -576,6 +604,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     } = args.command
     {
         let _server_lock = server_lock(&data_dir)?;
+        let notify = notify_settings(&config, &data_dir);
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -594,6 +623,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -627,7 +657,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     jobs_saved?;
     result
 }
-fn config_check(config: Option<PathBuf>, json: bool) -> Result<(), CliError> {
+fn config_check(config: Option<PathBuf>, slicer: bool, json: bool) -> Result<(), CliError> {
     use dutchman_print::config_check::{check, ChosenBy};
     // Clap merges the flag and the variable, so look for the flag itself.
     let flag = std::env::args_os().any(|arg| {
@@ -639,7 +669,7 @@ fn config_check(config: Option<PathBuf>, json: bool) -> Result<(), CliError> {
         Some(path) => (path, ChosenBy::Environment),
         None => (config::default_path()?, ChosenBy::Default),
     };
-    let report = check(&path, chosen_by);
+    let report = check(&path, chosen_by, slicer);
     if json {
         output(&report)?;
     } else {
@@ -655,9 +685,21 @@ fn server_lock(data: &Path) -> Result<Lock, String> {
     const SERVICE_LOCK_FILE: &str = "serve.lock";
     let path = data.join(SERVICE_LOCK_FILE);
     Lock::take(path).ok_or_else(|| {
-        "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
+        "Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.".into()
     })
 }
+/// The service's `[notify]` settings. Its position is forgotten while it is not configured.
+fn notify_settings(
+    config: &config::Config,
+    data: &Path,
+) -> Option<dutchman_print::notify::Settings> {
+    let settings = dutchman_print::notify::Settings::from_config(config);
+    if settings.is_none() {
+        dutchman_print::notify::forget(data);
+    }
+    settings
+}
+
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};
     let config = std::fs::canonicalize(config).map_err(|_| "Cannot locate the config file.")?;
@@ -903,7 +945,7 @@ async fn command(
                 if confirm(&challenge.summary, yes).map_err(dutchman_print::backend::Error::Refused)? {
                     let observed = confirmations.consume(backend, &challenge.id, &intent, None, WallClock.now()).await?;
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
-                    let name = observed.job_name.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
+                    let name = observed.job_name.as_deref().unwrap_or_default();
                     output(&backend.stop(&printer, identity, name, observed.job_path.as_deref()).await?).map_err(dutchman_print::backend::Error::Failed)?;
                 } else {
                     output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
@@ -1108,6 +1150,7 @@ async fn real_commands(
             return stop_without_state(cmd, config, data).await;
         }
     }
+    let settings = config.clone();
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -1132,7 +1175,7 @@ async fn real_commands(
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), data, &state).await;
+    let result = real_command(cmd, backend.clone(), &settings, data, &state).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1177,6 +1220,7 @@ use dutchman_print::service::serve_until;
 async fn real_command(
     cmd: Command,
     backend: Arc<dutchman_print::printers::Printers>,
+    config: &config::Config,
     data: &Path,
     state: &Path,
 ) -> Result<(), CliError> {
@@ -1229,6 +1273,7 @@ async fn real_command(
     } = cmd
     {
         let _server_lock = server_lock(data)?;
+        let notify = notify_settings(config, data);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
             .filter(|v| !v.is_empty())
@@ -1245,6 +1290,7 @@ async fn real_command(
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

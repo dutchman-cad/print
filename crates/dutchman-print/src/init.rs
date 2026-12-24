@@ -1,12 +1,20 @@
 //! `init`: writes a commented config for one printer, or with `--add` appends one printer to a
-//! config. It never runs a slicer, and contacts nothing unless asked to read a Bambu printer's
-//! certificate. It only writes the file after the config loader accepts it.
+//! config. It never runs a slicer, and contacts nothing unless asked to look for printers on
+//! the network or to read a Bambu printer's certificate. It only writes the file after the config
+//! loader accepts it.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use crate::bambu::Fingerprint;
 use crate::private_write::Pending;
+use crate::slicer::profiles::Kind as PresetKind;
+
+mod presets;
+
+mod search;
+
+mod first_slicer;
 
 const MAX_ANSWER: u64 = 4096;
 
@@ -331,7 +339,8 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else {
         None
     };
-    let setup = build_onto(&flags, ask, existing.as_ref(), &read_certificate)?;
+    let search = || search_network(flags.add.then(|| path.clone()));
+    let setup = build_with(&flags, ask, existing.as_ref(), &read_certificate, &search)?;
     match &existing {
         Some(existing) => existing.replace(&path, &setup.text)?,
         None => write(&path, &setup.text, flags.force)?,
@@ -345,7 +354,7 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
             path.display()
         );
         if let Some(table) = &setup.added_slicer {
-            println!("Also added [slicers.{table}], which only this printer uses.");
+            println!("Also added {table}, which only this printer uses.");
         }
         println!("If serve is running, restart it so it reads the new printer.");
     } else {
@@ -360,6 +369,8 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         println!("The simulated printer contacts nothing.");
     } else if setup.read_certificate {
         println!("init only read the printer's certificate; it sent no access code or command.");
+    } else if setup.searched {
+        println!("init only asked the network which printers are there; it has not connected to the printer.");
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
     }
@@ -380,6 +391,13 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     println!("  dutchman-print{config} printers");
     println!("Then start the job API for the SolidCraft plugin:");
     println!("  dutchman-print{config} serve");
+    if setup.sliced_hint {
+        println!(
+            "An already sliced file is only accepted if it names this printer's model. To set that name, change model or add sliced_for = [\"NAME\"] for printer {} in {}.",
+            setup.id,
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -595,8 +613,8 @@ impl Existing {
         paths.all(|path| path == Some(first)).then(|| first.clone())
     }
 
-    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand. A name
-    /// the file does not have yet is a table to add.
+    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand, which is
+    /// added to a file without any slicer. A name the file does not have yet is a table to add.
     fn slicer_table(
         &self,
         slicer: &str,
@@ -619,9 +637,9 @@ impl Existing {
             .map(|(name, _)| name)
             .collect();
         match names.as_slice() {
-            [] if self.config.slicer.is_none() && self.config.slicers.is_empty() => Err(format!(
-                "This printer needs {title}, and the file has no table for it. Add [slicer] with kind = \"{slicer}\", then run init --add again. Nothing was written."
-            )),
+            [] if first_slicer::missing(&self.config) => {
+                first_slicer::check(&self.text, &self.config, slicer).map(|()| None)
+            }
             [] => self.new_table(slicer).map(Some),
             [name] => Ok(Some((*name).clone())),
             _ => {
@@ -716,24 +734,37 @@ pub struct Setup {
     pub needs_trust: bool,
     /// The certificate was read from the printer, accepted or not.
     pub read_certificate: bool,
+    /// The network was asked which printers are there.
+    pub searched: bool,
     /// The printer slices with CuraEngine, which needs its nozzle comment.
     pub uses_cura: bool,
-    /// The `[slicers.<name>]` table that `--add` wrote for this printer.
+    /// The slicer table that `--add` wrote for this printer: its header and its slicer.
     pub added_slicer: Option<String>,
+    /// The model is a placeholder, so an already sliced file would be refused.
+    pub sliced_hint: bool,
 }
 
 /// Reads a Bambu printer's certificate; tests replace it.
 type ReadCertificate<'a> = &'a dyn Fn(&crate::config::Printer) -> Result<Fingerprint, String>;
 
-/// The `fingerprint` command's read, from code that is not async.
-fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, String> {
+/// Waits for async work from code that is not async, or returns `None` where that cannot be done.
+fn wait_for<T>(work: impl std::future::Future<Output = T>) -> Option<T> {
     use tokio::runtime::{Handle, RuntimeFlavor};
     // Blocking here is allowed only on this kind of runtime, which `main` starts.
     let runtime = Handle::try_current()
         .ok()
-        .filter(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)
-        .ok_or("Cannot start reading the certificate.")?;
-    tokio::task::block_in_place(|| runtime.block_on(crate::bambu::fingerprint(printer)))
+        .filter(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)?;
+    Some(tokio::task::block_in_place(|| runtime.block_on(work)))
+}
+
+/// The `fingerprint` command's read.
+fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, String> {
+    wait_for(crate::bambu::fingerprint(printer)).ok_or("Cannot start reading the certificate.")?
+}
+
+/// The `find` command's search. `adding` is the config that `--add` extends.
+fn search_network(adding: Option<PathBuf>) -> Result<crate::find::Report, String> {
+    wait_for(crate::find::for_init(adding)).ok_or("Cannot start searching the network.")?
 }
 
 #[derive(Default)]
@@ -750,6 +781,8 @@ struct Answers {
     ca_file: Option<String>,
     /// The certificate was read from the printer, accepted or not.
     read_certificate: bool,
+    /// The network was asked which printers are there.
+    searched: bool,
     profile: Option<String>,
     nozzle_diameter: Option<f64>,
     storage: Option<String>,
@@ -763,6 +796,8 @@ struct Answers {
     id: String,
     name: String,
     model: String,
+    /// The printer model of the chosen PrusaSlicer preset.
+    sliced_for: Option<String>,
 }
 
 struct Session<'a> {
@@ -1067,6 +1102,17 @@ fn build_onto(
     existing: Option<&Existing>,
     read: ReadCertificate<'_>,
 ) -> Result<Setup, String> {
+    build_with(flags, ask, existing, read, &|| search_network(None))
+}
+
+/// `build_onto` with the network search that an interactive `init` offers.
+fn build_with(
+    flags: &Flags,
+    ask: Option<&mut dyn Ask>,
+    existing: Option<&Existing>,
+    read: ReadCertificate<'_>,
+    search: search::Search<'_>,
+) -> Result<Setup, String> {
     let mut session = Session { ask };
     let kind = match &flags.kind {
         Some(name) => kind_by_name(&name.to_ascii_lowercase())?,
@@ -1108,8 +1154,13 @@ fn build_onto(
     }
     match kind.address {
         Address::Url => {
+            let offer = match &flags.url {
+                Some(_) => search::Offer::default(),
+                None => search::offer(&mut session, kind.name, search)?,
+            };
+            answers.searched = offer.searched;
             let url = session.required(
-                flags.url.as_ref(),
+                flags.url.as_ref().or(offer.url.as_ref()),
                 "url",
                 "Printer address, such as http://192.168.1.30",
                 None,
@@ -1213,15 +1264,20 @@ fn build_onto(
     if kind.slicing != Slicing::None {
         slicing(flags, kind, &mut session, &mut answers, existing)?;
     }
-    let added_slicer = answers
-        .slicer_table
-        .clone()
-        .filter(|name| existing.is_some_and(|e| !e.config.slicers.contains_key(name)));
+    let added_header = existing.and_then(|e| match (&answers.slicer_table, answers.slicer) {
+        (Some(name), Some(_)) if !e.config.slicers.contains_key(name) => {
+            Some(format!("[slicers.{name}]"))
+        }
+        (None, Some(_)) if first_slicer::missing(&e.config) => {
+            Some(first_slicer::HEADER.to_owned())
+        }
+        _ => None,
+    });
     let text = match existing {
         Some(existing) => {
             let mut block = Text(String::new());
-            if let (Some(name), Some(slicer)) = (&added_slicer, answers.slicer) {
-                slicer_section(&mut block, &format!("[slicers.{name}]"), slicer, &answers);
+            if let (Some(header), Some(slicer)) = (&added_header, answers.slicer) {
+                slicer_section(&mut block, header, slicer, &answers);
                 block.line("");
             }
             printer_table(&mut block, kind, &answers);
@@ -1246,15 +1302,24 @@ fn build_onto(
             ));
         }
     }
+    // The Snapmaker U1 default is the machine's real name, not a placeholder.
+    let sliced_hint = kind.slicing != Slicing::None
+        && kind.name != "snapmaker-u1"
+        && answers.model == kind.model
+        && answers.sliced_for.is_none();
     Ok(Setup {
+        sliced_hint,
         text,
         kind: kind.name,
         id: answers.id,
         name: answers.name,
         needs_trust,
         read_certificate: answers.read_certificate,
+        searched: answers.searched,
         uses_cura: answers.slicer == Some("cura"),
-        added_slicer,
+        added_slicer: added_header
+            .zip(answers.slicer)
+            .map(|(header, slicer)| format!("{header} for {}", slicer_title(slicer))),
     })
 }
 
@@ -1572,27 +1637,64 @@ fn slicing(
         slicer_title(slicer),
         profile_place(slicer)
     ))?;
+    // The installed names come from the slicer table this printer will use.
+    let table = answers.slicer_table.as_deref();
+    let config = existing
+        .and_then(|e| match table {
+            Some(name) => e.config.slicers.get(name),
+            None => e.config.slicer.as_ref(),
+        })
+        .cloned()
+        .unwrap_or(crate::slicer::Config {
+            kind: slicer.into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: Vec::new(),
+            timeout_seconds: 600,
+        });
+    let mut presets = presets::Presets::new(table.unwrap_or("slicer"), &config);
+    let asked = session.ask.is_some();
+    let mut preset = |given: Option<&String>, flag, kind, prompt, default| {
+        if let (None, Some(ask)) = (given, session.ask.as_deref_mut()) {
+            if let Some(name) = presets.pick(ask, kind, prompt, default)? {
+                return Ok(name);
+            }
+        }
+        session.required(given, flag, prompt, Some(default))
+    };
     let [printer, print, filament] = defaults;
-    answers.profiles = Some([
-        session.required(
+    let profiles = [
+        preset(
             flags.printer_profile.as_ref(),
             "printer-profile",
+            PresetKind::Printer,
             "Printer preset",
-            Some(printer),
+            printer,
         )?,
-        session.required(
+        preset(
             flags.print_profile.as_ref(),
             "print-profile",
+            PresetKind::Print,
             "Print preset",
-            Some(print),
+            print,
         )?,
-        session.required(
+        preset(
             flags.filament_profile.as_ref(),
             "filament-profile",
+            PresetKind::Filament,
             "Filament preset",
-            Some(filament),
+            filament,
         )?,
-    ]);
+    ];
+    // Only a preset somebody named says what the machine is, not the example left in place.
+    let [printer, ..] = &profiles;
+    if slicer == "prusaslicer"
+        && (flags.printer_profile.is_some() || (asked && !presets.kept_default))
+    {
+        answers.sliced_for = presets.printer_model(printer);
+    }
+    answers.profiles = Some(profiles);
     Ok(())
 }
 
@@ -1914,6 +2016,13 @@ fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
     t.string("name", &a.name);
     t.comment("Printer model, as free text.");
     t.string("model", &a.model);
+    if let Some(name) = &a.sliced_for {
+        t.comment(
+            "The name that already sliced files give this model, from the printer preset.\n\
+             Remove this line if the printer is another machine.",
+        );
+        t.line(&format!("sliced_for = [{}]", quote(name)));
+    }
     printer_fields(t, kind, a);
     if let (Some(slicer), Some([printer, print, filament])) = (a.slicer, &a.profiles) {
         t.comment(&format!(
@@ -3058,6 +3167,7 @@ mod tests {
     fn interactive_cura_asks_again_for_missing_files_and_no_preset_names() {
         let mut script = Script::new(&[
             "moonraker",
+            "", // no search
             "http://klipper.local",
             "", // API key
             "", // name
@@ -3110,7 +3220,7 @@ mod tests {
             (
                 &["", "", "", "", "yes", "src/lib.rs", ""][..],
                 "cura",
-                Some("cura"),
+                Some("[slicers.cura] for CuraEngine"),
             ),
         ] {
             let mut script = Script::new(answers);
@@ -3137,7 +3247,7 @@ mod tests {
         assert_eq!(config.printers[0].profile.as_deref(), Some("resin"));
         assert!(config.slicer.is_none());
 
-        let mut short = Script::new(&["octoprint", "http://octopi.local"]);
+        let mut short = Script::new(&["octoprint", "", "http://octopi.local"]);
         assert!(build(&Flags::default(), Some(&mut short)).is_err());
     }
 

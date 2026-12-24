@@ -105,6 +105,8 @@ fn totals() -> crate::history::Totals {
         average_seconds: Some(0.5),
         last_finished_at: Some("synthetic".into()),
         bed_clears: 1,
+        estimated_filament_g: Some(0.5),
+        filament_jobs: 1,
     }
 }
 
