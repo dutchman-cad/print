@@ -2289,7 +2289,7 @@ supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft
 2. When CI is green on that commit, tag it `v0.1.0-rc.1` and push the tag.
 3. For the next candidate or the final `0.1.0`, change the version again and tag the new commit.
 
-The version is changed for each candidate so that `dutchman-print --version`, the archive names,
+The version is changed for each candidate so that the program's `--version`, the archive names,
 the folder inside each archive, and the notes all name the candidate that was tested.
 
 Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
