@@ -380,17 +380,22 @@ output can hold private paths. To see that output, prepare the file with the
 `.3mf` when a slicer is configured (for the simulator, `backend.slice = true`). Binary and
 text STL both work, including binary files whose header starts with `solid`.
 PrusaSlicer puts an STL in the middle of the bed. It leaves the parts of a 3MF where the file has
-them, and it leaves out a part that is off the bed without saying so. So with PrusaSlicer:
+them. PrusaSlicer 2.9.8 leaves out a part that is off the bed, and OrcaSlicer 2.0.0 one that fits on
+no plate; neither says so. So for a 3MF, Print compares the parts of the model with those in the
+sliced file:
 
-- A 3MF from a CAD program is put in the middle of the bed of the printer preset. Its parts keep
-  their places next to each other. If PrusaSlicer still leaves a part out, the job is refused, with
-  the number of missing parts.
-- A project that a slicer saved is not moved. If parts are off the bed there, the estimate and the
-  Start question say how many are not printed.
+- **From a CAD program.** For PrusaSlicer, the model is put in the middle of the bed of the printer
+  preset, and the estimate and the Start question say so. Its parts keep their places next to each
+  other. If a part is missing in the sliced file, the job is refused. The error says how many are
+  missing; for a real printer it says only what to do.
+- **A project that a slicer saved** is not moved. If parts are missing, the estimate and the Start
+  question say how many are not printed. If none is left, the job is refused.
+- Parts that are switched off in the file do not count.
+- If the numbers cannot be compared, the estimate and the Start question say so.
 
-For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few
-seconds more for a 3MF. The check needs the list of parts that PrusaSlicer 2.9.8 writes into its G-code;
-without that list, nothing is compared.
+For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few seconds
+more for a 3MF. A 3MF without slicer settings, such as a plain export from a slicer, counts as one
+from a CAD program.
 
 An STL holds only triangles, so check two things that a 3MF would carry:
 

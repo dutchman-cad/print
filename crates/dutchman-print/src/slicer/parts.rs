@@ -1,9 +1,10 @@
-//! Whether PrusaSlicer slices every part of a 3MF.
+//! Whether a slicer sliced every part of a 3MF.
 //!
-//! PrusaSlicer 2.9.8 leaves out a part that lies off the bed, reports success, and says nothing.
-//! It also keeps a 3MF's parts where the file has them, and a CAD program knows nothing about the
-//! bed. So Print asks PrusaSlicer for the bed and its own count of the parts, puts such a model in
-//! the middle of the bed, and compares the count with the parts named in the G-code.
+//! PrusaSlicer 2.9.8 leaves out a part that lies off the bed, and OrcaSlicer 2.0.0 one that fits on
+//! no plate. Both report success and say nothing. PrusaSlicer also keeps a 3MF's parts where the
+//! file has them, and a CAD program knows nothing about the bed. So Print asks PrusaSlicer for the
+//! bed and its own count of the parts, puts such a model in the middle of the bed, and compares the
+//! count with the parts named in the G-code. OrcaSlicer's sliced 3MF has both numbers.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -17,22 +18,167 @@ pub(super) const MAX_LIST: usize = 1 << 20;
 /// The longest line read as one. The outlines of all parts are on a single line.
 const MAX_LINE: u64 = 16 << 20;
 
+const MODEL: &str = "3D/3dmodel.model";
+const MAX_MODEL: u64 = 512 << 20;
+/// OrcaSlicer's list of the parts on each plate.
+const PLATES: &str = "Metadata/slice_info.config";
+/// Longest tag that is read as one. Those that count here are far shorter.
+const MAX_TAG: u64 = 64 << 10;
+
+pub(super) const CENTERED: &str = "The model was put in the middle of the bed.";
+const NOT_COMPARED: &str =
+    "Print could not check that every part of the model is in the sliced file.";
+
 /// Whether a slicer saved this 3MF, so that its parts are where a person put them. Slicers keep
-/// their settings beside the model.
+/// their settings beside the model. A file that cannot be read is not moved either.
 pub(super) fn placed(input: &Path) -> bool {
-    super::output::open_zip(input).is_ok_and(|zip| {
-        zip.file_names()
-            .flatten()
-            .any(|name| name.starts_with("Metadata/") && name.ends_with(".config"))
+    super::output::open_zip(input).map_or(true, |zip| {
+        zip.file_names().flatten().any(|name| {
+            name.starts_with("Cura/")
+                || (name.starts_with("Metadata/") && name.ends_with(".config"))
+        })
     })
 }
 
-/// The parts in PrusaSlicer's `--info` output, which has one block for each.
-pub(super) fn listed(info: &[u8]) -> usize {
-    String::from_utf8_lossy(info)
+/// The parts in PrusaSlicer's `--info` output, which has one block for each, also for each copy
+/// and each part of an assembly. Nothing when the list is empty or its start was dropped.
+fn listed(info: &[u8]) -> Option<usize> {
+    if info.len() >= MAX_LIST {
+        return None;
+    }
+    let count = String::from_utf8_lossy(info)
         .lines()
         .filter(|line| line.starts_with("size_x = "))
-        .count()
+        .count();
+    (count > 0).then_some(count)
+}
+
+/// How many parts PrusaSlicer should print, from its `--info` output. That counts the parts which
+/// the file says not to print too.
+pub(super) fn wanted(info: &[u8], input: &Path) -> Option<usize> {
+    let all = listed(info)?;
+    let items = model_items(input).unwrap_or_default();
+    if items.skipped == 0 {
+        return Some(all);
+    }
+    // An assembly is one item but several parts, so then the number to take off is not known.
+    if items.components {
+        return None;
+    }
+    all.checked_sub(items.skipped)
+}
+
+/// How many parts OrcaSlicer should print and how many are on its plates, from its sliced 3MF.
+pub(super) fn plated(archive: &Path) -> (Option<usize>, Option<usize>) {
+    let wanted = model_items(archive).map(|items| items.printed);
+    let printed = super::output::open_zip(archive).ok().and_then(|mut zip| {
+        let list = zip.by_name(PLATES).ok()?;
+        let mut count = 0usize;
+        tags(list.take(MAX_LINE), |tag| {
+            if named(tag, b"object") && has(tag, "identify_id") && !is(tag, "skipped", "true") {
+                count = count.saturating_add(1);
+            }
+        })?;
+        Some(count)
+    });
+    (wanted, printed)
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct Items {
+    printed: usize,
+    /// Items with `printable="0"`, which slicers write for a part that is switched off.
+    skipped: usize,
+    components: bool,
+}
+
+fn model_items(archive: &Path) -> Option<Items> {
+    let mut zip = super::output::open_zip(archive).ok()?;
+    let model = zip.by_name(MODEL).ok()?;
+    items(model.take(MAX_MODEL))
+}
+
+fn items(model: impl Read) -> Option<Items> {
+    let mut items = Items::default();
+    tags(model, |tag| {
+        if named(tag, b"component") {
+            items.components = true;
+        } else if named(tag, b"item") {
+            let count = if is(tag, "printable", "0") {
+                &mut items.skipped
+            } else {
+                &mut items.printed
+            };
+            *count = count.saturating_add(1);
+        }
+    })?;
+    Some(items)
+}
+
+/// Calls `each` with the inside of every tag. Nothing if the text cannot be read.
+fn tags(text: impl Read, mut each: impl FnMut(&[u8])) -> Option<()> {
+    let mut reader = BufReader::new(text);
+    let mut piece = Vec::new();
+    loop {
+        piece.clear();
+        let mut part = (&mut reader).take(MAX_TAG);
+        if part.read_until(b'>', &mut piece).ok()? == 0 {
+            return Some(());
+        }
+        let Some(inside) = piece.strip_suffix(b">") else {
+            continue;
+        };
+        if let Some(tag) = inside.rsplit(|byte| *byte == b'<').next() {
+            each(tag);
+        }
+    }
+}
+
+fn named(tag: &[u8], name: &[u8]) -> bool {
+    tag.strip_prefix(name).is_some_and(|rest| {
+        rest.first()
+            .is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b'/')
+    })
+}
+
+fn has(tag: &[u8], name: &str) -> bool {
+    String::from_utf8_lossy(tag)
+        .split_ascii_whitespace()
+        .any(|word| word.split('=').next() == Some(name))
+}
+
+fn is(tag: &[u8], name: &str, value: &str) -> bool {
+    String::from_utf8_lossy(tag)
+        .split_ascii_whitespace()
+        .map(|word| word.trim_end_matches('/'))
+        .any(|word| word == format!("{name}=\"{value}\"") || word == format!("{name}='{value}'"))
+}
+
+/// Compares the parts of a model with those in the sliced file. Returns what the person should
+/// know. A slicer's own project can have parts off the bed on purpose, so losing some of them is
+/// not refused there.
+pub(super) fn compare(
+    slicer: &str,
+    wanted: Option<usize>,
+    printed: Option<usize>,
+    placed: bool,
+) -> Result<Option<String>, String> {
+    let (Some(wanted), Some(printed)) = (wanted.filter(|count| *count > 0), printed) else {
+        return Ok(Some(NOT_COMPARED.into()));
+    };
+    let Some(missing) = wanted.checked_sub(printed) else {
+        return Ok(Some(NOT_COMPARED.into()));
+    };
+    if missing == 0 {
+        return Ok(None);
+    }
+    let what = format!("{slicer} left out {missing} of {wanted} parts");
+    if placed && printed > 0 {
+        return Ok(Some(format!(
+            "{what}, because they are not on the bed in this project. Only the others are printed."
+        )));
+    }
+    Err(format!("{what}. {}", super::failure::LEFT_OUT))
 }
 
 /// The middle of the bed in settings that PrusaSlicer saved, as `--center` takes it.
@@ -152,7 +298,50 @@ mod tests {
     #[test]
     fn each_part_in_the_list_counts() {
         let block = "[a.3mf]\nsize_x = 20.000000\nsize_y = 20.000000\nnumber_of_parts =  1\n";
-        assert_eq!(listed(block.repeat(3).as_bytes()), 3);
-        assert_eq!(listed(b""), 0);
+        assert_eq!(listed(block.repeat(3).as_bytes()), Some(3));
+        assert_eq!(listed(b"another wording"), None);
+        // Only the end of a longer list is kept, so its count would be too low.
+        assert_eq!(listed(block.repeat(20_000).as_bytes()), None);
+    }
+
+    #[test]
+    fn parts_that_are_switched_off_are_not_expected() {
+        let text = "<?xml version=\"1.0\"?><model><!-- <item> --><object id=\"1\"/><build>\
+            <item objectid=\"1\"/><item objectid=\"1\" printable=\"1\" />\
+            <item objectid=\"1\" printable=\"0\"/><itemized/></build></model>";
+        let read = items(text.as_bytes()).unwrap();
+        assert_eq!((read.printed, read.skipped), (3, 1), "{read:?}");
+        assert!(!read.components);
+        let assembly = "<components><component objectid=\"1\"/></components>";
+        assert!(items(assembly.as_bytes()).unwrap().components);
+        assert!(!items(&b"<components></components>"[..]).unwrap().components);
+    }
+
+    #[test]
+    fn a_doubt_is_a_note_and_a_lost_part_is_refused() {
+        for (wanted, printed) in [
+            (None, Some(1)),
+            (Some(0), Some(0)),
+            (Some(1), None),
+            (Some(1), Some(2)),
+        ] {
+            for placed in [false, true] {
+                let note = compare("Example", wanted, printed, placed).unwrap();
+                assert_eq!(note.as_deref(), Some(NOT_COMPARED));
+            }
+        }
+        assert_eq!(compare("Example", Some(2), Some(2), false), Ok(None));
+        let refused = compare("Example", Some(3), Some(1), false).unwrap_err();
+        assert!(
+            refused.starts_with("Example left out 2 of 3 parts. "),
+            "{refused}"
+        );
+        let note = compare("Example", Some(3), Some(1), true).unwrap().unwrap();
+        assert!(
+            note.starts_with("Example left out 2 of 3 parts, "),
+            "{note}"
+        );
+        // Nothing would be printed at all.
+        assert!(compare("Example", Some(3), Some(0), true).is_err());
     }
 }

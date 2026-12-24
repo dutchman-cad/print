@@ -253,7 +253,7 @@ impl Slicer {
         let deadline =
             tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_seconds);
         let profiles = profiles(printer, options);
-        let mut wanted = None;
+        let mut survey = None;
         if self.config.kind == "prusaslicer" {
             let names: Vec<_> = ["--printer-profile", "--print-profile", "--material-profile"]
                 .into_iter()
@@ -270,18 +270,26 @@ impl Slicer {
                     .arg(flag_value("--save", &settings))
                     .arg("--info")
                     .arg(&input);
-                let (status, list, _) = self.run(&mut ask, deadline, parts::MAX_LIST).await?;
-                // If it fails, slicing fails for the same reason and says why.
-                if status.success() {
-                    let placed = parts::placed(&input);
-                    if !placed {
-                        if let Some(center) = parts::center(&settings) {
-                            command.arg(format!("--center={center}"));
-                        }
-                    }
-                    wanted = Some((parts::listed(&list), placed));
+                let (status, list, err) = self.run(&mut ask, deadline, parts::MAX_LIST).await?;
+                let (model, saved) = (input.clone(), settings.clone());
+                let (placed, wanted, center, list) = tokio::task::spawn_blocking(move || {
+                    let center = parts::center(&saved);
+                    let _ = std::fs::remove_file(&saved);
+                    let wanted = parts::wanted(&list, &model);
+                    (parts::placed(&model), wanted, center, list)
+                })
+                .await
+                .map_err(|_| "Cannot read the model.".to_string())?;
+                if !status.success() && !placed {
+                    // Without an answer, a lost part would not be noticed.
+                    return Err(failure::failed(&self.config.kind, status, &list, &err));
                 }
-                let _ = std::fs::remove_file(&settings);
+                let center = center.filter(|_| !placed);
+                if let Some(center) = &center {
+                    command.arg(format!("--center={center}"));
+                }
+                let wanted = wanted.filter(|_| status.success());
+                survey = Some((wanted, placed, center.is_some()));
             }
         } else if self.config.kind == "cura" {
             if profiles.iter().any(|profile| profile.is_some()) {
@@ -360,21 +368,31 @@ impl Slicer {
             }
             return Err(failure::failed(&self.config.kind, status, &out, &err));
         }
-        let (mut prepared, plates) = tokio::task::spawn_blocking(move || {
+        let (mut prepared, plates, checked) = tokio::task::spawn_blocking(move || {
             if !orca {
-                let left_out = match wanted {
-                    Some((wanted, placed)) => left_out(&gcode, wanted, placed)?,
-                    None => None,
-                };
-                let mut prepared = output::finish(&input, &gcode, &archive, kind, false)?;
-                prepared.estimate.note = left_out;
-                return Ok((prepared, 1));
+                let mut notes = Vec::new();
+                if let Some((wanted, placed, centered)) = survey {
+                    let printed = std::fs::File::open(&gcode)
+                        .and_then(parts::counts)
+                        .map_err(|e| format!("Cannot read or save slicer output: {e}"))?
+                        .parts;
+                    notes.extend(parts::compare("PrusaSlicer", wanted, printed, placed)?);
+                    notes.extend(centered.then(|| parts::CENTERED.into()));
+                }
+                let prepared = output::finish(&input, &gcode, &archive, kind, false)?;
+                return Ok((prepared, 1, notes));
             }
             // The first plate can be empty, and then has no G-code.
             let plates = output::sliced_plates(&archive)?;
             let plate = plates.first().copied().unwrap_or(1);
-            output::finish_plate(&input, &gcode, &archive, kind, true, plate)
-                .map(|prepared| (prepared, plates.len()))
+            let mut notes = Vec::new();
+            if model == ModelKind::ThreeMf {
+                let (wanted, printed) = parts::plated(&archive);
+                let placed = parts::placed(&input);
+                notes.extend(parts::compare("OrcaSlicer", wanted, printed, placed)?);
+            }
+            let prepared = output::finish_plate(&input, &gcode, &archive, kind, true, plate)?;
+            Ok::<_, String>((prepared, plates.len(), notes))
         })
         .await
         .map_err(|_| "Cannot read slicer output.".to_string())??;
@@ -387,6 +405,7 @@ impl Slicer {
         ]
         .into_iter()
         .flatten()
+        .chain(checked)
         {
             let all = prepared.estimate.note.get_or_insert_with(String::new);
             if !all.is_empty() {
@@ -466,29 +485,6 @@ fn profiles<'a>(
             .as_ref()
             .or(printer.filament_profile.as_ref()),
     ]
-}
-
-/// Compares the parts PrusaSlicer found in the model with those in the G-code. A slicer's own
-/// project can have parts off the bed on purpose, so that only gets a note.
-fn left_out(gcode: &Path, wanted: usize, placed: bool) -> Result<Option<String>, String> {
-    let file = std::fs::File::open(gcode)
-        .map_err(|error| format!("Cannot read or save slicer output: {error}"))?;
-    let printed = parts::counts(file)
-        .map_err(|error| format!("Cannot read or save slicer output: {error}"))?
-        .parts;
-    let Some(missing) = printed.and_then(|printed| wanted.checked_sub(printed)) else {
-        return Ok(None);
-    };
-    if missing == 0 {
-        return Ok(None);
-    }
-    let what = format!("PrusaSlicer left out {missing} of {wanted} parts");
-    if placed {
-        return Ok(Some(format!(
-            "{what}, because they are not on the bed in this project. Only the others are printed."
-        )));
-    }
-    Err(format!("{what}. {}", failure::LEFT_OUT))
 }
 
 async fn tail(

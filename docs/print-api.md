@@ -1364,7 +1364,6 @@ does not say so, it adds “Nothing happened at the printer.”
 | The live job differs from the reviewed job or readiness is unknown. Read fresh status. | Nothing was sent |
 | The live job differs from the reviewed job. Read fresh status and confirm again. | Nothing was sent |
 | The model does not fit on the bed of the printer preset. Make it smaller, move it onto the bed in the slicer, or choose a larger printer. | Check `sent` |
-| The parts do not all fit on the bed of the printer preset where the model has them. Move them closer together, print them separately, or choose a larger printer. | Check `sent` |
 | The print profile is not made for this printer profile. Choose one that is; `dutchman-print profiles --kind print` lists the names. | Check `sent` |
 | The printer changed since you confirmed. Ask for a new confirmation. | Check `sent` |
 | The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
@@ -1400,6 +1399,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The tracked job changed. Read fresh status before another action. | Nothing was sent |
 | The uploaded file differs from the reviewed file. Check its stored name, location, type, and size. | Check `sent` |
 | The uploaded file differs from the reviewed file. Prepare and review the job again. | Check `sent` |
+| They may not fit on the bed of the printer preset, or be too thin to print. Move the parts closer together, print them separately, or choose a larger printer. | Check `sent` |
 | This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
