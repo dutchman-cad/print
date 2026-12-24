@@ -1817,3 +1817,23 @@ async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
     };
     tokio::join!(case("stop"), case("pause"), case("resume"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_reaches_a_job_with_a_serious_alert_but_not_a_finished_one() {
+    let c = Control::new().await;
+    let report = |state| json!({"print":{"gcode_state":state,"subtask_name":"External cube","gcode_start_time":123,"hms":[{"attr":256,"code":1}]}});
+    c.report(report("FINISH")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    let refusal = c.machine("stop", None).await.unwrap_err();
+    assert!(
+        refusal.contains("No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.report(report("RUNNING")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    c.machine("stop", None).await.unwrap();
+    let commands = c.fake.commands.lock().await;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["print"]["command"], "stop");
+}

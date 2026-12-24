@@ -43,8 +43,14 @@ Background reconnects do not extend the status read deadline.
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
 stopping the live job, including work started at the printer or by another program.
 `--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
-acknowledgement. It is available for printing, paused or attention states where the
-printer's `controls` includes `stop`.
+acknowledgement. It is available for a live job in the printing, paused, attention, busy or
+error state where the printer's `controls` includes `stop`. The printer has to report which
+job it is. If it does not report the job's name, the question says the name is not known.
+With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
+use its own controls. Your confirmation still counts if the same job goes from busy to printing
+in the meantime. If another job is running by then, nothing is sent, and you confirm again.
+While a Duet is cancelling, simulating, starting or updating, or OctoPrint is copying a file,
+there is no print for Stop to act on: the refusal says so, and you use the printer's own controls.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
@@ -62,6 +68,10 @@ printer's `controls` includes `stop`.
 | Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
+A Duet is also paused first during a tool change or a resume. If it does not report paused in
+time, as while heating, the message says that the pause was sent and may still take effect:
+confirm Stop again once it shows paused, or use the printer's own control.
+
 Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
 A timeout sends nothing.
 After confirmation, Stop, Cancel of a running job, Pause and Resume each have four seconds to begin sending.
@@ -73,6 +83,10 @@ After sending, Print waits up to 25 seconds for the printer to report that the j
 Stop takes priority over pending commands, uploads and saves.
 Damaged history or unavailable private storage does not block it.
 While Stop is pending, that printer cannot Start or accept a bed acknowledgement.
+
+Pressing Stop again while one is pending sends no second command to a job that has already ended.
+Each confirmation works once. If the first outcome was uncertain and the job is still live, a new
+confirmed Stop is sent again.
 
 | Result | What it means | What to do next |
 |---|---|---|
@@ -903,7 +917,7 @@ combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC off
 matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. History reads also apply the receipt if the service archived cancellation while the CLI Stop was still returning; JSON, CSV, filters and summaries agree without adding a second entry. Only cancellations observed between that Stop request and its successful receipt qualify. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 If a job ends while its Stop is still being answered, Print waits for that answer before it
 records the outcome.
@@ -1103,8 +1117,8 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
-live job identity, name, and optional file path must still match.
+For Cancel, Stop, pause, and resume, progress and detail may change; the live job identity, name,
+and optional file path must still match. The printer state must match too, except for Stop.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report `sent: false` in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -2290,9 +2304,10 @@ status and never causes a second Start. See the [G-code reference](https://docs.
 Pause sends `M25` and resume `M24`, only for the live file this companion started. Cancel
 and printer Stop use `M0`, which cancels only a paused job: a running job is first paused
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
-sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
-to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
+sent once. Start and cancel wait up to 25 seconds for matching status, and pause and resume up
+to 10 seconds. `M0` must go out within four seconds of confirming Stop or Cancel, so the wait
+for that pause ends there; if the pause is not confirmed, `M0` is [not sent](#words-used-here),
+and the pause may still take effect. Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked
@@ -2824,10 +2839,18 @@ A tag also needs a completely green CI run on `main` for its commit. Pre-release
 as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
 jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
-changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
+Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+`RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+`THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
+license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
+from `Cargo.lock` and the crates' own folders before the archive is packed. It also copies the
+Rust standard library's notices from the toolchain into `RUST-LIBRARY-NOTICES.html`. The build stops and
+names the crate if one has no license expression, no license text, or a license that is not on
+the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
+license, or its exact version with the reason, to the lists at the top of the script.
 
 Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
 `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
