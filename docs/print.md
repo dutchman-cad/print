@@ -241,7 +241,8 @@ normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
 When the time runs out, or you press Ctrl-C while `print` is slicing, Linux and macOS also
 end the programs a wrapper script started. Windows ends only the program in `slicer.path`.
 
-For CuraEngine, configure the public command line directly (or a local wrapper):
+For CuraEngine, [`init` writes the config](#set-up-curaengine-during-init), or configure the
+public command line directly (or a local wrapper):
 
 ```toml
 [slicer]
@@ -381,7 +382,7 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 ### Preset names
 
 `dutchman-print profiles` lists the printer, print and filament preset names of each
-configured slicer, marks the printers whose config uses each name, and shows configured names
+configured slicer, marks each as your own or built in, marks the printers whose config uses each name, and shows configured names
 it did not find. It runs no slicer, contacts no printer and prints no preset settings.
 `--slicer NAME` lists one `[slicers.<name>]` table (`slicer` for the `[slicer]` shorthand),
 `--kind printer|print|filament` lists one kind, and `--json` returns the same list.
@@ -391,10 +392,25 @@ folder is reported with the setting to change.
 - OrcaSlicer: user and system presets, with the same lookup limits as above. Base presets that
   only other presets inherit from are left out unless your config names one. A name that more
   than one preset has is marked, because preparation cannot choose between them.
-- PrusaSlicer: user presets only, named after the `.ini` files in the data folder's
-  `printer`, `print` and `filament` subfolders. System presets are not listed yet, so a
-  configured name that is not a user preset may still be a system preset. Symbolic links are
-  skipped, and each folder may hold at most 20,000 entries.
+- PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
+  `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
+  files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
+  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  are left out. Old names are not listed. A configured old name is shown as not checked, with
+  the new name to set. Built-in
+  filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
+  Printer and print presets are all listed, enabled or not, and no compatibility between
+  presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
+  data folder are not listed. A name that more than one preset has is marked, also when one
+  is yours and one is built in: preparation can give PrusaSlicer only the name.
+  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
+  most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
+  found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
+  not finished; the list says so.
+  The bundle section names were checked against the PrusaSlicer 2.9.8 `PrusaResearch.ini`.
+  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote, whether its
+  command line accepts an old name, and which preset it picks when two share a name.
 - Cura: it uses settings files, not preset names.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
@@ -434,10 +450,11 @@ each; see [Find printers on your network](#find-printers-on-your-network).
 `init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
 more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
-and, for printers Print slices for, the slicer (PrusaSlicer or OrcaSlicer) and its printer,
-print, and filament preset names. Keys, passwords, and access codes are hidden as you type.
-If your terminal cannot hide them, `init` says so before it asks. Every answer also has a
-flag, for scripts:
+and, for printers Print slices for, the slicer (PrusaSlicer, OrcaSlicer, or
+[CuraEngine](#set-up-curaengine-during-init)) and its printer, print, and filament preset
+names; CuraEngine takes files instead of names. Keys, passwords, and access codes are hidden
+as you type. If your terminal cannot hide them, `init` says so before it asks. Every answer also
+has a flag, for scripts:
 
 ```sh
 dutchman-print init --kind prusalink --url http://192.168.1.30 --secret-stdin --name "Workbench MINI" < key.txt
@@ -460,16 +477,41 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 | `--nozzle-diameter` | PrusaLink fallback, Duet (either kind), or Repetier-Server installed nozzle, in millimetres |
 | `--storage` | PrusaLink storage path name, such as `local` or `usb`; omit for automatic selection |
 | `--slug` | Repetier-Server printer slug, from the server's printer settings |
-| `--slicer` | `prusaslicer` (default) or `orcaslicer`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--slicer` | `prusaslicer` (default), `orcaslicer`, or `cura`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--definition FILE` | CuraEngine only: the printer definition JSON file; required without a terminal |
+| `--settings FILE` | CuraEngine only: a settings JSON file; repeat it for more, in order |
 | `--printer-profile`, `--print-profile`, `--filament-profile` | Preset names; they default to the MINI or A1 examples on this page |
 | `--name`, `--id`, `--model` | Defaults come from the kind; the id defaults to the name in lower case with hyphens |
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
 | `--add` | Add a printer to an existing file; not with `--force` |
 
-CuraEngine configuration is written by hand using the CuraEngine example above;
-`init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
-names with names installed in the selected slicer before slicing.
+Replace the example preset names with names installed in the selected slicer before slicing.
+
+On a terminal, `init` lists the installed PrusaSlicer or OrcaSlicer presets at each preset
+question. They are the names [`profiles`](#preset-names) lists, read the same way:
+
+- Answer with a number from the list or with a name. An empty answer takes the name in brackets.
+- Your own presets come first, then the filaments enabled in PrusaSlicer. When there are more
+  than 20 names, only your own and the enabled ones are listed, if they number 20 or fewer, or
+  else only your own. Otherwise none are listed and `init` asks for part of the name.
+- Type part of a name to search all of them. With several words, the name must contain each one,
+  in any order and in upper or lower case. Each search starts from the whole list, so add words
+  to narrow it. To use exactly what you typed instead, type it again.
+- `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- `init` does not check which presets go together: a listed print or filament preset may not
+  fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
+- An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
+- A name that is not in the list can still be used. `init` says either that it is not among the
+  installed presets, or, when not every preset could be read, that it could not be checked.
+  With more than 20 names, type it a second time to use it.
+- A name that more than one preset has is marked, because preparation cannot choose between
+  them.
+- A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
+  in the slicer first.
+- Without a data folder, or when it cannot be read or has no presets to list, `init` says why
+  and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
+  printer will use.
 
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
@@ -488,8 +530,9 @@ given `--force`. On Unix the file is created with mode 0600. Before writing, the
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
 `init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
-give `--read-certificate` or answer yes to that question. It never runs the slicer, and does not
-check that the slicer or the preset names exist. Its last lines name the next commands: `printers` to read
+give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
+check that the slicer exists, and never refuses a preset name for not being installed; without a
+terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
@@ -584,6 +627,25 @@ Profile names affect slicing only when it is enabled. Started jobs progress with
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 
+### Set up CuraEngine during init
+
+`init` offers CuraEngine for OctoPrint, Moonraker, Snapmaker U1, Duet (either kind), and
+Repetier-Server printers. It asks for one definition file, then for settings files one at a
+time until you leave the answer empty. Later settings files override earlier ones.
+
+```sh
+dutchman-print init --kind moonraker --url http://klipper.local:7125 --slicer cura --definition printer.def.json --settings material.json --settings quality.json
+```
+
+- Each file must exist. The config gets absolute paths, because `serve` may start in another
+  folder. The files themselves are not read, so their contents are not checked.
+- There are no preset names; `--printer-profile`, `--print-profile`, and `--filament-profile`
+  are refused with CuraEngine.
+- One step is left to you, because CuraEngine does not write its nozzle size: Add the comment
+  line `; nozzle_diameter = 0.4`, with the size in `machine_nozzle_size`, to
+  `machine_start_gcode` in the Cura files. Without it, every job for a real printer is refused.
+- Set `path` in the written file when `CuraEngine` is not on PATH.
+
 ### Read a Bambu certificate during init
 
 Print talks to a Bambu printer only after you trust its certificate. On a terminal, `init` asks
@@ -676,14 +738,23 @@ and the file keeps its mode. A default name or id that is taken gets a number. W
 has `[slicers.<name>]` tables, the new printer names the one it uses. The whole result is
 checked with the loader before it replaces the file. Restart `serve` afterwards.
 
+When the printer needs a slicer that none of those tables has, or Cura files other than theirs,
+`--add` also writes a new `[slicers.<name>]` table and sets `slicer = "<name>"` on that printer
+only. A file without any slicer gets a table for CuraEngine this way, but not yet for
+PrusaSlicer or OrcaSlicer. A second Cura table takes over `path` when the file's Cura tables all
+set the same one. If the file already has a table with the same Cura files, the printer uses it;
+without a terminal and without `--definition`, it uses the file's one Cura table.
+
 `--add` writes nothing and says what to do next when:
 
 - the file does not exist or does not load, or it changed while `init` was running;
 - the name or id is already used, or the file already has 64 printers;
 - the printer is simulated and the file holds real printers, or the reverse;
-- the file has no table for the printer's slicer. A file with one `[slicer]` table for another
-  slicer needs `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not
-  rewrite your file;
+- the file has no slicer at all and the printer needs PrusaSlicer or OrcaSlicer;
+- the printer needs a second slicer and the file has one `[slicer]` table. Use
+  `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not rewrite your file;
+- a new slicer table would leave another printer without a clear choice, because it uses the
+  file's one slicer without naming it. The message lists those printers and the line to add;
 - a Bambu printer has no trusted certificate (not supported yet). Use `--read-certificate`,
   `--cert-sha256`, or `--ca-file`;
 - a certificate read with `--read-certificate` is not accepted, or the printer cannot be reached;
@@ -778,13 +849,13 @@ the pending Start from being sent.
 | `*/input.3mf` or `*/input.stl`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
-| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
+| Logs (standard error, and `serve --log-file`) | Actions, diagnostics and failures | No log file unless you ask for [one](#log-file); an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
 
 The table includes CLI files and temporary files that may disappear before a directory listing.
 `*` denotes a generated name or archive entry; external slicers may also create their own
 scratch files inside the job folder. Explicit CLI output destinations (such as `init`
 configuration and `check --out` reports) are user-selected paths, not automatic
-data-folder state. Logs go to standard error, not a data-folder file.
+data-folder state. Logs go to standard error, and to a file only with `serve --log-file`.
 
 Printing progress and an offline printer do not by themselves cause periodic state
 saves. Finished jobs can add history records. Expiry skips printing, paused and
@@ -1031,6 +1102,8 @@ up to six seconds to exit and configure any service manager to wait at least ten
 before forcibly killing it.
 CLI commands also close their connections after saving state.
 
+`serve --log-file PATH` also keeps the service's messages in a file; see [Log file](#log-file).
+
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
 except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
@@ -1156,6 +1229,7 @@ Start. A Start already sent can still have reached the printer; the next start o
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
+With `--log-file`, the last messages then get up to a quarter of a second to reach the file.
 
 On Windows, Ctrl-C, Ctrl-Break, console window close, logoff, and system shutdown
 request the same graceful shutdown. Each listener registers independently; an unavailable
@@ -1235,6 +1309,7 @@ dutchman-print --data-dir ~/print-data service-file --output dutchman-print.serv
 |---|---|
 | `--for` | `systemd` (Linux), `launchd` (macOS), or `windows-task`; defaults to this system |
 | `--listen ADDRESS` | Address for `serve`; defaults to `DUTCHMAN_PRINT_LISTEN`, then `127.0.0.1:8730` |
+| `--log-file PATH` | Keep the service's messages in this file; see [Log file](#log-file) |
 | `--output FILE` | File to write; otherwise standard output |
 | `--force` | Replace an existing file |
 
@@ -1251,6 +1326,16 @@ go to standard error, for you to run. None of them needs an administrator comman
 | systemd | Copy to `~/.config/systemd/user/`, `systemctl --user daemon-reload`, `systemctl --user enable --now dutchman-print.service` | `journalctl --user -u dutchman-print.service -f` | `systemctl --user disable --now dutchman-print.service`, then delete the file |
 | launchd | Copy to `~/Library/LaunchAgents/`, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dutchman-print.plist` | `tail -f ~/Library/Logs/dutchman-print.log` | `launchctl bootout gui/$(id -u)/dutchman-print`, then delete the file |
 | Windows task | `schtasks /Create /TN dutchman-print /XML "dutchman-print.xml"`, `schtasks /Run /TN dutchman-print` | Print's window; `schtasks /Query /TN dutchman-print /V /FO LIST` | Ctrl-C in Print's window, then `schtasks /Delete /TN dutchman-print` |
+
+With `--log-file`, the file gets that option with the full path, and the commands show how to
+read it:
+
+- systemd: `tail -F PATH`. The journal has the same messages.
+- launchd: `tail -F PATH`. The plist then has no `StandardOutPath` or `StandardErrorPath`, so
+  each message is stored once and the size stays limited; launchd's own file never stops
+  growing. If Print refuses its options, nothing is stored: run the command in a terminal.
+- Windows task: `Get-Content -LiteralPath 'PATH' -Encoding UTF8 -Tail 100` in PowerShell.
+  Without `--log-file`, messages are lost when Print's window closes.
 
 On Linux the service stops when you sign out unless you run `loginctl enable-linger`, which
 some systems restrict. On Windows, Print runs in a window: stop it with Ctrl-C there and wait
@@ -1280,6 +1365,45 @@ If you use `DUTCHMAN_PRINT_PASSWORD`, give it to the service yourself:
 Other variables set in your terminal do not reach the service either. For
 `DUTCHMAN_PRINT_USER` and `DUTCHMAN_PRINT_PUBLIC_ORIGIN`, add `--user` or `--public-origin`
 after `serve` in the file; `service-file` reminds you when one is set.
+
+### Log file
+
+`serve` writes its messages to its window. To keep them, name a file:
+
+```sh
+dutchman-print --data-dir ~/print-data serve --log-file ~/print-data/print.log
+```
+
+Each message still goes to the window, and to the file as one line that starts with the time
+in UTC.
+
+- **Private values.** Keys, passwords, access codes, serial numbers, and printer addresses from
+  the config, and the service password, become `[redacted]`. Values shorter than four
+  characters are hidden only as whole words. Printer ids and job ids stay.
+- **Who can read it.** Only your account on Linux and macOS (mode `0600`). On Windows the file
+  has the same access rules as its folder, so choose a folder only you can read.
+- **Size.** At 5 MB the file is renamed to `PATH.1`, replacing the older one, and a new file
+  starts. There are never more than these two. A restart adds to the same file.
+- **Problems with the file.** A full disk, a removed folder, or a slow drive never delays Stop,
+  Cancel, or a save, and never ends the service. Print leaves out what it cannot save, says so
+  once in its window, and writes how many messages were not saved when the file works again.
+- **Stop.** `action=stop` means the printer confirmed it. `action=stop-not-confirmed` means it
+  did not: look at the printer.
+- **Refused paths.** `serve` ends before it contacts a printer if the path is a folder, a link,
+  or Print's config. In the data folder the name must end in `.log`, and subfolders are
+  refused, because Print keeps its own files there. `PATH.1` must not be a folder or a link.
+
+If the config cannot be used, the file only says so: run `dutchman-print config-check` for the
+reason.
+
+#### What to attach to a bug report
+
+1. The log file, and `PATH.1` if the problem is older. Read them first and remove anything you
+   do not want to share, such as printer ids.
+2. The Print version (`--version`) and the output of `dutchman-print config-check`.
+3. What you did, what the printer did, and the time, with your time zone.
+
+Never attach the config file or the data folder: they hold keys, job names, and your models.
 
 ### Linux: systemd user unit
 
