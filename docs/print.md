@@ -271,7 +271,7 @@ Cura runs `slice -j <definition> -j <settings> ... -o <output> -l <input>`
 in the private job folder. Files are loaded in order; later settings override earlier
 ones. Paths resolve from Dutchman's working folder and must name existing files.
 At most 32 settings files are accepted. Do not set `datadir` for Cura. Install any inherited
-definitions required by your files.
+definitions required by your files; [`config-check --slicer`](#commands) names one that is missing.
 
 A printer whose slicer is Cura takes no `printer_profile`, `print_profile`, or
 `filament_profile`; the config is refused if one is set, and so is a job that names one. Every
@@ -418,6 +418,10 @@ model = "Original Prusa MINI+"
 sliced_for = ["MINI", "MINIIS"]
 ```
 
+[`init`](#commands) writes `sliced_for` itself when you name a PrusaSlicer printer preset whose
+files say its model. If it could not, and you left the model at its placeholder, it ends by
+saying so.
+
 A file for another model is refused, and the message gives both names and the line to set. After
 changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
 started, so add the file again. A file that names no model is accepted, and the estimate and the
@@ -481,7 +485,8 @@ folder is reported with the setting to change.
 - PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
   `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
   files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
-  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  and `[filament:NAME]` section names and their `renamed_from` lines are read (`init` also reads
+  [one printer's model](#commands)); `*name*` templates
   are left out. Old names are not listed. A configured old name is shown as not checked, with
   the new name to set. Built-in
   filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
@@ -489,7 +494,8 @@ folder is reported with the setting to change.
   presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
   data folder are not listed. A name that more than one preset has is marked, also when one
   is yours and one is built in: preparation can give PrusaSlicer only the name.
-  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  Symbolic links are skipped; a configured name that may be one of your presets behind a link is
+  shown as not checked. A bundle over 32 MiB, bundles over 128 MiB together, or more
   than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
   most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
   found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
@@ -514,6 +520,7 @@ or vendor software; read fresh status and confirm again when the running job cha
 dutchman-print find
 dutchman-print init
 dutchman-print --config config.toml config-check
+dutchman-print --config config.toml config-check --slicer
 dutchman-print --config config.toml printers
 dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
@@ -585,16 +592,25 @@ question. They are the names [`profiles`](#preset-names) lists, read the same wa
   in any order and in upper or lower case. Each search starts from the whole list, so add words
   to narrow it. To use exactly what you typed instead, type it again.
 - `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- For a PrusaSlicer printer preset that you name, at the question or with `--printer-profile`,
+  `init` reads its `printer_model` and writes it as
+  [`sliced_for`](#already-sliced-files), so sliced files for that model are accepted. It reads
+  your own preset's file, or the preset and the templates it inherits from in the vendor
+  bundles. Nothing is written when you keep the example name with an empty answer, when the line
+  is missing or presets of that name disagree, or when a bundle cannot be read. OrcaSlicer and
+  CuraEngine setups get no `sliced_for`.
 - `init` does not check which presets go together: a listed print or filament preset may not
   fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
 - An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
 - A name that is not in the list can still be used. `init` says either that it is not among the
-  installed presets, or, when not every preset could be read, that it could not be checked.
+  installed presets or, when that is not certain (not every preset could be read, or it may be
+  behind a link), that it could not be checked.
   With more than 20 names, type it a second time to use it.
 - A name that more than one preset has is marked, because preparation cannot choose between
   them.
 - A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
-  in the slicer first.
+  in the slicer first. `init` does not take a typed name that starts with a hyphen, which also
+  rules out PrusaSlicer's `- default …` presets.
 - Without a data folder, or when it cannot be read or has no presets to list, `init` says why
   and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
   printer will use.
@@ -615,10 +631,12 @@ Pausing a hidden question with Ctrl-Z and continuing with `fg` keeps your typing
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
-`init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
-give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
-check that the slicer exists, and never refuses a preset name for not being installed; without a
-terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
+`init` contacts nothing, with two exceptions. On a terminal, it
+[looks for printers on your network](#look-for-printers-during-init) when you answer yes to that
+question, and it reads a Bambu printer's certificate when you give `--read-certificate` or answer
+yes to that question. It never runs the slicer, does not
+check that the slicer exists, and never refuses a preset name for not being installed
+(`config-check --slicer` checks both); without a terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
@@ -633,8 +651,38 @@ can do with each printer and with which slicer, and where each slicer's executab
 shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
 there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
 first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
-data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives the same report as
-`config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+data folder, or Bambu `ca_file`. Preset names are checked only with `--slicer`. `--json` gives the
+same report as `config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+
+`config-check --slicer` also looks for everything your slicers need: each slicer's program, even
+when no printer uses that slicer; the presets of every printer that slices; and Cura's definition
+and settings files, which must be valid JSON and at most 64 MiB together. It looks where preparing
+a job looks, and still starts no program, contacts no printer, and writes nothing. PrusaSlicer
+preset names are looked up in the same list that `profiles` shows. Each item gets one line:
+
+| Result | Meaning | Exit status |
+|---|---|---|
+| `Found` | It is there. | |
+| `Missing` | It is not there, or a Cura file is not valid JSON or takes the configured files over 64 MiB. A PrusaSlicer name is missing only when every vendor bundle could be read. | 1 |
+| `Refused` | It is there, and preparing a job would refuse it: two OrcaSlicer presets with one name, a damaged preset file, or a parent chain that is broken or goes in a circle. Also Cura definitions that inherit from each other in a circle, which no job can use, and Cura files that exceed 256 files or 64 MiB with everything they inherit, which jobs for a real printer refuse. | 1 |
+| `Cannot tell` | Print cannot know, and the line says why: an old PrusaSlicer name (with the new one), a name that may be in a vendor bundle or behind a link that was not read, a Cura definition that the program may find in a folder Print does not know, or a file or folder that cannot be read. | unchanged |
+| `Note` | Something is missing or refused for a slicer that no printer uses. | unchanged |
+| `Nothing to check` | A printer with `slicer = "none"`, which takes only already sliced files. | unchanged |
+
+A parent preset that is not there is shown as `Missing`, with its name.
+
+For Cura, the check follows `inherits` and the extruder definitions in `machine_extruder_trains`
+as preparing a job does: next to the file that names them, then in the `CURA_ENGINE_SEARCH_PATH`
+folders. Run it with the same `CURA_ENGINE_SEARCH_PATH` as `serve`. Inherited definitions get a
+line only when something is wrong. One that is not there is `Missing`, with the folders searched
+and the setting to change. It is `Cannot tell` when `path` is a script, which may give the engine
+other folders, or when two folders have a file with the same name and only one of them leads to
+the problem.
+
+With `--json`, the items are in `slicer_checks`, each with `slicer`, `printer` (null for programs and Cura files), `key`,
+`value`, `result` (`found`, `missing`, `refused`, `cannot_tell`, `note`, or `not_needed`), and
+`message` (null when found). When the config itself is refused, presets are not checked, but
+programs and Cura files are if the file can be read as TOML.
 
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
@@ -781,7 +829,8 @@ port, such as a web server in front of it, is not recognized.
 **What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
 224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
 an address or port that an answer left out. It never connects to, signs in to, or commands a
-device. `find` is the only command that does this; `init` and `serve` never search.
+device. `init` runs the same search only when you answer yes to its question; `serve` never
+searches.
 
 | Printer | Announced as | Found when |
 |---|---|---|
@@ -811,6 +860,25 @@ The JSON has `printers`, `more` (whether more than the 64 listed printers answer
 (its id in the config), and `init` (the command); the last four can be `null`. Finding nothing
 is not an error: the exit code is 0.
 
+### Look for printers during init
+
+On a terminal, when the kind is `octoprint` or `moonraker` and you gave no `--url`, `init` asks
+"Look for printers on this network?". The default is no. After a yes it runs the same four-second
+search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
+
+```text
+OctoPrint printers that answered:
+  1. http://192.168.1.30:5000  Workbench
+  2. Type the address myself
+Any device can announce any name. Check the address on the printer's screen before you give Print its key.
+Printer (number) [2]:
+```
+
+Choosing a printer fills in its address only. `init` shows that address, does not connect to it,
+and asks every other question as usual. With `--add`, a printer already in the file is marked with
+its id. When no printer of that kind answers, or the search fails, `init` says so and asks you to
+type the address. Without a terminal, `init` never searches.
+
 ### Add another printer
 
 `init --add` asks the same questions, or takes the same flags, and appends one `[[printers]]`
@@ -828,17 +896,22 @@ checked with the loader before it replaces the file. Restart `serve` afterwards.
 
 When the printer needs a slicer that none of those tables has, or Cura files other than theirs,
 `--add` also writes a new `[slicers.<name>]` table and sets `slicer = "<name>"` on that printer
-only. A file without any slicer gets a table for CuraEngine this way, but not yet for
-PrusaSlicer or OrcaSlicer. A second Cura table takes over `path` when the file's Cura tables all
+only. A second Cura table takes over `path` when the file's Cura tables all
 set the same one. If the file already has a table with the same Cura files, the printer uses it;
 without a terminal and without `--definition`, it uses the file's one Cura table.
+
+A file without any slicer, such as one with only monitoring-only printers, gets the `[slicer]`
+table that plain `init` writes when the new printer uses PrusaSlicer or OrcaSlicer, and
+`[slicers.cura]` when it uses CuraEngine. Without a terminal and without `--slicer`, printers that
+accept any slicer get PrusaSlicer, as with plain `init`. The closing text names the added table.
 
 `--add` writes nothing and says what to do next when:
 
 - the file does not exist or does not load, or it changed while `init` was running;
 - the name or id is already used, or the file already has 64 printers;
 - the printer is simulated and the file holds real printers, or the reverse;
-- the file has no slicer at all and the printer needs PrusaSlicer or OrcaSlicer;
+- the file has no slicer at all and another printer in it would start using the new `[slicer]`
+  table. The message lists those printers;
 - the printer needs a second slicer and the file has one `[slicer]` table. Use
   `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not rewrite your file;
 - a new slicer table would leave another printer without a clear choice, because it uses the
@@ -1111,10 +1184,17 @@ and are not jobs. The default output is a table; `--json` prints the same figure
 the unchanged keys `ended` and `unresolved_after_restart`:
 
 ```text
-PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
-bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
-TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS  ESTIMATED FILAMENT (DONE JOBS)
+bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1           41.5 g from 2 of 2 jobs
+TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1           41.5 g from 2 of 2 jobs
 ```
+
+The last column adds the filament that the slicer estimated for jobs that finished as `done`,
+and says how many of those jobs had a value: `41.5 g from 12 of 15 jobs`. It is an estimate,
+not a measurement. Failed, stopped, cancelled and unresolved jobs used an unknown amount and are left out,
+so real use can be higher. A missing, zero or implausible value (over 1,000,000 g) is not counted. The column is `-`
+when no job finished as `done`. In `--json` the fields are `estimated_filament_g` and
+`filament_jobs`.
 
 `history --csv` writes the records matching the usual filters (`--limit` still defaults to
 100) as CSV with a header row and one column per record field: `printer`, `printer_kind`,
@@ -1124,6 +1204,12 @@ are quoted as in RFC 4180, rows end in CRLF, absent values are empty, timestamps
 stored, and `estimate` holds its JSON text. CSV and JSON retain the outcome codes:
 `ended` means [unresolved](#words-used-here) and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
 `--summary`. Without an output flag, history uses readable text.
+
+Names come from uploaded files, and a spreadsheet can run a cell that starts with `=`, `+`,
+`-`, `@`, a tab or a carriage return as a formula. Text cells that start that way, also after
+leading spaces, get a single quote (`'`) in front: `=part` is written as `'=part`. Numbers
+and timestamps never change. A script that needs the exact names should read
+`history --json`, which adds no quote. `GET /api/v1/history?format=csv` writes the same cells.
 
 Each job record includes the printer id and kind, job id and name, prepared filename and
 size in bytes (the input file for simulation), source input label when known, estimates,
@@ -3426,7 +3512,8 @@ are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init`, `find`, `queue`, and `service-file`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no
-printer unless you ask it to read a Bambu certificate.
+printer unless you ask it to read a Bambu certificate, and a network search that fails during
+`init` is not an error.
 
 Success means the requested command completed, rather than that a physical print
 finished. Listing can succeed with offline printers in its report. Declining an

@@ -288,6 +288,11 @@ pub struct Totals {
     pub average_seconds: Option<f64>,
     pub last_finished_at: Option<String>,
     pub bed_clears: u64,
+    /// Grams estimated for the done jobs that have a value, absent when none has.
+    pub estimated_filament_g: Option<f64>,
+    /// Done jobs counted in `estimated_filament_g`.
+    #[serde(default)]
+    pub filament_jobs: u64,
 }
 impl Totals {
     fn add(&mut self, r: &Record) {
@@ -305,6 +310,7 @@ impl Totals {
             "unresolved_after_restart" => self.unresolved_after_restart += 1,
             _ => {}
         }
+        crate::history_export::add_filament(self, r);
         self.ran += u64::from(r.started_at.is_some());
         if let Some(seconds) = r.duration_seconds {
             self.timed_jobs += 1;
@@ -320,6 +326,7 @@ impl Totals {
         }
     }
     fn finish(&mut self) {
+        crate::history_export::round_filament(self);
         self.success_rate = (self.ran > 0).then(|| self.done as f64 / self.ran as f64);
         self.average_seconds =
             (self.timed_jobs > 0).then(|| self.total_seconds as f64 / self.timed_jobs as f64);
@@ -407,6 +414,7 @@ impl Summary {
             "AVG TIME",
             "LAST FINISHED",
             "BED CLEARS",
+            "ESTIMATED FILAMENT (DONE JOBS)",
         ]
         .map(|label| outcome_label(label).to_uppercase())];
         let row = |name: &str, t: &Totals| {
@@ -429,11 +437,12 @@ impl Summary {
                 t.average_seconds.map_or("-".into(), hms),
                 t.last_finished_at.clone().unwrap_or_else(|| "-".into()),
                 t.bed_clears.to_string(),
+                crate::history_export::filament_text(t),
             ]
         };
         rows.extend(self.printers.iter().map(|p| row(&p.printer, &p.totals)));
         rows.push(row("TOTAL", &self.total));
-        let widths: Vec<usize> = (0..13)
+        let widths: Vec<usize> = (0..14)
             .map(|c| {
                 rows.iter()
                     .filter_map(|r| r.get(c))
@@ -467,6 +476,7 @@ pub fn outcome_label(outcome: &str) -> &str {
 
 const CSV_HEADER: &str = "printer,printer_kind,job_id,job_name,file_name,file_size,source,outcome,started_at,ended_at,duration_seconds,estimate";
 fn csv_field(value: &str) -> String {
+    let value = crate::history_export::safe_cell(value);
     if value.contains([',', '"', '\r', '\n']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
@@ -474,7 +484,8 @@ fn csv_field(value: &str) -> String {
     }
 }
 /// RFC 4180 CSV with a header row. Absent values are empty cells; the estimate
-/// is its JSON text. Lines end with CRLF.
+/// is its JSON text. Text a spreadsheet would run as a formula starts with a single
+/// quote. Lines end with CRLF.
 pub fn csv(records: &[Record]) -> String {
     let mut out = format!("{CSV_HEADER}\r\n");
     for r in records {

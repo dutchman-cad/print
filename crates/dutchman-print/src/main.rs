@@ -79,7 +79,7 @@ enum Command {
         csv: bool,
     },
     /// Write a config for one printer, or add one with --add. Contacts nothing, except to
-    /// read a Bambu printer's certificate when you ask for it.
+    /// look for printers on the network or read a Bambu printer's certificate when you ask for it.
     Init(Box<dutchman_print::init::Flags>),
     /// List printers that announce themselves on the local network.
     ///
@@ -89,6 +89,9 @@ enum Command {
     Find(dutchman_print::find::Flags),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {
+        /// Also look for each slicer's program, presets, and Cura files.
+        #[arg(long)]
+        slicer: bool,
         #[arg(long)]
         json: bool,
     },
@@ -421,8 +424,8 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    if let Command::ConfigCheck { json } = args.command {
-        return config_check(args.config, json);
+    if let Command::ConfigCheck { slicer, json } = args.command {
+        return config_check(args.config, slicer, json);
     }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
@@ -654,7 +657,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     jobs_saved?;
     result
 }
-fn config_check(config: Option<PathBuf>, json: bool) -> Result<(), CliError> {
+fn config_check(config: Option<PathBuf>, slicer: bool, json: bool) -> Result<(), CliError> {
     use dutchman_print::config_check::{check, ChosenBy};
     // Clap merges the flag and the variable, so look for the flag itself.
     let flag = std::env::args_os().any(|arg| {
@@ -666,7 +669,7 @@ fn config_check(config: Option<PathBuf>, json: bool) -> Result<(), CliError> {
         Some(path) => (path, ChosenBy::Environment),
         None => (config::default_path()?, ChosenBy::Default),
     };
-    let report = check(&path, chosen_by);
+    let report = check(&path, chosen_by, slicer);
     if json {
         output(&report)?;
     } else {

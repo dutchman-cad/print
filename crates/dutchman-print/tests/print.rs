@@ -4229,7 +4229,8 @@ async fn history_cli_api_totals_across_clock_changes_and_removed_printers() {
             "stopped":0,"ended":0,"unresolved_after_restart":unresolved,"ran":ran,
             "success_rate": if ran == 0 { None } else { Some(done as f64 / ran as f64) },
             "timed_jobs":timed,"total_seconds":seconds,"average_seconds":average,
-            "last_finished_at":last,"bed_clears":0})
+            "last_finished_at":last,"bed_clears":0,
+            "estimated_filament_g":null,"filament_jobs":0})
     };
     let empty = totals(0, 0, 0, 0, 0, 0, 0, 0, None, None);
     let one = totals(

@@ -42,6 +42,7 @@ pub mod error_reply;
 pub mod find;
 mod gcode_lines;
 pub mod history;
+mod history_export;
 mod history_pending;
 pub mod init;
 pub mod log_file;

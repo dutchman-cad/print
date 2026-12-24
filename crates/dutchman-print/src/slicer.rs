@@ -3,6 +3,8 @@
 pub(crate) mod cura;
 #[doc(hidden)]
 pub mod output;
+pub(crate) mod presence;
+mod printer_model;
 pub mod profiles;
 mod vendor;
 
@@ -270,12 +272,7 @@ impl Slicer {
                     })
                     .await
                     .map_err(|_| "Cannot search Orca presets.".to_string())??;
-                    if path.to_string_lossy().contains(';') {
-                        return Err(
-                            "Orca preset paths cannot contain semicolons. Move slicer.datadir."
-                                .into(),
-                        );
-                    }
+                    refuse_semicolon(&path)?;
                     if category == "filament" {
                         command.arg(flag_value("--load-filaments", path));
                     } else {
@@ -691,38 +688,114 @@ fn catalog(
     Ok(catalog)
 }
 
-fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
-    let roots = [root.join("user"), root.join("system")];
-    let searched = format!(
+/// Orca reads several settings files from one option, separated by semicolons.
+fn refuse_semicolon(path: &Path) -> Result<(), String> {
+    if path.to_string_lossy().contains(';') {
+        return Err("Orca preset paths cannot contain semicolons. Move slicer.datadir.".into());
+    }
+    Ok(())
+}
+
+/// Whether an Orca lookup failed because a file or folder could not be read, so that what a
+/// job would find is not known. Every other failure is in what was read. These are the
+/// openings of the messages `catalog` and `read_preset` give for a failed read.
+fn unreadable(message: &str) -> bool {
+    [
+        "Cannot search Orca presets in ",
+        "Cannot list Orca presets: ",
+        "Cannot check Orca preset: ",
+        "Cannot open Orca preset: ",
+        "Cannot read Orca preset: ",
+    ]
+    .iter()
+    .any(|start| message.starts_with(start))
+}
+
+/// The folders an Orca preset is looked for in, for messages.
+fn searched(root: &Path, category: &str) -> String {
+    format!(
         "{} and {} (category {category})",
-        roots
-            .first()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
-        roots
-            .last()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    );
+        root.join("user").display(),
+        root.join("system").display()
+    )
+}
+
+/// The preset file for one job. Inherited settings are merged into a file in `folder`.
+fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
+    let searched = searched(root, category);
     let mut total_bytes = 0usize;
-    let catalog: Vec<_> = catalog(root, category, &mut total_bytes, &searched)?
-        .into_iter()
-        .map(|entry| (entry.path, entry.name))
-        .collect();
-    let missing = |name: &str| {
-        format!(
-            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names.", crate::terminal_line(name)
-        )
+    let catalog = catalog(root, category, &mut total_bytes, &searched)?;
+    let found =
+        resolve(&catalog, category, name, &searched, total_bytes).map_err(LookupError::message)?;
+    let Some(bytes) = found.merged else {
+        return Ok(found.path);
     };
-    let choose = |name: &str, vendor: Option<&Path>| -> Result<usize, String> {
+    let path = folder.join(format!("dutchman-{category}.json"));
+    std::fs::write(&path, bytes).map_err(|e| format!("Cannot save resolved Orca preset: {e}"))?;
+    Ok(path)
+}
+
+struct Resolved {
+    path: PathBuf,
+    /// The preset with everything it inherits, when it inherits anything.
+    merged: Option<Vec<u8>>,
+}
+
+enum LookupError {
+    /// No preset has this name: the wanted one, or one it inherits from.
+    Missing {
+        name: String,
+        message: String,
+    },
+    Refused(String),
+}
+
+impl LookupError {
+    fn message(self) -> String {
+        match self {
+            Self::Missing { message, .. } | Self::Refused(message) => message,
+        }
+    }
+}
+
+impl From<String> for LookupError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+impl From<&str> for LookupError {
+    fn from(message: &str) -> Self {
+        Self::Refused(message.into())
+    }
+}
+
+/// Finds a preset in the catalog and follows its inheritance. Writes nothing.
+fn resolve(
+    catalog: &[CatalogEntry],
+    category: &str,
+    name: &str,
+    searched: &str,
+    mut total_bytes: usize,
+) -> Result<Resolved, LookupError> {
+    let missing = |name: &str| {
+        let message = format!(
+            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names.", crate::terminal_line(name)
+        );
+        LookupError::Missing {
+            name: name.to_string(),
+            message,
+        }
+    };
+    let choose = |name: &str, vendor: Option<&Path>| -> Result<usize, LookupError> {
         let matches: Vec<_> = catalog
             .iter()
             .enumerate()
-            .filter(|(_, (_, candidate))| candidate == name)
+            .filter(|(_, entry)| entry.name == name)
             .collect();
         let local: Vec<_> = matches
             .iter()
-            .filter(|(_, (path, _))| vendor.is_some_and(|v| path.starts_with(v)))
+            .filter(|(_, entry)| vendor.is_some_and(|v| entry.path.starts_with(v)))
             .collect();
         let indices: Vec<_> = if local.is_empty() {
             matches.iter().map(|(i, _)| *i).collect()
@@ -732,7 +805,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         if indices.len() > 1 {
             return Err(format!(
                 "Orca profile \"{}\" is ambiguous. Searched {searched}. Choose a unique preset name.", crate::terminal_line(name)
-            ));
+            ).into());
         }
         indices.first().copied().ok_or_else(|| missing(name))
     };
@@ -742,10 +815,10 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         if chain.len() >= 32 || chain.contains(&index) {
             return Err(format!(
                 "Orca profile \"{}\" has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings.", crate::terminal_line(name)
-            ));
+            ).into());
         }
         chain.push(index);
-        let (path, _) = catalog.get(index).ok_or("Cannot locate Orca preset.")?;
+        let path = &catalog.get(index).ok_or("Cannot locate Orca preset.")?.path;
         let value = read_preset(path, &mut total_bytes)?;
         let parent = match value.get("inherits") {
             None | Some(serde_json::Value::Null) => "",
@@ -764,12 +837,20 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
     if chain.len() == 1 {
         return catalog
             .get(index)
-            .map(|(path, _)| path.clone())
+            .map(|entry| Resolved {
+                path: entry.path.clone(),
+                merged: None,
+            })
             .ok_or_else(|| missing(name));
     }
+    let chosen = chain
+        .first()
+        .and_then(|index| catalog.get(*index))
+        .map(|entry| entry.path.clone())
+        .ok_or("Cannot locate Orca preset.")?;
     let mut resolved = serde_json::Map::new();
     for index in chain.into_iter().rev() {
-        let (path, _) = catalog.get(index).ok_or("Cannot locate Orca preset.")?;
+        let path = &catalog.get(index).ok_or("Cannot locate Orca preset.")?.path;
         let value = read_preset(path, &mut total_bytes)?;
         let value = value
             .as_object()
@@ -784,13 +865,14 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
             return Err("Resolved Orca preset exceeds 1 MiB.".into());
         }
     }
-    let path = folder.join(format!("dutchman-{category}.json"));
     let bytes = serde_json::to_vec(&resolved).map_err(|_| "Cannot encode Orca preset settings.")?;
     if bytes.len() > 1 << 20 {
         return Err("Resolved Orca preset exceeds 1 MiB.".into());
     }
-    std::fs::write(&path, bytes).map_err(|e| format!("Cannot save resolved Orca preset: {e}"))?;
-    Ok(path)
+    Ok(Resolved {
+        path: chosen,
+        merged: Some(bytes),
+    })
 }
 
 fn read_preset(path: &Path, total_bytes: &mut usize) -> Result<serde_json::Value, String> {
