@@ -610,6 +610,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     {
         let _server_lock = server_lock(&data_dir)?;
         let notify = notify_settings(&config, &data_dir);
+        let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -629,6 +630,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
+            slicer_upload,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1158,6 +1160,7 @@ async fn real_commands(
         }
     }
     let settings = config.clone();
+    let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -1182,7 +1185,7 @@ async fn real_commands(
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), &settings, data, &state).await;
+    let result = real_command(cmd, backend.clone(), &settings, data, &state, slicer_upload).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1230,6 +1233,7 @@ async fn real_command(
     config: &config::Config,
     data: &Path,
     state: &Path,
+    slicer_upload: dutchman_print::slicer_upload::Keys,
 ) -> Result<(), CliError> {
     if let Command::Printers { json } = cmd {
         if data.exists() {
@@ -1298,6 +1302,7 @@ async fn real_command(
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
+            slicer_upload,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
