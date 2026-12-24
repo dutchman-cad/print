@@ -1793,6 +1793,22 @@ impl Backend for Printers {
             .and_then(|p| p.kind.as_deref())
             .unwrap_or("prusalink")
     }
+    fn tracked_job(&self, live: &Printer) -> Option<String> {
+        live.job_id.as_ref()?;
+        // Saving can hold this lock; leave the id out of one report rather than wait.
+        let jobs = self.jobs.try_lock().ok()?;
+        jobs.iter()
+            .find(|(_, target)| {
+                target.attempted
+                    && target.job.printer == live.id
+                    && target.remote == live.job_id
+                    && matches!(
+                        target.job.state,
+                        JobState::Ready | JobState::Printing | JobState::Paused
+                    )
+            })
+            .map(|(id, _)| id.clone())
+    }
     fn controls(&self, printer: &str) -> Vec<&'static str> {
         self.configs
             .iter()
@@ -2843,6 +2859,7 @@ mod locking_tests {
             notify: None,
             slicer_upload: Default::default(),
             printers: Vec::new(),
+            server: Default::default(),
         };
         let backend = Printers::new(config).unwrap().with_store(path);
         let target: Prepared = serde_json::from_value(serde_json::json!({

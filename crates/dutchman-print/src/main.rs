@@ -611,6 +611,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let _server_lock = server_lock(&data_dir)?;
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
+        let farm_page = config.server.farm_page;
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -631,6 +632,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1302,6 +1304,7 @@ async fn real_command(
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            farm_page: settings.server.farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
