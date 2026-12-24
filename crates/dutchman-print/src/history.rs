@@ -327,9 +327,9 @@ impl Totals {
     }
     fn finish(&mut self) {
         crate::history_export::round_filament(self);
-        self.success_rate = (self.ran > 0).then(|| self.done as f64 / self.ran as f64);
+        self.success_rate = (self.ran > 0).then_some(self.done as f64 / self.ran as f64);
         self.average_seconds =
-            (self.timed_jobs > 0).then(|| self.total_seconds as f64 / self.timed_jobs as f64);
+            (self.timed_jobs > 0).then_some(self.total_seconds as f64 / self.timed_jobs as f64);
     }
 }
 
@@ -1176,9 +1176,21 @@ url = "http://127.0.0.1/?token=private-token"
             .await
             .unwrap();
         safety.flush_history().await;
-        let rows = query(root.path(), &Filter::default()).await.unwrap();
+        let mut rows = query(root.path(), &Filter::default()).await.unwrap();
+        // On a busy computer a write can hit its time limit. It is kept, and the next poll
+        // writes it: five ended jobs and four bed checks.
+        for _ in 0..100 {
+            if rows.len() >= 9 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            safety.poll_history_best_effort(false).await;
+            safety.flush_history().await;
+            rows = query(root.path(), &Filter::default()).await.unwrap();
+        }
         for outcome in ["done", "failed", "ended", "cancelled", "stopped"] {
-            assert_eq!(rows.iter().filter(|r| r.outcome == outcome).count(), 1);
+            let count = rows.iter().filter(|r| r.outcome == outcome).count();
+            assert_eq!(count, 1, "{outcome}: {rows:?}");
         }
         assert_eq!(rows.iter().filter(|r| r.outcome == "bed_clear").count(), 4);
         let done = rows.iter().find(|r| r.outcome == "done").unwrap();

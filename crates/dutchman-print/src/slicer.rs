@@ -381,7 +381,7 @@ impl Slicer {
                         .map_err(|e| format!("Cannot read or save slicer output: {e}"))?
                         .parts;
                     notes.extend(parts::compare("PrusaSlicer", wanted, printed, placed)?);
-                    notes.extend(centered.then(|| parts::CENTERED.into()));
+                    notes.extend(centered.then(parts::centered_note));
                 }
                 let prepared = output::finish(&input, &gcode, &archive, kind, false)?;
                 return Ok((prepared, 1, notes, raised));

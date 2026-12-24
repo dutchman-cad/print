@@ -42,7 +42,7 @@ if case == 'prepare':
 if case == 'prepared-prompt':
     slicer = root / 'slicer.sh'
     slicer.write_text(
-        '#!/bin/sh\nfor a in "$@"; do case "$a" in --output=*) out=${a#--output=};; esac; done\n'
+        '#!/bin/sh\nfor a in "$@"; do case "$a" in --info) echo "size_x = 1"; exit;; --output=*) out=${a#--output=};; esac; done\n'
         + 'printf "%s\\n" "; synthetic" "G1 X0" > "$out"\n')
     slicer.chmod(0o700)
     text = '[backend]\nkind="simulated"\nslice=true\n[slicer]\nkind="prusaslicer"\npath="' + str(slicer) + '"\n' + printer

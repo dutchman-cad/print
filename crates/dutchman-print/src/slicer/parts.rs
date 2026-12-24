@@ -25,9 +25,14 @@ const PLATES: &str = "Metadata/slice_info.config";
 /// Longest tag that is read as one. Those that count here are far shorter.
 const MAX_TAG: u64 = 64 << 10;
 
-pub(super) const CENTERED: &str = "The model was put in the middle of the bed.";
-const NOT_COMPARED: &str =
-    "Print could not check that every part of the model is in the sliced file.";
+/// Added to the estimate when Print moved the model.
+pub(super) fn centered_note() -> String {
+    "The model was put in the middle of the bed.".into()
+}
+
+fn not_compared_note() -> String {
+    "Print could not check that every part of the model is in the sliced file.".into()
+}
 
 /// Whether a slicer saved this 3MF, so that its parts are where a person put them. Slicers keep
 /// their settings beside the model. A file that cannot be read is not moved either.
@@ -164,18 +169,20 @@ pub(super) fn compare(
     placed: bool,
 ) -> Result<Option<String>, String> {
     let (Some(wanted), Some(printed)) = (wanted.filter(|count| *count > 0), printed) else {
-        return Ok(Some(NOT_COMPARED.into()));
+        return Ok(Some(not_compared_note()));
     };
     let Some(missing) = wanted.checked_sub(printed) else {
-        return Ok(Some(NOT_COMPARED.into()));
+        return Ok(Some(not_compared_note()));
     };
     if missing == 0 {
         return Ok(None);
     }
     let what = format!("{slicer} left out {missing} of {wanted} parts");
     if placed && printed > 0 {
+        let because = if missing == 1 { "it is" } else { "they are" };
+        let others = if printed == 1 { "part is" } else { "parts are" };
         return Ok(Some(format!(
-            "{what}, because they are not on the bed in this project. Only the others are printed."
+            "{what}, because {because} not on the bed in this project. Only the other {others} printed."
         )));
     }
     Err(format!("{what}. {}", super::failure::LEFT_OUT))
@@ -327,7 +334,7 @@ mod tests {
         ] {
             for placed in [false, true] {
                 let note = compare("Example", wanted, printed, placed).unwrap();
-                assert_eq!(note.as_deref(), Some(NOT_COMPARED));
+                assert_eq!(note, Some(not_compared_note()));
             }
         }
         assert_eq!(compare("Example", Some(2), Some(2), false), Ok(None));
@@ -337,10 +344,9 @@ mod tests {
             "{refused}"
         );
         let note = compare("Example", Some(3), Some(1), true).unwrap().unwrap();
-        assert!(
-            note.starts_with("Example left out 2 of 3 parts, "),
-            "{note}"
-        );
+        assert_eq!(note, "Example left out 2 of 3 parts, because they are not on the bed in this project. Only the other part is printed.");
+        let note = compare("Example", Some(3), Some(2), true).unwrap().unwrap();
+        assert_eq!(note, "Example left out 1 of 3 parts, because it is not on the bed in this project. Only the other parts are printed.");
         // Nothing would be printed at all.
         assert!(compare("Example", Some(3), Some(0), true).is_err());
     }

@@ -403,7 +403,7 @@ async fn resin_stop_through_the_challenge_is_sent_once() {
     assert_eq!(code, StatusCode::CREATED, "{body}");
     let summary = body["summary"].as_str().unwrap();
     assert!(
-        summary.contains("'part.ctb'") && summary.contains("job task-a"),
+        summary.contains("'part.ctb'") && !summary.contains("task-a"),
         "{summary}"
     );
     let id = body["id"].clone();

@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         if mode == "missing" {
-            writeln!(file, "G1 X0")?;
+            writeln!(file, "G1 X0\n; objects_info = {{\"objects\":[{{}}]}}")?;
             return Ok(());
         }
         writeln!(file, "; estimated printing time (normal mode) = 2m 3s\n; filament used [mm] = 450\n; filament used [g] = 1.5\n; total layers count = 12\n; nozzle_diameter = 0.4\n; objects_info = {{\"objects\":[{{\"name\":\"input\"}}]}}")?;

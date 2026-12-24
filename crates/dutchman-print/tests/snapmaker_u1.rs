@@ -800,7 +800,7 @@ async fn a_fresh_slice_outside_the_build_volume_is_refused() {
     let f = u1().await;
     for (x, fits) in [(100, true), (400, false)] {
         let gcode = format!(
-            "; nozzle_diameter = 0.4,0.4,0.6,0.4\nT1\nG28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X{x} E3\n"
+            "; nozzle_diameter = 0.4,0.4,0.6,0.4\nT1\nG28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X{x} E3\n; objects_info = {{\"objects\":[{{}}]}}\n"
         );
         let dir = tempfile::tempdir().unwrap();
         let path = input(dir.path(), &gcode);
