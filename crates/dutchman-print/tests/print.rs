@@ -769,7 +769,9 @@ async fn a_password_allows_any_name() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(TestClock::default());
     let mut locked = settings(dir.path(), clock.clone());
-    locked.login = Some(("dutchman".into(), "synthetic".into()));
+    // The random name of the folder is a new password for each run.
+    let password = dir.path().display().to_string();
+    locked.login = Some(("dutchman".into(), password.clone()));
     let app = router(simulation(clock), locked);
     let request = |auth: Option<String>| {
         let request = Request::get("/api/v1/printers").header(header::HOST, "prints.example.org");
@@ -779,7 +781,7 @@ async fn a_password_allows_any_name() {
         };
         request.body(Body::empty()).unwrap()
     };
-    let login = login_header("dutchman", "synthetic");
+    let login = login_header("dutchman", &password);
     assert_eq!(send(&app, request(Some(login))).await.0, StatusCode::OK);
     assert_eq!(send(&app, request(None)).await.0, StatusCode::UNAUTHORIZED);
 }
