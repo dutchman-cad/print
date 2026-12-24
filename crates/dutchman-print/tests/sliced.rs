@@ -559,7 +559,7 @@ async fn both_upload_forms_take_binary_gcode_and_it_can_be_queued() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(reply(&app, request, 200).await[0]["printer"], "twin");
-    let entry = json!({"job":jobs[0],"target":"demo","copies":2});
+    let entry = json!({"job":jobs[1],"target":"demo","copies":2});
     let entries = post(&app, "/api/v1/queue", entry, 201).await;
     assert_eq!(entries.as_array().unwrap().len(), 2);
 }
