@@ -101,8 +101,13 @@ async fn exercise(kind: &str, host: &str, port: u16, tls: bool) {
         if path.ends_with("history") {
             assert_eq!(value, json!([]));
         } else if path.ends_with("check") {
-            assert_eq!(value["stable_state"], true, "{kind}: {value}");
             assert_eq!(value["reads"].as_array().unwrap().len(), 2);
+            // A slow name server can time out for one read and answer for the other. Both reads
+            // are offline then, but for different reasons.
+            let same =
+                value["reads"][0]["status"]["detail"] == value["reads"][1]["status"]["detail"];
+            assert!(same || host.ends_with(".invalid"), "{kind}: {value}");
+            assert_eq!(value["stable_state"], same, "{kind}: {value}");
             for read in value["reads"].as_array().unwrap() {
                 assert_eq!(read["status"]["state"], "offline");
                 assert!(read["status"]["detail"].as_str().is_some());

@@ -182,6 +182,11 @@ fn printer_fields_are_documented() {
         .as_object_mut()
         .unwrap()
         .insert("last_save_failed_at".into(), 1_700_000_000_u64.into());
+    // It also adds the id of its own running job.
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("tracked_job_id".into(), "synthetic".into());
     assert_fields(&value, "## Printer JSON");
 }
 

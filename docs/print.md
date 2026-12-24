@@ -146,7 +146,9 @@ Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
-to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+`farm_page = false` turns off the [farm page](#farm-page).
+`printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
@@ -679,13 +681,21 @@ Estimates come from the slicer's own G-code comments: time, filament length in m
 in g, and layer count when present. Unavailable values remain absent in JSON and display
 as `unavailable` on the command line. PrusaSlicer 2.9.8 writes no layer count, so Print counts the
 layer changes in the file; for parts printed one after another, the layers of each are added. Run by
-Print, it makes no thumbnail, so its jobs have none. A plate PNG or G-code PNG thumbnail is kept for the
-preview route. Only the first and last 256 KiB of G-code are inspected for the other comments and
-thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
+Print, it makes no thumbnail, so its jobs have none. A plate PNG or a G-code thumbnail is kept for the
+preview route, which always serves PNG. Only the first and last 256 KiB of G-code are inspected for
+the other comments and thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
 5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
 corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
 plate preview path is inspected; malformed G-code thumbnails do not hide later valid
 thumbnails. PNG recognition checks the signature without decoding pixels.
+
+Thumbnails in text and binary G-code may be PNG or QOI, the kind that PrusaSlicer profiles for the
+MINI and other newer Prusa printers write; Print turns QOI into PNG. The usable thumbnail with the
+most pixels is kept, whichever kind it is. A PNG that is cut off or damaged is used only when there
+is nothing better. A 3MF's plate PNG comes before the thumbnails in its G-code. QOI pictures are
+read up to 4,096 pixels a side and about 4 MiB unpacked: 1,000 by 1,000 pixels with transparency.
+JPG thumbnails are not supported yet; in the slicer, choose PNG or QOI for G-code thumbnails. QOI
+has been tested with made-up pictures only, not yet with a real slicer's file.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
@@ -1083,6 +1093,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 ```sh
 dutchman-print find
 dutchman-print find --seconds 10 --json
+dutchman-print find --identify
 ```
 
 ```text
@@ -1097,18 +1108,41 @@ port, such as a web server in front of it, is not recognized.
 
 **What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
 224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
-an address or port that an answer left out. It never connects to, signs in to, or commands a
-device. `init` runs the same search only when you answer yes to its question; `serve` never
-searches.
+an address or port that an answer left out. Without `--identify` it never connects to a device.
+With or without it, `find` never signs in to or commands one. `init` searches only when you answer
+yes to its question; `serve` never searches.
 
 | Printer | Announced as | Found when |
 |---|---|---|
 | OctoPrint | `_octoprint._tcp` | its bundled Discovery plugin is on |
 | Klipper with Moonraker | `_moonraker._tcp` | `moonraker.conf` has a `[zeroconf]` section |
+| PrusaLink | `_http._tcp` | you add `--identify` |
+| Duet without a single-board computer | `_http._tcp` | you add `--identify`, and it answers without a login |
 
-Finding other kinds is not supported yet: PrusaLink, Duet, Repetier-Server, Snapmaker, Bambu, and
-Elegoo. Read the address on the printer's screen and give it to `init`. If a printer listed as
-`moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`.
+**PrusaLink and Duet.** Routers, TVs, and office printers also announce a web page as `_http._tcp`,
+so that announcement alone is not enough. `find` only says how many such devices answered.
+`find --identify` then sends each of them at most two plain `GET` requests, without a key:
+
+| Request | Recognized by |
+|---|---|
+| `/api/version` | PrusaLink: status 401 with a Digest sign-in challenge whose realm is `Printer API` or names Prusa |
+| `/rr_model?key=state&flags=d99v` | Duet: status 200 with a `state` object that holds a known [status](#duet-reprapfirmware-standalone) |
+
+The second request is sent only when the first got a different answer. Requests go only to private or
+link-local IPv4 addresses, or unique local IPv6 addresses, that the device itself answered from.
+HTTPS pages and printers already in the config are not asked. Redirects are not followed. Each
+request has two seconds, at most 16 KiB of headers and 16 KiB of body are read, at most 8 requests
+run at once, and at most 32 are sent in total. This adds up to about ten seconds to the search. A
+device with an unclear answer is counted but not listed.
+
+`--identify` has been tested with simulated devices only, not yet with a real PrusaLink or Duet
+printer; the [hardware checklist](hardware-checklist.md#find-printers-with---identify) says what to
+check. Your printer's address on its screen always works.
+
+Finding other kinds is not supported yet: Duet with a single-board computer, Repetier-Server,
+Snapmaker, Bambu, and Elegoo. Read the address on the printer's screen and give it to `init`. If a
+printer listed as `moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`. If one listed as `duet`
+has a single-board computer, use `--kind duet-sbc`.
 
 - **Nothing found.** Guest networks and other subnets hide printers, and so can a firewall on this
   computer. The address on the printer's screen works without `find`.
@@ -1122,6 +1156,7 @@ Elegoo. Read the address on the printer's screen and give it to `init`. If a pri
 | Option | Meaning |
 |---|---|
 | `--seconds` | How long to listen, from 1 to 30; 4 by default |
+| `--identify` | Also check devices with a web page for PrusaLink and Duet, as described above |
 | `--json` | Write one JSON document instead of text |
 
 The JSON has `printers`, `more` (whether more than the 64 listed printers answered), and `notes`
@@ -1131,9 +1166,9 @@ is not an error: the exit code is 0.
 
 ### Look for printers during init
 
-On a terminal, when the kind is `octoprint` or `moonraker` and you gave no `--url`, `init` asks
-"Look for printers on this network?". The default is no. After a yes it runs the same four-second
-search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
+On a terminal, when the kind is `octoprint`, `moonraker`, `prusalink`, or `duet` and you gave no
+`--url`, `init` asks "Look for printers on this network?". The default is no. After a yes it runs
+the same four-second search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
 
 ```text
 OctoPrint printers that answered:
@@ -1143,7 +1178,11 @@ Any device can announce any name. Check the address on the printer's screen befo
 Printer (number) [2]:
 ```
 
-Choosing a printer fills in its address only. `init` shows that address, does not connect to it,
+For `prusalink` and `duet`, a yes also sends each device with a web page the one `GET` request for
+that kind, without a key, as `find --identify` does. `init` says so before it asks. For `octoprint`
+and `moonraker` it connects to nothing.
+
+Choosing a printer fills in its address only. `init` shows that address, does not sign in to it,
 and asks every other question as usual. With `--add`, a printer already in the file is marked with
 its id. When no printer of that kind answers, or the search fails, `init` says so and asks you to
 type the address. Without a terminal, `init` never searches.
@@ -1676,6 +1715,48 @@ A job cancelled during its upload or before the printer reports it live is cance
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
+## Farm page
+
+While `dutchman-print serve` runs, open its address in a browser to see the whole farm, for example
+`http://127.0.0.1:8730/`. `/farm` shows the same page. It works on a phone, a tablet, and a wide
+screen, in light and dark.
+
+- **Printers:** name, model, id, state in words, progress, time left, expected finish in local
+  time, file name, preview picture, temperatures, and whether the bed needs a check. Printers that
+  need attention or report an error come first; the others keep the order of the config.
+  A preview appears only for jobs this service started, and only when the slicer made one.
+- **Queue:** the first 50 entries in order, each with what it waits for.
+- **History:** the last ten entries.
+
+**The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+
+It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
+while its tab is hidden. Each open page makes the service read its printers that often. When the
+service does not answer, the last picture stays and the page says how old it is.
+
+To open it from another device, let the service listen on your network and set a password:
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
+dutchman-print --config config.toml serve --listen 0.0.0.0:8730 --data-dir private-jobs
+```
+
+Then open `http://ADDRESS:8730/` with this computer's IP address. The browser asks for the user
+name (`dutchman` unless you set `--user`) and the password; the page never contains either. Anyone
+with that password can also control jobs through the API, and plain HTTP does not hide it, so see
+[Server settings and hardening](#server-settings-and-hardening) first.
+
+Without a password, the page works only on this computer. When the service listens beyond it, the page
+stays off, and the service says so when it starts.
+
+To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
+
+```text
+[server]
+farm_page = false
+```
+
 ## Service shutdown
 
 You can stop the service cleanly from the moment it prints the address it listens on.
@@ -2073,10 +2154,17 @@ install; see [Damaged private state](#damaged-private-state).
 - Set a password unless everyone who can reach the service may read job names and control
   jobs. Listening beyond loopback without a password prints a warning. Use an HTTPS reverse
   proxy when basic authentication crosses an untrusted network; keep the companion port private.
-- Every POST and DELETE checks `Sec-Fetch-Site` and `Origin`, in addition to login.
-  Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
-  or an exact configured public origin. Requests without either header are allowed. Preserve
-  Host through a proxy or set `--public-origin`.
+- Every POST and DELETE checks `Sec-Fetch-Site`, `Origin`, and `Referer`, in addition to login.
+  Machine actions also require confirmation. Cross-site requests are refused. Origin and Referer must match Host including its port,
+  or an exact configured public origin. Requests without these headers, as programs send them, are allowed. Preserve
+  Host through a proxy or set `--public-origin`. A proxy that replaces Host must send an IP address.
+- Except for uploads, a POST or DELETE with a body must be `application/json`, so a plain web form is
+  refused with 415.
+- Without a password, the service answers only when it is addressed by an IP address, `localhost`, the
+  computer's own name (also with `.local`, `.lan`, `.internal`, or `.home.arpa`), or a
+  `--public-origin`. When it listens beyond this computer, any `NAME.local` works. For another name,
+  such as one from your router or VPN, set a password or `--public-origin`; the IP address always works. A web site could otherwise point its own name at your computer and use the
+  service through your browser. Other names get a 403. Uploads with a slicer's key are not affected.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
   not enabled. Config credentials and confirmation values never appear in reports or logs.
 - The private data folder uses the shared folder checks: new folders use mode 0700 on Unix; an existing
@@ -2797,7 +2885,7 @@ Controls: `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 This backend uses the standalone RepRapFirmware HTTP interface (`rr_` requests) of a Duet
 board running without a single-board computer. For an attached SBC running Duet Software
 Framework, use the [SBC variant](#duet-with-sbc-duet-software-framework). Configure the
-address explicitly; there is no discovery. HTTP is the board's own interface; HTTPS is accepted only through a gateway you configure, which must
+address explicitly; [`find --identify`](#find-printers-on-your-network) can look it up. HTTP is the board's own interface; HTTPS is accepted only through a gateway you configure, which must
 present a certificate trusted by the system, for the configured hostname. Redirects and
 certificate exceptions are refused. Keep HTTP on a trusted local network.
 

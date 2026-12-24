@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
+use crate::thumbnail::PNG;
 use crate::upload::decode_binary;
 
 #[path = "../../tests/helpers/bgcode.rs"]
@@ -96,6 +97,35 @@ fn the_largest_png_thumbnail_is_the_preview() {
         make::gcode("G28\n", make::NONE, 0),
     ]);
     assert_eq!(decode(&file).unwrap().preview, Some(large));
+}
+
+/// A black picture 20 pixels wide and 2 high: one run of 40.
+const QOI: &[u8] = b"qoif\0\0\0\x14\0\0\0\x02\x03\0\xe7\0\0\0\0\0\0\0\x01";
+
+fn preview_of(thumbnails: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let mut blocks = vec![make::metadata(make::PRINTER_METADATA, make::PRINTER)];
+    blocks.extend_from_slice(thumbnails);
+    blocks.extend([
+        make::metadata(make::PRINT_METADATA, make::PRINT),
+        make::metadata(make::SLICER_METADATA, make::SLICER),
+        make::gcode("G28\n", make::NONE, 0),
+    ]);
+    decode(&make::container(&blocks)).unwrap().preview
+}
+
+#[test]
+fn a_qoi_thumbnail_becomes_a_png_preview() {
+    let unsound = [PNG, b"no size"].concat();
+    let png = preview_of(&[make::thumbnail(0, &unsound), make::thumbnail(2, QOI)]).unwrap();
+    assert!(png.starts_with(PNG));
+    // The size in its first chunk.
+    assert_eq!(png[16..24], [0, 0, 0, 20, 0, 0, 0, 2]);
+    // A broken one leaves the file readable, with the next best picture or none.
+    let cut = make::thumbnail(2, &QOI[..QOI.len() - 1]);
+    assert_eq!(preview_of(std::slice::from_ref(&cut)), None);
+    let both = [cut, make::thumbnail(0, &unsound)];
+    assert_eq!(preview_of(&both), Some(unsound));
+    assert_eq!(preview_of(&[make::thumbnail(1, b"\xff\xd8\xff")]), None);
 }
 
 #[test]

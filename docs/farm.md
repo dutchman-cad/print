@@ -84,8 +84,8 @@ the network or read a Bambu printer's certificate when you ask for it. To add ea
 [`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
 [print.md](print.md). To look up addresses, run
 [`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
-printers that announce themselves, marks those already in the config, and shows the `init --add`
-command for the rest. The slicer rules (named `[slicers.<name>]` tables, which kind each
+printers that announce themselves, and with `--identify` also PrusaLink and Duet printers. It marks
+those already in the config, and shows the `init --add` command for the rest. The slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
 [Config](print.md#config).
 
@@ -307,6 +307,11 @@ retry. Read the tracked job and queue, inspect the printer, and reconcile any re
 entry before removing it.
 
 ### 4. Monitor
+
+For a screen beside the printers, open the service's address in a browser, for example
+`http://127.0.0.1:8730/`. The [farm page](print.md#farm-page) shows every printer, what each queue
+entry waits for, and the last history entries, and refreshes by itself. It cannot change
+anything: Stop is on the printer, in SolidCraft, and in `dutchman-print stop PRINTER`.
 
 `dutchman-print --config config.toml printers` shows each printer's state. The same
 information is in `GET /api/v1/printers`, and a tracked job is in
