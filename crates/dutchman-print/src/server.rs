@@ -983,7 +983,7 @@ async fn create_in(
 }
 
 /// Keeps a prepared job's preview image in its folder, or none when it cannot be read.
-async fn keep_preview(source: Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
+async fn keep_preview(source: Option<PathBuf>, dir: &std::path::Path) -> Option<PathBuf> {
     use tokio::io::AsyncReadExt as _;
     let source = source?;
     // A backend preview must never invalidate an already prepared job.
