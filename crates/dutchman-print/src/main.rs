@@ -628,6 +628,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
@@ -1301,6 +1302,7 @@ async fn real_command(
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),

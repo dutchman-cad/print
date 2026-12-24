@@ -60,9 +60,10 @@ pub(crate) fn plain_form(request: &Request) -> bool {
 }
 
 /// Whether the request names this computer or a configured public origin.
-pub(crate) fn known(headers: &HeaderMap, public_origin: &[String]) -> bool {
+pub(crate) fn known(headers: &HeaderMap, config: &crate::ServerConfig) -> bool {
     static NAME: OnceLock<String> = OnceLock::new();
-    known_as(headers, public_origin, NAME.get_or_init(name))
+    let own = NAME.get_or_init(name);
+    known_as(headers, &config.public_origin, own, config.on_network)
 }
 
 #[cfg(unix)]
@@ -70,12 +71,16 @@ fn name() -> String {
     let system = rustix::system::uname();
     system.nodename().to_string_lossy().into_owned()
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
+    // COMPUTERNAME holds only the first 15 characters.
+    use winapi_util::sysinfo::{get_computer_name, ComputerNameKind};
+    get_computer_name(ComputerNameKind::DnsHostname)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
-fn known_as(headers: &HeaderMap, public_origin: &[String], own: &str) -> bool {
+fn known_as(headers: &HeaderMap, public_origin: &[String], own: &str, on_network: bool) -> bool {
     let mut sent = headers.get_all(header::HOST).iter();
     // Browsers always send Host. Like the origin check, allow tools that do not.
     let Some(value) = sent.next() else {
@@ -107,13 +112,21 @@ fn known_as(headers: &HeaderMap, public_origin: &[String], own: &str) -> bool {
             || host.strip_prefix(short).is_some_and(|ending| {
                 [".local", ".lan", ".internal", ".home.arpa"].contains(&ending)
             }));
-    mine || public_origin.iter().any(|origin| {
-        origin
-            .parse::<Uri>()
-            .ok()
-            .and_then(|uri| uri.host().map(plain))
-            .is_some_and(|public| public == host)
-    })
+    // A computer can have another local name than the one it gives itself, such as on a Mac or after
+    // a rename. Only a device on the same network can take such a name, and when the service
+    // listens there, that device can reach it anyway.
+    let local = on_network
+        && host
+            .strip_suffix(".local")
+            .is_some_and(|name| !name.is_empty() && !name.contains('.'));
+    mine || local
+        || public_origin.iter().any(|origin| {
+            origin
+                .parse::<Uri>()
+                .ok()
+                .and_then(|uri| uri.host().map(plain))
+                .is_some_and(|public| public == host)
+        })
 }
 
 fn plain(name: &str) -> String {
@@ -127,7 +140,7 @@ mod tests {
     fn known_to(own: &str, host: &str) -> bool {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, host.parse().unwrap());
-        known_as(&headers, &["https://cad.example.org".into()], own)
+        known_as(&headers, &["https://cad.example.org".into()], own, false)
     }
 
     #[test]
@@ -151,7 +164,7 @@ mod tests {
             assert!(known_to("FarmBox.local", host), "{host}");
         }
         assert!(known_to("shop.example.net", "shop.example.net:8730"));
-        assert!(known_as(&HeaderMap::new(), &[], ""));
+        assert!(known_as(&HeaderMap::new(), &[], "", false));
     }
 
     #[test]
@@ -178,7 +191,24 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append(header::HOST, "127.0.0.1".parse().unwrap());
         headers.append(header::HOST, "evil.example".parse().unwrap());
-        assert!(!known_as(&headers, &[], "farmbox"));
+        assert!(!known_as(&headers, &[], "farmbox", true));
+    }
+
+    #[test]
+    fn any_local_name_is_known_when_the_service_is_on_the_network() {
+        for (host, expected) in [
+            ("printbox.local:8730", true),
+            ("PrintBox-2.local.", true),
+            ("sub.printbox.local", false),
+            (".local", false),
+            ("printbox.lan", false),
+            ("printbox.local.evil.example", false),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, host.parse().unwrap());
+            assert_eq!(known_as(&headers, &[], "farmbox", true), expected, "{host}");
+            assert!(!known_as(&headers, &[], "farmbox", false), "{host}");
+        }
     }
 
     #[test]

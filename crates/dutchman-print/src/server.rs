@@ -54,6 +54,8 @@ impl Default for StorageConfig {
 pub struct ServerConfig {
     pub login: Option<(String, String)>,
     pub public_origin: Vec<String>,
+    /// Whether the service listens beyond this computer.
+    pub on_network: bool,
     /// Upload, disk, expiry, and concurrency limits, with Dutchman Web's defaults.
     pub storage: StorageConfig,
     pub clock: Arc<dyn Clock>,
@@ -72,6 +74,7 @@ impl Default for ServerConfig {
         Self {
             login: None,
             public_origin: Vec::new(),
+            on_network: false,
             storage: StorageConfig::default(),
             clock: Arc::new(WallClock),
             clearance_interval: Duration::from_secs(5),
@@ -411,7 +414,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
     // A printer's key keeps other sites out as a password does.
     if app.config.login.is_none()
         && !matches!(gate, Gate::Open | Gate::Closed(..))
-        && !crate::own_names::known(request.headers(), &app.config.public_origin)
+        && !crate::own_names::known(request.headers(), &app.config)
     {
         return (StatusCode::FORBIDDEN, crate::own_names::REFUSAL).into_response();
     }
