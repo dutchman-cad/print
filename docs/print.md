@@ -992,7 +992,7 @@ one to reach this computer. This check covers the page's own files, not the job 
 
 To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
 
-```toml
+```text
 [server]
 farm_page = false
 ```

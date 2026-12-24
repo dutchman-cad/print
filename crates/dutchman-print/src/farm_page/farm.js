@@ -485,14 +485,15 @@ function start(document, window) {
     // One sentence is enough when nothing answers at all.
     const same = (section) => section.problem === printers.problem;
     put(find("queue-notice"), same(queue) ? "" : staleWords(queue.problem, queue.readAt, now));
-    if (queue.readAt) {
+    // Without the printers, what an entry waits for would be a guess.
+    if (queue.readAt && printers.readAt) {
       put(find("queue-summary"), queueSummary(queue.data));
       drawRows(
         find("queue-list"),
         queue.data.slice(0, QUEUE_SHOWN).map((entry) => queueRow(entry, printers.data, jobs.get(lookupId(entry)))),
       );
     } else {
-      put(find("queue-summary"), queue.problem ? "The queue is not known yet." : "Reading the queue.");
+      put(find("queue-summary"), queue.problem || printers.problem ? "The queue is not known yet." : "Reading the queue.");
     }
     put(find("history-notice"), same(history) ? "" : staleWords(history.problem, history.readAt, now));
     if (history.readAt) {
