@@ -47,8 +47,24 @@ impl Drop for Unfinished {
         let (app, id, dir) = (self.app.clone(), self.id.clone(), self.dir.clone());
         runtime.spawn(async move {
             let _ = app.backend.forget(&id).await;
-            let _ = tokio::task::spawn_blocking(move || remove(&dir)).await;
+            remove_when_free(dir).await;
         });
+    }
+}
+
+/// A write that was still under way when the upload was dropped can hold the folder for a moment,
+/// above all on Windows. So a folder that stays is tried again, for about ten seconds.
+async fn remove_when_free(dir: PathBuf) {
+    for _ in 0..100 {
+        let dir = dir.clone();
+        let gone = tokio::task::spawn_blocking(move || {
+            remove(&dir);
+            dir.symlink_metadata().is_err()
+        });
+        if gone.await.unwrap_or(true) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 
@@ -163,6 +179,21 @@ mod tests {
             std::fs::write(dir.join(MARKER), "").unwrap();
         }
         dir
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_cannot_go_yet_is_removed_a_moment_later() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = tempfile::tempdir().unwrap();
+        let dir = folder(data.path(), 'a', true);
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&dir, mode(0o500)).unwrap();
+        let removal = tokio::spawn(remove_when_free(dir.clone()));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(dir.join(MARKER).is_file(), "the first try removed it");
+        std::fs::set_permissions(&dir, mode(0o700)).unwrap();
+        removal.await.unwrap();
+        assert!(!dir.exists());
     }
     fn state(data: &Path, name: &str, text: String) {
         std::fs::write(data.join(name), text).unwrap();
