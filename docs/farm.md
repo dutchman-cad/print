@@ -193,9 +193,10 @@ printers and the same. Nothing is guessed: what is missing is named, and the ent
 | What | Where it comes from |
 |---|---|
 | Kind and `model` | the configuration; the model the file names must match the other printer |
-| Nozzle diameter of every tool, and the nozzle type where reported | the printer, or `nozzle_diameter` where it reports none |
+| Nozzle diameter of every tool | the printer, or `nozzle_diameter` where it reports none |
+| Nozzle type | the printer (Bambu), or `nozzle_type`, such as `nozzle_type = "brass"` |
 | Bed | `build_volume` and `build_volume_origin` set for both, or the size both printers report (Klipper, OctoPrint, Duet, Repetier-Server). Reported sizes must agree |
-| Plate type, when the file names one | `plate_type` of the other printer, such as `plate_type = "Textured PEI Plate"` |
+| Plate type | `plate_type` set for both, such as `plate_type = "Textured PEI Plate"`. If the file names one, it must be the same |
 | Filament | a Bambu reports what is loaded; every other printer needs the same `filament_profile` |
 | Firmware | what the printer reports, below |
 
@@ -210,8 +211,9 @@ entry of both printers, only when you know that they have the same firmware with
 settings.
 
 A `setup` name counts on any printer: two different names, or a name on only one of two printers,
-keep them apart. Take it out when you change one of them. `filament_profile` and `setup` are your
-word, and Print cannot check them, so look at the loaded filament before you confirm Start. A
+keep them apart. Take it out when you change one of them. `filament_profile`, `setup`,
+`plate_type`, and a `nozzle_type` that you set are your word, and Print cannot check them, so look
+at the printer before you confirm Start. A
 printer that uses Cura cannot have a `filament_profile`; give it `slicer = "none"` to share sliced
 files.
 

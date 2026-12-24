@@ -64,6 +64,8 @@ fn real(dir: &Path, printers: Vec<(&str, Config)>) -> Farm {
         printer.print_profile = None;
         // The other kinds report no filament, so it is what the configuration says.
         printer.filament_profile = Some("PLA".into());
+        printer.nozzle_type = Some("brass".into());
+        printer.plate_type = Some("Textured PEI Plate".into());
         if printer.model == "Test model" {
             printer.model = "MINI".into();
         }

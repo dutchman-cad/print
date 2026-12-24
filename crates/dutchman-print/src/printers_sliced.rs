@@ -164,7 +164,8 @@ impl Printers {
         facts.nozzle_type = reported
             .get("nozzle_type")
             .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or(facts.nozzle_type);
         facts.reports_materials = true;
         facts.needs_setup = true;
         Ok(facts)

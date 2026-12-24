@@ -2269,6 +2269,8 @@ async fn a_sliced_3mf_for_any_printer_keeps_its_plate() {
         // What a Bambu does not report, and what makes the two identical.
         printer.build_volume = Some(vec![256.0, 256.0, 256.0]);
         printer.setup = Some("shelf".into());
+        printer.nozzle_type = Some("brass".into());
+        printer.plate_type = Some("Textured PEI Plate".into());
     }
     let dir = tempfile::tempdir().unwrap();
     let mut settings = dutchman_print::ServerConfig::default();

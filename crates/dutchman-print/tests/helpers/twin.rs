@@ -27,6 +27,8 @@ pub fn pair(mut config: Config, mut second: Config) -> Config {
         printer.filament_profile = Some("PLA".into());
         printer.build_volume = Some(vec![250.0, 210.0, 220.0]);
         printer.setup = Some("shelf".into());
+        printer.nozzle_type = Some("brass".into());
+        printer.plate_type = Some("Textured PEI Plate".into());
     }
     config
 }

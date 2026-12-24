@@ -368,9 +368,10 @@ build_volume = [250, 250, 300]
 build_volume_origin = [-125, -125]
 ```
 
-Two more optional settings matter only when a sliced file may go to
+Three more optional settings matter only when a sliced file may go to
 [another, identical printer](farm.md#sliced-files-on-several-printers): `plate_type`, the build
-plate on the printer as sliced files name it, and `setup`, your word that printers with the same
+plate on the printer as sliced files name it; `nozzle_type`, the kind of nozzle fitted, if the
+printer does not report it; and `setup`, your word that printers with the same
 name have the same firmware and settings. Each is a name of at most 128 bytes. A sliced file for a
 printer with a `filament_profile` also asks you, at Start, to check that this filament is loaded
 (not on a Bambu, which reports it).

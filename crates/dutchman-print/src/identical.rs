@@ -44,6 +44,7 @@ impl Facts {
             filament: printer.filament_profile.clone(),
             setup: printer.setup.clone(),
             plate_type: printer.plate_type.clone(),
+            nozzle_type: printer.nozzle_type.clone(),
             ..Self::default()
         })
     }
@@ -111,16 +112,14 @@ pub(crate) fn compare(source: &Facts, target: &Facts, plates: &[String]) -> Resu
         "nozzle diameter",
         "Fit matching nozzles, and set nozzle_diameter where a printer does not report it.",
     )?;
-    if source.nozzle_type.is_some() || target.nozzle_type.is_some() {
-        same(
-            source,
-            target,
-            (source.nozzle_type.as_ref(), target.nozzle_type.as_ref()),
-            |a, b| a.eq_ignore_ascii_case(b),
-            "nozzle type",
-            "Fit the same kind of nozzle on both.",
-        )?;
-    }
+    same(
+        source,
+        target,
+        (source.nozzle_type.as_ref(), target.nozzle_type.as_ref()),
+        |a, b| key(a) == key(b),
+        "nozzle type",
+        "Fit the same kind of nozzle on both, and set nozzle_type where a printer does not report it, such as nozzle_type = \"brass\".",
+    )?;
     bed(source, target)?;
     if !target.reports_materials {
         same(
@@ -133,6 +132,15 @@ pub(crate) fn compare(source: &Facts, target: &Facts, plates: &[String]) -> Resu
         )?;
     }
     firmware(source, target)?;
+    // Also when the file names no plate type: what sticks to one may not stick to another.
+    same(
+        source,
+        target,
+        (source.plate_type.as_ref(), target.plate_type.as_ref()),
+        |a, b| key(a) == key(b),
+        "plate type",
+        "Put the same kind of build plate on both, and set plate_type for both, such as plate_type = \"Textured PEI Plate\".",
+    )?;
     plate(target, plates)
 }
 
@@ -225,6 +233,8 @@ mod tests {
             kind: Some("moonraker".into()),
             model: "Example MK9".into(),
             nozzles: Some(vec![0.4]),
+            nozzle_type: Some("brass".into()),
+            plate_type: Some("Textured PEI Plate".into()),
             set_bed: Some("250 x 210 x 220 mm".into()),
             filament: Some("PLA".into()),
             firmware: BTreeMap::from([("firmware version".into(), json!("1"))]),
@@ -268,6 +278,14 @@ mod tests {
                     "their nozzle diameter differs",
                 ),
                 (
+                    |f| f.nozzle_type = Some("hardened".into()),
+                    "their nozzle type differs",
+                ),
+                (
+                    |f| f.plate_type = Some("Cool Plate".into()),
+                    "their plate type differs",
+                ),
+                (
                     |f| f.set_bed = Some("1 x 1 x 1 mm".into()),
                     "their build volume differs",
                 ),
@@ -299,10 +317,8 @@ mod tests {
             &[
                 (|f| f.model.clear(), "the model of printer"),
                 (|f| f.nozzles = None, "the nozzle diameter of printer"),
-                (
-                    |f| f.nozzle_type = Some("hardened".into()),
-                    "the nozzle type of printer",
-                ),
+                (|f| f.nozzle_type = None, "the nozzle type of printer"),
+                (|f| f.plate_type = None, "the plate type of printer"),
                 (|f| f.set_bed = None, "the build volume of printer"),
                 (|f| f.filament = None, "the filament of printer"),
                 (
@@ -318,6 +334,23 @@ mod tests {
             ],
             &[],
         );
+    }
+
+    #[test]
+    fn what_neither_printer_says_refuses_too() {
+        for (change, expected) in [
+            (
+                (|f| f.nozzle_type = None) as Change,
+                "the nozzle type of printer a",
+            ),
+            (|f| f.plate_type = None, "the plate type of printer a"),
+        ] {
+            let (mut a, mut b) = (printer("a"), printer("b"));
+            change(&mut a);
+            change(&mut b);
+            let error = compare(&a, &b, &[]).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 
     #[test]
@@ -358,10 +391,12 @@ mod tests {
     #[test]
     fn a_plate_type_in_the_file_must_be_the_one_set_for_the_target() {
         let plates = ["Textured PEI Plate".to_owned()];
-        let (a, mut b) = (printer("a"), printer("b"));
-        assert!(compare(&a, &b, &plates).is_err());
-        b.plate_type = Some("Cool Plate".into());
-        assert!(compare(&a, &b, &plates).is_err());
+        let (mut a, mut b) = (printer("a"), printer("b"));
+        a.plate_type = Some("Cool Plate".into());
+        b.plate_type = a.plate_type.clone();
+        let error = compare(&a, &b, &plates).unwrap_err();
+        assert!(error.contains("sliced for the plate type"), "{error}");
+        a.plate_type = Some(plates[0].clone());
         b.plate_type = Some("textured pei plate".into());
         assert_eq!(compare(&a, &b, &plates), Ok(()));
         let two = [plates[0].clone(), "Cool Plate".into()];

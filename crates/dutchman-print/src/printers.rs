@@ -517,7 +517,11 @@ impl Printers {
             .find(|p| p.id == printer)
             .ok_or(Error::NotFound)?;
         // What makes printers identical beyond the above. Left out when not set, as below.
-        for (name, value) in [("setup", &p.setup), ("plate_type", &p.plate_type)] {
+        for (name, value) in [
+            ("setup", &p.setup),
+            ("plate_type", &p.plate_type),
+            ("nozzle_type", &p.nozzle_type),
+        ] {
             if let Some(value) = value {
                 profiles
                     .as_object_mut()
