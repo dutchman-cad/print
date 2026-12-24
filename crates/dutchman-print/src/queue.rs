@@ -234,6 +234,7 @@ async fn bed_checks(
     }
     checks
 }
+const ALREADY_TRIED: &str = "Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again.";
 pub(super) async fn add(
     State(app): State<Shared>,
     Json(input): Json<Add>,
@@ -274,9 +275,20 @@ pub(super) async fn add(
     {
         return Err(refused("This job is already queued."));
     }
+    // Asked before the job is read: the queue lock lets no new direct start in, and one that
+    // ends from here on is already recorded when the job is read below.
+    if app.is_starting(&input.job) {
+        return Err(refused(ALREADY_TRIED));
+    }
     let job = app.backend.job(&input.job).await.map_err(backend_error)?;
     if job.state != JobState::Ready || !app.saved.lock().await.contains_key(&input.job) {
         return Err(refused("Queue a prepared, ready service job."));
+    }
+    // After a start with a lost reply the job can still be ready, and it may be printing.
+    let id = input.job.as_str();
+    let waiting = app.backend.waiting_jobs(&[id]).await;
+    if !waiting.map_err(backend_error)?.contains_key(id) {
+        return Err(refused(ALREADY_TRIED));
     }
     if job.estimate.sliced {
         // Nothing compares the file with another printer, so it stays with this one.
@@ -771,6 +783,9 @@ pub(super) async fn challenge(
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
         let preparation = async {
             tokio::fs::create_dir(&dir).await.map_err(internal)?;
+            tokio::fs::write(dir.join(super::job_folders::MARKER), b"")
+                .await
+                .map_err(internal)?;
             let source = crate::job_dir(&app.config.storage.data_dir, &files).map_err(internal)?;
             let model = crate::upload::ModelKind::stored(&source);
             if model == crate::upload::ModelKind::Stl {

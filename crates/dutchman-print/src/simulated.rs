@@ -733,6 +733,16 @@ impl Backend for Simulated {
                 .collect())
         })
     }
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let jobs = self.jobs()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| Some(((*id).to_owned(), jobs.get(*id)?.job.clone())))
+                .filter(|(_, job)| job.state == JobState::Ready)
+                .collect())
+        })
+    }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         Box::pin(async move {
             self.jobs()?

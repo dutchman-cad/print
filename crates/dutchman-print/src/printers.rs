@@ -2726,6 +2726,19 @@ impl Backend for Printers {
                 .collect())
         })
     }
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let jobs = self.jobs.lock().await;
+            Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    let stored = jobs.get(*id)?;
+                    (stored.job.state == JobState::Ready && !stored.attempted && !stored.cancelling)
+                        .then(|| ((*id).to_owned(), stored.job.clone()))
+                })
+                .collect())
+        })
+    }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.tracked(id).await?.job.printer) })
     }
@@ -2828,6 +2841,7 @@ mod locking_tests {
             slicer: None,
             slicers: BTreeMap::new(),
             notify: None,
+            slicer_upload: Default::default(),
             printers: Vec::new(),
         };
         let backend = Printers::new(config).unwrap().with_store(path);

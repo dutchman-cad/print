@@ -191,6 +191,7 @@ impl Fake {
             slicer: None,
             slicers: Default::default(),
             notify: None,
+            slicer_upload: Default::default(),
             printers: vec![self.printer(profile)],
         }
     }
