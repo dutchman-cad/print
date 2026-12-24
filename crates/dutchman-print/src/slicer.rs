@@ -7,6 +7,7 @@ mod orca;
 #[doc(hidden)]
 pub mod output;
 mod parts;
+mod placement;
 pub(crate) mod presence;
 mod printer_model;
 pub mod profiles;
@@ -368,7 +369,10 @@ impl Slicer {
             }
             return Err(failure::failed(&self.config.kind, status, &out, &err));
         }
-        let (mut prepared, plates, checked) = tokio::task::spawn_blocking(move || {
+        let (mut prepared, plates, checked, raised) = tokio::task::spawn_blocking(move || {
+            let raised = (model == ModelKind::ThreeMf)
+                .then(|| placement::note(&input))
+                .flatten();
             if !orca {
                 let mut notes = Vec::new();
                 if let Some((wanted, placed, centered)) = survey {
@@ -383,7 +387,7 @@ impl Slicer {
                     notes.extend(parts::compare("CuraEngine", None, None, true)?);
                 }
                 let prepared = output::finish(&input, &gcode, &archive, kind, false)?;
-                return Ok((prepared, 1, notes));
+                return Ok((prepared, 1, notes, raised));
             }
             // The first plate can be empty, and then has no G-code.
             let plates = output::sliced_plates(&archive)?;
@@ -395,7 +399,7 @@ impl Slicer {
                 notes.extend(parts::compare("OrcaSlicer", wanted, printed, placed)?);
             }
             let prepared = output::finish_plate(&input, &gcode, &archive, kind, true, plate)?;
-            Ok::<_, String>((prepared, plates.len(), notes))
+            Ok::<_, String>((prepared, plates.len(), notes, raised))
         })
         .await
         .map_err(|_| "Cannot read slicer output.".to_string())??;
@@ -405,6 +409,7 @@ impl Slicer {
         for note in [
             (plates > 1).then(|| orca::plates_note(plates, prepared.plate)),
             newer.then(orca::newer_note),
+            raised,
         ]
         .into_iter()
         .flatten()

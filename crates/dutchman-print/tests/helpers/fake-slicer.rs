@@ -6,6 +6,16 @@ fn mode_is(name: &str) -> bool {
     std::fs::read_to_string("mode").is_ok_and(|mode| mode == name)
 }
 
+/// One entry for each printed part: every item of a 3MF, else one.
+fn parts(input: Option<&String>) -> String {
+    let items = input
+        .and_then(|path| std::fs::File::open(path).ok())
+        .and_then(|file| zip::ZipArchive::new(file).ok())
+        .and_then(|mut zip| std::io::read_to_string(zip.by_name("3D/3dmodel.model").ok()?).ok())
+        .map_or(0, |model| model.matches("<item ").count());
+    vec!["{\"name\":\"input\"}"; items.max(1)].join(",")
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(text) = std::env::var("DUTCHMAN_FAKE_TERMINAL_DIAGNOSTIC") {
         eprintln!("{text}");
@@ -90,7 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             writeln!(file, "G1 X0\n; objects_info = {{\"objects\":[{{}}]}}")?;
             return Ok(());
         }
-        writeln!(file, "; estimated printing time (normal mode) = 2m 3s\n; filament used [mm] = 450\n; filament used [g] = 1.5\n; total layers count = 12\n; nozzle_diameter = 0.4\n; objects_info = {{\"objects\":[{{\"name\":\"input\"}}]}}")?;
+        writeln!(file, "; estimated printing time (normal mode) = 2m 3s\n; filament used [mm] = 450\n; filament used [g] = 1.5\n; total layers count = 12\n; nozzle_diameter = 0.4\n; objects_info = {{\"objects\":[{}]}}", parts(args.last()))?;
         writeln!(
             file,
             "; thumbnail begin 1x1 0\n; {}\n; thumbnail end\nG1 X0",
