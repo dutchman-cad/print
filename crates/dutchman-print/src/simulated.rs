@@ -513,12 +513,13 @@ impl Backend for Simulated {
                     (bytes, _turn) = crate::upload::binary_text(bytes).await?;
                 }
                 let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
-                crate::sliced_model::check(
+                crate::sliced_model::check_file(
                     profile,
                     &bytes,
                     three_mf.then_some(sliced.plate),
                     &mut sliced.estimate,
-                )?;
+                )
+                .await?;
                 sliced.estimate
             } else if self.sliced_only.contains(printer) {
                 return Err(crate::sliced::needs_slicer());
@@ -530,11 +531,16 @@ impl Backend for Simulated {
                 {
                     return Err(Error::Refused(crate::slicer::CURA_NAMES.into()));
                 }
-                slicer
+                let mut fresh = slicer
                     .prepare(input, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
-                    .map_err(Error::Failed)?
-                    .estimate
+                    .map_err(Error::Failed)?;
+                if profile.build_volume.is_some() {
+                    let bytes = crate::safety::file_bytes(&fresh.path).await?;
+                    crate::sliced_model::check_file(profile, &bytes, None, &mut fresh.estimate)
+                        .await?;
+                }
+                fresh.estimate
             } else {
                 let size = tokio::fs::metadata(input)
                     .await

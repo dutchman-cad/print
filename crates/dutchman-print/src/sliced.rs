@@ -169,15 +169,16 @@ pub(crate) async fn read(
         true => crate::upload::unpack_turn(ModelKind::Bgcode).await,
         false => None,
     };
+    let volume = printer.build_volume.is_some();
     tokio::task::spawn_blocking(move || {
         let _turn = turn;
         if binary {
-            return output::sliced_binary(&input)
+            return output::sliced_binary(&input, volume)
                 .map(Some)
                 .map_err(Error::Refused);
         }
         if !three_mf {
-            return output::sliced(&input, OutputKind::Gcode, first_plate(), "")
+            return output::sliced(&input, OutputKind::Gcode, first_plate(), "", volume)
                 .map(Some)
                 .map_err(Error::Refused);
         }
@@ -194,7 +195,7 @@ pub(crate) async fn read(
         }
         check_presets(&options)?;
         let (plate, note) = choose(&plates, options.plate).map_err(Error::Refused)?;
-        output::sliced(&input, OutputKind::ThreeMf, plate, &note)
+        output::sliced(&input, OutputKind::ThreeMf, plate, &note, volume)
             .map(Some)
             .map_err(Error::Refused)
     })

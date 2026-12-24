@@ -3301,3 +3301,89 @@ async fn binary_gcode_for_another_model_or_with_a_split_line_is_not_prepared() {
         assert_eq!(fake.count(Method::PUT).await, 0);
     }
 }
+
+#[tokio::test]
+async fn text_and_binary_gcode_must_fit_the_build_volume() {
+    use sliced::bgcode as make;
+    const INSIDE: &str = "G28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X150 E3\n";
+    let outside = INSIDE.replace("X150", "X300");
+    let unclear = INSIDE.replace("G90\n", "G54\n");
+    let settings = "; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
+    for (commands, expected) in [
+        (
+            INSIDE,
+            "fit this printer's build volume of 250 x 210 x 220 mm.",
+        ),
+        (
+            &outside,
+            "extrudes at X 300 mm, but this printer's build volume ends at X 250 mm",
+        ),
+        (
+            &unclear,
+            "could not be compared with this printer's build volume: line ",
+        ),
+    ] {
+        for (name, bytes) in [
+            ("input.gcode", format!("{commands}{settings}").into_bytes()),
+            ("input.bgcode", make::file(commands)),
+        ] {
+            let fake = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join(name);
+            std::fs::write(&input, bytes).unwrap();
+            let mut config = sliced::named(fake.config());
+            config.printers[0].build_volume = Some(vec![250.0, 210.0, 220.0]);
+            let printers = Printers::new(config).unwrap();
+            let prepared = printers
+                .prepare("one", &input, "test", Options::default())
+                .await;
+            let refused = commands == outside;
+            let text = match prepared {
+                Ok(estimate) if !refused => estimate.note.unwrap(),
+                Err(error) if refused => error.to_string(),
+                other => panic!("{name}: {other:?}"),
+            };
+            assert!(text.contains(expected), "{name}: {text}");
+            assert!(refused || !text.contains("volume or material"), "{text}");
+            assert_eq!(printers.job("one").await.is_err(), refused);
+            assert_eq!(fake.count(Method::PUT).await, 0);
+        }
+    }
+}
+
+/// A job reviewed for one build volume is not started once the setting differs.
+#[tokio::test]
+async fn a_changed_build_volume_needs_a_new_review() {
+    let fake = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("jobs.json");
+    let input = dir.path().join("input.gcode");
+    std::fs::write(&input, sliced::GCODE).unwrap();
+    let config = |size: Option<f64>| {
+        let mut config = sliced::named(fake.config());
+        config.printers[0].build_volume = size.map(|size| vec![size, 210.0, 220.0]);
+        config
+    };
+    let first = Printers::new(config(Some(250.0)))
+        .unwrap()
+        .with_store(store.clone());
+    first
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap();
+    drop(first);
+    for (size, starts) in [(Some(180.0), false), (None, false), (Some(250.0), true)] {
+        let printers = Printers::new(config(size))
+            .unwrap()
+            .with_store(store.clone());
+        printers.restore(&store).await.unwrap();
+        let result = printers.start("one").await;
+        if starts {
+            assert_eq!(result.unwrap().state, JobState::Printing);
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("changed. Prepare and review"), "{error}");
+            assert_eq!(fake.count(Method::PUT).await, 0);
+        }
+    }
+}
