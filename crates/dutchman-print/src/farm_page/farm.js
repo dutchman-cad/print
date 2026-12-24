@@ -53,7 +53,7 @@ function text(value) {
 function isLive(printer) {
   return printer.state === "printing" || printer.state === "paused";
 }
-/** Whole percent, rounded down so 100 % means finished; null when it is not known. */
+/** Whole percent, rounded down so 100% means finished; null when it is not known. */
 function percent(progress) {
   if (typeof progress !== "number" || !Number.isFinite(progress)) return null;
   return Math.floor(Math.min(1, Math.max(0, progress)) * 100 + 1e-9);
@@ -410,13 +410,14 @@ function start(document, window) {
   }
   function drawCard(card, printer) {
     card.root.dataset.state = STATES.has(printer.state) ? printer.state : "unknown";
+    card.root.dataset.check = needsClearing(printer) ? "needed" : "no";
     put(card.name, text(printer.name) || text(printer.id));
     put(card.state, stateWords(printer.state));
     const done = isLive(printer) ? percent(printer.progress) : null;
     card.progress.hidden = done === null;
     if (done !== null) {
       card.bar.value = done;
-      put(card.done, `${done} % done`);
+      put(card.done, `${done}% done`);
     }
     put(card.left, timeLeft(printer, printers.readAt));
     card.file(isLive(printer) ? text(printer.job_name) : "");

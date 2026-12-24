@@ -376,7 +376,7 @@ const running = () => ({
 test("the page shows a running print, the queue, and the history", async (t) => {
   const view = await open(t, running());
   const [first, second] = view.nodes["printer-list"].children;
-  for (const words of ["Shelf MINI", "Printing", "42 % done", "12 min left", "bracket.gcode", "Nozzle 210 °C"]) {
+  for (const words of ["Shelf MINI", "Printing", "42% done", "12 min left", "bracket.gcode", "Nozzle 210 °C"]) {
     assert.ok(first.shown.includes(words), `${words}: ${first.shown}`);
   }
   assert.ok(second.shown.includes("Offline") && second.shown.includes("Timed out."), second.shown);
@@ -402,7 +402,7 @@ test("the last picture stays when the service stops answering, and recovers", as
   await view.next();
   assert.match(view.nodes.notice.shown, /does not answer\. What you see is old: it is from/);
   assert.equal(view.nodes["printer-list"].children[0], card);
-  assert.ok(card.shown.includes("42 % done"));
+  assert.ok(card.shown.includes("42% done"));
   assert.equal(view.waits().length, 1);
   Object.assign(answers, running());
   await view.next();

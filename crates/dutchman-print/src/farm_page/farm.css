@@ -81,6 +81,7 @@ a:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
 [data-state="printing"], [data-state="busy"] { border-left-color: var(--busy); }
 [data-state="paused"], [data-state="attention"] { border-left-color: var(--wait); }
 [data-state="error"], [data-state="offline"] { border-left-color: var(--bad); }
+[data-check="needed"] { border-left-color: var(--wait); }
 [data-state="error"] .state, [data-state="offline"] .state { color: var(--bad); }
 [data-state="attention"] .state, [data-state="paused"] .state { color: var(--wait); }
 .rows { counter-reset: place; }
