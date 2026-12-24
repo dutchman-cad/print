@@ -4039,6 +4039,7 @@ mod tests {
         let safety = at(safety, 1_000_000);
         safety.poll_history(false).await.unwrap();
         assert!(outcomes(&safety, dir.path()).await.is_empty());
+        let old = "2026-01-01T00:00:00Z".to_owned();
         safety
             .history_pending
             .records
@@ -4046,7 +4047,15 @@ mod tests {
             .await
             .get_mut("job0")
             .unwrap()
-            .started_at = Some("2026-01-01T00:00:00Z".into());
+            .started_at = Some(old.clone());
+        // The restart waits for this execution, which it tells apart by its start time.
+        safety
+            .history_awaiting
+            .lock()
+            .unwrap()
+            .get_mut("job0")
+            .unwrap()
+            .0 = old;
         // An old print still gets ten minutes after a start for the network to come up.
         let safety = at(safety, 599);
         safety.poll_history(false).await.unwrap();

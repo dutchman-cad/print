@@ -4721,6 +4721,8 @@ async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_proc
             200,
         )
         .await;
+        // Reading the history waits for the write of the cleared bed.
+        accepted(&app, get("/api/v1/history"), 200).await;
         let history = dir.path().join("history.jsonl");
         let backup = dir.path().join("history.backup");
         std::fs::rename(&history, &backup).unwrap();
