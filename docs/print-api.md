@@ -1309,6 +1309,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Proxy reply is too large. Check proxy configuration. | Check `sent` |
 | Proxy requires authentication. Check proxy credentials. | Check `sent` |
 | Queue a prepared, ready service job. | Check `sent` |
+| Some parts may not fit on the bed of the printer preset, or may be too thin to print. Move the parts closer together, print them separately, or choose a larger printer. | Check `sent` |
 | Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again. | Check `sent` |
 | Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | Check `sent` |
 | Repetier-Server does not report a nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
@@ -1403,7 +1404,6 @@ does not say so, it adds “Nothing happened at the printer.”
 | The tracked job changed. Read fresh status before another action. | Nothing was sent |
 | The uploaded file differs from the reviewed file. Check its stored name, location, type, and size. | Check `sent` |
 | The uploaded file differs from the reviewed file. Prepare and review the job again. | Check `sent` |
-| They may not fit on the bed of the printer preset, or be too thin to print. Move the parts closer together, print them separately, or choose a larger printer. | Check `sent` |
 | This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |

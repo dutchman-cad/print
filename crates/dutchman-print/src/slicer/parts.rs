@@ -64,7 +64,8 @@ pub(super) fn wanted(info: &[u8], input: &Path) -> Option<usize> {
     let all = listed(info)?;
     let items = model_items(input).unwrap_or_default();
     if items.skipped == 0 {
-        return Some(all);
+        // Each item is at least one part, also if the slicer dropped it while reading.
+        return Some(all.max(items.printed));
     }
     // An assembly is one item but several parts, so then the number to take off is not known.
     if items.components {
@@ -73,9 +74,11 @@ pub(super) fn wanted(info: &[u8], input: &Path) -> Option<usize> {
     all.checked_sub(items.skipped)
 }
 
-/// How many parts OrcaSlicer should print and how many are on its plates, from its sliced 3MF.
-pub(super) fn plated(archive: &Path) -> (Option<usize>, Option<usize>) {
-    let wanted = model_items(archive).map(|items| items.printed);
+/// How many parts OrcaSlicer should print and how many are on its plates, from its sliced 3MF. The
+/// model itself counts too, for a part that was dropped while reading it.
+pub(super) fn plated(input: &Path, archive: &Path) -> (Option<usize>, Option<usize>) {
+    let given = model_items(input).map_or(0, |items| items.printed);
+    let wanted = model_items(archive).map(|items| items.printed.max(given));
     let printed = super::output::open_zip(archive).ok().and_then(|mut zip| {
         let list = zip.by_name(PLATES).ok()?;
         let mut count = 0usize;
@@ -124,6 +127,7 @@ fn items(model: impl Read) -> Option<Items> {
 fn tags(text: impl Read, mut each: impl FnMut(&[u8])) -> Option<()> {
     let mut reader = BufReader::new(text);
     let mut piece = Vec::new();
+    let mut comment = false;
     loop {
         piece.clear();
         let mut part = (&mut reader).take(MAX_TAG);
@@ -133,6 +137,12 @@ fn tags(text: impl Read, mut each: impl FnMut(&[u8])) -> Option<()> {
         let Some(inside) = piece.strip_suffix(b">") else {
             continue;
         };
+        // A comment may hold whole tags. It ends at the first `-->`.
+        comment = comment || inside.windows(4).any(|four| four == b"<!--");
+        if comment {
+            comment = !inside.ends_with(b"--");
+            continue;
+        }
         if let Some(tag) = inside.rsplit(|byte| *byte == b'<').next() {
             each(tag);
         }
@@ -182,7 +192,7 @@ pub(super) fn compare(
         let because = if missing == 1 { "it is" } else { "they are" };
         let others = if printed == 1 { "part is" } else { "parts are" };
         return Ok(Some(format!(
-            "{what}, because {because} not on the bed in this project. Only the other {others} printed."
+            "{what}, perhaps because {because} not on the bed in this project. Only the other {others} printed."
         )));
     }
     Err(format!("{what}. {}", super::failure::LEFT_OUT))
@@ -313,11 +323,11 @@ mod tests {
 
     #[test]
     fn parts_that_are_switched_off_are_not_expected() {
-        let text = "<?xml version=\"1.0\"?><model><!-- <item> --><object id=\"1\"/><build>\
+        let text = "<?xml version=\"1.0\"?><model><!-- <item/> <item printable=\"0\"/> --><!--a--><object id=\"1\"/><build>\
             <item objectid=\"1\"/><item objectid=\"1\" printable=\"1\" />\
             <item objectid=\"1\" printable=\"0\"/><itemized/></build></model>";
         let read = items(text.as_bytes()).unwrap();
-        assert_eq!((read.printed, read.skipped), (3, 1), "{read:?}");
+        assert_eq!((read.printed, read.skipped), (2, 1), "{read:?}");
         assert!(!read.components);
         let assembly = "<components><component objectid=\"1\"/></components>";
         assert!(items(assembly.as_bytes()).unwrap().components);
@@ -344,9 +354,9 @@ mod tests {
             "{refused}"
         );
         let note = compare("Example", Some(3), Some(1), true).unwrap().unwrap();
-        assert_eq!(note, "Example left out 2 of 3 parts, because they are not on the bed in this project. Only the other part is printed.");
+        assert_eq!(note, "Example left out 2 of 3 parts, perhaps because they are not on the bed in this project. Only the other part is printed.");
         let note = compare("Example", Some(3), Some(2), true).unwrap().unwrap();
-        assert_eq!(note, "Example left out 1 of 3 parts, because it is not on the bed in this project. Only the other parts are printed.");
+        assert_eq!(note, "Example left out 1 of 3 parts, perhaps because it is not on the bed in this project. Only the other parts are printed.");
         // Nothing would be printed at all.
         assert!(compare("Example", Some(3), Some(0), true).is_err());
     }

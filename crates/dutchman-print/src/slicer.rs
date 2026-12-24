@@ -378,6 +378,9 @@ impl Slicer {
                         .parts;
                     notes.extend(parts::compare("PrusaSlicer", wanted, printed, placed)?);
                     notes.extend(centered.then(parts::centered_note));
+                } else if model == ModelKind::ThreeMf {
+                    // CuraEngine is not asked about the parts.
+                    notes.extend(parts::compare("CuraEngine", None, None, true)?);
                 }
                 let prepared = output::finish(&input, &gcode, &archive, kind, false)?;
                 return Ok((prepared, 1, notes));
@@ -387,7 +390,7 @@ impl Slicer {
             let plate = plates.first().copied().unwrap_or(1);
             let mut notes = Vec::new();
             if model == ModelKind::ThreeMf {
-                let (wanted, printed) = parts::plated(&archive);
+                let (wanted, printed) = parts::plated(&input, &archive);
                 let placed = parts::placed(&input);
                 notes.extend(parts::compare("OrcaSlicer", wanted, printed, placed)?);
             }
