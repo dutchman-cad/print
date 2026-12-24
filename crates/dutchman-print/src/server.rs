@@ -392,11 +392,18 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     if matches!(*request.method(), Method::POST | Method::DELETE)
-        && !hardening::allowed_origin(request.headers(), &app.config.public_origin)
+        && !crate::own_names::sent_from_here(request.headers(), &app.config.public_origin)
     {
         return (
             StatusCode::FORBIDDEN,
             "Use this server's origin or a configured public origin.",
+        )
+            .into_response();
+    }
+    if crate::own_names::plain_form(&request) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            crate::own_names::JSON_ONLY,
         )
             .into_response();
     }

@@ -673,6 +673,96 @@ async fn a_site_that_points_its_name_here_reads_and_sends_nothing() {
     assert_eq!(send(&app, get("/api/v1/printers")).await.0, StatusCode::OK);
 }
 
+/// A page elsewhere can send to this computer's address itself. Its browser says where it is from,
+/// or the body is a plain form.
+#[tokio::test]
+async fn a_page_elsewhere_sends_no_command_to_this_address() {
+    const HOST: &str = "127.0.0.1:8730";
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut open = settings(dir.path(), clock.clone());
+    open.public_origin = vec!["https://cad.example.org".into()];
+    let app = router(simulation(clock), open);
+    let clear = json!({"action": "clear", "printer": "demo"}).to_string();
+    let asked = |path: &str, headers: &[(&str, &str)], body: &str| {
+        let mut request = Request::post(path).header(header::HOST, HOST);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    };
+    let json = ("content-type", "application/json");
+    let paths = [
+        "/api/v1/confirmations",
+        "/api/v1/printers/demo/stop",
+        "/api/v1/jobs",
+        "/api/v1/queue",
+    ];
+    for from in [
+        ("origin", "http://evil.example"),
+        ("origin", "http://127.0.0.1:3000"),
+        ("origin", "null"),
+        ("referer", "http://evil.example/page"),
+        ("referer", "http://127.0.0.1:3000/"),
+        ("referer", "about:blank"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        for path in paths {
+            let (status, ..) = send(&app, asked(path, &[json, from], &clear)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {from:?}");
+        }
+    }
+    // What a page may send without the browser asking this service first.
+    for kind in [
+        Some("application/x-www-form-urlencoded"),
+        Some("multipart/form-data; boundary=x"),
+        Some("text/plain"),
+        Some("text/plain; note=application/json"),
+        None,
+    ] {
+        let headers: Vec<_> = kind
+            .map(|kind| ("content-type", kind))
+            .into_iter()
+            .collect();
+        for path in [
+            "/api/v1/confirmations",
+            "/api/v1/printers/demo/stop",
+            "/api/v1/queue",
+        ] {
+            let (status, _, body) = send(&app, asked(path, &headers, &clear)).await;
+            assert_eq!(
+                status,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{path} {kind:?}"
+            );
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Send this request with Content-Type: application/json, or without a body."
+            );
+        }
+    }
+    // Programs name no page, and the service's own pages are welcome.
+    for headers in [
+        vec![json],
+        vec![("content-type", "application/json; charset=utf-8")],
+        vec![json, ("referer", "http://127.0.0.1:8730/farm")],
+        vec![
+            json,
+            ("origin", "http://127.0.0.1:8730"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        vec![json, ("referer", "https://cad.example.org/farm?x=1")],
+    ] {
+        let issued = send(&app, asked("/api/v1/confirmations", &headers, &clear)).await;
+        assert_eq!(issued.0, StatusCode::CREATED, "{headers:?}");
+    }
+    // Without a body and without a type, only the confirmation is missing.
+    let (status, ..) = send(&app, asked("/api/v1/printers/demo/stop", &[], "")).await;
+    assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_ne!(status, StatusCode::FORBIDDEN);
+}
+
 /// A browser sends a password only to the address it was typed for, so the name does not matter.
 #[tokio::test]
 async fn a_password_allows_any_name() {
