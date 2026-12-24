@@ -4,10 +4,60 @@
 //! service for a part of that page, which could read the jobs and send commands. A password keeps
 //! it out, because a browser sends it to the real address only. Without one, the name must be known.
 
-use axum::http::{header, uri::Authority, HeaderMap, Uri};
+use axum::body::HttpBody as _;
+use axum::extract::Request;
+use axum::http::{header, uri::Authority, HeaderMap, HeaderValue, Method, Uri};
 use std::sync::OnceLock;
 
 pub(crate) const REFUSAL: &str = "Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address.";
+
+pub(crate) const JSON_ONLY: &str =
+    "Send this request with Content-Type: application/json, or without a body.";
+
+/// Whether the request comes from a program or from one of this service's own pages. A page
+/// elsewhere can also send to this computer's address, but its browser then says where from.
+pub(crate) fn sent_from_here(headers: &HeaderMap, public_origin: &[String]) -> bool {
+    let from =
+        |headers: &HeaderMap| dutchman_serve::hardening::allowed_origin(headers, public_origin);
+    from(headers)
+        && headers.get_all(header::ORIGIN).iter().count() <= 1
+        && headers.get_all(header::REFERER).iter().all(|page| {
+            let Some(origin) = page
+                .to_str()
+                .ok()
+                .and_then(|page| page.parse::<Uri>().ok())
+                .and_then(|page| Some(format!("{}://{}", page.scheme_str()?, page.authority()?)))
+                .and_then(|origin| HeaderValue::from_str(&origin).ok())
+            else {
+                return false;
+            };
+            let mut same = HeaderMap::new();
+            if let Some(host) = headers.get(header::HOST) {
+                same.insert(header::HOST, host.clone());
+            }
+            same.insert(header::ORIGIN, origin);
+            from(&same)
+        })
+}
+
+/// Whether a command has a body that any web page may send without asking first, such as a form.
+/// Uploads take files instead of JSON, and check their own types.
+pub(crate) fn plain_form(request: &Request) -> bool {
+    if !matches!(*request.method(), Method::POST | Method::DELETE)
+        || ["/api/v1/jobs", "/slicer/api/files/local"].contains(&request.uri().path())
+    {
+        return false;
+    }
+    let mut kinds = request.headers().get_all(header::CONTENT_TYPE).iter();
+    match (kinds.next(), kinds.next()) {
+        (None, _) => !request.body().is_end_stream(),
+        (Some(kind), None) => !kind.to_str().is_ok_and(|kind| {
+            let kind = kind.split(';').next().unwrap_or_default();
+            kind.trim().eq_ignore_ascii_case("application/json")
+        }),
+        _ => true,
+    }
+}
 
 /// Whether the request names this computer or a configured public origin.
 pub(crate) fn known(headers: &HeaderMap, public_origin: &[String]) -> bool {
