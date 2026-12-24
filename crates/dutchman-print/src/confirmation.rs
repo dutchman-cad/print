@@ -27,10 +27,12 @@ impl Observation {
     /// Whether the printer is still in the situation the person confirmed. Start and clear
     /// need the same observation; pause, resume and cancel need the same state and job, since
     /// progress and temperatures move while a print runs and stopping it must stay possible.
+    /// Stop needs only the same job: it may go from heating to printing, or pause, meanwhile.
+    /// Whether that job is still live is checked again before anything is sent.
     fn matches(&self, confirmed: &Observation, action: &str) -> bool {
         match action {
             "pause" | "resume" | "cancel" | "stop" => {
-                self.state == confirmed.state
+                (action == "stop" || self.state == confirmed.state)
                     && self.job_id == confirmed.job_id
                     && self.job_name == confirmed.job_name
                     && self.job_path == confirmed.job_path
@@ -261,13 +263,10 @@ impl Confirmations {
                 }) && printer.state != PrinterState::Offline
             }
             "stop" => {
+                if job.is_none() && !printer.has_live_job() {
+                    return Err(printer.nothing_to_stop());
+                }
                 job.is_none()
-                    && printer.job_id.is_some()
-                    && printer.job_name.is_some()
-                    && matches!(
-                        printer.state,
-                        PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
-                    )
             }
             "pause" => job.is_none() && printer.state == PrinterState::Printing,
             "resume" => {
@@ -315,9 +314,14 @@ impl Confirmations {
             "resume" => "Resume printing",
             _ => "Acknowledge the checked, clear bed",
         };
+        let unnamed = printer.job_name.as_deref().unwrap_or_default().is_empty();
         let name = job
             .as_ref()
             .map(|j| format!(" '{}'", j.name))
+            .or_else(|| {
+                (intent.action == "stop" && unnamed)
+                    .then(|| " a job whose name is not known".to_owned())
+            })
             .or_else(|| printer.job_name.as_ref().map(|n| format!(" '{n}'")))
             .unwrap_or_default();
         let detail = printer
@@ -794,7 +798,6 @@ mod coverage_tests {
                 Some("Part"),
             ),
             ("stop", PrinterState::Printing, None, None, Some("Part")),
-            ("stop", PrinterState::Printing, None, Some("live"), None),
             ("stop", PrinterState::Idle, None, Some("live"), Some("Part")),
         ] {
             let mut printer = crate::backend::coverage_tests::printer();
@@ -813,10 +816,205 @@ mod coverage_tests {
                     .await
                     .unwrap_err()
                     .to_string(),
-                "This action is not possible now. Read fresh status and check bed clearance.",
+                match (action, job, identity) {
+                    ("stop", None, None) => NO_IDENTITY,
+                    ("stop", None, Some(_)) => NO_JOB,
+                    _ => "This action is not possible now. Read fresh status and check bed clearance.",
+                },
                 "{action}, {state}, {job:?}, {identity:?}, {name:?}"
             );
             assert!(c.ledger.lock().await.is_none());
+        }
+    }
+
+    async fn review(printer: Printer, action: &str) -> Result<Challenge, Error> {
+        let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+        let c = Confirmations::new(None);
+        let input = Intent {
+            action: action.into(),
+            ..intent()
+        };
+        let result = c
+            .issue(&safety, input, Duration::ZERO, Duration::from_secs(60))
+            .await;
+        assert_eq!(c.ledger.lock().await.is_some(), result.is_ok());
+        result
+    }
+    const NO_JOB: &str = "No print job is running on this printer. Nothing was sent.";
+    const NO_IDENTITY: &str = "This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.";
+    const NOT_READ: &str = "The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.";
+
+    #[tokio::test]
+    async fn stop_review_needs_a_live_job_id_but_not_a_name() {
+        use PrinterState::*;
+        for state in [Idle, Printing, Paused, Attention, Busy, Error, Offline] {
+            for id in [None, Some("live")] {
+                for name in [None, Some(""), Some("Part")] {
+                    let mut printer = crate::backend::coverage_tests::printer();
+                    printer.state = state;
+                    printer.job_id = id.map(str::to_owned);
+                    printer.job_name = name.map(str::to_owned);
+                    let result = review(printer, "stop").await;
+                    let case = format!("{state}, {id:?}, {name:?}");
+                    let refusal = match (state, id) {
+                        (Offline, _) => NOT_READ,
+                        (Idle, _) => NO_JOB,
+                        (_, None) => NO_IDENTITY,
+                        _ => {
+                            let named = if name == Some("Part") {
+                                "'Part'"
+                            } else {
+                                "a job whose name is not known"
+                            };
+                            assert_eq!(
+                                result.unwrap().summary,
+                                format!(
+                                    "Stop printing {named} on Printer ({state}, job live, 12%)?"
+                                ),
+                                "{case}"
+                            );
+                            continue;
+                        }
+                    };
+                    match result {
+                        Err(super::Error::NotSent(message)) => {
+                            assert_eq!(message, refusal, "{case}")
+                        }
+                        other => panic!("{case}: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_review_ignores_the_identity_of_an_ended_job() {
+        for (state, detail) in [
+            (PrinterState::Error, "FINISH; HMS 0300-0100-0001-0001"),
+            (PrinterState::Error, "FAILED"),
+            (PrinterState::Error, "COMPLETED; Error 3: synthetic"),
+            (PrinterState::Error, "halted"),
+            (PrinterState::Busy, "FILE_TRANSFERRING; box 25 °C"),
+        ] {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = state;
+            printer.detail = Some(detail.into());
+            printer.job_id = Some("last".into());
+            let error = review(printer, "stop").await.unwrap_err();
+            assert!(
+                matches!(error, Error::NotSent(ref m) if m == NO_JOB),
+                "{detail}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn busy_and_error_open_no_other_action() {
+        for state in [PrinterState::Busy, PrinterState::Error] {
+            for action in ["start", "pause", "resume", "clear"] {
+                let mut printer = crate::backend::coverage_tests::printer();
+                printer.state = state;
+                printer.job_id = Some("live".into());
+                printer.job_name = Some("Part".into());
+                printer.needs_clearing = Some(false);
+                assert_eq!(
+                    review(printer, action).await.unwrap_err().to_string(),
+                    "This action is not possible now. Read fresh status and check bed clearance.",
+                    "{action}, {state}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn busy_stop_is_refused_when_the_job_changed_after_review() {
+        let mut printer = crate::backend::coverage_tests::printer();
+        printer.state = PrinterState::Busy;
+        printer.job_id = Some("live".into());
+        printer.job_name = None;
+        let input = Intent {
+            action: "stop".into(),
+            ..intent()
+        };
+        for change in ["none", "id", "name", "gone"] {
+            let c = Confirmations::new(None);
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer.clone(), None)));
+            let challenge = c
+                .issue(
+                    &safety,
+                    input.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(60),
+                )
+                .await
+                .unwrap();
+            let mut now = printer.clone();
+            match change {
+                "id" => now.job_id = Some("next".into()),
+                "name" => now.job_name = Some("Next".into()),
+                "gone" => now.job_id = None,
+                _ => {}
+            }
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(now, None)));
+            let result = c
+                .consume(&safety, &challenge.id, &input, None, Duration::ZERO)
+                .await;
+            if change == "none" {
+                assert_eq!(result.unwrap().job_id.as_deref(), Some("live"));
+                // One confirmation sends one Stop.
+                assert!(matches!(
+                    c.consume(&safety, &challenge.id, &input, None, Duration::ZERO)
+                        .await,
+                    Err(Error::NotSent(_))
+                ));
+            } else {
+                assert!(matches!(result, Err(Error::NotSent(_))), "{change}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_stop_survives_a_state_change_of_the_same_job() {
+        use PrinterState::*;
+        for (action, before, after) in [
+            ("stop", Busy, Printing),
+            ("stop", Printing, Paused),
+            ("stop", Printing, Error),
+            ("pause", Printing, Busy),
+            ("resume", Paused, Printing),
+        ] {
+            let mut printer = crate::backend::coverage_tests::printer();
+            printer.state = before;
+            printer.job_id = Some("live".into());
+            printer.job_name = Some("Part".into());
+            let input = Intent {
+                action: action.into(),
+                ..intent()
+            };
+            let c = Confirmations::new(None);
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer.clone(), None)));
+            let challenge = c
+                .issue(
+                    &safety,
+                    input.clone(),
+                    Duration::ZERO,
+                    Duration::from_secs(60),
+                )
+                .await
+                .unwrap();
+            printer.state = after;
+            let safety = Safety::new(std::sync::Arc::new(Telemetry(printer, None)));
+            let result = c
+                .consume(&safety, &challenge.id, &input, None, Duration::ZERO)
+                .await;
+            if action == "stop" {
+                assert_eq!(result.unwrap().state, after, "{before} to {after}");
+            } else {
+                assert!(
+                    matches!(result, Err(super::Error::NotSent(_))),
+                    "{action}, {before} to {after}"
+                );
+            }
         }
     }
 

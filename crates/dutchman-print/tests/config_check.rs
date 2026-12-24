@@ -80,9 +80,14 @@ fn both(root: &Path, text: &str, code: i32) -> Value {
 
 fn clean(out: &Output) {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(out));
-    for secret in SECRETS {
-        assert!(!text.contains(secret), "{secret} in {text}");
-    }
+    // A failure names the secret by its place in the list and prints neither it nor the output.
+    let shown: Vec<usize> = (0..SECRETS.len())
+        .filter(|&index| text.contains(SECRETS[index]))
+        .collect();
+    assert!(
+        shown.is_empty(),
+        "the output shows these entries of SECRETS: {shown:?}"
+    );
 }
 
 fn problem(report: &Value, index: usize, part: &str) {

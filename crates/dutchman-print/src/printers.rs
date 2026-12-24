@@ -2700,6 +2700,7 @@ mod locking_tests {
             },
             slicer: None,
             slicers: BTreeMap::new(),
+            notify: None,
             printers: Vec::new(),
         };
         let backend = Printers::new(config).unwrap().with_store(path);

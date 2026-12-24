@@ -323,6 +323,7 @@ fn copy_config(config: &Config) -> Config {
         },
         slicer: config.slicer.clone(),
         slicers: config.slicers.clone(),
+        notify: config.notify.clone(),
         printers: config.printers.clone(),
     }
 }
@@ -411,6 +412,7 @@ impl Control {
                 .unwrap(),
             ),
             slicers: Default::default(),
+            notify: None,
             printers: vec![dutchman_print::config::Printer {
                 kind: Some("bambu".into()),
                 id: "bambu".into(),
@@ -1301,6 +1303,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
             timeout_seconds: 600,
         }),
         slicers: Default::default(),
+        notify: None,
         printers: vec![dutchman_print::config::Printer {
             kind: Some("bambu".into()),
             id: "bambu".into(),
@@ -1813,4 +1816,24 @@ async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
         c.backend.shutdown().await.unwrap();
     };
     tokio::join!(case("stop"), case("pause"), case("resume"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_reaches_a_job_with_a_serious_alert_but_not_a_finished_one() {
+    let c = Control::new().await;
+    let report = |state| json!({"print":{"gcode_state":state,"subtask_name":"External cube","gcode_start_time":123,"hms":[{"attr":256,"code":1}]}});
+    c.report(report("FINISH")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    let refusal = c.machine("stop", None).await.unwrap_err();
+    assert!(
+        refusal.contains("No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.report(report("RUNNING")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    c.machine("stop", None).await.unwrap();
+    let commands = c.fake.commands.lock().await;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["print"]["command"], "stop");
 }
