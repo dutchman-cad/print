@@ -959,7 +959,7 @@ async fn create_in(
             .await
             .map_err(backend_error)?;
     }
-    let preview = keep_preview(estimate.preview, &dir).await;
+    let preview = keep_preview(estimate.preview, dir).await;
 
     let mut saved = app.saved.lock().await;
     if saved.len() >= 5000 {
