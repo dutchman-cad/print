@@ -383,6 +383,14 @@ build_volume = [250, 250, 300]
 build_volume_origin = [-125, -125]
 ```
 
+Three more optional settings matter only when a sliced file may go to
+[another, identical printer](farm.md#sliced-files-on-several-printers): `plate_type`, the build
+plate on the printer as sliced files name it; `nozzle_type`, the kind of nozzle fitted, if the
+printer does not report it; and `setup`, your word that printers with the same
+name have the same firmware and settings. Each is a name of at most 128 bytes. A sliced file for a
+printer with a `filament_profile` also asks you, at Start, to check that this filament is loaded
+(not on a Bambu, which reports it).
+
 The height always starts at Z 0. The volume is a box: on a round bed, Print does not notice a move
 in the corners, and the estimate says so if zero is inside the bed. `config-check` shows the volume. After changing it, restart Print; a job prepared
 before the change is not started, so add the file again.
@@ -502,6 +510,8 @@ A file for another model is refused, and the message gives both names and the li
 changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
 started, so add the file again. A file that names no model is accepted, and the estimate and the
 Start question say that it could not be compared. Files that Print slices itself are not compared.
+In the [queue](#print-farm-queue), the name also decides which other printers may take the file with
+`--target any`.
 
 **Material.** Print does not compare the file with the printer's material, and the estimate and the
 Start question say so. For a Bambu printer, the material is compared with the loaded filament, but
@@ -3422,8 +3432,10 @@ every printer first. Control characters in names are shown as spaces.
 `add` uploads through the existing preparation route using `--printer`'s presets;
 The queued job is named after the file (`bracket.3mf`), so its Start question says which
 part it is. `--target` is a printer id or `any` (the default for a model). An
-[already sliced file](#already-sliced-files) can only go to `--printer`, which is then the default:
-nothing compares it with another printer, so any other target, `any`, and `--profile` are refused.
+[already sliced file](#already-sliced-files) goes to `--printer` by default. If it names a printer
+model, `--target any` or another printer's id lets it go to other printers of the same kind that it
+was sliced for; see [Sliced files on several printers](farm.md#sliced-files-on-several-printers).
+A file that names no model is refused for another target, and `--profile` is refused for every one.
 Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.

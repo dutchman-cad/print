@@ -2085,6 +2085,27 @@ async fn sliced_gcode_sends_the_bytes_that_were_checked() {
     sliced::sends_the_checked_bytes(f.config(), "/rr_filelist").await;
 }
 
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn a_shared_file_waits_until_both_printers_have_a_setup_name() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    for named in [0, 1] {
+        twin::waits_without_setup(twin::pair(a.config(), b.config()), named).await;
+    }
+}
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+    offered.dispatch().await;
+    assert!(a.commands().await.is_empty());
+    assert!(!b.commands().await.is_empty());
+}
+
 #[tokio::test]
 async fn stop_reaches_a_live_file_while_busy_but_not_after_an_emergency_stop() {
     let f = Fake::new().await;

@@ -62,6 +62,7 @@ pub struct Simulated {
     sliced_only: BTreeSet<String>,
     /// Printers whose configured external job has been stopped.
     ended_external: Mutex<BTreeSet<String>>,
+    fits: crate::sliced_fit::Fits,
 }
 
 /// Identity of the job a scenario printer reports without Print having started it.
@@ -91,6 +92,7 @@ impl Simulated {
             printers: config.printers,
             jobs: Mutex::new(BTreeMap::new()),
             ended_external: Mutex::new(BTreeSet::new()),
+            fits: Default::default(),
             clock,
         })
     }
@@ -468,6 +470,31 @@ impl Backend for Simulated {
     }
     fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
         crate::sliced::check_gcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
+
+    fn check_sliced<'a>(
+        &'a self,
+        files: &'a str,
+        file: &'a Path,
+        _source: &'a str,
+        printer: &'a str,
+        options: &'a Options,
+        fresh: bool,
+    ) -> Reply<'a, ()> {
+        Box::pin(async move {
+            if self.offline(printer) {
+                return Err(Error::Unavailable);
+            }
+            let config = self.config(printer).ok_or(Error::NotFound)?;
+            if let Some(answer) = self.fits.known(files, printer, "").filter(|_| !fresh) {
+                return answer.map_err(Error::Refused);
+            }
+            let result = crate::sliced_fit::check(file, options, config, |_, _| Ok(())).await;
+            self.fits.keep(files, printer, "", result)
+        })
+    }
+    fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
+        self.fits.last(files, printer)
     }
 
     fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {

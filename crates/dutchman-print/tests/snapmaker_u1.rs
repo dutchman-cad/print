@@ -823,3 +823,16 @@ async fn a_fresh_slice_outside_the_build_volume_is_refused() {
         }
     }
 }
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    let (a, b) = (u1().await, u1().await);
+    let offered = twin::offer(twin::pair(config(&a), config(&b))).await;
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+    offered.dispatch().await;
+    assert!(a.commands().await.is_empty());
+    assert!(!b.commands().await.is_empty());
+}

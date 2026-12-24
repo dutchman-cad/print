@@ -1145,6 +1145,21 @@ impl Backend for Safety {
     fn queue_setup(&self, printer: &str) -> Option<String> {
         self.inner.queue_setup(printer)
     }
+    fn check_sliced<'a>(
+        &'a self,
+        files: &'a str,
+        file: &'a Path,
+        source: &'a str,
+        printer: &'a str,
+        options: &'a Options,
+        fresh: bool,
+    ) -> Reply<'a, ()> {
+        self.inner
+            .check_sliced(files, file, source, printer, options, fresh)
+    }
+    fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
+        self.inner.sliced_fit(files, printer)
+    }
 
     fn controls(&self, printer: &str) -> Vec<&'static str> {
         self.inner.controls(printer)
