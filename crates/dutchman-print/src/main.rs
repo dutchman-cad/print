@@ -83,9 +83,11 @@ enum Command {
     Init(Box<dutchman_print::init::Flags>),
     /// List printers that announce themselves on the local network.
     ///
-    /// Sends the standard multicast DNS question (RFC 6762) for OctoPrint and Moonraker to the
-    /// local network, repeats it while listening, and reads the answers. It never connects to,
-    /// signs in to, or commands a device.
+    /// Sends the standard multicast DNS question (RFC 6762) for OctoPrint and Moonraker printers
+    /// and for devices with a web page to the local network, repeats it while listening, and
+    /// reads the answers. Without --identify it never connects to, signs in to, or commands a
+    /// device. With --identify it also sends plain GET requests, without a key, to devices with
+    /// a web page; it still never signs in to or commands one.
     Find(dutchman_print::find::Flags),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {

@@ -84,8 +84,8 @@ the network or read a Bambu printer's certificate when you ask for it. To add ea
 [`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
 [print.md](print.md). To look up addresses, run
 [`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
-printers that announce themselves, marks those already in the config, and shows the `init --add`
-command for the rest. The slicer rules (named `[slicers.<name>]` tables, which kind each
+printers that announce themselves, and with `--identify` also PrusaLink and Duet printers. It marks
+those already in the config, and shows the `init --add` command for the rest. The slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
 [Config](print.md#config).
 
