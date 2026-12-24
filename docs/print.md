@@ -202,7 +202,7 @@ name = "Workbench demo"
 model = "Example printer"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 ```
 
 Profile values are names already installed in the slicer, including its system presets
@@ -242,6 +242,15 @@ Prusa and `io.github.softfever.OrcaSlicer`, then `com.orcaslicer.OrcaSlicer`, fo
 Both Orca IDs are public; the newer ID is listed on
 [Flathub](https://github.com/flathub/com.orcaslicer.OrcaSlicer).
 These exports are executable launcher scripts and receive the same slicer arguments.
+
+**A slicer installed as a Flatpak.** Print finds PrusaSlicer or OrcaSlicer without a `path`, or set
+`path` to one of the launchers above. A Flatpak sees only your home folder and removable media, and
+PrusaSlicer's launcher reports success even when slicing failed. So when `flatpak` is on PATH, Print
+starts the same app with `flatpak run` and shares only the job folder and `datadir` with it. If you
+set `path` to a wrapper script of your own, let the script share Print's data folder
+(`--filesystem=<folder>`), or set `--data-dir` to a folder below your home folder: the default is in
+the temporary folder, which a Flatpak does not see.
+
 For other locations, including AppImages, set `slicer.path` to the executable file.
 A missing executable error tells you to set that field. Relative paths use the companion's
 working folder. `datadir` selects the slicer's data folder; otherwise the slicer uses its
@@ -329,7 +338,8 @@ settings files. Orca CLI settings files need inherited values resolved. Dutchman
 catalog, and writes merged settings into the private job folder. Child values override
 parent values. Chains are limited to 32 presets; cycles, missing parents, ambiguous
 parents and merged settings above 1 MiB produce an error. The 64 MiB read limit includes
-inheritance reads. Profile lookup failures ask you to check names, inheritance and
+inheritance reads. Printer model descriptions, which OrcaSlicer keeps in the same folder as the
+printer presets, are not presets and are left out. Profile lookup failures ask you to check names, inheritance and
 `slicer.datadir` without printing profile values or searched local directories.
 
 Backends choose plain text G-code or a 3MF containing `Metadata/plate_1.gcode`.
@@ -337,11 +347,58 @@ PrusaSlicer runs with binary G-code off. Its G-code can be packaged with an inpu
 Orca receives an export filename relative to `--outputdir` and exports a sliced 3MF, from which plain G-code can also be retained. The simulator
 chooses plain G-code. Preparation never starts a print.
 
+### What OrcaSlicer's command line needs
+
+These come from trying OrcaSlicer 2.3.0; its Linux Flatpak calls itself 2.0.0 in the package and
+01.10.01.50 in its help.
+
+- **Extruder reset.** It refuses a printer preset with relative extrusion that has no `G92 E0` in
+  its layer-change G-code, including its own `Bambu Lab A1 0.4 nozzle`. Print adds `G92 E0` to the
+  before-layer-change G-code in the job's copy of such a preset. With relative extrusion the
+  command moves nothing. The installed preset stays as it is.
+- **Its own projects.** It refuses a 3MF project that OrcaSlicer 2.3.0 saved as made by a newer
+  version. When it says so, Print runs it once more with `--allow-newer-file=1`, and the
+  estimate and the Start question say that this was needed. If a newer slicer did save the
+  project, settings that yours does not know may be left out.
+- **Several plates.** It slices every plate of a project, and Print uses the first. The estimate
+  and the Start question say so. For another plate, export it from OrcaSlicer as a sliced file.
+  A project with an empty plate is refused; delete the empty plate.
+- **Position.** It may move the parts: a single part lands in the middle of the bed, wherever it
+  was in the file.
+- **Presets that do not fit together.** It refuses a print preset made for another printer, and
+  Print says so. It does not refuse a filament preset made for another printer, so check that name.
+- **Previews.** It needs a display to draw the plate picture. Without one, as in a service or over
+  SSH, it slices normally and the job has no preview.
+- **Flatpak.** Print shares the job folder with it; see
+  [a slicer installed as a Flatpak](#slicer) for wrapper scripts.
+
+For a real printer, a failed preparation shows only what to do next, because the slicer's own
+output can hold private paths. To see that output, prepare the file with the
+[simulator](#slicer) and `slice = true`.
+
 ### STL files
 
 `print`, `check --prepare`, `queue add`, and both upload forms take an `.stl` as well as a
 `.3mf` when a slicer is configured (for the simulator, `backend.slice = true`). Binary and
 text STL both work, including binary files whose header starts with `solid`.
+PrusaSlicer puts an STL in the middle of the bed. It leaves the parts of a 3MF where the file has
+them. PrusaSlicer 2.9.8 leaves out a part that is off the bed, and OrcaSlicer 2.0.0 one that fits on
+no plate; neither says so. So for a 3MF, Print compares the parts of the model with those in the
+sliced file:
+
+- **From a CAD program.** For PrusaSlicer, the model is put in the middle of the bed of the printer
+  preset, and the estimate and the Start question say so. Its parts keep their places next to each
+  other. If a part is missing in the sliced file, the job is refused. The error says how many are
+  missing; for a real printer it says only what to do.
+- **A project that a slicer saved** is not moved. If parts are missing, the estimate and the Start
+  question say how many are not printed. If none is left, the job is refused.
+- Parts that are switched off in the file do not count.
+- If the numbers cannot be compared, the estimate and the Start question say so. With CuraEngine they
+  never are.
+
+For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few seconds
+more for a 3MF. A 3MF without slicer settings, such as a plain export from a slicer, counts as one
+from a CAD program.
 
 An STL holds only triangles, so check two things that a 3MF would carry:
 
@@ -364,7 +421,9 @@ Bambu printers need a sliced 3MF. OrcaSlicer writes that itself, so an STL works
 Packaging G-code from PrusaSlicer or CuraEngine into a 3MF needs an input 3MF; making one from
 an STL is not supported yet.
 
-STL preparation is tested with a fake slicer only, not yet with the real slicers.
+With OrcaSlicer 2.3.0, STL and 3MF files were prepared for a Bambu Lab A1, a P1S, and a Klipper
+printer, without a printer. STL and 3MF files were also prepared with PrusaSlicer 2.9.8. Preparation
+with CuraEngine is tested with a fake slicer only.
 
 ### Build volume
 
@@ -452,7 +511,9 @@ comments. Print refuses:
   the `.gcode` file.
 - A `.bgcode` file that cannot be read in full. The message says why.
 - G-code with characters other than plain ASCII outside a comment, such as an `M117` message with
-  accents, or text that is not UTF-8. The message names the line to correct.
+  accents, or text that is not UTF-8. The message names the line to correct. Object names that a
+  slicer takes from the model's file name may have them: `M486 AWürfel.stl`, or `NAME='Würfel_stl'` in
+  Klipper's `EXCLUDE_OBJECT` commands.
 - A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
   G-code, add the comment line `; nozzle_diameter = 0.4` with the size the file is sliced for,
   then export it again.
@@ -538,7 +599,16 @@ number is refused for every other file and printer.
 For other printers, a sliced 3MF is treated as a project and sliced again. In the queue, an already
 sliced file stays with [the printer it was added for](#print-farm-queue).
 
-This is tested with made-up files and simulated printers, not yet with files from real slicers.
+Files that OrcaSlicer 2.3.0 sliced were started on simulated Bambu and Klipper printers: with one
+plate, with three, with two of three plates sliced, and with accents in a preset name. Files from
+other slicers, and any file on a real printer, are not tested yet.
+
+Text and binary files from PrusaSlicer 2.9.8 were tried with simulated printers: MINI, MK4, and MK4S
+presets, preset and model names with accents, arcs, `M117` messages, and a filament change (`M600`).
+The commands unpacked from each `.bgcode` file were the same as in the text file. Not tried: files
+with thumbnails, because its command line wrote none. Files that OrcaSlicer 2.3.0 sliced were started
+on simulated Bambu and Klipper printers: with one plate, with three, with two of three plates sliced,
+and with accents in a preset name. No file has been tried on a real printer yet.
 
 ### Upload from a slicer
 
@@ -609,9 +679,11 @@ does not begin.
 
 Estimates come from the slicer's own G-code comments: time, filament length in mm, weight
 in g, and layer count when present. Unavailable values remain absent in JSON and display
-as `unavailable` on the command line. A plate PNG or a G-code thumbnail is kept for the
-preview route, which always serves PNG. Only the first and last 256 KiB of G-code are inspected
-for comments and thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
+as `unavailable` on the command line. PrusaSlicer 2.9.8 writes no layer count, so Print counts the
+layer changes in the file; for parts printed one after another, the layers of each are added. Run by
+Print, it makes no thumbnail, so its jobs have none. A plate PNG or a G-code thumbnail is kept for the
+preview route, which always serves PNG. Only the first and last 256 KiB of G-code are inspected for
+the other comments and thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
 5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
 corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
 plate preview path is inspected; malformed G-code thumbnails do not hide later valid
@@ -627,12 +699,19 @@ has been tested with made-up pictures only, not yet with a real slicer's file.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
-messages show at most 20 lines from each. Timeout and request cancellation kill the child.
+messages show at most 20 lines from each, and 400 characters of a line. For PrusaSlicer's messages
+about a missing or unsuitable preset, a model that does not fit on the bed, or a model it cannot
+read, the error also says what to do. It also says when the slicer crashed: PrusaSlicer 2.9.8 did so
+on 3MF parts that touch each other, and the same parts as one STL worked. A slicer that reports success but writes no G-code is an error
+too. Timeout and request cancellation kill the child.
 Slicer diagnostics may contain local file paths and profile names.
 
 The command lines follow the public [PrusaSlicer profile selection documentation](https://github.com/prusa3d/PrusaSlicer/releases/tag/version_2.8.0-alpha5)
 and [OrcaSlicer CLI documentation](https://github.com/OrcaSlicer/OrcaSlicer/wiki/cli_mode).
 Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
+Print was tried with PrusaSlicer 2.9.8 (the Linux Flatpak). To repeat that with your own copy, run
+`scripts/try-real-prusaslicer.sh <dutchman-print program>` from the source folder. It uses invented
+shapes, its own data folder, and simulated printers.
 
 ### Preset names
 
@@ -666,8 +745,10 @@ folder is reported with the setting to change.
   found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
   not finished; the list says so.
   The bundle section names were checked against the PrusaSlicer 2.9.8 `PrusaResearch.ini`.
-  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote, whether its
-  command line accepts an old name, and which preset it picks when two share a name.
+  Tried with its command line: an old name is refused, so set the new one; a filament that is not
+  enabled is still used if it fits the printer preset; and when one of your filaments has the name of
+  a built-in one, the built-in one is used, so give yours another name.
+  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote.
 - Cura: it uses settings files, not preset names.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
@@ -2149,21 +2230,16 @@ The temporary Prusa data folder registers the MINI model and PLA filament in
 presets selected. Set up the required printer and filament in PrusaSlicer before using
 your own data folder.
 
-The installed legacy Orca Flatpak reports 2.0.0 in its package metadata and
-`OrcaSlicer-01.10.01.50` in CLI help. Its bundled `Bambu Lab A1 0.4 nozzle`,
-`0.20mm Standard @BBL A1`, and `Generic PLA @BBL A1` presets fail validation: relative
-extrusion is enabled, but `before_layer_change_gcode` is empty. Orca asks for `G92 E0`
-to reset extrusion at every layer and exits with status 205 before slicing; Dutchman
-reports this slicer failure with exit status 1.
+For OrcaSlicer, `scripts/try-real-orcaslicer.sh` repeats most of the tries behind
+[What OrcaSlicer's command line needs](#what-orcaslicers-command-line-needs). It makes its own
+shapes, presets folder, and data folder, contacts no printer, and gives the Flatpak no network:
 
-To use that installation, save an A1 printer preset with `G92 E0` in its before-layer-change
-G-code, and select the saved preset's name. The manual test can verify this correction by
-setting `DUTCHMAN_PRINT_REAL_SLICER_ORCA_LAYER_RESET=1`; it changes only a temporary copy
-of the bundled machine preset. That corrected copy passed both output checks with
-1,338 seconds, 1,214.72 mm, 3.62 g and 100 layers. A run without that variable still
-exposes the installed preset's validation failure. Dutchman does not change installed
-presets or skip validation. Missing display access prevented Orca thumbnails in this
-check; G-code and sliced 3MF estimates were available.
+```sh
+scripts/try-real-orcaslicer.sh /path/to/dutchman-print all
+```
+
+Use `slice`, `plates`, or `refusals` instead of `all` for one part. Set `ORCA` and `ORCA_PROFILES`
+for an installation that is not a Flatpak.
 
 Set `DUTCHMAN_PRINT_REAL_SLICER_KEEP=1` to retain the temporary model, preset copies,
 resolved settings and output for inspection. Orca's effective settings are exported as
@@ -2208,7 +2284,7 @@ url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 ```
 
 For an MK3S attached to a Raspberry Pi, use the same backend and slicer tables above,
@@ -2489,7 +2565,7 @@ url = "http://mini.local"
 api_key = "REPLACE_WITH_PRUSALINK_API_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 
 [[printers]]
 kind = "bambu"

@@ -20,6 +20,7 @@ slicer = root / 'slicer.py'
 slicer.write_text(
     '#!/usr/bin/env python3\nimport os, pathlib, sys, time\n'
     + 'root = pathlib.Path(' + repr(str(root)) + ')\n'
+    + 'if "--info" in sys.argv: sys.exit(print("size_x = 1"))\n'
     + 'if not (root / "release").read_text() == "go":\n'
     + '    (root / "slicer-pid").write_text(str(os.getpid()))\n'
     + '    while not (root / "release").read_text() == "go": time.sleep(0.05)\n'

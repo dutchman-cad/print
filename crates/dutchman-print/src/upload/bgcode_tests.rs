@@ -357,6 +357,52 @@ async fn another_printer_must_hold_a_sliced_file_in_its_build_volume() {
     }
 }
 
+/// PrusaSlicer names the object after the model's file and leaves the space out.
+#[test]
+fn an_object_name_may_hold_utf8_text() {
+    let file = |text: &str| around(make::gcode(text, make::NONE, 0));
+    assert!(decode_binary(&file("M486AW\u{fc}rfel (1); neu.stl\nG28\n")).is_ok());
+    assert!(decode_binary(&file("M486AW\u{fc}rfel.stl\nM117\u{fc}\n"))
+        .err()
+        .unwrap()
+        .contains("on line 2, outside a comment"));
+}
+
+/// The commands of a text, without spaces and comments.
+fn commands(text: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(text)
+        .lines()
+        .map(|line| line.split(';').next().unwrap().replace([' ', '\t'], ""))
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// Compares files the real slicer made: each NAME.bgcode with the NAME.gcode of the same slice.
+#[test]
+#[ignore = "requires sliced pairs in DUTCHMAN_PRINT_REAL_BGCODE_DIR"]
+fn real_binary_files_hold_the_commands_of_their_text_files() {
+    let folder = std::env::var_os("DUTCHMAN_PRINT_REAL_BGCODE_DIR").unwrap();
+    let mut pairs = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let binary = entry.unwrap().path();
+        let text = binary.with_extension("gcode");
+        if binary.extension().is_none_or(|e| e != "bgcode") || !text.exists() {
+            continue;
+        }
+        let decoded = decode_binary(&std::fs::read(&binary).unwrap()).unwrap();
+        let unpacked = commands(&decoded.text);
+        let expected = commands(&std::fs::read(&text).unwrap());
+        let name = binary.file_name().unwrap().display().to_string();
+        assert_eq!(unpacked.len(), expected.len(), "{name}");
+        for (line, (a, b)) in unpacked.iter().zip(&expected).enumerate() {
+            assert_eq!(a, b, "{name}, command {line}");
+        }
+        eprintln!("{name}: {} commands are the same", expected.len());
+        pairs += 1;
+    }
+    assert!(pairs > 0, "no pairs found");
+}
+
 /// A file cut exactly between two G-code blocks is a shorter file. It is read, and what it leaves
 /// heating is shown with the estimate.
 #[test]

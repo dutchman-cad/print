@@ -305,7 +305,7 @@ fn fill(
                 .take(8)
                 .collect();
             let doubt = doubt(preset, &links, complete);
-            // Whether PrusaSlicer still accepts an old name is not known.
+            // An old name is found, but PrusaSlicer 2.9.8 does not slice with it.
             let list = if doubt.is_none() && renamed_to.is_empty() {
                 &mut report.not_found
             } else {
