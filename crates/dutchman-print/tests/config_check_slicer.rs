@@ -538,7 +538,10 @@ impl Cura {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
+        // Windows writes every separator in a message as `\`.
+        self.root
+            .path()
+            .join(name.split('/').collect::<std::path::PathBuf>())
     }
 
     fn inherits(&self, name: &str, parent: &str) {
