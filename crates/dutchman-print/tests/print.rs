@@ -758,9 +758,9 @@ async fn a_page_elsewhere_sends_no_command_to_this_address() {
         assert_eq!(issued.0, StatusCode::CREATED, "{headers:?}");
     }
     // Without a body and without a type, only the confirmation is missing.
-    let (status, ..) = send(&app, asked("/api/v1/printers/demo/stop", &[], "")).await;
-    assert_ne!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    assert_ne!(status, StatusCode::FORBIDDEN);
+    let (status, _, body) = send(&app, asked("/api/v1/printers/demo/stop", &[], "")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body).contains("This action needs confirmation"));
 }
 
 /// A browser sends a password only to the address it was typed for, so the name does not matter.
@@ -3854,7 +3854,10 @@ async fn confirmation_headers_refuse_every_action_without_consuming_challenge_an
                 } else {
                     json!({"confirmation":cid}).to_string()
                 };
-                let mut request = Request::post(uri).body(Body::from(body)).unwrap();
+                let mut request = Request::post(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
                 let value = match case {
                     "missing" => None,
                     "empty" => Some(Vec::new()),
@@ -3948,6 +3951,7 @@ async fn confirmation_parser_refuses_ambiguous_or_oversized_requests_without_act
         exact_problem(
             &app,
             Request::post(format!("/api/v1/printers/demo/clear{suffix}"))
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("Plugin-Confirmation", &token)
                 .body(Body::from(body))
                 .unwrap(),
