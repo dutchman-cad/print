@@ -24,7 +24,7 @@ const NOT_A_3MF: &str =
     "This is text G-code, not a 3MF. Name it .gcode, or send it as text/x.gcode.";
 const NOT_AN_STL: &str =
     "This is text G-code, not an STL. Name it .gcode, or send it as text/x.gcode.";
-const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.";
+const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a PrusaLink printer, also .bgcode; for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.";
 const PLATE_ONLY: &str = "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.";
 const QUEUE: &str =
     "This file is already sliced, so it can only be queued for the printer it was added for.";
