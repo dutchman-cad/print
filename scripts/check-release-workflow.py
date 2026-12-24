@@ -11,6 +11,13 @@ WORKFLOW = ROOT / ".github/workflows/release.yml"
 # Anything else in the job that can write could publish, replace, or tag.
 DRAFT_ACTIONS = {"actions/checkout", "actions/download-artifact"}
 DRAFT_GH = [("gh", "api"), ("gh", "release")]
+# A candidate is always a pre-release and a final version never is.
+PRERELEASE = """
+prerelease=false
+if [[ "$VERSION" == *-* ]]; then
+  prerelease=true
+fi
+gh release create "$tag" """
 
 
 def check(text: str) -> None:
@@ -60,6 +67,10 @@ def check(text: str) -> None:
     assert {step["uses"].split("@")[0] for step in draft["steps"] if "uses" in step} <= DRAFT_ACTIONS
     assert re.findall(r"\b(gh) (\w+)", runs[1]) == DRAFT_GH
     assert not re.search(r"--method|-X|--field|--raw-field|--input|\s-[fF]\b|\bgit\b|\bcurl\b", runs[1])
+    assert draft["env"]["VERSION"] == "${{ needs.metadata.outputs.version }}"
+    assert PRERELEASE in runs[1] and '--prerelease="$prerelease"' in runs[1].split()
+    # Two settings and the flag with its value: nothing else sets or passes the flag.
+    assert runs[1].count("prerelease") == 4 and "VERSION=" not in runs[1]
     targets = {item["target"] for item in jobs["build"]["strategy"]["matrix"]["include"]}
     targets |= set(re.findall(r"[a-z0-9_]+-apple-darwin", jobs["macos"]["steps"][-2]["run"]))
     packaged = re.search(r"^TARGETS = \((.*?)^\)", (ROOT / "scripts/package-release.py").read_text(),
