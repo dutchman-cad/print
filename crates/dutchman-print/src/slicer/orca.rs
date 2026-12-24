@@ -13,7 +13,7 @@ pub(super) fn newer_note() -> String {
 
 /// Added to the estimate of a project with several plates, which are all sliced.
 pub(super) fn plates_note(count: usize, plate: u32) -> String {
-    format!("The project has {count} plates with parts; only plate {plate} is printed. For another plate, slice it in OrcaSlicer, export that plate as a sliced file, and add the file.")
+    format!("The project has {count} plates with parts; only plate {plate} is printed. For another plate, slice it in OrcaSlicer, export that plate as G-code (for a Bambu printer, as a sliced file), and add the file.")
 }
 
 const RESET: &str = "G92 E0";
