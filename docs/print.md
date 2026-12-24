@@ -425,7 +425,8 @@ sliced file:
 - **A project that a slicer saved** is not moved. If parts are missing, the estimate and the Start
   question say how many are not printed. If none is left, the job is refused.
 - Parts that are switched off in the file do not count.
-- If the numbers cannot be compared, the estimate and the Start question say so.
+- If the numbers cannot be compared, the estimate and the Start question say so. With CuraEngine they
+  never are.
 
 For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few seconds
 more for a 3MF. A 3MF without slicer settings, such as a plain export from a slicer, counts as one

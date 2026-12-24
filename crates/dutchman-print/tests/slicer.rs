@@ -677,7 +677,7 @@ async fn a_cad_model_is_centered_and_never_loses_a_part_silently() {
         } else {
             let error = result.err().unwrap();
             let expected = format!(
-                "PrusaSlicer left out {} of 2 parts. They may not fit on the bed",
+                "PrusaSlicer left out {} of 2 parts. Some parts may not fit on the bed",
                 2 - printed
             );
             assert!(error.starts_with(&expected), "{error}");
@@ -709,7 +709,7 @@ async fn a_slicer_project_keeps_its_places_and_names_parts_off_the_bed() {
             .await
             .unwrap();
         let note = (printed == 1).then_some(
-            "PrusaSlicer left out 1 of 2 parts, because it is not on the bed in this project. Only the other part is printed.",
+            "PrusaSlicer left out 1 of 2 parts, perhaps because it is not on the bed in this project. Only the other part is printed.",
         );
         assert_eq!(prepared.estimate.note.as_deref(), note);
     }
@@ -771,7 +771,7 @@ async fn orca_never_loses_a_part_silently() {
             );
         } else {
             let note = result.unwrap().estimate.note.unwrap_or_default();
-            let lost = lost.then_some("OrcaSlicer left out 1 of 2 parts, because it is not on the bed in this project. Only the other part is printed.");
+            let lost = lost.then_some("OrcaSlicer left out 1 of 2 parts, perhaps because it is not on the bed in this project. Only the other part is printed.");
             assert_eq!(note, lost.unwrap_or_default());
         }
     }
