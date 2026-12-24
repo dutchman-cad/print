@@ -7,35 +7,36 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 /// Sections that only measure, or that hold how one machine is wired or was calibrated.
-const SECTIONS: [&str; 24] = [
+const SECTIONS: [&str; 20] = [
     "adc_scaled",
     "adc_temperature",
     "adxl345",
     "angle",
     "axis_twist_compensation",
     "bed_screws",
-    "bed_tilt",
     "board_pins",
     "delta_calibrate",
     "duplicate_pin_override",
-    "heater_bed",
     "input_shaper",
     "lis2dw",
     "lis3dh",
     "mcu",
     "mpu9250",
     "resonance_tester",
-    "screws_tilt_adjust",
     "temperature_sensor",
     "thermistor",
     "verify_heater",
     "virtual_sdcard",
     "save_variables",
-    "skew_correction",
 ];
 
-/// Settings of any section for wiring, temperatures, and calibration.
-const NAMES: [&str; 33] = [
+/// Sections with calibration only, which also add commands of their own. A file that uses one
+/// stops on a printer without the section, so being there counts, and the values do not.
+const ADD_COMMANDS: [&str; 3] = ["bed_tilt", "screws_tilt_adjust", "skew_correction"];
+
+/// Settings of any section for wiring, temperature control, and calibration. The temperatures
+/// that Klipper allows count: a file can run on one printer and stop with an error on another.
+const NAMES: [&str; 31] = [
     "address",
     "angle",
     "arm_length",
@@ -52,8 +53,6 @@ const NAMES: [&str; 33] = [
     "i2c_mcu",
     "i2c_speed",
     "inline_resistor",
-    "max_temp",
-    "min_extrude_temp",
     "min_temp",
     "pin",
     "pressure_advance",
@@ -98,6 +97,10 @@ pub(crate) fn that_count(settings: &Map<String, Value>) -> BTreeMap<String, Valu
         if SECTIONS.contains(&kind) || (kind == "bed_mesh" && words.next().is_some()) {
             continue;
         }
+        if ADD_COMMANDS.contains(&kind) {
+            found.insert(format!("Klipper section [{kind}]"), Value::Bool(true));
+            continue;
+        }
         let Some(values) = values.as_object() else {
             found.insert(format!("Klipper [{section}]"), values.clone());
             continue;
@@ -124,8 +127,11 @@ mod tests {
             "extruder": {
                 "nozzle_diameter": 0.4, "max_extrude_only_distance": 50.0,
                 "max_extrude_cross_section": 0.64, "rotation_distance": 22.6,
-                "pressure_advance": 0.04, "pid_kp": 20.0, "max_temp": 300.0
+                "pressure_advance": 0.04, "pid_kp": 20.0, "min_temp": 0.0,
+                "max_temp": 300.0, "min_extrude_temp": 170.0
             },
+            "heater_bed": {"max_temp": 120.0, "pid_kp": 60.0, "sensor_type": "a"},
+            "skew_correction": {},
             "bed_mesh": {"fade_end": 10.0},
             "bed_mesh default": {"points": [[0.1]]},
             "mcu": {"serial": "/dev/a"},
@@ -141,14 +147,17 @@ mod tests {
     }
 
     #[test]
-    fn calibration_ports_and_temperatures_do_not_keep_printers_apart() {
+    fn calibration_ports_and_temperature_control_do_not_keep_printers_apart() {
         assert!(same(|p| {
             p["stepper_x"]["step_pin"] = json!("PB2");
             p["stepper_z"]["position_endstop"] = json!(0.7);
             p["extruder"]["rotation_distance"] = json!(22.9);
             p["extruder"]["pressure_advance"] = json!(0.05);
             p["extruder"]["pid_kp"] = json!(21.0);
-            p["extruder"]["max_temp"] = json!(280.0);
+            p["extruder"]["min_temp"] = json!(5.0);
+            p["heater_bed"]["pid_kp"] = json!(61.0);
+            p["heater_bed"]["sensor_type"] = json!("b");
+            p["skew_correction mine"] = json!({"xy_skew": 0.01});
             p["bed_mesh default"]["points"] = json!([[0.3]]);
             p["bed_mesh other"] = json!({"points": [[0.3]]});
             p["mcu"]["serial"] = json!("/dev/b");
@@ -167,6 +176,9 @@ mod tests {
             ("extruder", "nozzle_diameter", json!(0.6)),
             ("extruder", "max_extrude_only_distance", json!(100.0)),
             ("extruder", "max_extrude_cross_section", json!(5.0)),
+            ("extruder", "max_temp", json!(280.0)),
+            ("extruder", "min_extrude_temp", json!(180.0)),
+            ("heater_bed", "max_temp", json!(100.0)),
             ("bed_mesh", "fade_end", json!(0.0)),
             ("probe", "speed", json!(10.0)),
         ] {
@@ -178,13 +190,20 @@ mod tests {
             "firmware_retraction",
             "gcode_macro PRINT_START",
             "delayed_gcode later",
+            "bed_tilt",
+            "screws_tilt_adjust",
             "something_new",
         ] {
             assert!(!same(|p| p[section] = json!({"gcode": "G28"})), "{section}");
             assert!(!same(|p| p[section] = json!({})), "{section}");
         }
-        assert!(!same(|p| {
-            p.as_object_mut().unwrap().remove("exclude_object");
-        }));
+        for section in ["exclude_object", "heater_bed", "skew_correction"] {
+            assert!(
+                !same(|p| {
+                    p.as_object_mut().unwrap().remove(section);
+                }),
+                "{section}"
+            );
+        }
     }
 }

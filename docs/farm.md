@@ -201,8 +201,9 @@ printers and the same. Nothing is guessed: what is missing is named, and the ent
 | Firmware and its settings | what the printer reports, and the same `setup` for both on every kind but Moonraker, below |
 
 For Klipper (Moonraker), Print compares the Klipper and controller firmware versions and every
-setting that Klipper reports, macros included. Only wiring and ports, temperatures, and calibration
-are left out: offsets, meshes, pressure advance, input shaping, and the like. Any other section that
+setting that Klipper reports, macros included. Only wiring and ports, temperature control (PID), and
+calibration are left out: offsets, meshes, pressure advance, input shaping, and the like. The highest
+temperatures and the lowest one for extruding count. Any other section that
 only one printer has keeps them apart.
 
 No other kind reports all of its firmware settings. Print compares what there is, such as the

@@ -628,7 +628,7 @@ impl Client {
     }
 
     /// What changes what the same G-code does: the firmware versions, and all settings of
-    /// Klipper but calibration, ports, and temperatures.
+    /// Klipper but calibration, ports, and temperature control.
     pub async fn firmware(
         &self,
         live: &Snapshot,
