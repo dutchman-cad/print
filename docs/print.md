@@ -387,6 +387,40 @@ For a real printer, a failed preparation shows only what to do next, because the
 output can hold private paths. To see that output, prepare the file with the
 [simulator](#slicer) and `slice = true`.
 
+### Models from SolidCraft
+
+SolidCraft's STL and 3MF exports are always in millimetres, also for a design in inches, and Print
+passes the file on unchanged.
+
+A 3MF export holds one object for each body, where the body stands in the design. A slicer places
+each object on its own, so a body that stands on another one can be moved beside it, set on the
+bed, or printed in the air. When objects in a 3MF start at different heights, the estimate and the
+Start question name the highest one and its distance from the lowest:
+
+> Object "Post" starts 5 mm above the lowest object in this 3MF. The slicer places each object on
+> its own, so it may move them apart, set them on the bed, or print them in the air.
+
+If the bodies belong together, join them, or put them in one component and export the 3MF with
+`objects: "component"`, which keeps them as parts of one object. An STL keeps all bodies in place.
+Print says nothing when it cannot read the heights exactly: when an object is tilted, when the
+project keeps its objects in separate model files, or when the model is over 512 MiB.
+
+This was tried with designs from SolidCraft 0.70.0, OrcaSlicer 2.0.0, and PrusaSlicer 2.9.8, without
+a printer. PrusaSlicer crashed on two 3MF files whose parts touch each other; the same designs as an
+STL worked. To repeat it with SolidCraft, the OrcaSlicer and PrusaSlicer Flatpaks, and Python 3
+installed:
+
+```sh
+scripts/try-real-solidcraft-models.sh /path/to/dutchman-print
+```
+
+It makes twelve small designs, such as a plate with holes, an assembly, a part in inches, parts far
+from the origin or below it, and one that is longer than the bed and must be refused. It slices each as 3MF and STL for a Bambu Lab A1 with OrcaSlicer
+and for a Prusa MINI with PrusaSlicer, and measures the G-code: sizes within 0.5 mm, every part
+there, on the bed, and not in the air. It contacts no printer, keeps everything in a new folder in
+your home folder, and prints the versions it used. Add `orcaslicer` or `prusaslicer`, and then
+model names, for a part of it.
+
 ### STL files
 
 `print`, `check --prepare`, `queue add`, and both upload forms take an `.stl` as well as a
@@ -404,7 +438,8 @@ sliced file:
 - **A project that a slicer saved** is not moved. If parts are missing, the estimate and the Start
   question say how many are not printed. If none is left, the job is refused.
 - Parts that are switched off in the file do not count.
-- If the numbers cannot be compared, the estimate and the Start question say so.
+- If the numbers cannot be compared, the estimate and the Start question say so. With CuraEngine they
+  never are.
 
 For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few seconds
 more for a 3MF. A 3MF without slicer settings, such as a plain export from a slicer, counts as one
@@ -1621,6 +1656,7 @@ Unsupported challenges and action routes return 409 before reading printer statu
 Job states are `ready`, `printing`, `paused`, `done`, `cancelled`, `failed`, and `ended`. Job `progress`
 and `seconds_left` may be null. Estimate fields `seconds`, `filament_mm`, `filament_g`, and
 `layers` are optional and omitted when unavailable. `note` says what was assumed about an STL,
+which objects of a 3MF start above the others,
 or what was not checked about an already sliced file, which also has `sliced: true`. Local preview paths are never returned.
 Not found maps to 404, busy or refused to 409, unavailable/offline to 503, and backend failure
 to 500. Backend error messages must never contain secrets.
@@ -3693,7 +3729,8 @@ status requests or monitoring subscriptions. No confirmation or bed acknowledgem
 and available temperatures). Optional status fields, including `detail` and temperatures,
 are omitted when unavailable. `estimate_present` and `estimate` are null unless preparation
 was requested; estimate fields are `seconds`, `filament_mm`, `filament_g`, `layers` and,
-for an STL or an already sliced file, `note`, when available. An already sliced file also has
+for an STL, an already sliced file, or a 3MF with
+objects at different heights, `note`, when available. An already sliced file also has
 `sliced: true`. Budget and stability failures are reported as values, not command errors.
 Read, file and preparation errors exit unsuccessfully.
 

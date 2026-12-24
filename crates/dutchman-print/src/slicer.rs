@@ -9,6 +9,7 @@ pub mod output;
 mod pair;
 mod parents;
 mod parts;
+mod placement;
 mod plates;
 pub(crate) mod presence;
 mod printer_model;
@@ -392,7 +393,10 @@ impl Slicer {
             }
             return Err(failure::failed(&self.config.kind, status, &out, &err));
         }
-        let (mut prepared, plates, checked) = tokio::task::spawn_blocking(move || {
+        let (mut prepared, plates, checked, raised) = tokio::task::spawn_blocking(move || {
+            let raised = (model == ModelKind::ThreeMf)
+                .then(|| placement::note(&input))
+                .flatten();
             if !orca {
                 let mut notes = Vec::new();
                 if let Some((wanted, placed, centered)) = survey {
@@ -402,16 +406,19 @@ impl Slicer {
                         .parts;
                     notes.extend(parts::compare("PrusaSlicer", wanted, printed, placed)?);
                     notes.extend(centered.then(parts::centered_note));
+                } else if model == ModelKind::ThreeMf {
+                    // CuraEngine is not asked about the parts.
+                    notes.extend(parts::compare("CuraEngine", None, None, true)?);
                 }
                 let prepared = output::finish(&input, &gcode, &archive, kind, false)?;
-                return Ok((prepared, 1, notes));
+                return Ok((prepared, 1, notes, raised));
             }
             // The first plate can be empty, and then has no G-code.
             let plates = output::sliced_plates(&archive)?;
             let plate = plates.first().copied().unwrap_or(1);
             let mut notes = Vec::new();
             if model == ModelKind::ThreeMf {
-                let (all, printed) = parts::plated(&archive);
+                let (all, printed) = parts::plated(&input, &archive);
                 // Of one plate, the slicer saves only the parts on it.
                 let wanted = choice.as_ref().map_or(all, |choice| Some(choice.wanted));
                 let placed = parts::placed(&input);
@@ -419,7 +426,7 @@ impl Slicer {
             }
             let prepared = output::finish_plate(&input, &gcode, &archive, kind, true, plate)?;
             let count = choice.map_or(plates.len(), |choice| choice.plates);
-            Ok::<_, String>((prepared, count, notes))
+            Ok::<_, String>((prepared, count, notes, raised))
         })
         .await
         .map_err(|_| "Cannot read slicer output.".to_string())??;
@@ -429,6 +436,7 @@ impl Slicer {
         for note in [
             (plates > 1).then(|| orca::plates_note(plates, prepared.plate)),
             newer.then(orca::newer_note),
+            raised,
         ]
         .into_iter()
         .flatten()

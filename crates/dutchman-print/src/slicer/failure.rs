@@ -37,7 +37,7 @@ const PRUSA: &[(&[&str], &str)] = &[
 ];
 
 /// For a model of several parts that is wider than the bed, or with a part too thin for a layer.
-pub(super) const LEFT_OUT: &str = "They may not fit on the bed of the printer preset, or be too thin to print. Move the parts closer together, print them separately, or choose a larger printer.";
+pub(super) const LEFT_OUT: &str = "Some parts may not fit on the bed of the printer preset, or may be too thin to print. Move the parts closer together, print them separately, or choose a larger printer.";
 const CRASHED: &str = "The slicer crashed. Open the model in the slicer to see what it says, or export it again as one STL.";
 /// PrusaSlicer 2.9.8 crashed after it wrote this about two parts that touch.
 const CRASHED_TOUCHING: &str = "The slicer crashed on parts that touch or overlap. Join them in the CAD program, or export them as one STL.";
