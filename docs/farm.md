@@ -291,7 +291,7 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   `POST /api/v1/jobs/{id}/cancel` with a confirmation (CLI jobs: `dutchman-print cancel
   JOB_ID`). A ready job cancelled before Start is cleaned up.
 - **Stop a printer.** Stops whatever the printer is running, including work started at
-  its screen or by another program:
+  its screen or by another program, also while it is busy (such as heating) or in error:
 
   ```sh
   dutchman-print --config config.toml stop mini

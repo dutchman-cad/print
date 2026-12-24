@@ -3765,3 +3765,106 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
         }
     }
 }
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_or_in_error() {
+    for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]
+    {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "printing".into();
+            m.history_state = "in_progress".into();
+            m.webhook = webhook.into();
+            m.active = active;
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        let ready = async {
+            // The printer becomes ready again only after it has taken the cancel.
+            while f.commands().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            f.shared.machine.lock().await.webhook = "ready".into();
+        };
+        tokio::join!(
+            controls::confirmed_stop_while(&app, "test", reported),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(60), ready)
+                    .await
+                    .unwrap();
+            }
+        );
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    }
+}
+
+#[tokio::test]
+async fn stop_after_a_print_ended_in_error_says_no_job_is_running() {
+    for ended in ["error", "klippy_shutdown"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "error".into();
+            m.history_state = ended.into();
+        }
+        let live = b.printer("test").await.unwrap();
+        assert_eq!(live.state, PrinterState::Error);
+        let error = b
+            .stop("test", "E123", "external.gcode", live.job_path.as_deref())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m == "No print job is running on this printer. Nothing was sent."),
+            "{ended}: {error}"
+        );
+        assert!(f.commands().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_an_error_state_whose_history_is_still_in_progress() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "error".into();
+        m.history_state = "in_progress".into();
+    }
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "error").await;
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn stop_confirmed_twice_at_once_sends_one_command() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+    }
+    let live = b.printer("test").await.unwrap();
+    let stop = || {
+        b.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        )
+    };
+    let (first, second) = tokio::join!(stop(), stop());
+    // The later one waits, then finds that the job it was confirmed for is gone.
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    let refused = first.err().or(second.err()).unwrap();
+    assert!(matches!(refused, Error::NotSent(_)), "{refused:?}");
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
