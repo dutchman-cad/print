@@ -310,6 +310,8 @@ fn unknown_coordinates_are_said_and_never_refused() {
         "G1 X10 G1 Y400 E1",
         "G 1 X10",
         "X400 E1",
+        "G1 X10 (a comment without its end",
+        "(a comment without its end",
     ] {
         uncertain(&format!("{command}\nG1 X400 E1\n"), 1, UNREAD);
     }
@@ -323,6 +325,10 @@ fn a_cut_command_line_is_not_guessed() {
         .unwrap()
         .unwrap();
     track.line(b"; a comment", 1, true).unwrap();
+    assert_eq!(track.doubt, None);
+    // The outline of a round part, which moves nothing.
+    let outline = b"EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[1,2],";
+    track.line(outline, 1, true).unwrap();
     assert_eq!(track.doubt, None);
     track.line(b"G1 X10", 2, true).unwrap();
     assert_eq!(track.doubt, Some((2, UNREAD)));
@@ -343,6 +349,48 @@ fn numbers_and_layouts_that_printers_read() {
 }
 
 #[test]
+fn modes_that_a_duet_brings_back_are_not_guessed() {
+    // A Duet is absolute again after M121, and other firmware still relative.
+    uncertain(
+        "M120\nG91\nG1 Z5\nM121\nG1 X100 Y100 E1\nG1 X150 Y150 E1\n",
+        4,
+        COORDINATES,
+    );
+    uncertain("M120\nM120\nM82\nM121\nG1 X400 E1\n", 4, COORDINATES);
+    // Nothing to bring back, or nothing that changed.
+    fits("M121\nM120\nG91\nG1 Z5\nG90\nM83\nM121\nG1 X100 E1\n");
+    let many = format!("{}G1 X400 E1\n", "M120\n".repeat(SAVED + 1));
+    uncertain(&many, SAVED + 1, COORDINATES);
+}
+
+#[test]
+fn lines_that_run_more_than_once_or_not_at_all_are_not_guessed() {
+    for command in [
+        "while iterations < 10",
+        "while(iterations < 10)",
+        "if {move.axes[0].homed}",
+        "else",
+        "M808 L10",
+    ] {
+        uncertain(&format!("G91\n{command}\n  G1 X50 E1\n"), 2, BRANCHES);
+    }
+    fits("var width = 5\nset var.width = 6\necho \"start\"\nG1 X20 E1\n");
+}
+
+#[test]
+fn a_second_print_head_is_not_followed() {
+    for command in ["SET_DUAL_CARRIAGE CARRIAGE=1 MODE=COPY", "M605 S2 X100"] {
+        uncertain(&format!("{command}\nG1 X400 E1\n"), 1, SECOND_HEAD);
+    }
+}
+
+#[test]
+fn a_nozzle_below_the_bed_is_refused() {
+    fits("G1 Z-0.1\nG1 X20 E1\n");
+    refused("G1 Z-0.2\nG1 X20 E1\n", 2, "Z -0.2", "starts at Z 0");
+}
+
+#[test]
 fn a_centered_origin_moves_the_limits() {
     let delta = printer(&[250.0, 250.0, 300.0], Some(&[-125.0, -125.0]));
     let text = |x: &str| format!("G28\nG90\nM83\nG1 X{x} Y-120 Z5\nG1 Y120 E1\n");
@@ -353,6 +401,8 @@ fn a_centered_origin_moves_the_limits() {
     );
     let error = read(&delta, &text("126")).unwrap_err();
     assert!(error.contains("ends at X 125 mm"), "{error}");
+    // A corner of the box, which a round bed does not have.
+    assert!(note.contains("on a round bed"), "{note}");
 }
 
 #[test]

@@ -369,7 +369,7 @@ build_volume_origin = [-125, -125]
 ```
 
 The height always starts at Z 0. The volume is a box: on a round bed, Print does not notice a move
-in the corners. `config-check` shows the volume. After changing it, restart Print; a job prepared
+in the corners, and the estimate says so if zero is inside the bed. `config-check` shows the volume. After changing it, restart Print; a job prepared
 before the change is not started, so add the file again.
 
 The refusal names the first such line, with its axis, position, and limit. In a sliced 3MF the line is
@@ -377,7 +377,8 @@ counted in the plate's G-code, and in a `.bgcode` file in the text it unpacks to
 
 **What is compared.** Every `G0`, `G1`, `G2`, and `G3` that extrudes while it moves, from its start to
 its end, and for an arc everything in between. Print follows `G90`/`G91`, `M82`/`M83`, `G92`,
-`G20`/`G21`, and `G28`. A move may pass a limit by 0.5 mm. Up to 1 mm above the bed it may
+`G20`/`G21`, and `G28`. A move may pass a limit by 0.5 mm, but
+go below the bed by only 0.1 mm. Up to 1 mm above the bed it may
 pass the sides by 10 mm, because many printers prime just outside the bed, for example at Y -3.
 The estimate says when a file does. A printer that primes farther out needs a larger volume here.
 
@@ -391,7 +392,9 @@ The estimate says when a file does. A printer that primes farther out needs a la
 
 **When Print cannot be sure**, it does not refuse the file. The estimate and the Start question then say
 that the file could not be compared with the build volume, with the line and the reason. That happens
-with another coordinate system (`G54`, `G10 L2`, `SET_GCODE_OFFSET`), `G18` or `G19` arcs, curves
+with another coordinate system (`G54`, `G10 L2`, `SET_GCODE_OFFSET`), a second print head
+(`SET_DUAL_CARRIAGE`, `M605`), loops and conditions (`while`, `if`, `M808`), modes that a Duet brings
+back with `M121`, `G18` or `G19` arcs, curves
 (`G5`), two commands on one line, a command that cannot be read, an extruding move before the file
 gives its position, and a move that is outside only if a macro left the printer where it was.
 
