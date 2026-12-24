@@ -8,6 +8,10 @@ use crate::config::Printer;
 
 /// How far past a limit a move may reach, in mm. Slicers round, and lines have a width.
 const MARGIN: f64 = 0.5;
+/// How far below Z 0 a move may reach. A slicer's Z offset can put a first layer slightly below it.
+const BELOW_BED: f64 = 0.1;
+/// How many states saved with `M120` are remembered.
+const SAVED: usize = 32;
 /// How far past the sides a move near the bed may reach. Many printers prime there on purpose.
 const PURGE_MARGIN: f64 = 10.0;
 /// The height up to which a move counts as near the bed.
@@ -19,6 +23,9 @@ const UNREAD: &str = "has a command that Print cannot read";
 const COORDINATES: &str =
     "changes the coordinates or the kind of move in a way that Print does not follow";
 const UNKNOWN: &str = "extrudes where the G-code before it does not say the position";
+const BRANCHES: &str =
+    "starts a loop or a condition, so Print cannot tell which lines run and how often";
+const SECOND_HEAD: &str = "may let a second print head move too, which Print does not follow";
 const UNSURE: &str = "may extrude outside it, but a macro, a tool change, or an unclear extrusion mode before it makes that uncertain";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +97,12 @@ impl Volume {
         }
         text
     }
+
+    /// Whether zero is inside the bed, as on Delta printers. Their beds are usually round.
+    fn centered(&self) -> bool {
+        let [x, y, _] = self.0;
+        [x, y].iter().all(|side| side.low < 0.0 && side.high > 0.0)
+    }
 }
 
 fn size_error(id: &str) -> String {
@@ -115,7 +128,10 @@ impl Iterator for Words<'_> {
                 // A comment, or a checksum.
                 b';' | b'*' => return None,
                 b'(' => {
-                    let end = rest.iter().position(|byte| *byte == b')')?;
+                    // Printers disagree on where a comment without its end stops.
+                    let Some(end) = rest.iter().position(|byte| *byte == b')') else {
+                        return Some(Err(Unread));
+                    };
                     text = rest.get(end + 1..).unwrap_or_default();
                 }
                 letter if letter.is_ascii_alphabetic() => {
@@ -224,6 +240,15 @@ struct Span {
     sure: bool,
 }
 
+/// What `M120` saves and `M121` brings back on a Duet.
+#[derive(Clone, Copy, PartialEq)]
+struct Modes {
+    unit: f64,
+    relative: bool,
+    stated: Option<bool>,
+    followed: Option<bool>,
+}
+
 /// Follows the position through the lines of a file.
 pub(crate) struct Track {
     volume: Volume,
@@ -237,6 +262,7 @@ pub(crate) struct Track {
     /// The same on firmware where `G90` and `G91` set it too.
     followed: Option<bool>,
     extruded: Option<f64>,
+    saved: Vec<Modes>,
     /// The first line that kept the comparison from being certain, and why.
     doubt: Option<(u64, &'static str)>,
     /// Nothing after this can be placed any more.
@@ -256,6 +282,7 @@ impl Track {
             stated: None,
             followed: None,
             extruded: None,
+            saved: Vec::new(),
             doubt: None,
             lost: false,
             seen: false,
@@ -285,6 +312,13 @@ impl Track {
             return Ok(());
         }
         if cut {
+            // Klipper's outlines of round parts are long, and they move nothing.
+            if !word(content).starts_with(b"EXCLUDE_OBJECT") {
+                self.lose(number, UNREAD);
+            }
+            return Ok(());
+        }
+        if *first == b'(' {
             self.lose(number, UNREAD);
             return Ok(());
         }
@@ -318,17 +352,19 @@ impl Track {
 
     /// A command with a name: a macro, or one of Klipper's own.
     fn name(&mut self, content: &[u8], line: u64) {
-        let end = content
-            .iter()
-            .position(|b| b.is_ascii_whitespace() || *b == b';')
-            .unwrap_or(content.len());
-        let name = content.get(..end).unwrap_or_default().to_ascii_uppercase();
-        match name.as_slice() {
-            b"SET_GCODE_OFFSET" | b"SET_KINEMATIC_POSITION" | b"RESTORE_GCODE_STATE" => {
+        match word(content).as_slice() {
+            b"SET_GCODE_OFFSET"
+            | b"SET_KINEMATIC_POSITION"
+            | b"RESTORE_GCODE_STATE"
+            | b"SET_SKEW" => {
                 self.lose(line, COORDINATES);
             }
+            b"SET_DUAL_CARRIAGE" => self.lose(line, SECOND_HEAD),
+            // Duet's own language.
+            b"WHILE" | b"IF" | b"ELIF" | b"ELSE" => self.lose(line, BRANCHES),
             // These move nothing.
-            b"TEMPERATURE_WAIT" | b"RESPOND" | b"SAVE_GCODE_STATE" => {}
+            b"TEMPERATURE_WAIT" | b"RESPOND" | b"SAVE_GCODE_STATE" | b"VAR" | b"GLOBAL"
+            | b"SET" | b"ECHO" => {}
             name if name.starts_with(b"SET_") || name.starts_with(b"EXCLUDE_OBJECT") => {}
             _ => self.unseen(),
         }
@@ -341,6 +377,15 @@ impl Track {
             axis.assumed = axis.at.is_some();
         }
         self.extruded = None;
+    }
+
+    fn modes(&self) -> Modes {
+        Modes {
+            unit: self.unit,
+            relative: self.relative,
+            stated: self.stated,
+            followed: self.followed,
+        }
     }
 
     fn m(&mut self, major: u32, rest: &[u8], line: u64) {
@@ -356,6 +401,20 @@ impl Track {
                 track.stated = Some(major == 83);
                 track.followed = track.stated;
             }),
+            120 => {
+                if self.saved.len() >= SAVED {
+                    return self.lose(line, COORDINATES);
+                }
+                self.saved.push(self.modes());
+            }
+            // Other firmware takes this for its end stops, so it is only certain if both agree.
+            121 => {
+                if self.saved.pop().is_some_and(|saved| saved != self.modes()) {
+                    return self.lose(line, COORDINATES);
+                }
+            }
+            605 => return self.lose(line, SECOND_HEAD),
+            808 => return self.lose(line, BRANCHES),
             92 | 206 | 428 | 579 if places() => return self.lose(line, COORDINATES),
             98 | 125 | 600 | 601 | 602 | 701 | 702 => return self.unseen(),
             _ => {}
@@ -617,7 +676,12 @@ impl Track {
             };
             let (below, above) = (side.low - span.low, span.high - side.high);
             let over = below.max(above);
-            if over <= MARGIN {
+            let margin = if side.name == 'Z' && below > above {
+                BELOW_BED
+            } else {
+                MARGIN
+            };
+            if over <= margin {
                 continue;
             }
             let purge = side.name != 'Z' && over <= PURGE_MARGIN;
@@ -662,9 +726,23 @@ impl Track {
                 " Some within 1 mm of the bed reach up to 10 mm past its edge, as purge lines do.",
             );
         }
+        if self.volume.centered() {
+            text.push_str(
+                " It was compared with a box: on a round bed, a move past the edge in the corners is not noticed.",
+            );
+        }
         text.push_str(" Travel moves and the printer's own macros were not compared.");
         text
     }
+}
+
+/// The name that a line starts with, in capitals.
+fn word(content: &[u8]) -> Vec<u8> {
+    let end = content
+        .iter()
+        .position(|b| b.is_ascii_whitespace() || b";({".contains(b))
+        .unwrap_or(content.len());
+    content.get(..end).unwrap_or_default().to_ascii_uppercase()
 }
 
 fn either(extrudes: bool) -> Extrudes {
