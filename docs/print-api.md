@@ -19,6 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
+| `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
@@ -29,6 +30,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `POST /api/v1/printers/{id}/pause` | Confirmation id in JSON or query; confirmation header | 200, resulting active job object |
 | `POST /api/v1/printers/{id}/resume` | Confirmation id in JSON or query; confirmation header | 200, resulting active job object |
 | `POST /api/v1/printers/{id}/clear` | Confirmation id in JSON or query; confirmation header | 204, bed clearance acknowledged |
+| `GET /slicer/api/version` | A printer's key in `X-Api-Key` | 200, version object for a slicer's Test button; see [Uploads from slicers](#uploads-from-slicers) |
+| `POST /slicer/api/files/local` | A printer's key in `X-Api-Key`; multipart `file` | 201, upload object; the job waits for review |
 
 IDs are opaque strings returned by the server; clients encode them as URL path segments.
 Health responses contain required `service` (string identifying the implementation) and
@@ -48,7 +51,8 @@ For example, `GET /healthz` after a failed save returns:
 The CLI `status --server URL --json` retains this field; text output displays the
 failure time and private storage guidance (see the guide's Save limits section).
 
-Servers may require HTTP Basic authentication on all other routes. A 401 response includes
+Servers may require HTTP Basic authentication on all other routes, except the two
+[slicer routes](#uploads-from-slicers), which take a printer's key instead. A 401 response includes
 `WWW-Authenticate: Basic realm="Dutchman Print", charset="UTF-8"`. Use HTTPS when authentication crosses an untrusted network.
 Responses use `Cache-Control: no-store`. Browser cross-origin reads are not enabled.
 For POST and DELETE requests, cross-site `Sec-Fetch-Site` is refused; an `Origin` must match the
@@ -74,18 +78,19 @@ Content-Type: model/3mf
 
 An STL body, binary or text, uses `Content-Type: model/stl` with the same query parameters.
 Text G-code that is already sliced uses `Content-Type: text/x.gcode`, also with the same parameters.
+Binary G-code (`.bgcode`), for PrusaLink printers, uses `Content-Type: application/x-bgcode`.
 Leave out the three profile fields: they are refused with 409.
 
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
-ends in `.3mf`, `.stl`, or `.gcode`, and the following text parts. Multipart fields come from the body, not the
+ends in `.3mf`, `.stl`, `.gcode`, or `.bgcode`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
-preserving the `.3mf`, `.stl`, or `.gcode` ending; stored inputs use companion-built paths. An explicit
+preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `printer` | string | Yes | Printer ID from the printer list |
-| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, or `input.gcode` for raw bodies |
+| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, `input.gcode`, or `input.bgcode` for raw bodies |
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
@@ -101,7 +106,8 @@ zip with a regular `3D/*.model` part. Servers bound entry counts and actual expa
 and refuse paths outside the extraction folder. Dutchman Print defaults to 200 MiB of
 uploaded file bytes, 5,000 zip entries, and 2 GiB expanded bytes. Unsupported media types
 return 415 with a message naming the accepted forms. Uploads are streamed to private job
-storage and removed on failure.
+storage and removed on failure, also when the connection is lost. A folder left because the
+service itself was ended mid-upload is removed at its next start.
 
 An STL has no units or print settings. Millimetres are assumed, and the settings come from
 the slicer's presets. The prepared job says so in `estimate.note`, and so does the summary of
@@ -112,17 +118,23 @@ bytes, or the contents do not match the declared type. The upload size limit is 
 3MF. See [STL files](print.md#stl-files).
 
 An already sliced file is kept as it is and passes the same checks as a freshly sliced one. Dutchman
-Print takes text G-code for printers that are sent text G-code, and a sliced 3MF, sent as an
-ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other than ASCII only in comments
-(see [Already sliced files](print.md#already-sliced-files)). It returns 400 for binary G-code (by its
-contents, or by a `.bgcode` name in a form), such characters outside a comment, text that is not UTF-8, a file
-without G-code commands, or contents that do not match the declared type. It returns 409 when
-the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
-fields. It also returns 409 when the file names a printer model that matches neither the printer's
-`model` nor a name in its `sliced_for` setting, and when a tool command or a line break in it
-cannot be read for certain. A 3MF with two zip entries of one name is refused with 400.
-`estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
-confirmation say what was not checked, and whether the printer model could be compared. See
+Print takes text G-code for printers that are sent text G-code, binary G-code for PrusaLink printers,
+and a sliced 3MF, sent as an ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other
+than ASCII only in comments (see [Already sliced files](print.md#already-sliced-files)). It returns
+400 for binary G-code that cannot be read or that is named or sent as text, such characters outside
+a comment, text that is not UTF-8, a file without G-code commands, or contents that do not match the
+declared type. It returns 409 when the file does not fit the printer's nozzle or tool, has no nozzle
+diameter, comes with profile fields, or is binary G-code for another kind of printer. It also returns
+409 when the file names a printer model that matches neither the printer's `model` nor a name in its
+`sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. A 3MF
+with two zip entries of one name is refused with 400. For a printer with a `build_volume` setting,
+it returns 409 for any file that extrudes outside it, also one that Dutchman Print sliced;
+`estimate.note` then says whether the file could be compared (see
+[Build volume](print.md#build-volume)). A text or binary file whose last heating commands leave the
+nozzle or bed heating is not refused: `estimate.note`, and so the summary of the Start confirmation,
+say that the file does not show a complete end. `estimate.sliced` is then `true`, and
+`estimate.note` and the summary of the Start confirmation say what was not checked, and whether the
+printer model could be compared. See
 [Already sliced files](print.md#already-sliced-files).
 
 A sliced 3MF can hold several plates. `plate` chooses one. Without it, a file with one sliced plate
@@ -131,6 +143,88 @@ one. `estimate.note`, and so the summary of the Start confirmation, names the pl
 its plate for its queue copies and after a restart. It returns 409 when the file has no such plate,
 or has several and `plate` is missing, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
 for a Bambu printer. It returns 400 when `plate` is not a whole number from 1.
+
+## List waiting jobs
+
+`GET /api/v1/jobs` lists the jobs that are prepared and wait for a person: state `ready`, never
+started, and not expired. It is how to find a job when its id was not kept. It takes one optional
+query field, `printer`, a printer ID; other fields are refused with 400, and an unknown printer has
+no jobs. It needs the same sign-in as the other routes. It reads stored jobs only: it contacts no
+printer and saves nothing.
+
+### Waiting job list fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `jobs` | array | At most 100 waiting jobs, newest first; each has the fields below |
+| `more` | boolean | `true` when more jobs wait than are listed |
+
+### Waiting job fields
+
+The [job fields](#job-json-and-states), and:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Job id |
+| `printer` | string | Printer ID the job was prepared for |
+| `name` | string | Display name |
+| `state` | string | Always `ready` here |
+| `estimate` | object | As in [Estimate fields](#estimate-fields) |
+| `detail` | string | Optional; as in a job |
+| `progress` | number or null | As in a job |
+| `seconds_left` | nonnegative integer or null | As in a job |
+| `added_at` | nonnegative integer | When the job was added, Unix seconds |
+| `expires_at` | nonnegative integer | Optional; until when the job is kept, Unix seconds. Absent for a queued job, which stays while its entry does |
+| `queued` | boolean | `true` when a [queue](#print-farm-queue) entry holds the job. Start it through the queue; the job's own start route refuses it |
+
+A job prepared for another printer by a queue confirmation is not listed beside the entry's own job.
+
+## Uploads from slicers
+
+Slicers can upload to an OctoPrint host by themselves. Dutchman Print offers the small part of
+OctoPrint's documented REST API that this needs, for slicers only; other clients use
+`POST /api/v1/jobs`. It is off unless the config turns it on. Setup is in
+[Upload from a slicer](print.md#upload-from-a-slicer). No real slicer has been tried with it yet.
+
+- **Key.** Both routes need exactly one `X-Api-Key` header with the key of one printer. That key
+  replaces HTTP Basic authentication on these two routes, opens no other route, and decides the
+  printer. A missing or wrong key returns 403, also with a correct login.
+- **Off.** Every path under `/slicer` returns 404, after the login check.
+- **Other paths and methods** under `/slicer` return 404, never 405.
+- **Browsers.** The upload follows the same cross-site rules as every other POST.
+
+`GET /slicer/api/version` returns `api`, `server`, and `text`, all strings. `text` starts with
+`OctoPrint`, which slicers look for, and names Dutchman Print.
+
+`POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, binary
+G-code for a PrusaLink printer, or a sliced 3MF for a Bambu printer. It follows the rules, limits, and errors of an
+[already sliced upload](#prepare-a-job), and the file name becomes the job name. A project that still
+needs slicing, an STL, a 3MF with several sliced plates (the route takes no `plate`), or a 3MF for a
+printer that takes text G-code returns 400. Another content
+type returns 415. The answer has a `Location` header with the job's path, and this body:
+
+```json
+{"files":{"local":{"name":"part.gcode","path":"part.gcode","origin":"local","refs":{"resource":"/api/v1/jobs/0123456789abcdef0123456789abcdef"}}},"done":true,"effectiveSelect":false,"effectivePrint":false}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `files.local.name`, `files.local.path` | string | The job's name. Print has no folders |
+| `files.local.origin` | string | Always `local` |
+| `files.local.refs.resource` | string | Path of the job object; reading it needs the login, not the key |
+| `done` | boolean | Always `true`: the job is prepared |
+| `effectiveSelect`, `effectivePrint` | boolean | Always `false`: nothing was selected or started |
+
+**An upload never starts a print.** With `print` or `select` set to anything but `false`, `0`, `no`,
+`off`, or nothing, the upload is refused with 409 and not kept. It is not stored with a note, because
+slicers do not show the answer to an upload that worked, so the person would wait for a print that
+never begins. Other form fields, such as `path`, are ignored.
+
+A slicer sends its whole file before it reads the answer. So after a refusal of the form or file,
+Print first reads on, for at most a minute and at most the upload limit (200 MiB) more. A very large
+file can therefore end in a closed connection in the slicer instead of the "too big" message.
+Refusals made before the file is looked at, such as a wrong key, uploads turned off, or the
+cross-site check, are answered at once and the rest is not read.
 
 ## Printer JSON
 
@@ -314,8 +408,9 @@ upload; a missing value is refused. Start uploads a uniquely named file with a C
 `err` and the listed size, deletes failed or uncertain uploads before returning an error, saves
 the attempt, and sends `M32` once. Pause (`M25`), resume (`M24`), and cancel require the live
 file this companion started. Cancel and Stop send `M0`, which cancels only a paused job, so a
-running job is first paused with `M25` and that pause confirmed for up to 10 seconds; an
-unconfirmed pause does not send `M0`. Waits otherwise match Moonraker. Login uses `rr_connect`
+running job (including one in `changingTool` or `resuming`) is first paused with `M25`; an
+unconfirmed pause does not send `M0`. Stop and Cancel must send `M0` within four seconds of
+confirmation, so the wait for the pause ends there. Waits otherwise match Moonraker. Login uses `rr_connect`
 with a session key; an expired session is renewed, but G-code refused with 401 is not resent.
 Standalone firmware does not report how a file ended: a companion cancellation yields
 `cancelled`, a halt `failed`, and other endings `ended`. See
@@ -484,7 +579,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
-| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL and an already sliced file. Show it when the job is reviewed; do not parse its wording |
+| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, and any file for a printer with a `build_volume` setting. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
@@ -643,11 +738,13 @@ For example, plain-text `history` output for two unresolved records is:
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
 service checkpoints. History uses it only for a matching cancelled file execution
-started before the receipt. Missing or damaged receipts do not block actions.
+started before the receipt. History reads also reconcile archived `cancelled` entries whose end time falls between the Stop request and successful receipt, before filtering, CSV export or summary counting. This retains one entry even if the service polled before the CLI saved its receipt. Older receipts without a request time continue to match pending jobs only. Missing or damaged receipts do not block actions.
 `ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
-`unresolved_after_restart` means an attempted job could not be reconciled during a bounded
-startup read (including a missing expired snapshot), except that a tracked job already
-marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
+`unresolved_after_restart` means Print lost track of an attempted job around a restart: the
+printer answered but the job could not be matched (including a missing expired snapshot), or
+the printer still could not be read [seven days after Start](print.md#print-history). A job
+that is only out of reach stays pending. A tracked job already marked `stopped` keeps that
+outcome and gets a history record even if its snapshot expired.
 The unresolved outcome does not assert success, alter machine state, or permit retries.
 A refused Stop does not mark a job `stopped`. Each execution, keyed by printer id, job id, and start time, contributes at most one history record;
 repeated reads and restarts do not duplicate it. History begins with jobs prepared after
@@ -737,8 +834,9 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
-live name, and optional live file path must still match.
+For cancel, Stop, pause, and resume, progress and detail may advance; live identity, live name,
+and optional live file path must still match. The state must match too, except for Stop: the same
+job can still be stopped after it goes from heating to printing, or pauses.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report [`sent: false`](#how-the-service-knows-nothing-was-sent) in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -750,7 +848,12 @@ challenges and reused header values also return 409 with
 `This confirmation is no longer available. Ask for a new confirmation.` Issuance can refuse with
 `This action is not possible now. Read fresh status and check bed clearance.`,
 `This job has no saved review. Prepare and review the job again.`, or `Resolve Bambu alerts before starting: {detail}.`
-(the last message includes the safe alert detail). Obtain a new challenge and confirmation;
+(the last message includes the safe alert detail). A Stop review with no live job to name
+returns 409 with `"sent": false` and one of
+`No print job is running on this printer. Nothing was sent.`,
+`This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.`, or
+`The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.`
+Obtain a new challenge and confirmation;
 never automatically repeat Start after an [uncertain](print.md#words-used-here) result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
@@ -1014,6 +1117,7 @@ the printer and read fresh status before doing anything else. Do not start the p
 
 | Message or template | What may have reached the printer |
 |---|---|
+| A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls. | The command |
 | Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | The command |
 | Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically. | The command |
 | Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
@@ -1142,6 +1246,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | No matching live job for this command. Read status to reconcile the printer. | Nothing was sent |
 | No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
 | No matching tracked job. Read status to reconcile the printer. | Nothing was sent |
+| No print job is running on this printer. Nothing was sent. | Nothing was sent |
 | No printing module is installed, so this machine is not a printer right now. | Check `sent` |
 | Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Nothing was sent |
 | OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | Check `sent` |
@@ -1196,6 +1301,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Proxy reply is too large. Check proxy configuration. | Check `sent` |
 | Proxy requires authentication. Check proxy credentials. | Check `sent` |
 | Queue a prepared, ready service job. | Check `sent` |
+| Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again. | Check `sent` |
 | Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | Check `sent` |
 | Repetier-Server does not report a nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
 | Repetier-Server printer configuration lists no extruders. Review the printer configuration. | Check `sent` |
@@ -1260,9 +1366,15 @@ does not say so, it adds “Nothing happened at the printer.”
 | The printer has no active job. Read fresh status before another action. | Nothing was sent |
 | The printer is busy or its readiness is unknown. Check printer status before starting. | Check `sent` |
 | The file has no nozzle diameter, so it cannot be checked. In the slicer's start G-code, add the comment line ; nozzle_diameter = 0.4, with the size the file is sliced for. Then export the file again. | Check `sent` |
+| The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls. | Nothing was sent |
+| The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to. | Nothing was sent |
+| The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls. | Nothing was sent |
 | The printer reports a different mainboard than mainboard_id. Check the configured host. | Check `sent` |
 | The proposed printer changed. Ask for a new queue confirmation. | Check `sent` |
 | The right-aligned-five convention supports at most four filaments and slots 0–3. | Check `sent` |
+| The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls. | Nothing was sent |
+| The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls. | Nothing was sent |
+| The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status. | Nothing was sent |
 | The running job could not be identified. Read fresh status before Stop. | Nothing was sent |
 | The service restarted. Ask for a new confirmation. | Check `sent` |
 | The simulated {action} was not sent. Read fresh status before another action. | Nothing was sent |
@@ -1277,14 +1389,24 @@ does not say so, it adds “Nothing happened at the printer.”
 | This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
+| This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer. | Check `sent` |
+| Print cannot tell whether printers {source} and {target} are identical: the {what} of printer {id} is not known. {fix} Or queue the file for printer {source}. | Check `sent` |
+| Printers {source} and {target} are not identical: their {what} differs. {fix} Or queue the file for printer {source}. | Check `sent` |
+| Print cannot read the setup of printer {source}, which the file was added for, so it cannot compare printer {target} with it. Check that printer {source} is on and reachable, or queue the file for it. | Check `sent` |
+| The file names more than one plate type, so Print cannot tell which plate printer {target} needs. Slice the file for one plate type. | Check `sent` |
+| The file is sliced for the plate type {plate}, and the configuration does not say that printer {target} has it. Put that plate on the printer and set plate_type = {plate} for it in the configuration file. | Check `sent` |
+| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| A binary G-code file over 200 MiB is not supported yet. Slice a smaller job. | Check `sent` |
 | This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
-| This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer. | Check `sent` |
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
+| Line {line} of the G-code extrudes at {axis} {position} mm, but this printer's build volume {starts or ends} at {axis} {limit} mm, so the file was not prepared. Slice it with a profile for this printer. If the printer can print there, correct build_volume or build_volume_origin for printer {id} in the configuration file, restart Print, and add the file again. | Check `sent` |
 | This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
-| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
+| This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls. | Nothing was sent |
 | This printer does not support this action. Choose a supported control. | Check `sent` |
 | This printer does not support {action}. Choose a supported control. | Nothing was sent |
 | This sliced 3MF has several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: {plates}. | Check `sent` |
@@ -1305,7 +1427,15 @@ does not say so, it adds “Nothing happened at the printer.”
 | Waiting for fresh Elegoo status. | Check `sent` |
 
 <!-- not-sent-boundaries
+backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
+backend.rs 5dd14acc96d896411b9c1957e90bc40b546f61fde86f28c175bce926d786d8e8
+backend.rs 65f8e20484e326b225479673b188b4ebe494b11e8dd7acc505661d7dd9085716
+backend.rs 6b6b346d257d068b784072bf6c6cb948794c37ccf0b59df01ae59b46a746a47a
+backend.rs 96de41ddb35495fe35803e0911c7181e254dca16aa848a282bc94ddae52c808f
+backend.rs 9f47d2a0c81981e4242441e52a6883a1ce303e90e4f37161e9d05b61ceb48da0
+backend.rs ac666a0cf9a9b4d5fe221806302e1d744b71afc129e9aac2b3521210e1df8b16
+backend.rs c493038b05118257194551abbbca1c8e1b83beb1cb7b8b7e020bc51a6ea0093e
 backend.rs cde62a3e94275795c83759b18fdba9eeecec9fdbcb4774c86c620071aef958cd
 backend.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
 bambu.rs 1628b72b25203162bf31429610b650f6e0a957ba2b3092e0d3e38f1f80c7a71e
@@ -1458,7 +1588,6 @@ printers.rs c3621e9ea1c089c3c12a3f8d71e1dbdeb014a137874ef7ccdd8162c2e9ac1e96
 printers.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
 printers.rs c477d44e3d0164b658088bf606a8eae191050eb03dc9f89e8cae232220c6df47
 printers.rs c4cb3c9e80cc46782ecb3f3fb377f89ab4e4b7a63e8c717a5c988aa1394c78b2
-printers.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
 printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
 printers.rs da140960744c1f967746d32f575b9c78f27f204d68ec928fe0689b598a5af950
@@ -1495,9 +1624,10 @@ printers_duet.rs 81f87023a15a4a8bdbf320c8d6cc99ee0714b24b28558d5ae91a62e570cb882
 printers_duet.rs a6d9cfb5554c8dbcc85f9da6669a6e635f270e6c58ff14fc8ddab3141b90c2ae
 printers_duet.rs aa0286dba53d6166282f5551cb0ae3f7102aa4931f62631eb09129bb86ae2338
 printers_duet.rs b465b7afbd58dbe388e52858a09be06ba6c8f8ad97faf16ce2c2aa70064c6205
-printers_duet.rs c556d32398e31ace35e27cab9ba2aab7bff2e9e853121a7b5dd5f612ad6bd7b7
-printers_duet.rs c968ef7e26f27a5f38919779b6f3f4a6bd240224417508fee833a3ab28375d54
+printers_duet.rs ce0440634a78380e61fcee5efae08db8f10c70532cfb7d1582fefa5dc46f6d01
+printers_duet.rs db2c11bde596e43b936308b14f5dbe6ef865f53371cc7612daeaab75ce003599
 printers_duet.rs eb241deee9be76301093bbad0cf8ecd4004a7948ef9acd5f0b39a733f14d68e8
+printers_duet.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 printers_repetier.rs 0861b726353b66236c60e7a2a6792156a9490e64a67b321c6fdf89c50936b4c0
 printers_repetier.rs 1fcecbd229cf17838dd03689b72a658031920c860ff2322d2992816c232a9816
 printers_repetier.rs 2668b31029c4e0d4dcf1be8c98cd7a153b7292aa48cc368b19e11418859775a0
@@ -1521,6 +1651,7 @@ printers_repetier.rs c2db93b8daf2ab635619faf9385a27f7a3344275985ebc84863a79ef812
 printers_repetier.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
 printers_repetier.rs d972c8d3c42fdf910af6575e148e99c0664a5df967fccf6b245354057162cca0
 printers_repetier.rs f4ab54499abe259f83e3e8780b33427aa0f1c46c2a597d142b1ca5b1379958fb
+printers_sliced.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers_stop.rs 1f8a3ff9bd2564f0cc9c9125acc27e0da391eb78ee48d97ebe4ffb329564353e
 printers_stop.rs 624bfd567ffd57f3e1698840af897685eb88f19fcb3919e51a2542bb3203495d
 printers_stop.rs 6f4dd5a13de8d0301d49b2e147254fe5191cf4c8adf291b2653977d515413f27
@@ -1559,16 +1690,19 @@ queue.rs 05c0136e709a0451f774737d0d98039a7a96aaffe5b961a1201da6e31e895022
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
 queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
-queue.rs 3527bc08738778dd67023803311f856b6ae4c8d5418116db89f7f03bc1ce43bd
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
-queue.rs 3c6325b981aaddcb47cfb55dd10c54e2d638022741ec6d28c56b77bbf2e7eb93
+queue.rs 3c5bad077d56f4ca9d07aa88f59dbd49fedb0f3d452f4f4b5aed3aa66250654c
+queue.rs 8b61ca8e2a33a63c789961f9f7301a4ee484c6f3b6b820eb6c45577ab5c3406e
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
+queue.rs bd1e92831891ed41c7db9ad0da2b02cb61616a1f4af0e115ad215f86a46b3fad
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
 queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b
 queue.rs ed27805831e1a0c573536119ceb2ea9ff5ec1a250e10614de494bc605ea02550
 queue.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 queue.rs f83d71add102b387b2a5233ae77d7086ebf41c9ddaa0a419814cb09003771509
 queue.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+queue_sliced.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
+queue_sliced.rs 820a1a8f93572d953215dbf78411b662566474a90f566890b915f3732c36fcb0
 repetier.rs 0025f6e01bbcba3463a9758bb7047ba68239c1d2a2b1698b282bf5c9aca23683
 repetier.rs 07dcb28f3d8ba8ad4c79c51d09c7082b3e0bab0ef6b61a06eb5ca1dc01b9161e
 repetier.rs 07f0b3c57293feb82bfb7670542c93479b9b0905b98282deecf4e523b8faf0e4
@@ -1610,11 +1744,29 @@ end-not-sent-boundaries -->
 `POST /api/v1/printers/{id}/stop` stops the freshly challenged live execution, including
 work started from a printer screen or another client. Request a `stop` challenge without
 `job`; show its summary including the live name, identity, state and progress. Stop is
-available in printing, paused and attention, requires no bed acknowledgement, and withdraws
+available in printing, paused, attention, busy and error when `job_id` names a live job. The
+summary says when the job's name is not known. An identity kept from a job that already ended
+is not a live job; on Moonraker, a busy or error state whose history record is no longer
+`in_progress` has `job ended` added to `detail`. A PrusaLink `ERROR` with a job id can still be
+stopped, because the printer may still hold that job.
+
+Stop is also refused, with `"sent": false` and nothing sent, while a Duet is `cancelling`,
+`simulating`, `starting` or `updating`, or OctoPrint is copying a file. The message says which:
+
+- `The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls.`
+- `The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls.`
+- `The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls.`
+- `The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status.`
+- `The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to.`
+
+Stop requires no bed acknowledgement, and withdraws
 clearance even if its result is [uncertain](print.md#words-used-here). Identity or name replacement refuses the
 command; progress changes are allowed. The backend rechecks the identity before sending.
-Success returns fresh Printer JSON and updates a matching tracked job to its confirmed
-outcome. External jobs are not added to the prepared-job list.
+Success returns fresh Printer JSON and, where Print stops a tracked job through that job's own
+Cancel, updates it to its confirmed cancellation. On Duet, OctoPrint and Moonraker while busy
+or in error, Stop does not change the tracked job: a later read of the job records what the
+printer then reports (`ended` on Duet, `failed` on OctoPrint, `cancelled` on Moonraker). Reading
+a job never removes its staged file. External jobs are not added to the prepared-job list.
 
 PrusaLink addresses the live job ID; OctoPrint cancels only the same live origin/file path;
 Moonraker requires the same history execution and filename; Bambu requires the same
@@ -1705,12 +1857,25 @@ without an explicit confirmed dispatch.
 | `prepared` | string or null | Bound prepared job id |
 | `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
 | `copy` | object | Optional; present when one request queued several copies. See [Several copies](#several-copies) |
+| `file_model` | string | Optional; the first printer model that an already sliced file names. Present only when the entry may go to other printers than the job's. See [Already sliced jobs](#already-sliced-jobs) |
 
 ### Already sliced jobs
 
-A job with `estimate.sliced: true` can only be queued for the printer it was prepared for. Nothing
-compares the file with another printer, so `POST /api/v1/queue` returns 409 for `any`, for another
-`target`, and for a `profile`. Set `target` to the job's `printer`. Copies work as below.
+For a job with `estimate.sliced: true`, set `target` to the job's `printer` to keep the file on that
+printer. `any`, or the id of another printer, lets it go to other printers too, and the entry then has
+`file_model`. That needs a file that names a printer model; `POST /api/v1/queue` returns 409 for one
+that names none, and for a `profile`. Copies work as below.
+
+Such an entry is proposed to another printer only if the file passes that printer's checks and the
+two printers are identical: the same kind and configured model, nozzles, bed, filament, and
+firmware, and the plate type that the file names, as listed in
+[Sliced files on several printers](farm.md#sliced-files-on-several-printers). Anything unknown is
+refused, never assumed, and both printers must be readable. When a printer cannot be reached, the
+entry is not proposed. For a `target` other than `any`, the proposal's `reason` says what is missing
+or differs. The confirmation request compares both printers again, prepares the same bytes, and the
+same plate, as a new job for that printer and checks them; the new job has its own preview image,
+and a confirmation for the original job does not start it. Start checks that printer's setup once
+more. An entry whose original printer was removed from the configuration waits with a `reason`.
 
 ### Several copies
 

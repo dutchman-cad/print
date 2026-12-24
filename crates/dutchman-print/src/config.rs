@@ -19,6 +19,9 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    pub notify: Option<crate::notify::Config>,
+    #[serde(default)]
+    pub slicer_upload: crate::slicer_upload::Section,
 }
 
 #[derive(Clone, Deserialize)]
@@ -73,6 +76,17 @@ pub struct Printer {
     pub password: Option<String>,
     /// Commissioned nozzle size for printers that do not report one (PrusaLink, Duet, Repetier-Server).
     pub nozzle_diameter: Option<f64>,
+    /// Width, depth, and height that the printer can print, in mm. Sliced files are compared with it.
+    pub build_volume: Option<Vec<f64>>,
+    /// The lowest X and Y of the bed, when that is not 0, 0: negative halves for a centered origin.
+    pub build_volume_origin: Option<Vec<f64>>,
+    /// The person's word that printers with the same name here have the same firmware and settings,
+    /// for printers that do not report all of them: every kind but Moonraker.
+    pub setup: Option<String>,
+    /// The build plate on the printer, as sliced files name it, such as `Textured PEI Plate`.
+    pub plate_type: Option<String>,
+    /// The kind of nozzle fitted, such as `brass`, for printers that do not report it.
+    pub nozzle_type: Option<String>,
     /// PrusaLink storage path component, selected from the live storage list.
     pub storage: Option<String>,
     /// Repetier-Server printer slug; one server can host several printers.
@@ -329,6 +343,12 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                             "Use a list of control names: start, pause, resume, cancel, stop."
                         }
                         "nozzle_diameter" => "Use a positive number in millimeters.",
+                        "build_volume" => {
+                            "Use the width, depth, and height in mm, such as [250, 210, 220]."
+                        }
+                        "build_volume_origin" => {
+                            "Use the lowest X and Y of the bed in mm, such as [-125, -125]."
+                        }
                         "ams_mapping" => "Use a table of integer tray numbers.",
                         "sliced_for" => "Use a list of printer model names, such as [\"MINI\", \"MINIIS\"].",
                         "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",
@@ -434,6 +454,7 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
     }
     if let Ok(table) = text.parse::<toml::Table>() {
         let mut secrets = Vec::new();
+        crate::slicer_upload::private_strings(&table, &mut secrets);
         collect(&toml::Value::Table(table), &mut secrets);
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
         message = redact(message, &secrets, 6);
@@ -469,7 +490,7 @@ pub(crate) fn redact(mut message: String, secrets: &[String], anywhere: usize) -
 }
 
 impl Config {
-    /// Every value in the printers that output and logs must not show, in no order.
+    /// Every configured value that output and logs must not show, in no order.
     pub(crate) fn private_values(&self) -> Vec<String> {
         let mut values = Vec::new();
         for p in &self.printers {
@@ -506,6 +527,7 @@ impl Config {
                 .cloned(),
             );
         }
+        values.extend(self.slicer_upload.keys.values().cloned());
         values.retain(|value| !value.is_empty());
         values
     }
@@ -569,10 +591,15 @@ impl Config {
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         diagnose_printers(text)?;
+        if let Ok(table) = text.parse::<toml::Table>() {
+            crate::notify::diagnose(&table)?;
+        }
+        crate::slicer_upload::diagnose(text)?;
         // Parser diagnostics can quote secret values, so do not pass them on.
         let config: Self = toml::from_str(text)
             .map_err(|_| "Cannot read config TOML. Check the printer fields in docs/print.md.")?;
         config.validate_mode(enrollment)?;
+        crate::slicer_upload::validate(&config)?;
         Ok(config)
     }
 
@@ -606,6 +633,9 @@ impl Config {
         }
         if self.backend.slice && self.slicer.is_none() && self.slicers.is_empty() {
             return Err("Set [slicers.<name>] or [slicer] when backend.slice is true.".into());
+        }
+        if let Some(notify) = &self.notify {
+            notify.validate()?;
         }
         let mut ids = HashSet::new();
         for printer in &self.printers {
@@ -684,6 +714,11 @@ impl Config {
                         "Set profile and mainboard_id only for Elegoo SDCP printers.".into(),
                     );
                 }
+                if sliceless(printer) && printer.build_volume.is_some() {
+                    return Err(
+                        "Set build_volume only for printers that Print sends files to.".into(),
+                    );
+                }
                 if !sliceless(printer)
                     && !self.sliced_only(printer)
                     && self.uses_preset_names(printer)
@@ -746,6 +781,19 @@ impl Config {
             }
             if printer.model.len() > 256 || printer.model.chars().any(char::is_control) {
                 return Err("Give each printer a plain model of at most 256 bytes.".into());
+            }
+            crate::build_volume::Volume::of(printer)?;
+            if [&printer.setup, &printer.plate_type, &printer.nozzle_type]
+                .into_iter()
+                .flatten()
+                .any(|name| {
+                    name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control)
+                })
+            {
+                return Err(
+                    "Give setup, plate_type, and nozzle_type a plain name of at most 128 bytes."
+                        .into(),
+                );
             }
             if printer.sliced_for.len() > 16
                 || printer.sliced_for.iter().any(|name| {

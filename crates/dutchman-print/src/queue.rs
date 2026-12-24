@@ -4,6 +4,9 @@ use crate::backend::{JobState, JobSummary, Printer, PrinterState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+#[path = "queue_sliced.rs"]
+mod sliced;
+
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 pub(super) struct Entry {
     pub id: String,
@@ -17,6 +20,10 @@ pub(super) struct Entry {
     /// Set when one request queued several copies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<CopyOf>,
+    /// The printer model that an already sliced file names. Set only when the entry was added
+    /// for other printers than the job's; without it, the file stays with that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_model: Option<String>,
 }
 /// Which copy of a part this entry prints. The numbers stay when other copies leave the queue.
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
@@ -214,7 +221,11 @@ async fn bed_checks(
         let fits = |(printer, _): &(String, bool)| {
             (entry.target == "any" || entry.target == *printer)
                 && bound.is_none_or(|id| jobs.get(id).is_some_and(|job| job.printer == *printer))
-                && presets_match(app, entry, saved, &source.printer, printer)
+                && if entry.file_model.is_some() && source.printer != *printer {
+                    sliced::fitted(app, entry, saved, &source.printer, printer)
+                } else {
+                    presets_match(app, entry, saved, &source.printer, printer)
+                }
         };
         if let Some(index) = ready.iter().position(fits) {
             ready.remove(index);
@@ -234,6 +245,7 @@ async fn bed_checks(
     }
     checks
 }
+const ALREADY_TRIED: &str = "Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again.";
 pub(super) async fn add(
     State(app): State<Shared>,
     Json(input): Json<Add>,
@@ -274,22 +286,25 @@ pub(super) async fn add(
     {
         return Err(refused("This job is already queued."));
     }
+    // Asked before the job is read: the queue lock lets no new direct start in, and one that
+    // ends from here on is already recorded when the job is read below.
+    if app.is_starting(&input.job) {
+        return Err(refused(ALREADY_TRIED));
+    }
     let job = app.backend.job(&input.job).await.map_err(backend_error)?;
     if job.state != JobState::Ready || !app.saved.lock().await.contains_key(&input.job) {
         return Err(refused("Queue a prepared, ready service job."));
     }
-    if job.estimate.sliced {
-        // Nothing compares the file with another printer, so it stays with this one.
-        if input.target != job.printer {
-            return Err(refused(
-                "This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer.",
-            ));
-        }
-        if input.profile.is_some() {
-            return Err(refused(
-                "This file is already sliced, so a slicer profile does not apply to it. Leave out the profile.",
-            ));
-        }
+    // After a start with a lost reply the job can still be ready, and it may be printing.
+    let id = input.job.as_str();
+    let waiting = app.backend.waiting_jobs(&[id]).await;
+    if !waiting.map_err(backend_error)?.contains_key(id) {
+        return Err(refused(ALREADY_TRIED));
+    }
+    if job.estimate.sliced && input.profile.is_some() {
+        return Err(refused(
+            "This file is already sliced, so a slicer profile does not apply to it. Leave out the profile.",
+        ));
     }
     if input.target != "any" {
         app.backend
@@ -299,6 +314,12 @@ pub(super) async fn add(
             return Err(bad("Choose a configured printer or any."));
         }
     }
+    // Read last, because this reads the whole file.
+    let file_model = if job.estimate.sliced && input.target != job.printer {
+        Some(sliced::model(&app, &input.job).await?)
+    } else {
+        None
+    };
     let batch = crate::new_job_id().map_err(internal)?;
     let mut added = Vec::new();
     for number in 1..=count {
@@ -321,6 +342,7 @@ pub(super) async fn add(
                 batch: batch.clone(),
                 label: format!("{}, {number} of {count}", job.name),
             }),
+            file_model: file_model.clone(),
         });
     }
     // The first copy prints the uploaded job. Every other copy gets a job of its own.
@@ -514,8 +536,11 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
     let Ok(job) = app.backend.job(&entry.job).await else {
         return false;
     };
-    if job.state != JobState::Ready || (job.estimate.sliced && job.printer != printer.id) {
+    if job.state != JobState::Ready {
         return false;
+    }
+    if job.estimate.sliced && job.printer != printer.id {
+        return sliced::fits(app, entry, &job.printer, &printer.id).await;
     }
     let saved = app.saved.lock().await;
     let Some(saved) = saved.get(&entry.job) else {
@@ -628,6 +653,9 @@ async fn propose_for_printers(
                 bed_reason = printer.needs_clearing_reason.clone();
             }
         }
+        if selected.is_none() && bed_reason.is_none() && entry.reason.is_none() {
+            bed_reason = sliced::waiting(app, entry).await;
+        }
         proposals.push(Proposal {
             id: entry.id.clone(),
             reason: if selected.is_none() {
@@ -725,7 +753,7 @@ pub(super) async fn challenge(
         bound.clone()
     } else if source.printer == input.printer {
         entry.job.clone()
-    } else if source.estimate.sliced {
+    } else if source.estimate.sliced && entry.file_model.is_none() {
         return Err(refused(
             "This file is already sliced, so it can only go to the printer it was added for. Choose that printer.",
         ));
@@ -750,15 +778,14 @@ pub(super) async fn challenge(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "The server has too little storage. Free space before preparing for another printer.".into(),
             ))?;
-        if app
+        let reviewed = app
             .backend
             .review_digest(Some(&entry.job))
             .await
             .map_err(backend_error)?
-            .is_none()
-        {
-            return Err(refused("Prepare and review the original job again."));
-        }
+            .ok_or_else(|| refused("Prepare and review the original job again."))?;
+        // A sliced file is sent as it is, so its copy must be the file that was reviewed.
+        let unchanged = source.estimate.sliced.then_some(reviewed);
         let files = app
             .saved
             .lock()
@@ -769,8 +796,14 @@ pub(super) async fn challenge(
             .to_owned();
         let new_id = crate::new_job_id().map_err(internal)?;
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
+        // Matching may be seconds old, so both printers are compared again before preparing.
+        let compared = entry.file_model.is_some().then(|| source.printer.clone());
         let preparation = async {
-            tokio::fs::create_dir(&dir).await.map_err(internal)?;
+            let made = dir.clone();
+            tokio::task::spawn_blocking(move || super::job_folders::create(&made))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
             let source = crate::job_dir(&app.config.storage.data_dir, &files).map_err(internal)?;
             let model = crate::upload::ModelKind::stored(&source);
             if model == crate::upload::ModelKind::Stl {
@@ -782,34 +815,66 @@ pub(super) async fn challenge(
             tokio::fs::copy(source.join(model.file_name()), &path)
                 .await
                 .map_err(internal)?;
+            if let Some(reviewed) = unchanged {
+                let copied = crate::safety::file_bytes(&path)
+                    .await
+                    .map_err(backend_error)?;
+                if crate::safety::hash(&copied) != reviewed {
+                    return Err(refused(
+                        "Prepared file changed. Prepare and review the job again.",
+                    ));
+                }
+            }
+            if let Some(source) = &compared {
+                app.backend
+                    .check_sliced(&files, &path, source, &input.printer, &options, true)
+                    .await
+                    .map_err(backend_error)?;
+            }
             let checked = path.clone();
             let scratch = dir.join("check");
             let limits = app.config.storage.zip;
+            // As for an upload: the run of binary G-code starts before it is unpacked.
+            let run = match model {
+                crate::upload::ModelKind::Bgcode => {
+                    Some(app.runs.acquire().await.map_err(internal)?)
+                }
+                _ => None,
+            };
+            let turn = crate::upload::unpack_turn(model).await;
             tokio::task::spawn_blocking(move || {
+                let _turn = turn;
                 crate::upload::check_model_for_service(model, &checked, &scratch, limits)
             })
             .await
             .map_err(internal)?
             .map_err(validation_error)?;
-            let _run = app.runs.acquire().await.map_err(internal)?;
-            app.backend
+            let _run = match run {
+                Some(run) => run,
+                None => app.runs.acquire().await.map_err(internal)?,
+            };
+            let estimate = app
+                .backend
                 .prepare(&new_id, &path, &input.printer, options.clone())
                 .await
                 .map_err(backend_error)?;
-            Ok::<(), Problem>(())
+            Ok::<_, Problem>(keep_preview(estimate.preview, &dir).await)
         }
         .await;
-        if let Err(error) = preparation {
-            let _ = app.backend.forget(&new_id).await;
-            let _ = tokio::fs::remove_dir_all(&dir).await;
-            return Err(error);
-        }
+        let preview = match preparation {
+            Ok(preview) => preview,
+            Err(error) => {
+                let _ = app.backend.forget(&new_id).await;
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                return Err(error);
+            }
+        };
         app.saved.lock().await.insert(
             new_id.clone(),
             Saved {
                 options,
                 created: app.config.clock.now(),
-                preview: None,
+                preview,
                 files: None,
             },
         );
@@ -971,6 +1036,7 @@ mod coverage_tests {
             prepared: None,
             attempted: false,
             copy: None,
+            file_model: None,
         }
     }
     #[test]
@@ -1302,6 +1368,7 @@ mod lifecycle_gap_tests {
             prepared: None,
             attempted: false,
             copy: None,
+            file_model: None,
         };
         assert!(!matches(&app, &entry, &printer).await);
         app.saved.lock().await.insert(
@@ -1331,6 +1398,7 @@ mod cross_printer_tests {
             prepared: None,
             attempted: false,
             copy: None,
+            file_model: None,
         }
     }
     fn app(dir: &std::path::Path, stall: bool) -> Shared {
@@ -2120,6 +2188,7 @@ mod cura_matching_tests {
             prepared: None,
             attempted: false,
             copy: None,
+            file_model: None,
         };
         for (id, _, expected) in printers {
             let mut printer = crate::backend::coverage_tests::printer();
@@ -2174,6 +2243,7 @@ mod field_docs {
                     batch: "batch".into(),
                     label: "bracket.3mf, 3 of 20".into(),
                 }),
+                file_model: Some("MINI".into()),
             },
             "### Queue entry fields",
         );

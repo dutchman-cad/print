@@ -741,6 +741,23 @@ impl Client {
         ftps::upload(&self.config, filename, bytes).await
     }
 
+    /// Everything that `check_materials` compares a file with, to notice when it changes.
+    pub(crate) fn materials(&self) -> String {
+        let state = self.state.borrow();
+        let known: serde_json::Map<_, _> = state
+            .fields
+            .iter()
+            .filter(|(key, _)| {
+                key.starts_with("nozzle_diameter")
+                    || key.starts_with("nozzle_type")
+                    || key.starts_with("tray_")
+                    || *key == "external_tray"
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        Value::Object(known).to_string()
+    }
+
     pub async fn check_materials(&self, bytes: &[u8], plate: u32) -> Result<(), Error> {
         self.ready().await?;
         control::check_materials(&self.config, bytes, &self.state.borrow().fields, plate).map_err(

@@ -25,6 +25,8 @@ fn empty() -> Printers {
         },
         slicer: None,
         slicers: BTreeMap::new(),
+        notify: None,
+        slicer_upload: Default::default(),
         printers: vec![],
     })
     .unwrap()
@@ -564,6 +566,20 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
             "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
         )
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn staged_binary_gcode_is_removed_by_its_own_name() {
+    let (backend, mock, task) = prusa_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Cancelled;
+    p.filename = format!("dutchman-{}.bgcode", hash(b"one"));
+    let path = format!("/api/v1/files/usb/{}", p.filename);
+    p.staged = Some(path.clone());
+    backend.cleanup_staged(&mut p).await;
+    assert_eq!(p.staged, None);
+    assert!(mock.requests.lock().await.contains(&(Method::DELETE, path)));
     task.abort();
 }
 

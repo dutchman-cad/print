@@ -1,27 +1,34 @@
 //! Bounded 3MF, STL and G-code checks before job preparation.
 
+mod bgcode;
 mod comments;
 mod gcode;
 mod stl;
 
+use crate::backend::Error;
+use axum::body::Bytes;
 use dutchman_serve::upload::{unzip, ZipLimits};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::Path;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
+pub use bgcode::fuzz_bgcode;
 pub(crate) use gcode::text as text_gcode;
 pub use stl::fuzz_stl;
 
-/// The files Print accepts: models to slice, and text G-code that is already sliced.
+/// The files Print accepts: models to slice, and G-code that is already sliced, as text or binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
     ThreeMf,
     Stl,
     Gcode,
+    Bgcode,
 }
 
 impl ModelKind {
-    const ALL: [Self; 3] = [Self::ThreeMf, Self::Stl, Self::Gcode];
+    const ALL: [Self; 4] = [Self::ThreeMf, Self::Stl, Self::Gcode, Self::Bgcode];
 
     /// The kind a file name claims. The contents are checked separately.
     pub fn from_name(path: &Path) -> Option<Self> {
@@ -42,6 +49,7 @@ impl ModelKind {
             Self::ThreeMf => "3mf",
             Self::Stl => "stl",
             Self::Gcode => "gcode",
+            Self::Bgcode => "bgcode",
         }
     }
     /// The name of the model inside a job folder.
@@ -50,6 +58,7 @@ impl ModelKind {
             Self::ThreeMf => "input.3mf",
             Self::Stl => "input.stl",
             Self::Gcode => "input.gcode",
+            Self::Bgcode => "input.bgcode",
         }
     }
     /// How messages name this kind.
@@ -58,6 +67,7 @@ impl ModelKind {
             Self::ThreeMf => "3MF",
             Self::Stl => "STL",
             Self::Gcode => "G-code",
+            Self::Bgcode => "binary G-code",
         }
     }
     /// The label with its article.
@@ -66,6 +76,7 @@ impl ModelKind {
             Self::ThreeMf => "a 3MF",
             Self::Stl => "an STL",
             Self::Gcode => "a G-code",
+            Self::Bgcode => "a binary G-code",
         }
     }
     pub fn content_type(self) -> &'static str {
@@ -73,24 +84,100 @@ impl ModelKind {
             Self::ThreeMf => "model/3mf",
             Self::Stl => "model/stl",
             Self::Gcode => "text/x.gcode",
+            Self::Bgcode => "application/x-bgcode",
         }
     }
 }
 
-/// Why binary G-code is refused. Its commands are packed in ways Print cannot read yet, so they
-/// cannot be checked.
+/// Why binary G-code is refused for a printer that does not take it, or when its name or content
+/// type says it is text.
 pub const BINARY_GCODE: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
+/// Why binary G-code is refused under a name or content type that says it is text.
+const BINARY_NAMED_TEXT: &str = "This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
+/// The most bytes of a file that is sent to a printer.
+const MAX_SENT: u64 = 200 << 20;
 
-/// The refusal for a file name that Print does not take: `otherwise`, unless it names binary
-/// G-code, which needs its own way out.
-pub fn refused_name(path: &Path, otherwise: &'static str) -> &'static str {
-    match path.extension() {
-        Some(ending) if ending.eq_ignore_ascii_case("bgcode") => BINARY_GCODE,
-        _ => otherwise,
-    }
+fn unreadable_binary(reason: &str) -> String {
+    format!("Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.")
 }
 
-const ENDINGS: [&str; 4] = [".gcode.3mf", ".3mf", ".stl", ".gcode"];
+/// Whether sliced G-code, text or binary, names no printer model, so that it can only go to the printer it is
+/// added for. A name that cannot be read is left to the server, which explains it.
+pub fn names_no_printer(gcode: &[u8]) -> bool {
+    let unpacked = gcode.starts_with(b"GCDE").then(|| decode_binary(gcode));
+    let text = match &unpacked {
+        Some(Ok(decoded)) => decoded.text.as_slice(),
+        Some(Err(_)) => return false,
+        None => gcode,
+    };
+    matches!(crate::sliced_model::name(text, None), Ok(None))
+}
+
+/// Unpacks binary G-code and checks what it holds as text G-code is checked.
+pub(crate) fn decode_binary(bytes: &[u8]) -> Result<bgcode::Decoded, String> {
+    let decoded = bgcode::decode(bytes).map_err(unreadable_binary)?;
+    gcode::check(decoded.text.as_slice()).map_err(|error| {
+        if error.message == BINARY_GCODE || error.message == BINARY_NAMED_TEXT {
+            unreadable_binary("its commands hold bytes that are not text")
+        } else {
+            error.message
+        }
+    })?;
+    Ok(decoded)
+}
+
+/// Reads a `.bgcode` file, up to the most that is sent to a printer.
+pub(crate) fn read_binary(path: &Path) -> Result<Vec<u8>, CheckError> {
+    let unreadable = |_| storage("Cannot read the binary G-code file.");
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(unreadable)?
+        .take(MAX_SENT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_SENT {
+        return Err(
+            "A binary G-code file over 200 MiB is not supported yet. Slice a smaller job.".into(),
+        );
+    }
+    Ok(bytes)
+}
+
+/// Whether these `.bgcode` bytes can be read and pass the checks of text G-code.
+pub fn check_bgcode_bytes(bytes: &[u8]) -> Result<(), String> {
+    decode_binary(bytes).map(drop)
+}
+
+/// A binary file of a few hundred KiB can unpack to 200 MiB, so only this many are unpacked at
+/// once. Whoever holds a turn waits for nothing else, so no turn can be waited for forever.
+static UNPACKS: Semaphore = Semaphore::const_new(2);
+
+/// A turn to unpack. It goes into the thread that unpacks, which runs on when a request is
+/// dropped, and is kept as long as the unpacked text.
+pub(crate) type Turn = Option<SemaphorePermit<'static>>;
+
+pub(crate) async fn unpack_turn(kind: ModelKind) -> Turn {
+    if kind != ModelKind::Bgcode {
+        return None;
+    }
+    // This semaphore is never closed.
+    UNPACKS.acquire().await.ok()
+}
+
+/// The text of these `.bgcode` bytes, for the checks that are made again before Start, and the
+/// turn to drop with it. The bytes that are sent stay as they are.
+pub(crate) async fn binary_text(bytes: Bytes) -> Result<(Bytes, Turn), Error> {
+    let turn = unpack_turn(ModelKind::Bgcode).await;
+    tokio::task::spawn_blocking(move || {
+        decode_binary(&bytes)
+            .map(|decoded| (Bytes::from(decoded.text), turn))
+            .map_err(Error::Refused)
+    })
+    .await
+    .map_err(|_| Error::Failed("Cannot read the sliced file. Prepare it again.".into()))?
+}
+
+const ENDINGS: [&str; 5] = [".gcode.3mf", ".3mf", ".stl", ".gcode", ".bgcode"];
 
 /// Splits a file name before the ending that says what it holds, so that shortening the name
 /// can keep it.
@@ -148,6 +235,9 @@ pub(crate) fn check_model_for_service(
                 error
             }
         }),
+        ModelKind::Bgcode => decode_binary(&read_binary(path)?)
+            .map(drop)
+            .map_err(CheckError::from),
     }
 }
 
@@ -398,5 +488,24 @@ mod coverage_tests {
             "Cannot read the 3MF zip entries."
         );
         assert!(!scratch.exists());
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn binary_files_wait_for_a_turn_to_unpack() {
+        let all = UNPACKS.acquire_many(2).await.unwrap();
+        let mut unpack = std::pin::pin!(binary_text(Bytes::from_static(b"GCDE")));
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, &mut unpack).await.is_err());
+        // Other kinds of file do not wait.
+        assert!(unpack_turn(ModelKind::Gcode).await.is_none());
+        drop(all);
+        assert!(unpack.await.is_err());
     }
 }

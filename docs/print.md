@@ -44,8 +44,14 @@ Background reconnects do not extend the status read deadline.
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
 stopping the live job, including work started at the printer or by another program.
 `--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
-acknowledgement. It is available for printing, paused or attention states where the
-printer's `controls` includes `stop`.
+acknowledgement. It is available for a live job in the printing, paused, attention, busy or
+error state where the printer's `controls` includes `stop`. The printer has to report which
+job it is. If it does not report the job's name, the question says the name is not known.
+With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
+use its own controls. Your confirmation still counts if the same job goes from busy to printing
+in the meantime. If another job is running by then, nothing is sent, and you confirm again.
+While a Duet is cancelling, simulating, starting or updating, or OctoPrint is copying a file,
+there is no print for Stop to act on: the refusal says so, and you use the printer's own controls.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
@@ -63,6 +69,10 @@ printer's `controls` includes `stop`.
 | Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
+A Duet is also paused first during a tool change or a resume. If it does not report paused in
+time, as while heating, the message says that the pause was sent and may still take effect:
+confirm Stop again once it shows paused, or use the printer's own control.
+
 Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
 A timeout sends nothing.
 After confirmation, Stop, Cancel of a running job, Pause and Resume each have four seconds to begin sending.
@@ -74,6 +84,10 @@ After sending, Print waits up to 25 seconds for the printer to report that the j
 Stop takes priority over pending commands, uploads and saves.
 Damaged history or unavailable private storage does not block it.
 While Stop is pending, that printer cannot Start or accept a bed acknowledgement.
+
+Pressing Stop again while one is pending sends no second command to a job that has already ended.
+Each confirmation works once. If the first outcome was uncertain and the job is still live, a new
+confirmed Stop is sent again.
 
 | Result | What it means | What to do next |
 |---|---|---|
@@ -133,6 +147,7 @@ IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. 
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
 to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+`slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
 `ams_mapping` defaults to an empty map. Named slicers are limited to 64.
@@ -349,6 +364,65 @@ an STL is not supported yet.
 
 STL preparation is tested with a fake slicer only, not yet with the real slicers.
 
+### Build volume
+
+A file sliced for a bigger printer can drive the head into the frame. Set the printer's build
+volume, and Print refuses a file that extrudes outside it:
+
+```toml
+build_volume = [250, 210, 220] # width, depth, and height in mm
+```
+
+This is optional and off by default. It counts for already sliced files (text, binary, and the
+printed plate of a sliced 3MF) and for files that Print slices itself. The volume starts at X 0, Y 0
+unless you say otherwise. A Delta printer usually has its zero in the middle of the bed, so also
+give the lowest X and Y of the bed, which are then negative:
+
+```toml
+build_volume = [250, 250, 300]
+build_volume_origin = [-125, -125]
+```
+
+Three more optional settings matter only when a sliced file may go to
+[another, identical printer](farm.md#sliced-files-on-several-printers): `plate_type`, the build
+plate on the printer as sliced files name it; `nozzle_type`, the kind of nozzle fitted, if the
+printer does not report it; and `setup`, your word that printers with the same
+name have the same firmware and settings. Each is a name of at most 128 bytes. A sliced file for a
+printer with a `filament_profile` also asks you, at Start, to check that this filament is loaded
+(not on a Bambu, which reports it).
+
+The height always starts at Z 0. The volume is a box: on a round bed, Print does not notice a move
+in the corners, and the estimate says so if zero is inside the bed. `config-check` shows the volume. After changing it, restart Print; a job prepared
+before the change is not started, so add the file again.
+
+The refusal names the first such line, with its axis, position, and limit. In a sliced 3MF the line is
+counted in the plate's G-code, and in a `.bgcode` file in the text it unpacks to.
+
+**What is compared.** Every `G0`, `G1`, `G2`, and `G3` that extrudes while it moves, from its start to
+its end, and for an arc everything in between. Print follows `G90`/`G91`, `M82`/`M83`, `G92`,
+`G20`/`G21`, and `G28`. A move may pass a limit by 0.5 mm, but
+go below the bed by only 0.1 mm. Up to 1 mm above the bed it may
+pass the sides by 10 mm, because many printers prime just outside the bed, for example at Y -3.
+The estimate says when a file does. A printer that primes farther out needs a larger volume here.
+
+**What is not compared.**
+
+- Travel moves, and extruding on the spot, such as priming over a waste chute.
+- What a macro such as `START_PRINT`, a tool change, or the printer's own homing and filament
+  change do. Print cannot see those moves. It takes a macro to leave the coordinates and modes
+  as they were, and the position as uncertain until the file gives it again.
+- Clips, fans, and other things on the bed, and the size of the print head.
+
+**When Print cannot be sure**, it does not refuse the file. The estimate and the Start question then say
+that the file could not be compared with the build volume, with the line and the reason. That happens
+with another coordinate system (`G54`, `G10 L2`, `SET_GCODE_OFFSET`), a second print head
+(`SET_DUAL_CARRIAGE`, `M605`), loops and conditions (`while`, `if`, `M808`), modes that a Duet brings
+back with `M121`, `G18` or `G19` arcs, curves
+(`G5`), two commands on one line, a command that cannot be read, an extruding move before the file
+gives its position, and a move that is outside only if a macro left the printer where it was.
+
+This is tested with invented files only, not yet with a real printer or files from every slicer.
+
 ### Already sliced files
 
 `print`, `check --prepare`, `queue add`, and both upload forms also take a file that a slicer has
@@ -356,7 +430,8 @@ already sliced. Print keeps it as it is and runs no slicer. Which file to use de
 
 | Printer kind | File |
 |---|---|
-| PrusaLink, OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
+| PrusaLink | Text `.gcode`, or binary `.bgcode` |
+| OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
 | Bambu | A sliced `.gcode.3mf` or `.3mf` |
 | Elegoo SDCP, Snapmaker 2.0, J1, Artisan | None; Print only monitors these |
 
@@ -370,10 +445,10 @@ The file passes the same checks as one that Print sliced itself, including the n
 a Snapmaker U1, and every check before a Bambu Start. Time and filament come from the file's own
 comments. Print refuses:
 
-- Binary G-code (`.bgcode`), which is not supported yet. PrusaSlicer exports it by default for
-  many Prusa printers, including the MINI. Print cannot read the commands inside, so it cannot
-  check them. In PrusaSlicer, open Preferences, turn off "Use binary G-code when the printer
-  supports it", slice again, and export the `.gcode` file.
+- Binary G-code (`.bgcode`) for a printer that is not PrusaLink. In PrusaSlicer, open
+  Preferences, turn off "Use binary G-code when the printer supports it", slice again, and export
+  the `.gcode` file.
+- A `.bgcode` file that cannot be read in full. The message says why.
 - G-code with characters other than plain ASCII outside a comment, such as an `M117` message with
   accents, or text that is not UTF-8. The message names the line to correct.
 - A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
@@ -392,9 +467,32 @@ runs from a `;` to the end of its line. A `;` inside quotes or parentheses, or a
 not count, because not every printer reads it as a comment. The same rule applies to files that
 Print slices. The printer gets the file's bytes unchanged.
 
+**Binary G-code.** PrusaSlicer exports `.bgcode` by default for many Prusa printers, including the
+MINI. For a PrusaLink printer, Print unpacks the file, checks the commands and settings inside as it
+checks text G-code, and sends the original file under a name ending in `.bgcode`. It reads the
+file again before Start. It refuses a checksum that does not match, a file that ends in the middle
+of a block or lacks a block it must have, a block, compression, or packing it does not know, a file
+without checksums, printer settings over 64 KiB, and one that unpacks to more than 200 MiB. A file
+cut exactly between two G-code blocks looks like a shorter file and is not refused; see below.
+
+**A file without a complete end.** A text or binary file that was cut short can stop before the
+commands that turn the heaters off. When a heating command (`M104`, `M109`, `M140`, or `M190`) with a
+temperature above 0 is not followed by one that sets it to 0 (or by Klipper's
+`TURN_OFF_HEATERS`, or an `END_PRINT` or `PRINT_END` macro),
+the estimate and the Start question say that the file does not show a complete end. It is not
+refused, because a printer or a macro may turn the heaters off itself, and a file can also be cut
+after it turned them off, so no note does not prove that the file is whole. Each nozzle that the
+file names with a `T` number is followed on its own. RepRapFirmware's own heating commands (`G10` and
+`M568` with temperatures) and chamber heating (`M141`) are not read, so they never cause the note.
+
+A PrusaLink printer that only runs text G-code, such as an MK3 with a Raspberry Pi, cannot print
+`.bgcode`, and Print does not know which kind yours is; export text `.gcode` for it. Sending
+`.bgcode` has been tested with a mock printer only, not yet with a real one. A slicer may store a
+lower-case `e` in `M117` display text as `E`; the printer gets the file as it is.
+
 **Printer model.** A file that names a printer model must be for this printer. Print reads the
 name from the slicer's `printer_model` or `TARGET_MACHINE.NAME` comment, and for a sliced 3MF
-also from the project's `printer_model` setting. Every name it finds must match `model` or a name
+also from the project's `printer_model` setting; for a `.bgcode` file, from its settings blocks too. Every name it finds must match `model` or a name
 in `sliced_for`; case and spaces do not count. Slicers often use a short or a different name, for
 example `MINI`, or `MINIIS` with the input shaper profile, in a file for a printer you named
 `Original Prusa MINI+`. If they are the same machine, say so:
@@ -412,10 +510,16 @@ A file for another model is refused, and the message gives both names and the li
 changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
 started, so add the file again. A file that names no model is accepted, and the estimate and the
 Start question say that it could not be compared. Files that Print slices itself are not compared.
+In the [queue](#print-farm-queue), the name also decides which other printers may take the file with
+`--target any`.
 
-**Print does not compare the file with the printer's build volume or material.** The estimate and
-the Start question say so. For a Bambu printer, the material is compared with the loaded
-filament, but only before Start.
+**Material.** Print does not compare the file with the printer's material, and the estimate and the
+Start question say so. For a Bambu printer, the material is compared with the loaded filament, but
+only before Start.
+
+**Build volume.** Print compares the file with the printer's build volume only when you set it; see
+[Build volume](#build-volume). Without the setting, the estimate and the Start question say that it
+was not compared.
 
 **Plates.** For a Bambu printer, `--plate N` on `print`, `check --prepare`, and `queue add`, or the
 `plate` field of an upload, chooses the plate of a sliced 3MF:
@@ -433,6 +537,71 @@ For other printers, a sliced 3MF is treated as a project and sliced again. In th
 sliced file stays with [the printer it was added for](#print-farm-queue).
 
 This is tested with made-up files and simulated printers, not yet with files from real slicers.
+
+### Upload from a slicer
+
+PrusaSlicer and OrcaSlicer can send a sliced file to an OctoPrint host with their own Upload button.
+`serve` can take that upload and keep it as a prepared job, ready for you to find, review, and start.
+
+**Not tried with a real slicer yet.** The steps below, and the names in the slicers' windows, may
+differ in your version.
+
+1. Make a random key of 16 to 256 letters, digits, or symbols for each printer, for example with
+   `openssl rand -hex 16`. Do not reuse a password or a printer's own key.
+2. Add this to the [config](#config), with your printer ids, then restart `serve`:
+
+   ```toml
+   [slicer_upload]
+   enabled = true
+
+   [slicer_upload.keys]
+   workbench = "the key you made for workbench"
+   ```
+
+   The key decides which printer gets the file, so every printer needs its own.
+3. Enter the printer in the slicer:
+
+   | Setting | PrusaSlicer | OrcaSlicer |
+   |---|---|---|
+   | Where | Printers tab, the gear beside the printer, Add physical printer | The connection button beside the printer |
+   | Host Type | OctoPrint | Octo/Klipper |
+   | Hostname, IP or URL | `http://127.0.0.1:8730/slicer` | `http://127.0.0.1:8730/slicer` |
+   | API Key | The printer's key | The printer's key |
+
+   If Print runs on another computer, use its address instead of `127.0.0.1`, and see `--listen` in
+   [Server settings and hardening](#server-settings-and-hardening).
+4. Press Test. Then slice, send the file to the printer, and choose **Upload**, not "Upload and Print".
+5. Within an hour, find the job and start it. Slicers do not show its id, so list the waiting jobs,
+   queue the one you want by its id, and dispatch its entry, which asks you to confirm Start:
+
+   ```sh
+   dutchman-print jobs
+   dutchman-print queue add --job JOB_ID
+   dutchman-print queue proposals
+   dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear
+   ```
+
+   With a service password, set `DUTCHMAN_PRINT_PASSWORD` for these commands too. See
+   [Find and start a waiting job](#find-and-start-a-waiting-job).
+
+**An upload never starts a print.** "Upload and Print" is refused with a message and the file is not
+kept. Slicers show nothing about an upload that worked, so you would otherwise wait for a print that
+does not begin.
+
+- **Files.** The same [already sliced files](#already-sliced-files), checks, and limits as everywhere
+  else: text `.gcode`, binary `.bgcode` for a PrusaLink printer, or a sliced `.gcode.3mf` for a
+  Bambu printer. A `.gcode.3mf` must hold one sliced plate, because a slicer cannot say which to
+  print. In PrusaSlicer, turn off binary G-code first for any printer but a PrusaLink one. Print
+  does not slice a project or an STL that arrives this way.
+- **With a service password.** A slicer sends only its key. The key replaces
+  `DUTCHMAN_PRINT_PASSWORD` for the test and the upload, and opens nothing else: it cannot list
+  printers, read jobs, or start or stop anything. Every other route still asks for the password.
+- **Wrong keys.** They are refused, but tries are not counted or slowed down; the same is true for the
+  password. Use a long random key.
+- **On a network.** The key and the file cross plain HTTP unencrypted. Use an HTTPS reverse proxy on a
+  network you do not trust.
+- **What does not work.** Only the test and the upload are there, so a slicer's printer page or live
+  status stays empty. Cura needs an add-on for OctoPrint that asks for more; it is not supported yet.
 
 ### Estimates and previews
 
@@ -493,6 +662,38 @@ folder is reported with the setting to change.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
 
+## Find and start a waiting job
+
+A file sent to the running service, over the [API](#plugin-api) or with `queue add`, becomes a job.
+`jobs` lists the jobs that are prepared and wait, newest first:
+
+```sh
+dutchman-print jobs
+dutchman-print jobs --printer workbench
+```
+
+```text
+NAME           PRINTER    STATE  EST. TIME  EXPIRES IN  JOB ID
+bracket.gcode  workbench  ready  0h42m10s   0h57m02s    4f0c2a7e91d35b68a0e4c7f1d2b39658
+```
+
+To start a `ready` job, queue it by its id, then dispatch its entry. Dispatch asks you to confirm
+Start, as for every queued job:
+
+```sh
+dutchman-print queue add --job JOB_ID
+dutchman-print queue proposals
+dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear
+```
+
+`queue proposals` prints the dispatch command for you. `--bed-clear` asks you to confirm that you
+checked the bed. A `queued` job is in the queue already: start at `queue proposals`. A job that is
+not queued is removed after an hour.
+
+`jobs` takes `--server`, `--user`, and `DUTCHMAN_PRINT_PASSWORD` like the `queue` commands, and
+`--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
+list jobs that the `print` command prepared: those belong to the command line.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -516,6 +717,7 @@ dutchman-print print bracket.3mf --printer workbench --print-profile Fine --json
 dutchman-print print bracket.3mf --printer workbench --bed-clear --yes --json
 dutchman-print status JOB_ID
 dutchman-print cancel JOB_ID --yes
+dutchman-print jobs
 dutchman-print pause workbench
 dutchman-print resume workbench
 ```
@@ -633,7 +835,7 @@ written as monitoring only, without a slicer.
 
 `config-check` loads the config as every command does, without contacting a printer or starting
 a program. It shows which file was used and why, whether others can access it (Unix), what Print
-can do with each printer and with which slicer, and where each slicer's executable is. It never
+can do with each printer, with which slicer, and in which build volume, and where each slicer's executable is. It never
 shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
 there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
 first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
@@ -1012,6 +1214,7 @@ the pending Start from being sent.
 | `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
 | `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
+| `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
@@ -1020,8 +1223,9 @@ the pending Start from being sent.
 | `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
-| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
-| `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `*/input.3mf`, `*/input.stl`, `*/input.gcode`, or `*/input.bgcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
 | Logs (standard error, and `serve --log-file`) | Actions, diagnostics and failures | No log file unless you ask for [one](#log-file); an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
@@ -1036,6 +1240,14 @@ Printing progress and an offline printer do not by themselves cause periodic sta
 saves. Finished jobs can add history records. Expiry skips printing, paused and
 queued jobs. Preparing a job or acting on one can also save related state even
 when that state has not changed.
+
+### Unfinished uploads
+
+An upload that is refused or whose connection is lost leaves nothing in the data folder. If the
+service itself is ended in the middle of one, the job's folder stays until the next start. Then
+`serve` removes a folder only when it made it for a job, no saved job, queue entry or other state
+file mentions it, and every state file can be read. Folders made by the command line, or by an
+earlier version, are never removed this way.
 
 ### Private job paths
 
@@ -1163,7 +1375,7 @@ combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC off
 matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. History reads also apply the receipt if the service archived cancellation while the CLI Stop was still returning; JSON, CSV, filters and summaries agree without adding a second entry. Only cancellations observed between that Stop request and its successful receipt qualify. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 If a job ends while its Stop is still being answered, Print waits for that answer before it
 records the outcome.
@@ -1231,11 +1443,18 @@ and UTC RFC 3339 times. Start
 is the companion's Start-attempt time; end is when it observes the terminal result.
 Duration is elapsed wall-clock seconds, including pauses, and is absent without a start.
 History is polled while the server runs, also on requests and CLI commands. CLI simulation
-results are archived before expired snapshots are removed. A restart preserves history;
-if an attempted job cannot be reconciled during startup's bounded read, a single
-`unresolved_after_restart` record states that uncertainty. This does not change tracked
-machine state, authorize a control, or retry Start. Known active jobs stay tracked through
-normal service expiry until a terminal outcome is observed.
+results are archived before expired snapshots are removed. A restart preserves history.
+
+A print that was started before a restart stays pending while its printer cannot be read:
+switched off, out of reach, or not signed in yet. It gets its real outcome once the printer
+answers, also after more restarts. For a print that finished while its printer could not be
+read, the end time and duration are those of when Print saw the answer. A single
+`unresolved_after_restart` record is written instead when the printer answers but the job
+cannot be matched, or when the printer still cannot be read seven days after Start (and at
+least ten minutes after the current run first looked). A Bambu job that was last seen printing
+stays pending until its printer answers, however long that takes. This does not change tracked machine
+state, authorize a control, or retry Start. Known active jobs stay tracked through normal
+service expiry until a terminal outcome is observed.
 
 Records contain metadata only: no file contents, credentials, confirmation values, backend
 addresses, or local directory paths. Input labels are basenames, limited to 256 bytes;
@@ -1287,13 +1506,15 @@ CLI commands also close their connections after saving state.
 
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
-except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
+except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set. The two routes for
+[uploads from a slicer](#upload-from-a-slicer) take a printer's key instead.
 
 | Route | Result |
 |---|---|
 | `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
+| `GET /api/v1/jobs` | Prepared jobs that wait, newest first; optional `printer` |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
 | `GET /api/v1/jobs/{id}` | Current job |
 | `GET /api/v1/jobs/{id}/preview.png` | PNG when the backend supplied one; otherwise 404 |
@@ -1309,13 +1530,14 @@ and profile names as query parameters. Without `name`, raw uploads use `input.3m
 A raw STL body uses `Content-Type: model/stl` and the default name `input.stl`.
 An [already sliced](#already-sliced-files) text G-code body uses `Content-Type: text/x.gcode` and
 the default name `input.gcode`.
+A binary G-code body uses `Content-Type: application/x-bgcode` and the default name `input.bgcode`.
 SolidCraft’s host sends this form. Multipart uploads remain available for curl and scripts.
 
-The multipart form takes exactly one `file` with a `.3mf`, `.stl`, or `.gcode` name and a `printer` ID. Optional fields
+The multipart form takes exactly one `file` with a `.3mf`, `.stl`, `.gcode`, or `.bgcode` name and a `printer` ID. Optional fields
 are `printer_profile`, `print_profile`, `filament_profile`, and `name`. Each text field is
 nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused. Without
 `name`, a sanitized uploaded filename is used as metadata. Long names are shortened
-while preserving the `.3mf`, `.stl`, or `.gcode` ending; the stored input uses a companion-built path.
+while preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; the stored input uses a companion-built path.
 An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. [STL files](#stl-files) and [sliced G-code](#already-sliced-files) have their own checks. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
 An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
@@ -1374,8 +1596,8 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
-live job identity, name, and optional file path must still match.
+For Cancel, Stop, pause, and resume, progress and detail may change; the live job identity, name,
+and optional file path must still match. The printer state must match too, except for Stop.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report `sent: false` in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -1561,9 +1783,10 @@ dutchman-print --data-dir ~/print-data serve --log-file ~/print-data/print.log
 Each message still goes to the window, and to the file as one line that starts with the time
 in UTC.
 
-- **Private values.** Keys, passwords, access codes, serial numbers, and printer addresses from
-  the config, and the service password, become `[redacted]`. Values shorter than four
-  characters are hidden only as whole words. Printer ids and job ids stay.
+- **Private values.** Keys, including those for slicer uploads, passwords, access codes, serial
+  numbers, and printer addresses from the config, and the service password, become `[redacted]`.
+  Values shorter than four characters are hidden only as whole words. Printer ids and job ids
+  stay.
 - **Who can read it.** Only your account on Linux and macOS (mode `0600`). On Windows the file
   has the same access rules as its folder, so choose a folder only you can read.
 - **Size.** At 5 MB the file is renamed to `PATH.1`, replacing the older one, and a new file
@@ -1921,6 +2144,7 @@ id = "mini"
 name = "Workbench MINI"
 model = "Original Prusa MINI & MINI+"
 sliced_for = ["MINI", "MINIIS"] # the names that sliced files give this machine
+# build_volume = [180, 180, 180] # refuse files that extrude outside it
 url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
@@ -1980,8 +2204,9 @@ against the configured presets before confirmation; Dutchman cannot detect an un
 physical change. This backend is intended for commissioned single-material setups.
 
 Preparation reads status and machine information, then slices locally to text G-code.
-Pi-hosted PrusaLink uses text G-code. Dutchman also keeps text output for embedded printers;
-it never uploads `.bgcode`, even where newer firmware supports it. An explicit false or
+Pi-hosted PrusaLink uses text G-code. Dutchman also keeps text output for embedded printers: a
+`.bgcode` file is uploaded only when you give Print one that is
+[already sliced](#already-sliced-files). An explicit false or
 invalid `upload-by-put` capability is refused; legacy upload APIs are not used.
 Missing serial or firmware blocks preparation. If the printer omits its nozzle diameter,
 set `nozzle_diameter` in private config to the physically installed size; without either
@@ -2614,9 +2839,10 @@ status and never causes a second Start. See the [G-code reference](https://docs.
 Pause sends `M25` and resume `M24`, only for the live file this companion started. Cancel
 and printer Stop use `M0`, which cancels only a paused job: a running job is first paused
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
-sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
-to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
+sent once. Start and cancel wait up to 25 seconds for matching status, and pause and resume up
+to 10 seconds. `M0` must go out within four seconds of confirming Stop or Cancel, so the wait
+for that pause ends there; if the pause is not confirmed, `M0` is [not sent](#words-used-here),
+and the pause may still take effect. Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked
@@ -3148,10 +3374,18 @@ A tag also needs a completely green CI run on `main` for its commit. Pre-release
 as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
 jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
-changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
+Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+`RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+`THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
+license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
+from `Cargo.lock` and the crates' own folders before the archive is packed. It also copies the
+Rust standard library's notices from the toolchain into `RUST-LIBRARY-NOTICES.html`. The build stops and
+names the crate if one has no license expression, no license text, or a license that is not on
+the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
+license, or its exact version with the reason, to the lists at the top of the script.
 
 Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
 `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
@@ -3204,6 +3438,10 @@ dutchman-print queue remove ENTRY_ID
 dutchman-print queue remove ENTRY_ID --unstarted-copies
 ```
 
+`queue add --job JOB_ID` queues a job the service already has, without sending the file again; see
+[Find and start a waiting job](#find-and-start-a-waiting-job). It takes `--target`, `--profile`,
+`--kind`, and `--copies`, but not a file, `--printer`, or `--plate`.
+
 Queue commands print text. With `--json`, before or after the subcommand, they print the
 server's reply as one JSON document instead; use that in scripts.
 
@@ -3223,8 +3461,10 @@ every printer first. Control characters in names are shown as spaces.
 `add` uploads through the existing preparation route using `--printer`'s presets;
 The queued job is named after the file (`bracket.3mf`), so its Start question says which
 part it is. `--target` is a printer id or `any` (the default for a model). An
-[already sliced file](#already-sliced-files) can only go to `--printer`, which is then the default:
-nothing compares it with another printer, so any other target, `any`, and `--profile` are refused.
+[already sliced file](#already-sliced-files) goes to `--printer` by default. If it names a printer
+model, `--target any` or another printer's id lets it go to other printers of the same kind that it
+was sliced for; see [Sliced files on several printers](farm.md#sliced-files-on-several-printers).
+A file that names no model is refused for another target, and `--profile` is refused for every one.
 Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.
@@ -3300,6 +3540,76 @@ inputs and in-memory parsing helpers without contacting printers. Coverage inclu
 PrusaLink Digest challenges, Duet session-login replies, and SDCP reply/ack
 envelopes. Repetier API-key reply validation is covered by its existing target. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
+
+## Notifications
+
+`dutchman-print serve` can run a program of yours when a print ends or a printer needs
+attention. This is off unless the config has a `[notify]` table. This example works offline:
+it adds one line to a file for each event. Replace `/home/you` with your own home folder; do not
+use a folder that other people can write to, such as `/tmp`.
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench demo"
+model = "Example printer"
+fail_after_seconds = 5
+
+[notify]
+command = ["/usr/bin/tee", "-a", "/home/you/print-events.jsonl"]
+events = ["done", "failed", "stopped", "attention"]
+timeout_seconds = 10
+```
+
+Start the service with this config, then prepare and start a job through the API or the
+SolidCraft plugin. It fails after five seconds, and a line like this is in the file within
+about ten more:
+
+```json
+{"event":"failed","printer_id":"workbench","printer_name":"Workbench demo","job_name":"bracket.3mf","outcome":"failed","time":"2026-12-23T10:00:00.5Z"}
+```
+
+| Setting | Meaning |
+|---|---|
+| `command` | Required. The program's full path, then its arguments; at most 32 items. Batch files are not supported yet. |
+| `events` | Which events run it; all four when left out. |
+| `timeout_seconds` | How long it may run, 1 to 300; 10 when left out. |
+
+| Event | `outcome` | When |
+|---|---|---|
+| `done` | `done` | The print finished. |
+| `failed` | `failed` | The print failed. |
+| `stopped` | `stopped` or `cancelled` | The print was ended by Stop or Cancel. A job cancelled before Start gives no event. |
+| `attention` | `attention` or `error` | The printer began to report that state. |
+| `attention` | `ended` | The print ended, but Print cannot tell how. Look at the printer. |
+| `attention` | `unresolved_after_restart` | Print lost track of this print around a restart. Look at the printer. |
+
+The program gets the event as one line of JSON on standard input. `job_name` is null when
+unknown, and `time` is UTC. The event has no addresses, keys, serial numbers, or file paths.
+Print starts the program directly, not through a shell. Names appear only in that JSON,
+never in arguments or environment variables. The program does not get the service's own
+`DUTCHMAN_PRINT_` environment variables, and its output is discarded.
+
+Each ended print is announced once, from [print history](#print-history). A print recorded
+while the service was down is announced when it starts again, and prints from before
+notifications were turned on are not. If the service stops while the program is running, the
+program is ended and that event is not sent again. Jobs run from the command line are
+announced by a service that uses the same data folder and has that printer in its config.
+Print looks for changes at the `--clearance-interval-seconds` interval, 5 seconds by default.
+With `attention` in `events` it also reads every printer's status that often.
+
+`attention` runs the program once when the state begins, not on every status read. A printer
+already in that state when Print first sees it gives no event. A failed print can give both
+`failed` and `attention` when the printer also reports an error.
+
+Notifications never delay a print, Stop, Cancel, or shutdown. One program runs at a time for
+each printer and up to 16 events wait; after that the oldest are dropped. A missing program,
+an error exit, or a program that runs too long gives a log line and is not tried again. A
+program that runs too long is ended, on Linux and macOS with the programs it started.
+A damaged `notify.json` is logged, and announcements start again from that moment.
 
 ## Read-only checklist command
 

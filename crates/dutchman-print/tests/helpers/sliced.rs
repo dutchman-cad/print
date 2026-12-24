@@ -12,6 +12,9 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tower::ServiceExt as _;
 
+#[path = "bgcode.rs"]
+pub mod bgcode;
+
 /// As a slicer window exports it, for a 0.4 mm nozzle and tool 0.
 pub const GCODE: &str = "; estimated printing time (normal mode) = 2m 3s\nT0\nG1 X0\n; filament used [mm] = 450\n; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
 
@@ -82,6 +85,10 @@ pub struct Started {
 /// Refuses each unusable file, then prepares a good one without any slicer and starts it.
 pub async fn start(config: Config) -> Started {
     let config = without_slicer(config);
+    let config_kind = config.printers[0]
+        .kind
+        .clone()
+        .unwrap_or("prusalink".into());
     let dir = tempfile::tempdir().unwrap();
     let mut settings = dutchman_print::ServerConfig::default();
     settings.storage.data_dir = dir.path().into();
@@ -130,6 +137,14 @@ pub async fn start(config: Config) -> Started {
             .filter(|entry| entry.as_ref().unwrap().path().is_dir())
             .count();
         assert_eq!(folders, 0, "{message}");
+    }
+    if config_kind != "prusalink" {
+        let path = "/api/v1/jobs?printer=test&name=part.bgcode";
+        let bytes = bgcode::file("T0\nG1 X0\n");
+        let (status, reply) = send(&app, Method::POST, path, "application/x-bgcode", bytes).await;
+        assert_eq!(status, 409, "{reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.starts_with("This is not text G-code."), "{error}");
     }
     let (status, job) = upload("", GCODE.into()).await;
     assert_eq!(status, 201, "{job}");
@@ -308,14 +323,16 @@ pub async fn sends_the_checked_bytes(config: Config, marker: &'static str) {
     assert!(exact, "The mock did not get exactly the checked bytes");
 }
 
-/// A sliced job is bound to the printer's model and `sliced_for` as they were at review.
+/// A sliced job is bound to the printer's model, `sliced_for`, and build volume as they were at
+/// review.
 #[allow(dead_code)]
 pub async fn setup_change_refuses_start(config: Config) {
     let config = without_slicer(config);
-    let changes: [fn(&mut Config); 3] = [
+    let changes: [fn(&mut Config); 4] = [
         |c| c.printers[0].model.push_str(" changed"),
         |c| c.printers[0].sliced_for.push("Another".into()),
         |c| c.printers[0].sliced_for.clear(),
+        |c| c.printers[0].build_volume = Some(vec![250.0, 210.0, 220.0]),
     ];
     for change in changes {
         let dir = tempfile::tempdir().unwrap();

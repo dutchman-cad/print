@@ -62,6 +62,7 @@ pub struct Simulated {
     sliced_only: BTreeSet<String>,
     /// Printers whose configured external job has been stopped.
     ended_external: Mutex<BTreeSet<String>>,
+    fits: crate::sliced_fit::Fits,
 }
 
 /// Identity of the job a scenario printer reports without Print having started it.
@@ -91,6 +92,7 @@ impl Simulated {
             printers: config.printers,
             jobs: Mutex::new(BTreeMap::new()),
             ended_external: Mutex::new(BTreeSet::new()),
+            fits: Default::default(),
             clock,
         })
     }
@@ -463,8 +465,36 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        crate::sliced::check_bgcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
     fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
         crate::sliced::check_gcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
+
+    fn check_sliced<'a>(
+        &'a self,
+        files: &'a str,
+        file: &'a Path,
+        _source: &'a str,
+        printer: &'a str,
+        options: &'a Options,
+        fresh: bool,
+    ) -> Reply<'a, ()> {
+        Box::pin(async move {
+            if self.offline(printer) {
+                return Err(Error::Unavailable);
+            }
+            let config = self.config(printer).ok_or(Error::NotFound)?;
+            if let Some(answer) = self.fits.known(files, printer, "").filter(|_| !fresh) {
+                return answer.map_err(Error::Refused);
+            }
+            let result = crate::sliced_fit::check(file, options, config, |_, _| Ok(())).await;
+            self.fits.keep(files, printer, "", result)
+        })
+    }
+    fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
+        self.fits.last(files, printer)
     }
 
     fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
@@ -504,14 +534,19 @@ impl Backend for Simulated {
             }
             let sliced = crate::sliced::read(input, profile, &options).await?;
             let estimate = if let Some(mut sliced) = sliced {
-                let bytes = crate::safety::file_bytes(input).await?;
+                let mut bytes = crate::safety::file_bytes(input).await?;
+                let mut _turn = None;
+                if ModelKind::from_name(input) == Some(ModelKind::Bgcode) {
+                    (bytes, _turn) = crate::upload::binary_text(bytes).await?;
+                }
                 let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
-                crate::sliced_model::check(
+                crate::sliced_model::check_file(
                     profile,
                     &bytes,
                     three_mf.then_some(sliced.plate),
                     &mut sliced.estimate,
-                )?;
+                )
+                .await?;
                 sliced.estimate
             } else if self.sliced_only.contains(printer) {
                 return Err(crate::sliced::needs_slicer());
@@ -523,11 +558,16 @@ impl Backend for Simulated {
                 {
                     return Err(Error::Refused(crate::slicer::CURA_NAMES.into()));
                 }
-                slicer
+                let mut fresh = slicer
                     .prepare(input, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
-                    .map_err(Error::Failed)?
-                    .estimate
+                    .map_err(Error::Failed)?;
+                if profile.build_volume.is_some() {
+                    let bytes = crate::safety::file_bytes(&fresh.path).await?;
+                    crate::sliced_model::check_file(profile, &bytes, None, &mut fresh.estimate)
+                        .await?;
+                }
+                fresh.estimate
             } else {
                 let size = tokio::fs::metadata(input)
                     .await
@@ -723,6 +763,16 @@ impl Backend for Simulated {
             Ok(ids
                 .iter()
                 .filter_map(|id| Some(((*id).to_owned(), (&jobs.get(*id)?.job).into())))
+                .collect())
+        })
+    }
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let jobs = self.jobs()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| Some(((*id).to_owned(), jobs.get(*id)?.job.clone())))
+                .filter(|(_, job)| job.state == JobState::Ready)
                 .collect())
         })
     }

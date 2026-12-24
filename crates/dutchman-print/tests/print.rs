@@ -936,10 +936,21 @@ async fn multipart_upload_boundaries_and_errors_have_exact_responses_and_cleanup
             assert_eq!(reply["state"], "ready");
             let job = data.join(reply["id"].as_str().unwrap());
             assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), valid);
-            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+            // The service also marks the folder as its own.
+            assert_eq!(file_names(&job), ["input.3mf", "service-job"]);
         }
         assert_upload_sandbox(root.path(), &data, status != 201);
     }
+}
+
+/// The names in a folder, sorted.
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 #[tokio::test]
@@ -980,12 +991,13 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
             assert_eq!(reply["name"], sanitized);
             let job = data.join(reply["id"].as_str().unwrap());
             assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), model());
-            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+            // The service also marks the folder as its own.
+            assert_eq!(file_names(&job), ["input.3mf", "service-job"]);
         } else {
             let message = if control {
                 "Cannot read the multipart upload."
             } else {
-                "Choose one .3mf, .stl, or text .gcode file."
+                "Choose one .3mf, .stl, .gcode, or .bgcode file."
             };
             assert_eq!(reply, json!({"error":message}));
         }
@@ -4722,6 +4734,8 @@ async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_proc
             200,
         )
         .await;
+        // Reading the history waits for the write of the cleared bed.
+        accepted(&app, get("/api/v1/history"), 200).await;
         let history = dir.path().join("history.jsonl");
         let backup = dir.path().join("history.backup");
         std::fs::rename(&history, &backup).unwrap();

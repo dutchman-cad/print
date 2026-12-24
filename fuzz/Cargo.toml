@@ -212,6 +212,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "upload_bgcode"
+path = "fuzz_targets/upload_bgcode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "slicer_archive"
 path = "fuzz_targets/slicer_archive.rs"
 test = false

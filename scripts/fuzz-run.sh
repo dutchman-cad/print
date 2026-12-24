@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 selection=${1:-}
 seconds=${2:-}
-targets=(prusalink duet repetier octoprint moonraker bambu ftps slicer config sacp snapmaker_http sdcp prusalink_digest sdcp_envelope duet_login queue safety history_pending history stop_receipt confirmations error_reply moonraker_monitor proxy server_headers confirmation upload_3mf upload_stl slicer_archive)
+targets=(prusalink duet repetier octoprint moonraker bambu ftps slicer config sacp snapmaker_http sdcp prusalink_digest sdcp_envelope duet_login queue safety history_pending history stop_receipt confirmations error_reply moonraker_monitor proxy server_headers confirmation upload_3mf upload_stl slicer_archive upload_bgcode)
 if [[ ! $seconds =~ ^[1-9][0-9]*$ ]]; then
     echo "Usage: scripts/fuzz-run.sh <target|all> <seconds-per-target>" >&2
     exit 2

@@ -64,6 +64,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/history/summary"),
     ("GET", "/api/v1/printers"),
     ("GET", "/api/v1/printers/{id}/check"),
+    ("GET", "/api/v1/jobs"),
     ("POST", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/{id}"),
     ("GET", "/api/v1/jobs/{id}/preview.png"),
@@ -516,6 +517,7 @@ async fn every_documented_delivery_error_route_preserves_false() {
                     prepared: Some("b".repeat(32)),
                     attempted: false,
                     copy: None,
+                    file_model: None,
                 }]
             })
             .unwrap(),

@@ -323,6 +323,8 @@ fn copy_config(config: &Config) -> Config {
         },
         slicer: config.slicer.clone(),
         slicers: config.slicers.clone(),
+        notify: config.notify.clone(),
+        slicer_upload: Default::default(),
         printers: config.printers.clone(),
     }
 }
@@ -411,6 +413,8 @@ impl Control {
                 .unwrap(),
             ),
             slicers: Default::default(),
+            notify: None,
+            slicer_upload: Default::default(),
             printers: vec![dutchman_print::config::Printer {
                 kind: Some("bambu".into()),
                 id: "bambu".into(),
@@ -1302,6 +1306,8 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
             timeout_seconds: 600,
         }),
         slicers: Default::default(),
+        notify: None,
+        slicer_upload: Default::default(),
         printers: vec![dutchman_print::config::Printer {
             kind: Some("bambu".into()),
             id: "bambu".into(),
@@ -2148,8 +2154,8 @@ async fn a_saved_plate_survives_copies_and_restarts() {
     let mut saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved[copy.as_str()]["plate"], 2);
-    assert_eq!(saved[one]["plate"], 1);
-    saved[one].as_object_mut().unwrap().remove("plate");
+    // Plate 1 is left out, as in jobs saved by earlier versions, and still starts plate 1 below.
+    assert!(saved[one].is_object() && saved[one].get("plate").is_none());
     saved[two]["plate"] = json!(3);
     std::fs::write(&path, saved.to_string()).unwrap();
     c.backend.shutdown().await.unwrap();
@@ -2255,4 +2261,157 @@ async fn a_sliced_3mf_is_refused_when_the_printer_setup_changed_after_review() {
     assert!(c.fake.commands.lock().await.is_empty());
     assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
     restarted.shutdown().await.unwrap();
+}
+
+/// A second printer with its own mock gets the plate that was chosen for the first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sliced_3mf_for_any_printer_keeps_its_plate() {
+    let (first, second) = (Control::new().await, Control::new().await);
+    let mut config = copy_config(&first.config);
+    let mut other = copy_config(&second.config).printers.remove(0);
+    other.id = "second".into();
+    config.printers.push(other);
+    for printer in &mut config.printers {
+        // What a Bambu does not report, and what makes the two identical.
+        printer.build_volume = Some(vec![256.0, 256.0, 256.0]);
+        printer.setup = Some("shelf".into());
+        printer.nozzle_type = Some("brass".into());
+        printer.plate_type = Some("Textured PEI Plate".into());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let app = dutchman_print::router(Arc::new(Printers::new(config).unwrap()), settings);
+    let post = |path: String, body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let request = Request::post(path)
+                .header("Content-Type", "application/json")
+                .header(
+                    "Plugin-Confirmation",
+                    dutchman_print::new_job_id().unwrap().repeat(2),
+                )
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), 65536)
+                .await
+                .unwrap();
+            let reply: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            assert!((200..300).contains(&status), "{status} {reply}");
+            reply
+        }
+    };
+    let bytes = sliced_3mf(&[1, 2], "0.4", "PLA");
+    let mut entries = Vec::new();
+    for bytes in [sliced_3mf(&[1, 2], "0.8", "PLA"), bytes] {
+        let (status, job) = upload(&app, "model/3mf", "name=set.3mf&plate=2", bytes).await;
+        assert_eq!(status, 201, "{job}");
+        let body = json!({"job":job["id"],"target":"any"});
+        entries.push(post("/api/v1/queue".into(), body).await);
+    }
+    let ask = json!({"action":"clear","printer":"second"});
+    let asked = post("/api/v1/confirmations".into(), ask).await;
+    let confirmed = json!({"confirmation":asked["id"]});
+    post("/api/v1/printers/second/clear".into(), confirmed).await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/queue/proposals")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let proposals: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    // The first entry needs another nozzle.
+    assert_eq!(proposals[0]["printer"], serde_json::Value::Null);
+    assert_eq!(proposals[1]["printer"], "second");
+    let path = format!("/api/v1/queue/{}", entries[1]["id"].as_str().unwrap());
+    let ask = json!({"printer":"second"});
+    let asked = post(format!("{path}/confirmations"), ask).await;
+    let question = asked["summary"].as_str().unwrap();
+    assert!(question.contains("only plate 2"), "{question}");
+    // Adding, matching, proposing, and reviewing send nothing to either printer.
+    assert!(first.fake.commands.lock().await.is_empty());
+    assert!(second.fake.commands.lock().await.is_empty());
+    let confirmed = json!({"confirmation":asked["id"]});
+    let job = post(format!("{path}/dispatch"), confirmed).await;
+    assert_eq!(job["printer"], "second");
+    let commands = second.fake.commands.lock().await.clone();
+    assert_eq!(commands[0]["print"]["param"], "Metadata/plate_2.gcode");
+    assert!(first.fake.commands.lock().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_reaches_a_job_with_a_serious_alert_but_not_a_finished_one() {
+    let c = Control::new().await;
+    let report = |state| json!({"print":{"gcode_state":state,"subtask_name":"External cube","gcode_start_time":123,"hms":[{"attr":256,"code":1}]}});
+    c.report(report("FINISH")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    let refusal = c.machine("stop", None).await.unwrap_err();
+    assert!(
+        refusal.contains("No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.report(report("RUNNING")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    c.machine("stop", None).await.unwrap();
+    let commands = c.fake.commands.lock().await;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["print"]["command"], "stop");
+}
+
+/// The plate that is printed is compared, with lines counted in that plate's G-code.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_plate_of_a_sliced_3mf_must_fit_the_build_volume() {
+    let mut c = Control::new().await;
+    let saved = c.dir.path().join("saved.json");
+    c.backend.save(&saved).await.unwrap();
+    c.backend.shutdown().await.unwrap();
+    c.config.printers[0].build_volume = Some(vec![256.0, 256.0, 256.0]);
+    let printers = restarted(&c, &saved).await;
+    let plate = |x: u32| {
+        format!("; printer_model = Example A9\n; nozzle_diameter = 0.4\nG28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X{x} E3\n")
+    };
+    let bytes = {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("3D/3dmodel.model", "<model/>".to_owned()),
+            (
+                "Metadata/project_settings.config",
+                json!({ "filament_type": ["PLA"] }).to_string(),
+            ),
+            ("Metadata/plate_1.gcode", plate(400)),
+            ("Metadata/plate_2.gcode", plate(200)),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let input = c.dir.path().join("volume.3mf");
+    std::fs::write(&input, bytes).unwrap();
+    let prepare = |id: &'static str, plate| {
+        let options = Options {
+            plate: Some(plate),
+            ..Default::default()
+        };
+        printers.prepare(id, &input, "bambu", options)
+    };
+    let error = prepare("one", 1).await.unwrap_err().to_string();
+    let expected = "Line 7 of the G-code extrudes at X 400 mm, but this printer's build volume ends at X 256 mm, so the file was not prepared.";
+    assert!(error.starts_with(expected), "{error}");
+    let note = prepare("two", 2).await.unwrap().note.unwrap();
+    assert!(note.contains("fit this printer's build volume"), "{note}");
+    assert!(note.contains("settings. Its material is"), "{note}");
+    printers.shutdown().await.unwrap();
 }

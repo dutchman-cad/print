@@ -310,7 +310,7 @@ fn command_line_refuses_bad_stl_files_without_slicing() {
             binary(),
             true,
             "demo",
-            "Choose a .3mf, .stl, or text .gcode file.",
+            "Choose a .3mf, .stl, .gcode, or .bgcode file.",
         ),
         (
             "part.stl",
@@ -527,7 +527,7 @@ printf '; estimated printing time (normal mode) = 1m\nG1 X0\n' > "$out"
             (raw("model/3mf", "demo", text()), true, 400, is_stl),
             (form("part.3mf", "demo", &binary()), true, 400, is_stl),
             (raw("model/3mf", "demo", b"not a zip".to_vec()), true, 400, "Choose a 3MF zip file."),
-            (form("part.obj", "demo", &binary()), true, 400, "Choose one .3mf, .stl, or text .gcode file."),
+            (form("part.obj", "demo", &binary()), true, 400, "Choose one .3mf, .stl, .gcode, or .bgcode file."),
             (raw("model/stl", "demo", vec![0; 1025]), true, 413, "The upload is too big. Choose a smaller STL file."),
             (form("part.stl", "demo", &[0; 1025]), true, 413, "The upload is too big. Choose a smaller STL file."),
             (raw("model/stl", "demo", binary()), false, 409, SLICING_OFF),

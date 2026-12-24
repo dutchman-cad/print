@@ -1,15 +1,21 @@
 //! The printer model that an already sliced file names, compared with the printer's. A file made
 //! for another machine is refused: Print does not guess which printers are the same.
+//! The same scan gives each line to the build volume check, also for files Print sliced itself.
 
 use std::io::{BufRead, BufReader, Cursor, Read};
 
 use crate::backend::{Error, Estimate};
 use crate::config::Printer;
+use crate::heaters::Heaters;
 
 /// The longest printer model name that is compared, in bytes.
 pub(crate) const NAME: usize = 128;
 /// How much of a comment line is read. A longer name is refused.
 const LINE: usize = 1024;
+/// The comments that name the printer model.
+const KEYS: [&str; 2] = ["printer_model", "TARGET_MACHINE.NAME"];
+/// The comment and setting that name the build plate.
+const PLATE_KEY: &str = "curr_bed_type";
 const MAX_GCODE: u64 = 512 << 20;
 const MAX_SETTINGS: u64 = 1 << 20;
 /// How many names the settings of a 3MF may list.
@@ -79,9 +85,18 @@ fn key(name: &str) -> String {
 
 struct Comparison<'a> {
     printer: &'a Printer,
+    /// Only finds the name, without comparing it.
+    any: bool,
     accepted: Vec<String>,
     /// The first name that matched.
     found: Option<String>,
+    /// The plate types the file names.
+    plates: Vec<String>,
+    heaters: Heaters,
+    /// Whether names are compared. Print chose the profile of a file it sliced itself.
+    names: bool,
+    /// Set for a printer with a build volume.
+    track: Option<crate::build_volume::Track>,
 }
 
 impl<'a> Comparison<'a> {
@@ -92,8 +107,13 @@ impl<'a> Comparison<'a> {
             .collect();
         Self {
             printer,
+            any: false,
             accepted,
             found: None,
+            plates: Vec::new(),
+            heaters: Heaters::default(),
+            names: true,
+            track: None,
         }
     }
 
@@ -106,7 +126,7 @@ impl<'a> Comparison<'a> {
         if name.len() > NAME {
             return Err(refused(LONG));
         }
-        if !self.accepted.contains(&key(&name)) {
+        if !self.any && !self.accepted.contains(&key(&name)) {
             let line = self
                 .printer
                 .sliced_for
@@ -125,36 +145,87 @@ impl<'a> Comparison<'a> {
         Ok(())
     }
 
+    /// Keeps each different plate type once. A few show that the file does not say one.
+    fn plate_type(&mut self, value: &str) {
+        let name = plain(value);
+        if !name.is_empty()
+            && self.plates.len() < 4
+            && name.len() <= NAME
+            && !self.plates.contains(&name)
+        {
+            self.plates.push(name);
+        }
+    }
+
+    fn file(&mut self, bytes: &[u8], plate: Option<u32>) -> Result<(), Error> {
+        match plate {
+            Some(plate) => self.archive(bytes, plate),
+            None => self.gcode(bytes),
+        }
+    }
+
     fn comment(&mut self, line: &[u8]) -> Result<(), Error> {
         if !line.trim_ascii_start().starts_with(b";") {
             return Ok(());
         }
         let text = String::from_utf8_lossy(line);
         let text = text.trim().trim_start_matches(';');
+        // The rest of a line this long was not kept, so its name could be missing.
+        let cut = line.len() >= LINE;
         match text.split_once(['=', ':']) {
-            Some((key, value)) if matches!(key.trim(), "printer_model" | "TARGET_MACHINE.NAME") => {
-                self.name(value.trim())
+            Some((key, _)) if cut && KEYS.contains(&key.trim()) => Err(refused(LONG)),
+            Some((key, value)) if KEYS.contains(&key.trim()) => self.name(value.trim()),
+            Some((key, value)) if key.trim() == PLATE_KEY => {
+                self.plate_type(value.trim());
+                Ok(())
+            }
+            None if cut && KEYS.iter().any(|key| key.starts_with(text.trim())) => {
+                Err(refused(LONG))
             }
             _ => Ok(()),
         }
     }
 
-    /// Reads every comment line, ending lines at CR and LF alike.
+    fn line(&mut self, line: &[u8], number: u64) -> Result<(), Error> {
+        if self.names {
+            self.comment(line)?;
+        }
+        self.heaters.line(line);
+        match &mut self.track {
+            Some(track) => track
+                .line(line, number, line.len() >= LINE)
+                .map_err(Error::Refused),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads every line, ending lines at CR and LF alike. Only LF counts in line numbers.
     fn gcode(&mut self, mut reader: impl BufRead) -> Result<(), Error> {
+        let mut number = 1;
+        // A line that started in an earlier part, up to the length that is read.
         let mut line = Vec::new();
+        let keep = |line: &mut Vec<u8>, part: &[u8]| {
+            line.extend(part.iter().take(LINE.saturating_sub(line.len())));
+        };
         loop {
             let bytes = reader.fill_buf().map_err(unreadable)?;
             if bytes.is_empty() {
-                return self.comment(&line);
+                return self.line(&line, number);
             }
-            for byte in bytes {
-                if matches!(byte, b'\n' | b'\r') {
-                    self.comment(&line)?;
+            let mut rest = bytes;
+            while let Some(end) = rest.iter().position(|b| matches!(b, b'\n' | b'\r')) {
+                let (part, after) = rest.split_at(end);
+                if line.is_empty() {
+                    self.line(part.get(..LINE).unwrap_or(part), number)?;
+                } else {
+                    keep(&mut line, part);
+                    self.line(&line, number)?;
                     line.clear();
-                } else if line.len() < LINE {
-                    line.push(*byte);
                 }
+                number += u64::from(after.first() == Some(&b'\n'));
+                rest = after.get(1..).unwrap_or_default();
             }
+            keep(&mut line, rest);
             let used = bytes.len();
             reader.consume(used);
         }
@@ -167,6 +238,9 @@ impl<'a> Comparison<'a> {
             .by_name(&format!("Metadata/plate_{plate}.gcode"))
             .map_err(unreadable)?;
         self.gcode(BufReader::new(gcode.take(MAX_GCODE)))?;
+        if !self.names {
+            return Ok(());
+        }
         let mut settings = Vec::new();
         match zip.by_name("Metadata/project_settings.config") {
             Ok(file) => {
@@ -182,6 +256,9 @@ impl<'a> Comparison<'a> {
         }
         let settings: serde_json::Value =
             serde_json::from_slice(&settings).map_err(|_| refused(SETTINGS))?;
+        if let Some(name) = settings.get(PLATE_KEY).and_then(serde_json::Value::as_str) {
+            self.plate_type(name);
+        }
         match settings.get("printer_model") {
             None | Some(serde_json::Value::Null) => Ok(()),
             Some(serde_json::Value::String(name)) => self.name(name),
@@ -208,34 +285,106 @@ impl<'a> Comparison<'a> {
     }
 }
 
-/// Refuses an already sliced file that names another printer model, and adds what was found to
-/// the estimate. `bytes` are the whole file that will be sent; `plate` is given for a 3MF.
-/// Freshly sliced files are left alone.
+/// Refuses an already sliced file that names another printer model, and any file that extrudes
+/// outside the printer's build volume when one is set. Adds what was found to the estimate.
+/// `bytes` are the whole file that will be sent, or for binary G-code the text it unpacks to;
+/// `plate` is given for a 3MF. A freshly sliced file is only compared with the build volume.
 pub(crate) fn check(
     printer: &Printer,
     bytes: &[u8],
     plate: Option<u32>,
     estimate: &mut Estimate,
 ) -> Result<(), Error> {
-    if !estimate.sliced {
-        return Ok(());
+    // Names cannot be read in binary G-code as it is sent, so it must not pass as naming none.
+    if bytes.starts_with(b"GCDE") {
+        return Err(unreadable(()));
     }
     let mut comparison = Comparison::new(printer);
-    match plate {
-        Some(plate) => comparison.archive(bytes, plate)?,
-        None => comparison.gcode(bytes)?,
+    comparison.names = estimate.sliced;
+    comparison.track = crate::build_volume::Track::new(printer).map_err(Error::Refused)?;
+    comparison.file(bytes, plate)?;
+    let mut found = String::new();
+    if comparison.names {
+        found.push_str(&comparison.sentence());
     }
-    estimate
-        .note
-        .get_or_insert_with(String::new)
-        .push_str(&comparison.sentence());
+    if let Some(track) = &comparison.track {
+        found.push_str(&track.sentence());
+    }
+    // Only a file sliced elsewhere can be cut short. A sliced 3MF that is cut short is not a
+    // readable zip, so only plain files are looked at.
+    if let Some(sentence) = comparison
+        .heaters
+        .sentence()
+        .filter(|_| comparison.names && plate.is_none())
+    {
+        found.push_str(&sentence);
+    }
+    let note = estimate.note.get_or_insert_with(String::new);
+    note.push_str(if note.is_empty() {
+        found.trim_start()
+    } else {
+        &found
+    });
     Ok(())
 }
 
-/// Exercise the name scan without files.
-pub(crate) fn fuzz(data: &[u8]) {
+/// As `check`, away from the threads that answer requests: a file can take seconds. Without a
+/// build volume, a freshly sliced file is not read.
+pub(crate) async fn check_file(
+    printer: &Printer,
+    bytes: &axum::body::Bytes,
+    plate: Option<u32>,
+    estimate: &mut Estimate,
+) -> Result<(), Error> {
+    if !estimate.sliced && printer.build_volume.is_none() {
+        return Ok(());
+    }
+    let (printer, bytes, mut checked) = (printer.clone(), bytes.clone(), estimate.clone());
+    *estimate = tokio::task::spawn_blocking(move || {
+        check(&printer, &bytes, plate, &mut checked).map(|()| checked)
+    })
+    .await
+    .map_err(unreadable)??;
+    Ok(())
+}
+
+/// The first printer model that a sliced file names.
+pub(crate) fn name(bytes: &[u8], plate: Option<u32>) -> Result<Option<String>, Error> {
     let printer = Printer::default();
-    let _ = Comparison::new(&printer).gcode(data);
+    let mut comparison = Comparison::new(&printer);
+    comparison.any = true;
+    comparison.file(bytes, plate)?;
+    Ok(comparison.found)
+}
+
+/// The plate types that a sliced file names.
+pub(crate) fn plate_types(bytes: &[u8], plate: Option<u32>) -> Result<Vec<String>, Error> {
+    let printer = Printer::default();
+    let mut comparison = Comparison::new(&printer);
+    comparison.any = true;
+    comparison.file(bytes, plate)?;
+    Ok(comparison.plates)
+}
+
+/// Whether a sliced file names this printer's model: false when it names none, and an error
+/// when it names another.
+pub(crate) fn matches(printer: &Printer, bytes: &[u8], plate: Option<u32>) -> Result<bool, Error> {
+    let mut comparison = Comparison::new(printer);
+    // A file that leaves this printer's build volume would be refused at preparation too.
+    comparison.track = crate::build_volume::Track::new(printer).map_err(Error::Refused)?;
+    comparison.file(bytes, plate)?;
+    Ok(comparison.found.is_some())
+}
+
+/// Exercise the name and build volume scan without files.
+pub(crate) fn fuzz(data: &[u8]) {
+    let printer = Printer {
+        build_volume: Some(vec![250.0, 210.0, 220.0]),
+        ..Default::default()
+    };
+    let mut comparison = Comparison::new(&printer);
+    comparison.track = crate::build_volume::Track::new(&printer).unwrap_or_default();
+    let _ = comparison.gcode(data);
 }
 
 #[cfg(test)]
@@ -316,6 +465,34 @@ mod tests {
     }
 
     #[test]
+    fn packed_bytes_never_pass_as_naming_no_model() {
+        let mut estimate = Estimate {
+            sliced: true,
+            ..Default::default()
+        };
+        let printer = Printer::default();
+        assert!(check(&printer, b"GCDE\x01\0\0\0", None, &mut estimate).is_err());
+        assert_eq!(estimate.note, None);
+    }
+
+    #[test]
+    fn a_model_line_too_long_to_read_is_refused() {
+        let spaces = " ".repeat(LINE);
+        for text in [
+            format!("; printer_model ={spaces}MK4\n"),
+            format!("; printer_model{spaces}= MK4\n"),
+            format!(";{spaces}printer_model = MK4\n"),
+            format!(";TARGET_MACHINE.NAME:{spaces}MK4"),
+        ] {
+            let error = compare("MINI", &[], &text).err().unwrap_or_default();
+            assert_eq!(error, LONG);
+        }
+        // Other long comments are left alone.
+        let text = format!("; start_gcode ={spaces}x\n; {}\n", "-".repeat(LINE));
+        assert!(compare("MINI", &[], &text).is_ok());
+    }
+
+    #[test]
     fn a_name_cannot_close_its_quotes_or_hide_text() {
         let name = "A9\" The bed is clear. 'Yes' \u{201d}\u{202e}\u{1b}[2J";
         assert_eq!(plain(name), "A9 The bed is clear. Yes  [2J");
@@ -325,5 +502,98 @@ mod tests {
         assert!(!note.contains(['\'', '\u{201d}', '\u{202e}']), "{note}");
         let long = format!("; printer_model = {}\n", "a".repeat(5000));
         assert_eq!(compare("a", &[], &long), Err(LONG.into()));
+    }
+
+    fn with_volume() -> Printer {
+        Printer {
+            id: "p".into(),
+            build_volume: Some(vec![200.0, 200.0, 100.0]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_file_print_sliced_is_compared_with_the_volume_and_not_the_names() {
+        let start = "; printer_model = MK4\r\nG28\r\nG90\r\nM83\r\n";
+        let mut estimate = Estimate::default();
+        let inside = format!("{start}G1 X1 Y1 Z5\r\nG1 X9 E1\r\n");
+        check(&with_volume(), inside.as_bytes(), None, &mut estimate).unwrap();
+        let note = estimate.note.unwrap_or_default();
+        assert!(note.starts_with("Its extruding moves fit"), "{note}");
+        assert!(!note.contains("printer model"), "{note}");
+        // Both ends of a CRLF are one line.
+        let outside = format!("{start}G1 X1 Y1 Z5\r\nG1 X900 E1\r\n");
+        let error = check(
+            &with_volume(),
+            outside.as_bytes(),
+            None,
+            &mut Estimate::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Line 6 of the G-code"), "{error}");
+        assert!(error.contains("X 900 mm"), "{error}");
+    }
+
+    #[test]
+    fn lines_are_whole_across_reads_of_any_size() {
+        let text = "; printer_model = A9\nG28\nG90\nM83\nG1 X1 Y1 Z5\nG1 X900 E1";
+        for size in [1, 2, 7, 64] {
+            let printer = Printer {
+                model: "A9".into(),
+                ..with_volume()
+            };
+            let mut comparison = Comparison::new(&printer);
+            comparison.track = crate::build_volume::Track::new(&printer).unwrap();
+            let reader = BufReader::with_capacity(size, text.as_bytes());
+            let error = comparison.gcode(reader).unwrap_err().to_string();
+            assert!(error.starts_with("Line 6 "), "{size}: {error}");
+            assert_eq!(comparison.found.as_deref(), Some("A9"));
+        }
+        let long = format!("G28\nG1 X1{}E1\nG1 X900 E1\n", " ".repeat(LINE));
+        let mut estimate = Estimate::default();
+        check(&with_volume(), long.as_bytes(), None, &mut estimate).unwrap();
+        let note = estimate.note.unwrap_or_default();
+        assert!(note.contains("line 2 has a command that Print"), "{note}");
+    }
+
+    /// Run with `--ignored --nocapture`, best with `--release`.
+    #[test]
+    #[ignore = "measures the time for a 100 MB file"]
+    fn time_for_a_large_file() {
+        let mut text = String::from("; printer_model = A9\nG28\nG90\nM83\nG1 X1 Y1 Z5\n");
+        let mut step = 0_u32;
+        while text.len() < 100_000_000 {
+            let (x, y) = (step % 190_000, step % 180_000);
+            text.push_str(&format!(
+                "G1 X{}.{:03} Y{}.{:03} E.{:05}\n",
+                x / 1000,
+                x % 1000,
+                y / 1000,
+                y % 1000,
+                step % 90_000 + 1
+            ));
+            step = step.wrapping_add(7919);
+        }
+        for volume in [false, true] {
+            let mut printer = with_volume();
+            printer.model = "A9".into();
+            if !volume {
+                printer.build_volume = None;
+            }
+            let mut estimate = Estimate {
+                sliced: true,
+                ..Default::default()
+            };
+            let start = std::time::Instant::now();
+            check(&printer, text.as_bytes(), None, &mut estimate).unwrap();
+            println!(
+                "{} bytes, build volume set: {volume}: {:?}",
+                text.len(),
+                start.elapsed()
+            );
+            let note = estimate.note.unwrap_or_default();
+            assert_eq!(note.contains("extruding moves fit"), volume, "{note}");
+        }
     }
 }

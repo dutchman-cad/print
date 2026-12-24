@@ -329,8 +329,8 @@ fn every_kind_of_secret_is_hidden() {
     log.record("one\nline\u{1b}[31m");
     log.drain(WAIT);
     let saved = saved.lock().unwrap().clone();
-    for secret in hidden {
-        assert!(!saved.contains(secret), "{secret}");
+    for (place, secret) in hidden.iter().enumerate() {
+        assert!(!saved.contains(secret), "value {place} is in the log");
     }
     let saved = messages(&saved);
     assert_eq!(saved.len(), hidden.len() * 2 + 4);
