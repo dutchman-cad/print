@@ -19,6 +19,9 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    pub notify: Option<crate::notify::Config>,
+    #[serde(default)]
+    pub slicer_upload: crate::slicer_upload::Section,
 }
 
 #[derive(Clone, Deserialize)]
@@ -444,6 +447,7 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
     }
     if let Ok(table) = text.parse::<toml::Table>() {
         let mut secrets = Vec::new();
+        crate::slicer_upload::private_strings(&table, &mut secrets);
         collect(&toml::Value::Table(table), &mut secrets);
         secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
         message = redact(message, &secrets, 6);
@@ -479,7 +483,7 @@ pub(crate) fn redact(mut message: String, secrets: &[String], anywhere: usize) -
 }
 
 impl Config {
-    /// Every value in the printers that output and logs must not show, in no order.
+    /// Every configured value that output and logs must not show, in no order.
     pub(crate) fn private_values(&self) -> Vec<String> {
         let mut values = Vec::new();
         for p in &self.printers {
@@ -516,6 +520,7 @@ impl Config {
                 .cloned(),
             );
         }
+        values.extend(self.slicer_upload.keys.values().cloned());
         values.retain(|value| !value.is_empty());
         values
     }
@@ -531,6 +536,16 @@ impl Config {
     }
 
     fn load_mode(path: &Path, enrollment: Option<&str>) -> Result<Self, String> {
+        Self::from_text(&Self::read_text(path)?, enrollment)
+    }
+
+    /// The parsed config even when `load` refuses its settings, to report on. Never use it to
+    /// reach a printer or start a slicer.
+    pub(crate) fn load_unvalidated(path: &Path) -> Option<Self> {
+        toml::from_str(&Self::read_text(path).ok()?).ok()
+    }
+
+    fn read_text(path: &Path) -> Result<String, String> {
         let file = std::fs::File::open(path).map_err(|err| {
             format!(
                 "Cannot open config {}: {err}. Check --config and file permissions.",
@@ -557,8 +572,7 @@ impl Config {
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Config must be UTF-8 TOML.")?;
-        Self::from_text(text, enrollment)
+        String::from_utf8(bytes).map_err(|_| "Config must be UTF-8 TOML.".into())
     }
 
     /// Parses and validates config text as `load` does, after its file checks. `enrollment`
@@ -570,10 +584,15 @@ impl Config {
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         diagnose_printers(text)?;
+        if let Ok(table) = text.parse::<toml::Table>() {
+            crate::notify::diagnose(&table)?;
+        }
+        crate::slicer_upload::diagnose(text)?;
         // Parser diagnostics can quote secret values, so do not pass them on.
         let config: Self = toml::from_str(text)
             .map_err(|_| "Cannot read config TOML. Check the printer fields in docs/print.md.")?;
         config.validate_mode(enrollment)?;
+        crate::slicer_upload::validate(&config)?;
         Ok(config)
     }
 
@@ -607,6 +626,9 @@ impl Config {
         }
         if self.backend.slice && self.slicer.is_none() && self.slicers.is_empty() {
             return Err("Set [slicers.<name>] or [slicer] when backend.slice is true.".into());
+        }
+        if let Some(notify) = &self.notify {
+            notify.validate()?;
         }
         let mut ids = HashSet::new();
         for printer in &self.printers {

@@ -28,6 +28,9 @@ const MAX_BLOCK: usize = 16 << 20;
 const MAX_TEXT: usize = 200 << 20;
 const MAX_BLOCKS: usize = 20_000;
 const MAX_PNG: usize = 4 << 20;
+/// The most printer settings. They are put last in the text, and written out as comments they
+/// stay within the end of a file that the nozzle check reads.
+const MAX_PRINTER: usize = 64 << 10;
 
 const FILE_METADATA: u16 = 0;
 const GCODE: u16 = 1;
@@ -237,7 +240,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
             FILE_METADATA => {
                 settings(&block)?;
             }
-            PRINTER_METADATA => printer = Some(settings(&block)?),
+            PRINTER_METADATA => {
+                if block.data.len() > MAX_PRINTER {
+                    return Err("its printer settings are larger than 64 KiB");
+                }
+                printer = Some(settings(&block)?);
+            }
             PRINT_METADATA => print = Some(settings(&block)?),
             SLICER_METADATA => slicer = Some(settings(&block)?),
             THUMBNAIL => thumbnail(block, &mut preview)?,
@@ -281,6 +289,20 @@ pub fn fuzz_bgcode(data: &[u8]) {
         return;
     }
     let _ = decode(data);
+    // Changed bytes fail a block's checksum, so the unpackers are also fed the input itself.
+    let size = data
+        .first_chunk::<2>()
+        .map_or(0, |bytes| usize::from(u16::from_le_bytes(*bytes)));
+    let packed = data.get(2..).unwrap_or_default();
+    for window in [11, 12] {
+        let _ = heatshrink::decode(packed, window, 4, size);
+    }
+    let mut carried = meatpack::Carried::default();
+    let mut out = Vec::new();
+    // Twice, for what one block leaves on for the next.
+    for block in [packed, data] {
+        let _ = carried.decode(block, &mut out);
+    }
 }
 
 #[cfg(test)]

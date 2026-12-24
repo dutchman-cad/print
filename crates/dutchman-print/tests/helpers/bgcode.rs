@@ -18,8 +18,9 @@ pub const THUMBNAIL: u16 = 5;
 pub const PRINTER: &str = "printer_model=Example MK9\nnozzle_diameter=0.4\n";
 pub const PRINT: &str = "estimated printing time (normal mode)=2m 3s\nfilament used [mm]=450\n";
 pub const SLICER: &str = "layer_height=0.2\n";
-/// Invented commands: a comment, a command with spaces that stay, and two moves.
-pub const COMMANDS: &str = "; invented part\nM104 S200\nG1 X10 Y2.5 E0.4\nG1 X11\n";
+/// Invented commands: a comment, commands with spaces that stay around two moves, and the heat
+/// turned off at the end.
+pub const COMMANDS: &str = "; invented part\nM104 S200\nG1 X10 Y2.5 E0.4\nG1 X11\nM104 S0\n";
 
 /// A bit stream, highest bit first.
 #[derive(Default)]

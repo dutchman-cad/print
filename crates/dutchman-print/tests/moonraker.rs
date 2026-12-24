@@ -3213,6 +3213,11 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
             std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let (child, address) = launch(&config, &data).await;
+        // A review allows one second for loading the saved jobs, which a busy computer can miss
+        // right after the start. This read waits until they are loaded.
+        let (code, job) =
+            request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+        assert_eq!(code, 200, "{phase}: {job}");
         assert_eq!(action(address, "clear", JOB).await.0, 204);
         if phase != "start" {
             assert_eq!(action(address, "start", JOB).await.0, 200);
@@ -3841,4 +3846,198 @@ async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
     let f = Fake::new().await;
     sliced::setup_change_refuses_start(f.config()).await;
     assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_or_in_error() {
+    for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]
+    {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "printing".into();
+            m.history_state = "in_progress".into();
+            m.webhook = webhook.into();
+            m.active = active;
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        let ready = async {
+            // The printer becomes ready again only after it has taken the cancel.
+            while f.commands().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            f.shared.machine.lock().await.webhook = "ready".into();
+        };
+        tokio::join!(
+            controls::confirmed_stop_while(&app, "test", reported),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(60), ready)
+                    .await
+                    .unwrap();
+            }
+        );
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    }
+}
+
+#[tokio::test]
+async fn stop_after_a_print_ended_in_error_says_no_job_is_running() {
+    for ended in ["error", "klippy_shutdown"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "error".into();
+            m.history_state = ended.into();
+        }
+        let live = b.printer("test").await.unwrap();
+        assert_eq!(live.state, PrinterState::Error);
+        let error = b
+            .stop("test", "E123", "external.gcode", live.job_path.as_deref())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m == "No print job is running on this printer. Nothing was sent."),
+            "{ended}: {error}"
+        );
+        assert!(f.commands().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_an_error_state_whose_history_is_still_in_progress() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "error".into();
+        m.history_state = "in_progress".into();
+    }
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "error").await;
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn stop_confirmed_twice_at_once_sends_one_command() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+    }
+    let live = b.printer("test").await.unwrap();
+    let stop = || {
+        b.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        )
+    };
+    let (first, second) = tokio::join!(stop(), stop());
+    // The later one waits, then finds that the job it was confirmed for is gone.
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    let refused = first.err().or(second.err()).unwrap();
+    assert!(matches!(refused, Error::NotSent(_)), "{refused:?}");
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn listing_waiting_jobs_contacts_no_printer() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap();
+    let app = dutchman_print::router(std::sync::Arc::new(backend), settings);
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(upload).await.unwrap().status(), 201);
+    // The service's own printer watch may read in between, so one quiet round is enough.
+    let mut quiet = false;
+    for _ in 0..5 {
+        let before = f.shared.machine.lock().await.records.len();
+        let list = axum::http::Request::get("/api/v1/jobs")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(list).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let listing: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listing["jobs"].as_array().unwrap().len(), 1, "{listing}");
+        quiet |= f.shared.machine.lock().await.records.len() == before;
+    }
+    assert!(quiet, "Listing read the printer every time.");
+}
+
+/// The printer may be printing it, so no second copy may come from the queue.
+#[tokio::test]
+async fn a_job_with_a_lost_start_cannot_be_queued() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = std::sync::Arc::new(
+        dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap(),
+    );
+    let app = dutchman_print::router(backend.clone(), settings);
+    let send = |request: axum::http::Request<axum::body::Body>| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (status, value)
+        }
+    };
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    let (status, job) = send(upload).await;
+    assert_eq!(status, 201, "{job}");
+    let id = job["id"].as_str().unwrap();
+    backend.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    let lost = backend.start(id).await.unwrap_err().to_string();
+    assert!(lost.contains("The reply to Start was lost."), "{lost}");
+    for body in [
+        serde_json::json!({"job": id, "target": "test"}),
+        serde_json::json!({"job": id, "target": "test", "copies": 2}),
+    ] {
+        let add = axum::http::Request::post("/api/v1/queue")
+            .header("content-type", "application/json")
+            .header(
+                "Plugin-Confirmation",
+                dutchman_print::new_job_id().unwrap().repeat(2),
+            )
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let (status, reply) = send(add).await;
+        assert_eq!(status, 409, "{reply}");
+    }
+    let list = axum::http::Request::get("/api/v1/queue")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (_, queue) = send(list).await;
+    assert!(!queue.to_string().contains(id), "{queue}");
 }

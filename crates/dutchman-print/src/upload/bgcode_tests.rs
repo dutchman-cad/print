@@ -299,3 +299,64 @@ fn decoded_commands_pass_the_checks_of_text_gcode() {
     assert!(binary.starts_with(&expected), "{binary}");
     assert!(message(b"G28\n").starts_with(UNREADABLE));
 }
+
+/// A file cut exactly between two G-code blocks is a shorter file. It is read, and what it leaves
+/// heating is shown with the estimate.
+#[test]
+fn a_file_cut_between_blocks_shows_the_heat_it_leaves_on() {
+    let parts = ["M140 S60\nM104 S200\n", "G1 X1\n", "M104 S0\nM140 S0\n"];
+    for (count, expected) in [
+        (3, None),
+        (2, Some("nozzle and bed")),
+        (1, Some("nozzle and bed")),
+    ] {
+        let mut blocks = vec![
+            make::metadata(make::PRINTER_METADATA, make::PRINTER),
+            make::metadata(make::PRINT_METADATA, make::PRINT),
+            make::metadata(make::SLICER_METADATA, make::SLICER),
+        ];
+        blocks.extend(
+            parts
+                .iter()
+                .take(count)
+                .map(|part| make::gcode(part, make::HEATSHRINK_12, 2)),
+        );
+        let binary = decode_binary(&make::container(&blocks)).unwrap().text;
+        let text = parts.iter().take(count).copied().collect::<String>();
+        for bytes in [binary, text.into_bytes()] {
+            let printer = crate::config::Printer {
+                model: "Example MK9".into(),
+                ..Default::default()
+            };
+            let mut estimate = crate::backend::Estimate {
+                sliced: true,
+                ..Default::default()
+            };
+            crate::sliced_model::check(&printer, &bytes, None, &mut estimate).unwrap();
+            let note = estimate.note.unwrap();
+            match expected {
+                None => assert!(!note.contains("complete end"), "{note}"),
+                Some(which) => assert!(
+                    note.contains(&format!("turns off the {which} heat.")),
+                    "{count}: {note}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn large_printer_settings_are_refused() {
+    let line = "a=\n";
+    for (lines, expected) in [
+        (MAX_PRINTER / line.len(), "it was read"),
+        (
+            MAX_PRINTER / line.len() + 1,
+            "its printer settings are larger than 64 KiB",
+        ),
+    ] {
+        let printer = line.repeat(lines);
+        let file = make::file_with(&printer, make::gcode("G28\n", make::NONE, 0));
+        assert_eq!(reason(&file), expected);
+    }
+}

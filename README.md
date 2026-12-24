@@ -10,6 +10,9 @@ Not released yet. Tested against simulated printers.
 
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
+- Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and
+  start them with `dutchman-print jobs` and the queue. Off by default, and not tried with a real
+  slicer yet.
 - Review and confirm each machine action, with a bed check before every start.
   Only one Start per printer runs at a time; Stop never waits for it.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
@@ -21,8 +24,8 @@ Not released yet. Tested against simulated printers.
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.
 2. Write a config for your printer. `init` asks for the printer type, its address, any
    key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, or CuraEngine),
-   then writes a private config file. It contacts nothing, except to read
-   a Bambu printer's certificate when you ask for it.
+   then writes a private config file. It contacts nothing unless you ask it to look
+   for OctoPrint or Moonraker printers on your network, or to read a Bambu printer's certificate.
 
    ```sh
    dutchman-print init
@@ -30,7 +33,8 @@ Not released yet. Tested against simulated printers.
 
    For each further printer, run `dutchman-print init --add`.
 
-   Don't know the address? `dutchman-print find` lists OctoPrint and Moonraker printers that
+   Don't know the address? Answer yes when `init` offers to look for printers, or run
+   `dutchman-print find` first: it lists OctoPrint and Moonraker printers that
    [announce themselves](docs/print.md#find-printers-on-your-network), with the `init` command
    for each. For other printers, use the address on the printer's screen.
 
@@ -85,6 +89,9 @@ says what to do in each case.
 
 Tried it on a real printer, or hit a problem? [Open an issue](https://github.com/dutchman-cad/print/issues/new/choose) using one of the forms.
 
+`dutchman-print jobs` lists the files the running service has prepared and not started; see
+[Find and start a waiting job](docs/print.md#find-and-start-a-waiting-job).
+
 Print farms can keep a persistent FIFO job queue, review suitable idle printers,
 and dispatch each job with a fresh human confirmation. One upload can queue up to
 100 copies of a part. Queue commands support adding,
@@ -92,6 +99,9 @@ listing, moving, removing, proposing, and dispatching jobs, as readable text or 
 reserve their printers until their entries leave the queue. See
 [Print farm queue](docs/print.md#print-farm-queue), or follow the
 [print farm guide](docs/farm.md).
+
+The service can also run a program of yours when a print ends or a printer needs
+attention; see [Notifications](docs/print.md#notifications).
 
 ## Build from source
 

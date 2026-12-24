@@ -508,8 +508,9 @@ impl Backend for Simulated {
             let sliced = crate::sliced::read(input, profile, &options).await?;
             let estimate = if let Some(mut sliced) = sliced {
                 let mut bytes = crate::safety::file_bytes(input).await?;
+                let mut _turn = None;
                 if ModelKind::from_name(input) == Some(ModelKind::Bgcode) {
-                    bytes = crate::upload::binary_text(bytes).await?;
+                    (bytes, _turn) = crate::upload::binary_text(bytes).await?;
                 }
                 let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
                 crate::sliced_model::check_file(
@@ -735,6 +736,16 @@ impl Backend for Simulated {
             Ok(ids
                 .iter()
                 .filter_map(|id| Some(((*id).to_owned(), (&jobs.get(*id)?.job).into())))
+                .collect())
+        })
+    }
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let jobs = self.jobs()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| Some(((*id).to_owned(), jobs.get(*id)?.job.clone())))
+                .filter(|(_, job)| job.state == JobState::Ready)
                 .collect())
         })
     }

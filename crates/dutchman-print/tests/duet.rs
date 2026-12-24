@@ -491,6 +491,92 @@ async fn printer_stop_external_job_pauses_then_stops_and_leaves_its_file() {
     }
 }
 
+const PAUSE_SENT: &str = "A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls.";
+
+async fn stop_current(
+    b: &Safety,
+) -> Result<dutchman_print::backend::Printer, dutchman_print::backend::Error> {
+    let live = b.printer("test").await.unwrap();
+    b.stop(
+        "test",
+        live.job_id.as_deref().unwrap(),
+        live.job_name.as_deref().unwrap(),
+        live.job_path.as_deref(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn stop_goes_out_during_a_tool_change_or_resume() {
+    for status in ["changingTool", "resuming"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        f.external(status).await;
+        let stopped = stop_current(&b).await.unwrap();
+        assert_eq!(stopped.state, PrinterState::Idle, "{status}");
+        assert_eq!(f.commands().await, vec!["M25", "M0"], "{status}");
+    }
+}
+
+#[tokio::test]
+async fn cancel_of_the_tracked_job_goes_out_during_a_tool_change_or_resume() {
+    for status in ["changingTool", "resuming"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        b.start("one").await.unwrap();
+        f.shared.machine.lock().await.status = status.into();
+        stop_current(&b).await.unwrap();
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        assert_eq!(
+            f.commands().await,
+            vec![start_command(), "M25".into(), "M0".into()],
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_names_what_the_printer_is_doing_instead_of_a_print() {
+    for (status, said) in [
+        ("cancelling", "already cancelling"),
+        ("simulating", "simulating this file"),
+        ("starting", "starting up"),
+        ("updating", "updating its firmware"),
+    ] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        f.external(status).await;
+        let error = stop_current(&b).await.unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m.contains(said) && m.contains("Nothing was sent")),
+            "{status}: {error}"
+        );
+        assert!(f.commands().await.is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_confirmed_stop_works_once_a_late_pause_takes_effect() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    f.external("processing").await;
+    f.shared.machine.lock().await.hold_controls = true;
+    let error = stop_current(&b).await.unwrap_err();
+    assert!(
+        matches!(error, Error::Refused(ref m) if m == PAUSE_SENT),
+        "{error}"
+    );
+    // Still pausing: no second pause, and M0 waits for "paused".
+    let error = stop_current(&b).await.unwrap_err();
+    assert!(matches!(error, Error::NotSent(_)), "{error}");
+    assert_eq!(f.commands().await, vec!["M25"]);
+    f.shared.machine.lock().await.status = "paused".into();
+    assert_eq!(stop_current(&b).await.unwrap().state, PrinterState::Idle);
+    assert_eq!(f.commands().await, vec!["M25", "M0"]);
+}
+
 #[tokio::test]
 async fn stop_overtakes_a_pending_pause_of_the_tracked_job() {
     let f = Fake::new().await;
@@ -1165,7 +1251,7 @@ async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() 
             "Live job changed while Stop was pending. Read fresh status."
         } else {
             // The preliminary Pause was written, so the Stop is uncertain, not "not sent".
-            "A preliminary command may have reached the printer. Read fresh status before another action."
+            PAUSE_SENT
         };
         assert!(
             matches!(error, Error::Refused(ref message) if message == expected),
@@ -1997,4 +2083,32 @@ async fn sliced_gcode_starts_and_stops_without_a_slicer() {
 async fn sliced_gcode_sends_the_bytes_that_were_checked() {
     let f = Fake::new().await;
     sliced::sends_the_checked_bytes(f.config(), "/rr_filelist").await;
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_file_while_busy_but_not_after_an_emergency_stop() {
+    let f = Fake::new().await;
+    f.external("busy").await;
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "busy").await;
+    assert_eq!(f.commands().await, vec!["M25", "M0"]);
+
+    let f = Fake::new().await;
+    f.external("halted").await;
+    let safety = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    let intent = dutchman_print::confirmation::Intent {
+        action: "stop".into(),
+        printer: "test".into(),
+        job: None,
+    };
+    let refusal = dutchman_print::confirmation::Confirmations::new(None)
+        .issue(&safety, intent, Duration::ZERO, Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refusal, Error::NotSent(ref message)
+            if message == "No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(f.commands().await.is_empty());
 }

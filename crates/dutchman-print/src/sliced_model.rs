@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 
 use crate::backend::{Error, Estimate};
 use crate::config::Printer;
+use crate::heaters::Heaters;
 
 /// The longest printer model name that is compared, in bytes.
 pub(crate) const NAME: usize = 128;
@@ -58,7 +59,7 @@ fn quote(c: char) -> bool {
 }
 
 /// A name as it is shown: plain text without quote characters or hidden ones.
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     let shown: String = crate::terminal_line(name)
         .chars()
         .filter(|c| !quote(*c) && !crate::find::invisible(*c))
@@ -85,6 +86,7 @@ struct Comparison<'a> {
     accepted: Vec<String>,
     /// The first name that matched.
     found: Option<String>,
+    heaters: Heaters,
     /// Whether names are compared. Print chose the profile of a file it sliced itself.
     names: bool,
     /// Set for a printer with a build volume.
@@ -101,6 +103,7 @@ impl<'a> Comparison<'a> {
             printer,
             accepted,
             found: None,
+            heaters: Heaters::default(),
             names: true,
             track: None,
         }
@@ -156,6 +159,7 @@ impl<'a> Comparison<'a> {
         if self.names {
             self.comment(line)?;
         }
+        self.heaters.line(line);
         match &mut self.track {
             Some(track) => track
                 .line(line, number, line.len() >= LINE)
@@ -274,6 +278,15 @@ fn check(
     }
     if let Some(track) = &comparison.track {
         found.push_str(&track.sentence());
+    }
+    // Only a file sliced elsewhere can be cut short. A sliced 3MF that is cut short is not a
+    // readable zip, so only plain files are looked at.
+    if let Some(sentence) = comparison
+        .heaters
+        .sentence()
+        .filter(|_| comparison.names && plate.is_none())
+    {
+        found.push_str(&sentence);
     }
     let note = estimate.note.get_or_insert_with(String::new);
     note.push_str(if note.is_empty() {

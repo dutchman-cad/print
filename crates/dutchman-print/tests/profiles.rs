@@ -423,6 +423,20 @@ fn prusa_does_not_follow_a_linked_bundle_or_vendor_folder() {
 }
 
 #[test]
+fn a_name_starting_with_a_hyphen_cannot_be_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(
+        dir.path(),
+        "prusaslicer",
+        &printer("bench", ["ONE", "- default FFF -", "PETG"]),
+    );
+    let out = profiles(&config, &[]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("can't start with '-'"), "{error}");
+}
+
+#[test]
 fn prusa_gives_the_new_name_of_a_renamed_preset() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("presets");
@@ -488,4 +502,28 @@ fn prusa_empty_vendor_folder_says_what_to_do_and_checks_nothing() {
     );
     assert_eq!(slicer["not_found"], serde_json::json!([]));
     assert_eq!(slicer["not_checked"].as_array().unwrap().len(), 3);
+}
+
+/// Vendor bundles and slicer presets belong to their publishers. Tests write invented ones
+/// when they run, so the crate holds no preset file.
+#[test]
+fn the_crate_holds_no_slicer_preset_file() {
+    let mut folders = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(path);
+                continue;
+            }
+            seen += 1;
+            let preset = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ini") || e.eq_ignore_ascii_case("json"));
+            assert!(!preset, "Remove {}: write it in the test.", path.display());
+        }
+    }
+    assert!(seen > 0);
 }
