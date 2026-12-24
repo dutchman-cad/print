@@ -17,13 +17,17 @@ const APPS: &[(&str, Option<&str>)] = &[
     ("com.orcaslicer.OrcaSlicer", None),
 ];
 
-/// The installation a launcher in Flatpak's `exports/bin` folder belongs to.
+/// The installation a launcher belongs to. Nothing for one that the computer's owner added
+/// elsewhere, such as in `/opt`: its launcher knows where it is, and Flatpak needs its name.
 fn installation(launcher: &Path) -> Option<&'static str> {
-    if !launcher.parent()?.ends_with("flatpak/exports/bin") {
-        return None;
+    let folder = launcher.parent()?;
+    if folder == Path::new("/var/lib/flatpak/exports/bin") {
+        Some("--system")
+    } else if folder.ends_with(".local/share/flatpak/exports/bin") {
+        Some("--user")
+    } else {
+        None
     }
-    let system = launcher.starts_with("/var/lib/flatpak");
-    Some(if system { "--system" } else { "--user" })
 }
 
 /// The arguments that come before the slicer's own. Nothing for another program, or for a folder
@@ -132,6 +136,7 @@ mod tests {
             "/usr/bin/prusa-slicer",
             "/home/example/bin/com.prusa3d.PrusaSlicer",
             "/var/lib/flatpak/exports/bin/org.example.Other",
+            "/opt/flatpak/exports/bin/com.prusa3d.PrusaSlicer",
         ] {
             assert_eq!(arguments(Path::new(program), &[]), None, "{program}");
         }

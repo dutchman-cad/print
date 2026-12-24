@@ -40,6 +40,8 @@ impl Refusal {
 enum Label {
     /// The start of the line so far, without spaces, and its length.
     Head([u8; 28], usize),
+    /// The name comes next, in quotes or not.
+    Before,
     /// Inside the name, up to the end of the line or to this quote.
     Name(Option<u8>),
     /// This line has no name, or it is over.
@@ -61,15 +63,17 @@ impl Label {
                 *slot = byte;
                 *length = length.saturating_add(1);
                 if let Some(end) = Self::name(head.get(..*length).unwrap_or_default()) {
-                    *self = Self::Name(end);
+                    *self = end.map_or(Self::Before, |end| Self::Name(Some(end)));
                 }
             }
+            Self::Before if byte == b' ' => {}
+            Self::Before => *self = Self::Name((byte == b'"').then_some(byte)),
             Self::Name(Some(end)) if *end == byte => *self = Self::Over,
             Self::Name(_) | Self::Over => {}
         }
     }
 
-    /// Whether the name starts after this, and the quote that ends it.
+    /// Whether the name starts after this, and the quote that ends it if one has begun.
     fn name(head: &[u8]) -> Option<Option<u8>> {
         if let Some(rest) = head.strip_prefix(b"M486") {
             let after = match rest.strip_prefix(b"S") {
@@ -198,14 +202,19 @@ impl Scan {
         self.need = 0;
         match found {
             None => Err(encoding),
-            Some(_) if !self.comment && !matches!(self.label, Label::Name(_)) => {
+            Some(_) if !self.comment && !matches!(self.label, Label::Before | Label::Name(_)) => {
                 Err(Refusal::Command(self.line))
             }
             // NEL and the Unicode separators break lines for some software.
             Some(c) if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
                 Err(Refusal::Control(self.line))
             }
-            Some(_) => Ok(()),
+            Some(_) => {
+                if !self.comment && matches!(self.label, Label::Before) {
+                    self.label = Label::Name(None);
+                }
+                Ok(())
+            }
         }
     }
 
