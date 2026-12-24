@@ -83,9 +83,11 @@ enum Command {
     Init(Box<dutchman_print::init::Flags>),
     /// List printers that announce themselves on the local network.
     ///
-    /// Sends the standard multicast DNS question (RFC 6762) for OctoPrint and Moonraker to the
-    /// local network, repeats it while listening, and reads the answers. It never connects to,
-    /// signs in to, or commands a device.
+    /// Sends the standard multicast DNS question (RFC 6762) for OctoPrint and Moonraker printers
+    /// and for devices with a web page to the local network, repeats it while listening, and
+    /// reads the answers. Without --identify it never connects to, signs in to, or commands a
+    /// device. With --identify it also sends plain GET requests, without a key, to devices with
+    /// a web page; it still never signs in to or commands one.
     Find(dutchman_print::find::Flags),
     /// Check the config without contacting a printer or starting a program.
     ConfigCheck {
@@ -611,6 +613,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let _server_lock = server_lock(&data_dir)?;
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
+        let farm_page = config.server.farm_page;
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -622,15 +625,18 @@ async fn run(args: Args) -> Result<(), CliError> {
         if login.is_none() && !listen.ip().is_loopback() {
             say(&format!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password"));
         }
+        let farm_page = farm_page_allowed(farm_page, login.is_some(), listen);
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1294,14 +1300,17 @@ async fn real_command(
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
+        let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
@@ -1331,6 +1340,15 @@ async fn real_command(
     jobs_saved?;
     safety_saved?;
     result
+}
+
+/// The page shows every job name, so it never opens to a whole network without a password.
+fn farm_page_allowed(wanted: bool, login: bool, listen: std::net::SocketAddr) -> bool {
+    let open = !login && !listen.ip().is_loopback();
+    if wanted && open {
+        say("dutchman-print: the farm page is off, because this service can be reached from other computers without a password. Set DUTCHMAN_PRINT_PASSWORD to turn the page on.");
+    }
+    wanted && !open
 }
 
 #[cfg(test)]

@@ -22,7 +22,8 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 2
-    # rust-toolchain's refs name toolchains (1.89 is the MSRV), not action versions.
+    # rust-toolchain's refs name toolchains (1.89 is the MSRV), not action versions. The one that builds
+    # and tests is raised by hand in its own pull request; scripts/tests/test_rust_version.py keeps it one.
     ignore:
       - dependency-name: "dtolnay/rust-toolchain"
     groups:
