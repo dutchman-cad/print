@@ -40,6 +40,7 @@ mod console_echo;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;
+mod farm_page;
 pub mod find;
 mod gcode_lines;
 mod heaters;

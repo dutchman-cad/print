@@ -1819,6 +1819,22 @@ impl Backend for Printers {
             .and_then(|p| p.kind.as_deref())
             .unwrap_or("prusalink")
     }
+    fn tracked_job(&self, live: &Printer) -> Option<String> {
+        live.job_id.as_ref()?;
+        // Saving can hold this lock; leave the id out of one report rather than wait.
+        let jobs = self.jobs.try_lock().ok()?;
+        jobs.iter()
+            .find(|(_, target)| {
+                target.attempted
+                    && target.job.printer == live.id
+                    && target.remote == live.job_id
+                    && matches!(
+                        target.job.state,
+                        JobState::Ready | JobState::Printing | JobState::Paused
+                    )
+            })
+            .map(|(id, _)| id.clone())
+    }
     fn controls(&self, printer: &str) -> Vec<&'static str> {
         self.configs
             .iter()
@@ -2873,6 +2889,7 @@ mod locking_tests {
             notify: None,
             slicer_upload: Default::default(),
             printers: Vec::new(),
+            server: Default::default(),
         };
         let backend = Printers::new(config).unwrap().with_store(path);
         let target: Prepared = serde_json::from_value(serde_json::json!({
@@ -2939,6 +2956,38 @@ mod locking_tests {
             "Only a job that was never started can be copied. Prepare a new job."
         );
         assert_eq!(backend.jobs.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tracked_job_needs_a_matching_live_execution_and_never_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        let live = |printer: &str, job: Option<&str>| -> Printer {
+            serde_json::from_value(serde_json::json!({
+                "id": printer, "name": "Synthetic", "model": "Synthetic",
+                "state": "printing", "controls": [], "job_id": job
+            }))
+            .unwrap()
+        };
+        assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+        {
+            let mut jobs = backend.jobs.lock().await;
+            let target = jobs.get_mut("one").unwrap();
+            target.attempted = true;
+            target.remote = Some("77".into());
+            target.job.state = JobState::Printing;
+            // A save holds this lock; the printer list, which Stop needs, must not wait for it.
+            assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+        }
+        assert_eq!(
+            backend.tracked_job(&live("test", Some("77"))).as_deref(),
+            Some("one")
+        );
+        assert_eq!(backend.tracked_job(&live("test", Some("78"))), None);
+        assert_eq!(backend.tracked_job(&live("test", None)), None);
+        assert_eq!(backend.tracked_job(&live("other", Some("77"))), None);
+        backend.jobs.lock().await.get_mut("one").unwrap().job.state = JobState::Done;
+        assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
     }
 
     #[tokio::test]

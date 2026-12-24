@@ -3122,11 +3122,18 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         path: &str,
         body: Value,
     ) -> (u16, Value) {
+        // The service leaves a body that a read does not need unread, and a Mac then drops the
+        // answer when the connection closes.
+        let body = if body.is_null() {
+            Vec::new()
+        } else {
+            body.to_string().into_bytes()
+        };
         raw_request(
             address,
             method,
             path,
-            body.to_string().into_bytes(),
+            body,
             // Each confirmed action needs a token of its own.
             Some(&dutchman_print::new_job_id().unwrap().repeat(2)),
             "application/json",
@@ -3283,7 +3290,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         let response = tokio::time::timeout(Duration::from_secs(40), held)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{phase}: {error}"));
         assert!(response.0 < 500, "{phase}: {response:?}");
         let began = Instant::now();
         loop {

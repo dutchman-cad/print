@@ -308,6 +308,11 @@ entry before removing it.
 
 ### 4. Monitor
 
+For a screen beside the printers, open the service's address in a browser, for example
+`http://127.0.0.1:8730/`. The [farm page](print.md#farm-page) shows every printer, what each queue
+entry waits for, and the last history entries, and refreshes by itself. It cannot change
+anything: Stop is on the printer, in SolidCraft, and in `dutchman-print stop PRINTER`.
+
 `dutchman-print --config config.toml printers` shows each printer's state. The same
 information is in `GET /api/v1/printers`, and a tracked job is in
 `GET /api/v1/jobs/{id}`; for a queue entry, use its `prepared` job id. The CLI commands
