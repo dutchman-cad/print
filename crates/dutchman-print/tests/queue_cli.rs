@@ -767,6 +767,16 @@ fn a_sliced_file_is_queued_only_for_its_own_printer() {
         let error = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(error.contains(message), "{error}");
     }
+    // A file that names its printer model may go to others, which the server decides.
+    let named = dir.path().join("named.gcode");
+    std::fs::write(&named, b"G1 X0\n; printer_model = MINI\n").unwrap();
+    let args = ["add", named.to_str().unwrap(), "--printer", "p", "--target"];
+    for other in ["any", "other"] {
+        let args = [&args[..], &[other]].concat();
+        let (out, requests) = exchange(&args, &[(201, sliced), (201, ENTRY)]);
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(target(&requests[1]), other);
+    }
     // Only the server can tell that a 3MF is already sliced.
     let file = dir.path().join("lid.gcode.3mf");
     std::fs::write(&file, b"synthetic").unwrap();

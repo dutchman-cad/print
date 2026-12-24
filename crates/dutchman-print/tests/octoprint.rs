@@ -2516,6 +2516,27 @@ async fn sliced_gcode_sends_the_bytes_that_were_checked() {
     sliced::sends_the_checked_bytes(f.config(), "/api/files/local/dutchman-").await;
 }
 
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    async fn changes(f: &Fake) -> usize {
+        let machine = f.shared.machine.lock().await;
+        machine
+            .records
+            .iter()
+            .filter(|r| r.0 != Method::GET)
+            .count()
+    }
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert_eq!((changes(&a).await, changes(&b).await), (0, 0));
+    offered.dispatch().await;
+    assert_eq!(changes(&a).await, 0);
+    assert!(changes(&b).await > 0);
+}
+
 #[tokio::test]
 async fn a_file_transfer_is_not_offered_as_a_print_to_stop() {
     let f = Fake::new().await;

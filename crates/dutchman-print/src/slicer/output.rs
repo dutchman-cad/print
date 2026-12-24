@@ -104,12 +104,14 @@ fn finish_plate(
 }
 
 /// Reads a file that was sliced elsewhere exactly as `finish` reads fresh slicer output, and
-/// notes what Print did not check. The printer model is compared where the bytes to send are read.
+/// notes what Print did not check. The printer model, and the build volume when `volume` says
+/// that the printer has one set, are compared where the bytes to send are read.
 pub(crate) fn sliced(
     input: &Path,
     kind: OutputKind,
     plate: u32,
     plate_note: &str,
+    volume: bool,
 ) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     // Text G-code is printed from the kept file. A 3MF's plate is extracted beside it.
@@ -122,13 +124,13 @@ pub(crate) fn sliced(
     let orca = kind == OutputKind::ThreeMf;
     let mut prepared = finish_plate(input, gcode, input, kind, orca, plate)?;
     prepared.estimate.sliced = true;
-    prepared.estimate.note = Some(sliced_note(kind) + plate_note);
+    prepared.estimate.note = Some(sliced_note(kind, volume) + plate_note);
     Ok(prepared)
 }
 
 /// Reads a `.bgcode` file as `sliced` reads text G-code, from the text it unpacks to. The file
 /// that is kept and sent stays the original.
-pub(crate) fn sliced_binary(input: &Path) -> Result<Prepared> {
+pub(crate) fn sliced_binary(input: &Path, volume: bool) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
     let decoded = crate::upload::decode_binary(&bytes)?;
@@ -136,7 +138,7 @@ pub(crate) fn sliced_binary(input: &Path) -> Result<Prepared> {
     let regions = regions(std::io::Cursor::new(decoded.text), size)?;
     let mut estimate = parse(&regions);
     estimate.sliced = true;
-    estimate.note = Some(sliced_note(OutputKind::Gcode));
+    estimate.note = Some(sliced_note(OutputKind::Gcode, volume));
     if let Some(png) = decoded.preview {
         let preview = folder.join("preview.png");
         if std::fs::write(&preview, png).is_ok() {
@@ -150,15 +152,15 @@ pub(crate) fn sliced_binary(input: &Path) -> Result<Prepared> {
     })
 }
 
-fn sliced_note(kind: OutputKind) -> String {
-    let mut note = String::from("This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's ");
-    note.push_str(if kind == OutputKind::Gcode {
-        "build volume or material."
-    } else {
-        // Material names are compared with the loaded filament before a Bambu Start.
-        "build volume. Its material is compared with the loaded filament only before Start."
-    });
-    note
+fn sliced_note(kind: OutputKind, volume: bool) -> String {
+    // Material names are compared with the loaded filament before a Bambu Start.
+    let not = match (kind, volume) {
+        (OutputKind::Gcode, false) => " and has not compared it with this printer's build volume or material.",
+        (OutputKind::Gcode, true) => " and has not compared it with this printer's material.",
+        (_, false) => " and has not compared it with this printer's build volume. Its material is compared with the loaded filament only before Start.",
+        (_, true) => ". Its material is compared with the loaded filament only before Start.",
+    };
+    format!("This file was sliced elsewhere. Print did not choose its settings{not}")
 }
 
 /// The plates a 3MF holds G-code for. Empty for a project that still needs slicing.

@@ -5604,7 +5604,10 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
     for added in after.difference(&before) {
         // Only the service's own state files may be new.
         assert!(
-            added.to_str().unwrap().ends_with(".json") && dir.path().join(added).is_file(),
+            [".json", "history.jsonl", "history.lock"]
+                .iter()
+                .any(|own| added.to_str().unwrap().ends_with(own))
+                && dir.path().join(added).is_file(),
             "{added:?}"
         );
     }

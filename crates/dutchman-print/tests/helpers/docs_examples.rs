@@ -11,6 +11,16 @@ const FRAGMENTS: &[(&str, &str, &str)] = &[
         "Cura example names definition and settings files that must exist",
     ),
     (
+        "build_volume = ",
+        "build_volume = [250, 210, 220]",
+        "A build volume belongs inside a printer entry",
+    ),
+    (
+        "build_volume = ",
+        "build_volume_origin = ",
+        "A build volume with its origin belongs inside a printer entry",
+    ),
+    (
         r#"model = "Original Prusa MINI+""#,
         "sliced_for = ",
         "Names for already sliced files belong inside a printer entry",

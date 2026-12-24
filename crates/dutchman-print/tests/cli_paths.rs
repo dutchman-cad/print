@@ -382,7 +382,7 @@ fn confirmed_cancel_and_stop_report_the_outcome() {
     let id = prepared(root.path(), &cfg);
     let out = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
     assert!(
-        stderr(&out).contains("Cancel printing 'part.3mf' on Demo"),
+        stderr(&out).contains("Discard the file 'part.3mf', prepared for Demo?"),
         "{}",
         stderr(&out)
     );

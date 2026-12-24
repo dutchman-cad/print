@@ -51,7 +51,8 @@ enum Command {
         #[arg(long)]
         job: Option<String>,
         /// Printer that may print it, or any. Without this, a model may go to any matching
-        /// printer, and an already sliced file goes to --printer.
+        /// printer, and an already sliced file goes to --printer. Another printer takes an
+        /// already sliced file only if the file names that printer's model.
         #[arg(long)]
         target: Option<String>,
         #[arg(long)]
@@ -350,17 +351,9 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     let name = job_name(&file);
                     // The server checks the contents against the type sent here.
                     let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
-                    if matches!(model, ModelKind::Gcode | ModelKind::Bgcode) {
-                        // Refused here as well as by the server, so that nothing is uploaded first.
-                        if target.as_ref().is_some_and(|target| *target != printer) {
-                            return Err(format!(
-                            "This file is already sliced, so it can only be queued for the printer it was added for. Use --target {printer}, or leave --target out."
-                        )
-                        .into());
-                        }
-                        if profile.is_some() {
-                            return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
-                        }
+                    // Refused here as well as by the server, so that nothing is uploaded first.
+                    if matches!(model, ModelKind::Gcode | ModelKind::Bgcode) && profile.is_some() {
+                        return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
                     }
                     if plate.is_some() && model != ModelKind::ThreeMf {
                         return Err("A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out --plate.".into());
@@ -383,6 +376,15 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
                     // A .bgcode file that cannot be read is named here, before anything is sent.
                     if model == ModelKind::Bgcode {
                         dutchman_print::upload::check_bgcode_bytes(&bytes)?;
+                    }
+                    if matches!(model, ModelKind::Gcode | ModelKind::Bgcode)
+                        && target.as_ref().is_some_and(|target| *target != printer)
+                        && dutchman_print::upload::names_no_printer(&bytes)
+                    {
+                        return Err(format!(
+                            "This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Use --target {printer}, or leave --target out."
+                        )
+                        .into());
                     }
                     client
                         .request(

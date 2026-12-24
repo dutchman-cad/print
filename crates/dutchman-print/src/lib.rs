@@ -30,6 +30,7 @@ macro_rules! log_line {
 
 pub mod backend;
 pub mod bambu;
+mod build_volume;
 pub mod check;
 pub mod config;
 pub mod config_check;
@@ -46,7 +47,9 @@ mod heaters;
 pub mod history;
 mod history_export;
 mod history_pending;
+mod identical;
 pub mod init;
+mod klipper_settings;
 pub mod log_file;
 mod log_limit;
 pub mod moonraker;
@@ -66,6 +69,7 @@ mod server;
 pub mod service_file;
 pub mod simulated;
 mod sliced;
+mod sliced_fit;
 mod sliced_model;
 pub mod slicer;
 pub mod slicer_upload;
