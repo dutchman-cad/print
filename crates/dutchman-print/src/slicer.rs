@@ -1061,7 +1061,7 @@ mod tests {
         }
         let mut retained = b"earlier diagnostics".to_vec();
         assert_eq!(
-            tail(Broken, &mut retained).await.unwrap_err(),
+            tail(Broken, &mut retained, 8192).await.unwrap_err(),
             "Cannot read slicer diagnostics."
         );
         assert_eq!(retained, b"earlier diagnostics");
@@ -1354,7 +1354,7 @@ mod tests {
     async fn diagnostics_keep_only_bounded_tail_and_clean_lines() {
         let bytes = vec![b'x'; 20000];
         let mut retained = Vec::new();
-        tail(bytes.as_slice(), &mut retained).await.unwrap();
+        tail(bytes.as_slice(), &mut retained, 8192).await.unwrap();
         assert_eq!(retained, vec![b'x'; 8192]);
         let lines = (0..25)
             .map(|i| format!("{i}\0\t"))
