@@ -1,11 +1,21 @@
-//! Offers the printers that `find` sees when `init` asks for an address. Only a yes searches,
+//! Offers the printers that `find` sees when `init` asks for an address. Only a yes searches
+//! or, for a kind that only its web page tells apart, sends the requests of `find --identify`;
 //! and only the address of the chosen printer is used.
 
 use super::Session;
 use crate::find::Report;
 
-/// Runs one search; tests replace it.
-pub(super) type Search<'a> = &'a dyn Fn() -> Result<Report, String>;
+/// Runs one search for a kind; tests replace it.
+pub(super) type Search<'a> = &'a dyn Fn(&str) -> Result<Report, String>;
+
+/// What `init` says at the end about a search it made.
+pub(super) fn what_was_sent(kind: &str) -> &'static str {
+    if crate::find::asks_for(kind).is_some() {
+        "init only searched the network and sent plain GET requests without a key; it has not signed in to the printer."
+    } else {
+        "init only asked the network which printers are there; it has not connected to the printer."
+    }
+}
 
 /// What `offer` did.
 #[derive(Default)]
@@ -26,21 +36,28 @@ pub(super) fn offer(
     let Some(title) = crate::find::title(kind).filter(|_| session.ask.is_some()) else {
         return Ok(Offer::default());
     };
-    session.say(&format!(
-        "init can ask the local network which {title} printers announce themselves. It does not connect to them."
-    ))?;
+    let asks_for = crate::find::asks_for(kind);
+    session.say(&match asks_for {
+        None => format!("init can ask the local network which {title} printers announce themselves. It does not connect to them."),
+        Some(target) => format!("init can ask the local network which devices have a web page, then send each of them one plain GET request for {target}, without a key, to see which are {title} printers. It sends at most 32 requests and does not sign in."),
+    })?;
     if !session.yes("Look for printers on this network?")? {
         return Ok(Offer::default());
     }
     session.say(&format!(
-        "Looking for {} seconds...",
-        crate::find::DEFAULT_SECONDS
+        "Looking for {} seconds{}...",
+        crate::find::DEFAULT_SECONDS,
+        if asks_for.is_some() {
+            ", then asking the devices that answered"
+        } else {
+            ""
+        }
     ))?;
     let typed = Offer {
         searched: true,
         url: None,
     };
-    let report = match search() {
+    let report = match search(kind) {
         Ok(report) => report,
         Err(err) => {
             let err = crate::terminal_line(&err);

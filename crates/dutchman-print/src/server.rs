@@ -54,6 +54,8 @@ impl Default for StorageConfig {
 pub struct ServerConfig {
     pub login: Option<(String, String)>,
     pub public_origin: Vec<String>,
+    /// Whether the service listens beyond this computer.
+    pub on_network: bool,
     /// Upload, disk, expiry, and concurrency limits, with Dutchman Web's defaults.
     pub storage: StorageConfig,
     pub clock: Arc<dyn Clock>,
@@ -64,12 +66,15 @@ pub struct ServerConfig {
     pub notify: Option<crate::notify::Settings>,
     /// Keys for uploads from slicers; none turns those routes off.
     pub slicer_upload: crate::slicer_upload::Keys,
+    /// Serve the read-only farm page at `/` and `/farm`.
+    pub farm_page: bool,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             login: None,
             public_origin: Vec::new(),
+            on_network: false,
             storage: StorageConfig::default(),
             clock: Arc::new(WallClock),
             clearance_interval: Duration::from_secs(5),
@@ -77,6 +82,7 @@ impl Default for ServerConfig {
             confirmation_ttl: Duration::from_secs(60),
             notify: None,
             slicer_upload: Default::default(),
+            farm_page: true,
         }
     }
 }
@@ -277,6 +283,10 @@ pub fn router_with_shutdown(
     }
     let router = Router::new()
         .route("/healthz", get(health))
+        .route("/", get(crate::farm_page::page))
+        .route("/farm", get(crate::farm_page::page))
+        .route("/farm.js", get(crate::farm_page::script))
+        .route("/farm.css", get(crate::farm_page::style))
         .route(
             "/api/v1/queue",
             get(queue::list_request)
@@ -319,6 +329,7 @@ pub fn router_with_shutdown(
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
+        .layer(middleware::from_fn(crate::farm_page::policy))
         .with_state(app);
     (router, safety)
 }
@@ -384,7 +395,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     if matches!(*request.method(), Method::POST | Method::DELETE)
-        && !hardening::allowed_origin(request.headers(), &app.config.public_origin)
+        && !crate::own_names::sent_from_here(request.headers(), &app.config.public_origin)
     {
         return (
             StatusCode::FORBIDDEN,
@@ -392,7 +403,21 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         )
             .into_response();
     }
+    if crate::own_names::plain_form(&request) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            crate::own_names::JSON_ONLY,
+        )
+            .into_response();
+    }
     let gate = slicer_upload::gate(&app.config.slicer_upload, &mut request);
+    // A printer's key keeps other sites out as a password does.
+    if app.config.login.is_none()
+        && !matches!(gate, Gate::Open | Gate::Closed(..))
+        && !crate::own_names::known(request.headers(), &app.config)
+    {
+        return (StatusCode::FORBIDDEN, crate::own_names::REFUSAL).into_response();
+    }
     let login = match gate {
         Gate::Closed(status, message) => return (status, message).into_response(),
         // A printer's key replaces the login on the two slicer routes, and nowhere else.
@@ -421,6 +446,13 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             "Uploads from slicers are turned off. To turn them on, add [slicer_upload] to Print's config; see Upload from a slicer in docs/print.md.",
         )
             .into_response();
+    }
+    // The page needs none of the saved files, so it opens even when they cannot be read.
+    if crate::farm_page::owns(request.uri().path()) {
+        return match crate::farm_page::blocked(&app.config) {
+            Some(response) => response,
+            None => next.run(request).await,
+        };
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -710,8 +742,14 @@ fn printer_reports(
     printers
         .into_iter()
         .map(|printer| {
+            let tracked = app.raw.tracked_job(&printer);
             serde_json::to_value(printer)
-                .map(|report| with_save_health(app, report))
+                .map(|mut report| {
+                    if let (Some(id), Some(object)) = (tracked, report.as_object_mut()) {
+                        object.insert("tracked_job_id".into(), id.into());
+                    }
+                    with_save_health(app, report)
+                })
                 .map_err(internal)
         })
         .collect::<Result<Vec<_>, _>>()
