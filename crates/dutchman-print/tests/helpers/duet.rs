@@ -321,7 +321,12 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
                 if m.lost {
                     return Response::new(Body::new(Broken));
                 }
-            } else if code == "M25" && m.status == "processing" {
+            } else if code == "M25"
+                && matches!(
+                    m.status.as_str(),
+                    "processing" | "busy" | "changingTool" | "resuming"
+                )
+            {
                 let (file, last) = (m.file.clone(), m.last_file.clone());
                 if m.hold_controls {
                     m.status = "pausing".into();

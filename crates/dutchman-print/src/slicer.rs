@@ -25,11 +25,11 @@ pub(crate) const CURA_NAMES: &str = "Cura profile names are not supported yet. R
 // process_group(0) makes the child's PID its group ID. Keep this independent
 // of Child::id(), which becomes None after wait reaps a wrapper that exited.
 #[cfg(unix)]
-struct SlicerGroup(Option<rustix::process::Pid>);
+pub(crate) struct SlicerGroup(Option<rustix::process::Pid>);
 
 #[cfg(unix)]
 impl SlicerGroup {
-    fn new(child: &tokio::process::Child) -> Self {
+    pub(crate) fn new(child: &tokio::process::Child) -> Self {
         Self(child.id().filter(|id| *id > 1).and_then(|id| {
             i32::try_from(id)
                 .ok()
@@ -37,7 +37,12 @@ impl SlicerGroup {
         }))
     }
 
-    fn kill(&mut self) {
+    /// Leaves the group alone: its leader finished, so its ID may be used again.
+    pub(crate) fn release(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn kill(&mut self) {
         if let Some(pid) = self.0.take() {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
@@ -333,7 +338,7 @@ impl Slicer {
         };
         #[cfg(unix)]
         {
-            group.0 = None;
+            group.release();
         }
         if !status.success() {
             return Err(format!(
