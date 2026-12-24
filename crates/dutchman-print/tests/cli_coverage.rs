@@ -132,7 +132,7 @@ async fn servers_authenticate_and_release_their_locks_on_termination() {
             .output()
             .unwrap();
         assert!(!second.status.success());
-        assert_eq!(String::from_utf8(second.stderr).unwrap().trim(), "dutchman-print: Another server is using this data folder. Stop it first, or use another --data-dir.");
+        assert_eq!(String::from_utf8(second.stderr).unwrap().trim(), "dutchman-print: Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.");
         assert!(Command::new("kill")
             .args(["-TERM", &child.id().to_string()])
             .status()
@@ -621,4 +621,72 @@ async fn history_display_outcomes_filter_cli_and_api_without_changing_codes() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn history_filament_and_safe_cells_match_in_cli_and_api() {
+    use axum::{body::Body, http::Request};
+    use serde_json::{json, Value};
+    use tower::ServiceExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(root.path(), "simulated");
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let mut journal = String::new();
+    for (id, outcome, estimate) in [
+        ("1", "done", json!({"filament_g": 41.5})),
+        ("2", "done", Value::Null),
+        ("3", "stopped", json!({"filament_g": 100.0})),
+    ] {
+        journal.push_str(&format!(
+            "{}\n",
+            json!({
+                "printer":"one", "printer_kind":"simulated", "job_id":id,
+                "job_name":"=1+1", "file_name":" =1+1.3mf", "file_size":1,
+                "source":"part.stl", "outcome":outcome, "started_at":null,
+                "ended_at":"2026-10-01T00:01:00Z", "duration_seconds":null,
+                "estimate":estimate
+            })
+        ));
+    }
+    std::fs::write(data.join("history.jsonl"), journal).unwrap();
+    let run = |args: &[&str]| success(cli(root.path(), &cfg).args(args).output().unwrap());
+    let table = run(&["history", "--summary"]);
+    assert_eq!(table.matches("  41.5 g from 1 of 2 jobs").count(), 2);
+    let csv = run(&["history", "--csv"]);
+    assert_eq!(
+        csv.matches(",'=1+1,' =1+1.3mf,1,part.stl,").count(),
+        3,
+        "{csv}"
+    );
+    let summary = run(&["history", "--summary", "--json"]);
+
+    let backend = dutchman_print::simulated::Simulated::new(
+        toml::from_str("[backend]\nkind = \"simulated\"\n").unwrap(),
+        std::sync::Arc::new(dutchman_print::simulated::SystemClock::default()),
+    )
+    .unwrap();
+    let mut server = dutchman_print::ServerConfig::default();
+    server.storage.data_dir = data;
+    let app = dutchman_print::router(std::sync::Arc::new(backend), server);
+    let mut bodies = Vec::new();
+    for uri in ["/api/v1/history?format=csv", "/api/v1/history/summary"] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        bodies.push(
+            axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(csv.as_bytes(), bodies[0].as_ref());
+    let api: Value = serde_json::from_slice(&bodies[1]).unwrap();
+    assert_eq!(api, serde_json::from_str::<Value>(&summary).unwrap());
+    assert_eq!(api["total"]["estimated_filament_g"], 41.5);
+    assert_eq!(api["total"]["filament_jobs"], 1);
 }

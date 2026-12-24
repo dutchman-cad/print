@@ -19,6 +19,7 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    pub notify: Option<crate::notify::Config>,
     #[serde(default)]
     pub slicer_upload: crate::slicer_upload::Section,
 }
@@ -525,6 +526,16 @@ impl Config {
     }
 
     fn load_mode(path: &Path, enrollment: Option<&str>) -> Result<Self, String> {
+        Self::from_text(&Self::read_text(path)?, enrollment)
+    }
+
+    /// The parsed config even when `load` refuses its settings, to report on. Never use it to
+    /// reach a printer or start a slicer.
+    pub(crate) fn load_unvalidated(path: &Path) -> Option<Self> {
+        toml::from_str(&Self::read_text(path).ok()?).ok()
+    }
+
+    fn read_text(path: &Path) -> Result<String, String> {
         let file = std::fs::File::open(path).map_err(|err| {
             format!(
                 "Cannot open config {}: {err}. Check --config and file permissions.",
@@ -551,8 +562,7 @@ impl Config {
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return Err("Config exceeds 1 MiB. Use at most 64 printers.".into());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|_| "Config must be UTF-8 TOML.")?;
-        Self::from_text(text, enrollment)
+        String::from_utf8(bytes).map_err(|_| "Config must be UTF-8 TOML.".into())
     }
 
     /// Parses and validates config text as `load` does, after its file checks. `enrollment`
@@ -564,6 +574,9 @@ impl Config {
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         diagnose_printers(text)?;
+        if let Ok(table) = text.parse::<toml::Table>() {
+            crate::notify::diagnose(&table)?;
+        }
         crate::slicer_upload::diagnose(text)?;
         // Parser diagnostics can quote secret values, so do not pass them on.
         let config: Self = toml::from_str(text)
@@ -603,6 +616,9 @@ impl Config {
         }
         if self.backend.slice && self.slicer.is_none() && self.slicers.is_empty() {
             return Err("Set [slicers.<name>] or [slicer] when backend.slice is true.".into());
+        }
+        if let Some(notify) = &self.notify {
+            notify.validate()?;
         }
         let mut ids = HashSet::new();
         for printer in &self.printers {

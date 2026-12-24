@@ -24,8 +24,8 @@ Not released yet. Tested against simulated printers.
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.
 2. Write a config for your printer. `init` asks for the printer type, its address, any
    key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, or CuraEngine),
-   then writes a private config file. It contacts nothing, except to read
-   a Bambu printer's certificate when you ask for it.
+   then writes a private config file. It contacts nothing unless you ask it to look
+   for OctoPrint or Moonraker printers on your network, or to read a Bambu printer's certificate.
 
    ```sh
    dutchman-print init
@@ -33,7 +33,8 @@ Not released yet. Tested against simulated printers.
 
    For each further printer, run `dutchman-print init --add`.
 
-   Don't know the address? `dutchman-print find` lists OctoPrint and Moonraker printers that
+   Don't know the address? Answer yes when `init` offers to look for printers, or run
+   `dutchman-print find` first: it lists OctoPrint and Moonraker printers that
    [announce themselves](docs/print.md#find-printers-on-your-network), with the `init` command
    for each. For other printers, use the address on the printer's screen.
 
@@ -98,6 +99,9 @@ listing, moving, removing, proposing, and dispatching jobs, as readable text or 
 reserve their printers until their entries leave the queue. See
 [Print farm queue](docs/print.md#print-farm-queue), or follow the
 [print farm guide](docs/farm.md).
+
+The service can also run a program of yours when a print ends or a printer needs
+attention; see [Notifications](docs/print.md#notifications).
 
 ## Build from source
 

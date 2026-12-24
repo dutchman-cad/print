@@ -2806,6 +2806,7 @@ mod locking_tests {
             },
             slicer: None,
             slicers: BTreeMap::new(),
+            notify: None,
             slicer_upload: Default::default(),
             printers: Vec::new(),
         };

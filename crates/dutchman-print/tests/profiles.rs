@@ -423,6 +423,20 @@ fn prusa_does_not_follow_a_linked_bundle_or_vendor_folder() {
 }
 
 #[test]
+fn a_name_starting_with_a_hyphen_cannot_be_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(
+        dir.path(),
+        "prusaslicer",
+        &printer("bench", ["ONE", "- default FFF -", "PETG"]),
+    );
+    let out = profiles(&config, &[]);
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("can't start with '-'"), "{error}");
+}
+
+#[test]
 fn prusa_gives_the_new_name_of_a_renamed_preset() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("presets");

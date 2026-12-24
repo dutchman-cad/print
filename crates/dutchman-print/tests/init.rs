@@ -907,7 +907,6 @@ fn add_refusals_leave_the_file_untouched() {
         (REAL, vec!["--kind", "simulated"], "holds real printers"),
         (PRUSA, trusted, "[slicers.orcaslicer]"),
         (PRUSA, bambu.to_vec(), "not supported yet"),
-        (REAL, moonraker.to_vec(), "no table for it"),
         (
             "printers = []\n[backend]\nkind = \"simulated\"\n",
             vec!["--kind", "simulated"],
@@ -1042,4 +1041,93 @@ fn installed_presets_change_nothing_without_a_terminal() {
         std::fs::write(vendor.join("Acme.ini"), "[printer:Acme One]\n").unwrap();
     }
     assert_eq!(run(), before);
+}
+
+#[test]
+fn a_named_presets_model_lets_its_sliced_files_in_also_with_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    for base in ["xdg", "appdata", "Library/Application Support"] {
+        let vendor = home.join(base).join("PrusaSlicer/vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(
+            vendor.join("Acme.ini"),
+            "[printer:*base*]\nprinter_model = ONE\n[printer:Acme One]\ninherits = *base*\n\
+             [printer:Acme Bare]\n",
+        )
+        .unwrap();
+    }
+    let file = dir.path().join("print.toml");
+    let path = file.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--kind",
+            "prusalink",
+            "--url",
+            "http://127.0.0.1:1",
+            "--api-key",
+            SECRET,
+            "--output",
+            path,
+        ];
+        args.extend_from_slice(extra);
+        let output = init(dir.path(), &args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let hint = "An already sliced file is only accepted if it names";
+    let last = || {
+        let config = Config::from_text(&std::fs::read_to_string(&file).unwrap(), None).unwrap();
+        config.printers.last().unwrap().sliced_for.clone()
+    };
+
+    assert!(!run(&["--printer-profile", "Acme One"]).contains(hint));
+    assert_eq!(last(), ["ONE"]);
+    let shown = run(&["--add", "--printer-profile", "Acme Bare"]);
+    assert!(shown.contains(hint) && shown.contains("sliced_for = [\"NAME\"]"));
+    assert!(last().is_empty());
+    assert!(!run(&["--add", "--printer-profile", "Acme One"]).contains(hint));
+    assert_eq!(last(), ["ONE"]);
+    // The example preset was not named by anyone, and a typed model needs no line.
+    assert!(run(&["--add"]).contains(hint));
+    assert!(last().is_empty());
+    assert!(!run(&["--add", "--model", "Bench machine"]).contains(hint));
+}
+
+#[test]
+fn the_line_about_sliced_files_is_only_for_printers_that_take_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let hint = "An already sliced file";
+    for (name, args, shown) in [
+        (
+            "orca",
+            &[
+                "--kind",
+                "moonraker",
+                "--url",
+                "http://127.0.0.1:1",
+                "--slicer",
+                "orcaslicer",
+            ][..],
+            true,
+        ),
+        (
+            "monitor",
+            &["--kind", "snapmaker-j1", "--host", "127.0.0.1"],
+            false,
+        ),
+        ("demo", &["--kind", "simulated"], false),
+        (
+            "u1",
+            &["--kind", "snapmaker-u1", "--url", "http://127.0.0.1:1"],
+            false,
+        ),
+    ] {
+        let file = dir.path().join(format!("{name}.toml"));
+        let mut args = args.to_vec();
+        args.extend(["--output", file.to_str().unwrap()]);
+        let output = init(dir.path(), &args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout).contains(hint), shown, "{name}");
+    }
 }

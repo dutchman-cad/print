@@ -44,8 +44,14 @@ Background reconnects do not extend the status read deadline.
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
 stopping the live job, including work started at the printer or by another program.
 `--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
-acknowledgement. It is available for printing, paused or attention states where the
-printer's `controls` includes `stop`.
+acknowledgement. It is available for a live job in the printing, paused, attention, busy or
+error state where the printer's `controls` includes `stop`. The printer has to report which
+job it is. If it does not report the job's name, the question says the name is not known.
+With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
+use its own controls. Your confirmation still counts if the same job goes from busy to printing
+in the meantime. If another job is running by then, nothing is sent, and you confirm again.
+While a Duet is cancelling, simulating, starting or updating, or OctoPrint is copying a file,
+there is no print for Stop to act on: the refusal says so, and you use the printer's own controls.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
@@ -63,6 +69,10 @@ printer's `controls` includes `stop`.
 | Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
+A Duet is also paused first during a tool change or a resume. If it does not report paused in
+time, as while heating, the message says that the pause was sent and may still take effect:
+confirm Stop again once it shows paused, or use the printer's own control.
+
 Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
 A timeout sends nothing.
 After confirmation, Stop, Cancel of a running job, Pause and Resume each have four seconds to begin sending.
@@ -74,6 +84,10 @@ After sending, Print waits up to 25 seconds for the printer to report that the j
 Stop takes priority over pending commands, uploads and saves.
 Damaged history or unavailable private storage does not block it.
 While Stop is pending, that printer cannot Start or accept a bed acknowledgement.
+
+Pressing Stop again while one is pending sends no second command to a job that has already ended.
+Each confirmation works once. If the first outcome was uncertain and the job is still live, a new
+confirmed Stop is sent again.
 
 | Result | What it means | What to do next |
 |---|---|---|
@@ -258,7 +272,7 @@ Cura runs `slice -j <definition> -j <settings> ... -o <output> -l <input>`
 in the private job folder. Files are loaded in order; later settings override earlier
 ones. Paths resolve from Dutchman's working folder and must name existing files.
 At most 32 settings files are accepted. Do not set `datadir` for Cura. Install any inherited
-definitions required by your files.
+definitions required by your files; [`config-check --slicer`](#commands) names one that is missing.
 
 A printer whose slicer is Cura takes no `printer_profile`, `print_profile`, or
 `filament_profile`; the config is refused if one is set, and so is a job that names one. Every
@@ -405,6 +419,10 @@ model = "Original Prusa MINI+"
 sliced_for = ["MINI", "MINIIS"]
 ```
 
+[`init`](#commands) writes `sliced_for` itself when you name a PrusaSlicer printer preset whose
+files say its model. If it could not, and you left the model at its placeholder, it ends by
+saying so.
+
 A file for another model is refused, and the message gives both names and the line to set. After
 changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
 started, so add the file again. A file that names no model is accepted, and the estimate and the
@@ -532,7 +550,8 @@ folder is reported with the setting to change.
 - PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
   `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
   files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
-  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  and `[filament:NAME]` section names and their `renamed_from` lines are read (`init` also reads
+  [one printer's model](#commands)); `*name*` templates
   are left out. Old names are not listed. A configured old name is shown as not checked, with
   the new name to set. Built-in
   filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
@@ -540,7 +559,8 @@ folder is reported with the setting to change.
   presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
   data folder are not listed. A name that more than one preset has is marked, also when one
   is yours and one is built in: preparation can give PrusaSlicer only the name.
-  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  Symbolic links are skipped; a configured name that may be one of your presets behind a link is
+  shown as not checked. A bundle over 32 MiB, bundles over 128 MiB together, or more
   than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
   most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
   found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
@@ -597,6 +617,7 @@ or vendor software; read fresh status and confirm again when the running job cha
 dutchman-print find
 dutchman-print init
 dutchman-print --config config.toml config-check
+dutchman-print --config config.toml config-check --slicer
 dutchman-print --config config.toml printers
 dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
@@ -669,16 +690,25 @@ question. They are the names [`profiles`](#preset-names) lists, read the same wa
   in any order and in upper or lower case. Each search starts from the whole list, so add words
   to narrow it. To use exactly what you typed instead, type it again.
 - `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- For a PrusaSlicer printer preset that you name, at the question or with `--printer-profile`,
+  `init` reads its `printer_model` and writes it as
+  [`sliced_for`](#already-sliced-files), so sliced files for that model are accepted. It reads
+  your own preset's file, or the preset and the templates it inherits from in the vendor
+  bundles. Nothing is written when you keep the example name with an empty answer, when the line
+  is missing or presets of that name disagree, or when a bundle cannot be read. OrcaSlicer and
+  CuraEngine setups get no `sliced_for`.
 - `init` does not check which presets go together: a listed print or filament preset may not
   fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
 - An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
 - A name that is not in the list can still be used. `init` says either that it is not among the
-  installed presets, or, when not every preset could be read, that it could not be checked.
+  installed presets or, when that is not certain (not every preset could be read, or it may be
+  behind a link), that it could not be checked.
   With more than 20 names, type it a second time to use it.
 - A name that more than one preset has is marked, because preparation cannot choose between
   them.
 - A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
-  in the slicer first.
+  in the slicer first. `init` does not take a typed name that starts with a hyphen, which also
+  rules out PrusaSlicer's `- default …` presets.
 - Without a data folder, or when it cannot be read or has no presets to list, `init` says why
   and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
   printer will use.
@@ -699,10 +729,12 @@ Pausing a hidden question with Ctrl-Z and continuing with `fg` keeps your typing
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
-`init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
-give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
-check that the slicer exists, and never refuses a preset name for not being installed; without a
-terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
+`init` contacts nothing, with two exceptions. On a terminal, it
+[looks for printers on your network](#look-for-printers-during-init) when you answer yes to that
+question, and it reads a Bambu printer's certificate when you give `--read-certificate` or answer
+yes to that question. It never runs the slicer, does not
+check that the slicer exists, and never refuses a preset name for not being installed
+(`config-check --slicer` checks both); without a terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
@@ -717,8 +749,38 @@ can do with each printer and with which slicer, and where each slicer's executab
 shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
 there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
 first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
-data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives the same report as
-`config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+data folder, or Bambu `ca_file`. Preset names are checked only with `--slicer`. `--json` gives the
+same report as `config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+
+`config-check --slicer` also looks for everything your slicers need: each slicer's program, even
+when no printer uses that slicer; the presets of every printer that slices; and Cura's definition
+and settings files, which must be valid JSON and at most 64 MiB together. It looks where preparing
+a job looks, and still starts no program, contacts no printer, and writes nothing. PrusaSlicer
+preset names are looked up in the same list that `profiles` shows. Each item gets one line:
+
+| Result | Meaning | Exit status |
+|---|---|---|
+| `Found` | It is there. | |
+| `Missing` | It is not there, or a Cura file is not valid JSON or takes the configured files over 64 MiB. A PrusaSlicer name is missing only when every vendor bundle could be read. | 1 |
+| `Refused` | It is there, and preparing a job would refuse it: two OrcaSlicer presets with one name, a damaged preset file, or a parent chain that is broken or goes in a circle. Also Cura definitions that inherit from each other in a circle, which no job can use, and Cura files that exceed 256 files or 64 MiB with everything they inherit, which jobs for a real printer refuse. | 1 |
+| `Cannot tell` | Print cannot know, and the line says why: an old PrusaSlicer name (with the new one), a name that may be in a vendor bundle or behind a link that was not read, a Cura definition that the program may find in a folder Print does not know, or a file or folder that cannot be read. | unchanged |
+| `Note` | Something is missing or refused for a slicer that no printer uses. | unchanged |
+| `Nothing to check` | A printer with `slicer = "none"`, which takes only already sliced files. | unchanged |
+
+A parent preset that is not there is shown as `Missing`, with its name.
+
+For Cura, the check follows `inherits` and the extruder definitions in `machine_extruder_trains`
+as preparing a job does: next to the file that names them, then in the `CURA_ENGINE_SEARCH_PATH`
+folders. Run it with the same `CURA_ENGINE_SEARCH_PATH` as `serve`. Inherited definitions get a
+line only when something is wrong. One that is not there is `Missing`, with the folders searched
+and the setting to change. It is `Cannot tell` when `path` is a script, which may give the engine
+other folders, or when two folders have a file with the same name and only one of them leads to
+the problem.
+
+With `--json`, the items are in `slicer_checks`, each with `slicer`, `printer` (null for programs and Cura files), `key`,
+`value`, `result` (`found`, `missing`, `refused`, `cannot_tell`, `note`, or `not_needed`), and
+`message` (null when found). When the config itself is refused, presets are not checked, but
+programs and Cura files are if the file can be read as TOML.
 
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
@@ -865,7 +927,8 @@ port, such as a web server in front of it, is not recognized.
 **What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
 224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
 an address or port that an answer left out. It never connects to, signs in to, or commands a
-device. `find` is the only command that does this; `init` and `serve` never search.
+device. `init` runs the same search only when you answer yes to its question; `serve` never
+searches.
 
 | Printer | Announced as | Found when |
 |---|---|---|
@@ -895,6 +958,25 @@ The JSON has `printers`, `more` (whether more than the 64 listed printers answer
 (its id in the config), and `init` (the command); the last four can be `null`. Finding nothing
 is not an error: the exit code is 0.
 
+### Look for printers during init
+
+On a terminal, when the kind is `octoprint` or `moonraker` and you gave no `--url`, `init` asks
+"Look for printers on this network?". The default is no. After a yes it runs the same four-second
+search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
+
+```text
+OctoPrint printers that answered:
+  1. http://192.168.1.30:5000  Workbench
+  2. Type the address myself
+Any device can announce any name. Check the address on the printer's screen before you give Print its key.
+Printer (number) [2]:
+```
+
+Choosing a printer fills in its address only. `init` shows that address, does not connect to it,
+and asks every other question as usual. With `--add`, a printer already in the file is marked with
+its id. When no printer of that kind answers, or the search fails, `init` says so and asks you to
+type the address. Without a terminal, `init` never searches.
+
 ### Add another printer
 
 `init --add` asks the same questions, or takes the same flags, and appends one `[[printers]]`
@@ -912,17 +994,22 @@ checked with the loader before it replaces the file. Restart `serve` afterwards.
 
 When the printer needs a slicer that none of those tables has, or Cura files other than theirs,
 `--add` also writes a new `[slicers.<name>]` table and sets `slicer = "<name>"` on that printer
-only. A file without any slicer gets a table for CuraEngine this way, but not yet for
-PrusaSlicer or OrcaSlicer. A second Cura table takes over `path` when the file's Cura tables all
+only. A second Cura table takes over `path` when the file's Cura tables all
 set the same one. If the file already has a table with the same Cura files, the printer uses it;
 without a terminal and without `--definition`, it uses the file's one Cura table.
+
+A file without any slicer, such as one with only monitoring-only printers, gets the `[slicer]`
+table that plain `init` writes when the new printer uses PrusaSlicer or OrcaSlicer, and
+`[slicers.cura]` when it uses CuraEngine. Without a terminal and without `--slicer`, printers that
+accept any slicer get PrusaSlicer, as with plain `init`. The closing text names the added table.
 
 `--add` writes nothing and says what to do next when:
 
 - the file does not exist or does not load, or it changed while `init` was running;
 - the name or id is already used, or the file already has 64 printers;
 - the printer is simulated and the file holds real printers, or the reverse;
-- the file has no slicer at all and the printer needs PrusaSlicer or OrcaSlicer;
+- the file has no slicer at all and another printer in it would start using the new `[slicer]`
+  table. The message lists those printers;
 - the printer needs a second slicer and the file has one `[slicer]` table. Use
   `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not rewrite your file;
 - a new slicer table would leave another printer without a clear choice, because it uses the
@@ -1008,6 +1095,7 @@ the pending Start from being sent.
 | `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
 | `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
+| `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
@@ -1016,7 +1104,7 @@ the pending Start from being sent.
 | `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
-| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
 | `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
@@ -1168,7 +1256,7 @@ combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC off
 matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. History reads also apply the receipt if the service archived cancellation while the CLI Stop was still returning; JSON, CSV, filters and summaries agree without adding a second entry. Only cancellations observed between that Stop request and its successful receipt qualify. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 If a job ends while its Stop is still being answered, Print waits for that answer before it
 records the outcome.
@@ -1203,10 +1291,17 @@ and are not jobs. The default output is a table; `--json` prints the same figure
 the unchanged keys `ended` and `unresolved_after_restart`:
 
 ```text
-PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS
-bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
-TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1
+PRINTER  JOBS  DONE  FAILED  CANCELLED  STOPPED  UNRESOLVED  UNRESOLVED AFTER RESTART  SUCCESS  TOTAL TIME  AVG TIME  LAST FINISHED         BED CLEARS  ESTIMATED FILAMENT (DONE JOBS)
+bench    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1           41.5 g from 2 of 2 jobs
+TOTAL    3     2     1       0          0        0           0                         66.7%    0h06m40s    0h03m20s  2026-10-03T01:00:00Z  1           41.5 g from 2 of 2 jobs
 ```
+
+The last column adds the filament that the slicer estimated for jobs that finished as `done`,
+and says how many of those jobs had a value: `41.5 g from 12 of 15 jobs`. It is an estimate,
+not a measurement. Failed, stopped, cancelled and unresolved jobs used an unknown amount and are left out,
+so real use can be higher. A missing, zero or implausible value (over 1,000,000 g) is not counted. The column is `-`
+when no job finished as `done`. In `--json` the fields are `estimated_filament_g` and
+`filament_jobs`.
 
 `history --csv` writes the records matching the usual filters (`--limit` still defaults to
 100) as CSV with a header row and one column per record field: `printer`, `printer_kind`,
@@ -1217,17 +1312,30 @@ stored, and `estimate` holds its JSON text. CSV and JSON retain the outcome code
 `ended` means [unresolved](#words-used-here) and `unresolved_after_restart` means unresolved after restart. `--csv` cannot be combined with `--json` or
 `--summary`. Without an output flag, history uses readable text.
 
+Names come from uploaded files, and a spreadsheet can run a cell that starts with `=`, `+`,
+`-`, `@`, a tab or a carriage return as a formula. Text cells that start that way, also after
+leading spaces, get a single quote (`'`) in front: `=part` is written as `'=part`. Numbers
+and timestamps never change. A script that needs the exact names should read
+`history --json`, which adds no quote. `GET /api/v1/history?format=csv` writes the same cells.
+
 Each job record includes the printer id and kind, job id and name, prepared filename and
 size in bytes (the input file for simulation), source input label when known, estimates,
 and UTC RFC 3339 times. Start
 is the companion's Start-attempt time; end is when it observes the terminal result.
 Duration is elapsed wall-clock seconds, including pauses, and is absent without a start.
 History is polled while the server runs, also on requests and CLI commands. CLI simulation
-results are archived before expired snapshots are removed. A restart preserves history;
-if an attempted job cannot be reconciled during startup's bounded read, a single
-`unresolved_after_restart` record states that uncertainty. This does not change tracked
-machine state, authorize a control, or retry Start. Known active jobs stay tracked through
-normal service expiry until a terminal outcome is observed.
+results are archived before expired snapshots are removed. A restart preserves history.
+
+A print that was started before a restart stays pending while its printer cannot be read:
+switched off, out of reach, or not signed in yet. It gets its real outcome once the printer
+answers, also after more restarts. For a print that finished while its printer could not be
+read, the end time and duration are those of when Print saw the answer. A single
+`unresolved_after_restart` record is written instead when the printer answers but the job
+cannot be matched, or when the printer still cannot be read seven days after Start (and at
+least ten minutes after the current run first looked). A Bambu job that was last seen printing
+stays pending until its printer answers, however long that takes. This does not change tracked machine
+state, authorize a control, or retry Start. Known active jobs stay tracked through normal
+service expiry until a terminal outcome is observed.
 
 Records contain metadata only: no file contents, credentials, confirmation values, backend
 addresses, or local directory paths. Input labels are basenames, limited to 256 bytes;
@@ -1368,8 +1476,8 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
-live job identity, name, and optional file path must still match.
+For Cancel, Stop, pause, and resume, progress and detail may change; the live job identity, name,
+and optional file path must still match. The printer state must match too, except for Stop.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report `sent: false` in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -2609,9 +2717,10 @@ status and never causes a second Start. See the [G-code reference](https://docs.
 Pause sends `M25` and resume `M24`, only for the live file this companion started. Cancel
 and printer Stop use `M0`, which cancels only a paused job: a running job is first paused
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
-sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
-to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
+sent once. Start and cancel wait up to 25 seconds for matching status, and pause and resume up
+to 10 seconds. `M0` must go out within four seconds of confirming Stop or Cancel, so the wait
+for that pause ends there; if the pause is not confirmed, `M0` is [not sent](#words-used-here),
+and the pause may still take effect. Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked
@@ -3143,10 +3252,18 @@ A tag also needs a completely green CI run on `main` for its commit. Pre-release
 as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
 jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
-changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
+Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+`RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+`THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
+license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
+from `Cargo.lock` and the crates' own folders before the archive is packed. It also copies the
+Rust standard library's notices from the toolchain into `RUST-LIBRARY-NOTICES.html`. The build stops and
+names the crate if one has no license expression, no license text, or a license that is not on
+the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
+license, or its exact version with the reason, to the lists at the top of the script.
 
 Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
 `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
@@ -3300,6 +3417,76 @@ PrusaLink Digest challenges, Duet session-login replies, and SDCP reply/ack
 envelopes. Repetier API-key reply validation is covered by its existing target. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
 
+## Notifications
+
+`dutchman-print serve` can run a program of yours when a print ends or a printer needs
+attention. This is off unless the config has a `[notify]` table. This example works offline:
+it adds one line to a file for each event. Replace `/home/you` with your own home folder; do not
+use a folder that other people can write to, such as `/tmp`.
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench demo"
+model = "Example printer"
+fail_after_seconds = 5
+
+[notify]
+command = ["/usr/bin/tee", "-a", "/home/you/print-events.jsonl"]
+events = ["done", "failed", "stopped", "attention"]
+timeout_seconds = 10
+```
+
+Start the service with this config, then prepare and start a job through the API or the
+SolidCraft plugin. It fails after five seconds, and a line like this is in the file within
+about ten more:
+
+```json
+{"event":"failed","printer_id":"workbench","printer_name":"Workbench demo","job_name":"bracket.3mf","outcome":"failed","time":"2026-12-23T10:00:00.5Z"}
+```
+
+| Setting | Meaning |
+|---|---|
+| `command` | Required. The program's full path, then its arguments; at most 32 items. Batch files are not supported yet. |
+| `events` | Which events run it; all four when left out. |
+| `timeout_seconds` | How long it may run, 1 to 300; 10 when left out. |
+
+| Event | `outcome` | When |
+|---|---|---|
+| `done` | `done` | The print finished. |
+| `failed` | `failed` | The print failed. |
+| `stopped` | `stopped` or `cancelled` | The print was ended by Stop or Cancel. A job cancelled before Start gives no event. |
+| `attention` | `attention` or `error` | The printer began to report that state. |
+| `attention` | `ended` | The print ended, but Print cannot tell how. Look at the printer. |
+| `attention` | `unresolved_after_restart` | Print lost track of this print around a restart. Look at the printer. |
+
+The program gets the event as one line of JSON on standard input. `job_name` is null when
+unknown, and `time` is UTC. The event has no addresses, keys, serial numbers, or file paths.
+Print starts the program directly, not through a shell. Names appear only in that JSON,
+never in arguments or environment variables. The program does not get the service's own
+`DUTCHMAN_PRINT_` environment variables, and its output is discarded.
+
+Each ended print is announced once, from [print history](#print-history). A print recorded
+while the service was down is announced when it starts again, and prints from before
+notifications were turned on are not. If the service stops while the program is running, the
+program is ended and that event is not sent again. Jobs run from the command line are
+announced by a service that uses the same data folder and has that printer in its config.
+Print looks for changes at the `--clearance-interval-seconds` interval, 5 seconds by default.
+With `attention` in `events` it also reads every printer's status that often.
+
+`attention` runs the program once when the state begins, not on every status read. A printer
+already in that state when Print first sees it gives no event. A failed print can give both
+`failed` and `attention` when the printer also reports an error.
+
+Notifications never delay a print, Stop, Cancel, or shutdown. One program runs at a time for
+each printer and up to 16 events wait; after that the oldest are dropped. A missing program,
+an error exit, or a program that runs too long gives a log line and is not tried again. A
+program that runs too long is ended, on Linux and macOS with the programs it started.
+A damaged `notify.json` is logged, and announcements start again from that moment.
+
 ## Read-only checklist command
 
 The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
@@ -3439,7 +3626,8 @@ are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
 config (`init`, `find`, `queue`, and `service-file`) cannot fail because the global config file is missing.
 Not every class applies to every command: for example, `init` contacts no
-printer unless you ask it to read a Bambu certificate.
+printer unless you ask it to read a Bambu certificate, and a network search that fails during
+`init` is not an error.
 
 Success means the requested command completed, rather than that a physical print
 finished. Listing can succeed with offline printers in its report. Declining an
