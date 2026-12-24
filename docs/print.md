@@ -146,7 +146,9 @@ Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
-to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+`farm_page = false` turns off the [farm page](#farm-page).
+`printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
@@ -1529,6 +1531,49 @@ the earlier request reconciles to the confirmed cancellation without resending a
 A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
+
+## Farm page
+
+While `dutchman-print serve` runs, open its address in a browser to see the whole farm, for example
+`http://127.0.0.1:8730/`. `/farm` shows the same page. It works on a phone, a tablet, and a wide
+screen, in light and dark.
+
+- **Printers:** name, model, id, state in words, progress, time left, expected finish in local
+  time, file name, preview picture, temperatures, and whether the printer needs clearing. Printers that
+  need attention or report an error come first; the others keep the order of the config.
+  A preview appears only for jobs this service started, and only when the slicer made one.
+- **Queue:** the first 50 entries in order, each with what it waits for.
+- **History:** the last ten entries.
+
+**The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+
+It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
+while its tab is hidden. Each open page makes the service read its printers that often. When the
+service does not answer, the last picture stays and the page says how old it is.
+
+To open it from another device, let the service listen on your network and set a password:
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
+dutchman-print --config config.toml serve --listen 0.0.0.0:8730 --data-dir private-jobs
+```
+
+Then open `http://ADDRESS:8730/` with this computer's IP address. The browser asks for the user
+name (`dutchman` unless you set `--user`) and the password; the page never contains either. Anyone
+with that password can also control jobs through the API, and plain HTTP does not hide it, so see
+[Server settings and hardening](#server-settings-and-hardening) first.
+
+Without a password, the page opens only by an IP address, a local name such as `farmbox` or
+`farmbox.local`, or a `--public-origin`. Other names get a 403, because a web page elsewhere could use
+one to reach this computer. This check covers the page's own files, not the job API.
+
+To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
+
+```toml
+[server]
+farm_page = false
+```
 
 ## Service shutdown
 

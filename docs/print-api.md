@@ -15,6 +15,10 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | Method and path | Request | Success |
 |---|---|---|
 | `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save |
+| `GET /` | No body | 200, the read-only [farm page](print.md#farm-page) of Dutchman Print as `text/html`; not part of the job API. 404 when turned off |
+| `GET /farm` | No body | The same page as `/` |
+| `GET /farm.js` | No body | 200, the farm page's script |
+| `GET /farm.css` | No body | 200, the farm page's style sheet |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -236,6 +240,7 @@ cross-site check, are answered at once and the rest is not read.
 | `state` | string | Required: `idle`, `printing`, `paused`, `attention`, `busy`, `error`, or `offline` |
 | `job_id` | string | Optional; active job ID, the live file path for Duet, the queued job id for Repetier-Server, or the `TaskId` for Elegoo SDCP |
 | `job_name` | string | Optional; active job name |
+| `tracked_job_id` | string | Optional; the service's own id for the job that is printing or paused, for `GET /api/v1/jobs/{id}` and its preview. Only in the printer list, and only for a job this service started. It can be missing from a single report while the service saves its state |
 | `job_path` | string | Optional; backend relative live file path, currently OctoPrint |
 | `progress` | number | Optional; fraction from 0 to 1 |
 | `seconds_left` | nonnegative integer | Optional |
@@ -1016,6 +1021,9 @@ cancel the job because of that refusal, and a fresh confirmed Start or Cancel
 remains available. Concurrent sent or pending Cancels retain their marks.
 
 Origin rejection is 403 with `Use this server's origin or a configured public origin.`
+Without a password, the farm page's own files are refused with 403 when `Host` is a public name
+that is not a configured public origin: `Open the farm page by this computer's IP address or local
+name, or start the service with --public-origin for this address.` This does not apply to the job API.
 Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found
 errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with
 `The printer is busy. Wait for its current job to finish.` Unavailable and authentication
