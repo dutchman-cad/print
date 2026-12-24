@@ -226,12 +226,18 @@ function historyRow(record, printers, now, locale) {
     },
   ];
 }
-/** The sentence shown when a read failed: what is wrong, and how old the picture is. */
+/**
+ * The sentence shown when a read failed: what is wrong, and since when the picture is old. It
+ * stays the same while nothing changes, because screen readers speak every new version.
+ */
 function staleWords(problem, readAt, now, locale) {
   if (!problem) return "";
   if (!readAt) return `${problem} This page keeps trying.`;
-  const age = duration(Math.max(0, (now - readAt) / 1000));
-  return `${problem} What you see is from ${clock(readAt, now, locale)}, ${age} ago. This page keeps trying.`;
+  return `${problem} What you see is old: it is from ${clock(readAt, now, locale)}. This page keeps trying.`;
+}
+function readWords(readAt, problem, now, locale) {
+  const age = problem ? `, ${duration(Math.max(0, (now - readAt) / 1000))} ago` : "";
+  return `Read ${clock(readAt, now, locale)}${age}.`;
 }
 function problemWords(status, body) {
   if (status === 401) return "The service asks for its password again. Reload this page to sign in.";
@@ -256,6 +262,7 @@ function start(document, window) {
   const history = { data: [], readAt: 0, problem: "" };
   const jobs = new Map();
   const cards = new Map();
+  const drawn = new WeakMap();
   let timer = 0;
   let reading = false;
   let historyTried = 0;
@@ -443,9 +450,9 @@ function start(document, window) {
     rows.forEach((row, place) => {
       const key = JSON.stringify(row);
       const old = list.children.item(place);
-      if (old && old.dataset.key === key) return;
+      if (old && drawn.get(old) === key) return;
       const item = document.createElement("li");
-      item.dataset.key = key;
+      drawn.set(item, key);
       for (const { part, pieces } of row) {
         const line = make("p", part, item);
         for (const piece of pieces) {
@@ -470,7 +477,7 @@ function start(document, window) {
     );
     if (printers.readAt) {
       put(find("summary"), summary(printers.data));
-      put(find("updated"), `Read ${clock(printers.readAt, now)}.`);
+      put(find("updated"), readWords(printers.readAt, printers.problem, now));
       drawPrinters();
     } else {
       put(find("summary"), printers.problem ? "The printers are not known yet." : "Reading the printers.");
@@ -506,6 +513,12 @@ function start(document, window) {
     clearTimeout(timer);
     try {
       await Promise.all([update(printers, "api/v1/printers"), update(queue, "api/v1/queue")]);
+      if (printers.problem && queue.problem) {
+        // Nothing answers, so asking for more would only add waiting.
+        history.problem = printers.problem;
+        draw();
+        return;
+      }
       draw();
       // Reading the history makes the service ask its printers, so do it only when due.
       const now = activity(printers.data);
@@ -551,6 +564,7 @@ if (typeof module !== "undefined") {
     problemWords,
     queueRow,
     queueSummary,
+    readWords,
     refreshDelay,
     staleWords,
     start,
