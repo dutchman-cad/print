@@ -8,6 +8,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(7);
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
+    // Print's question before slicing: which parts the model has, and how large the bed is.
+    if args.iter().any(|arg| arg == "--info") {
+        std::fs::write("asked.json", serde_json::to_vec(&args)?)?;
+        print!("{}", std::fs::read_to_string("info").unwrap_or_default());
+        let save = args.iter().find_map(|arg| arg.strip_prefix("--save="));
+        if let (Some(path), Ok(settings)) = (save, std::fs::read("settings")) {
+            std::fs::write(path, settings)?;
+        }
+        return Ok(());
+    }
     // A service started by a test slices in a folder the test cannot write to, so such a
     // test may ask for the argument check to be skipped.
     if std::env::var_os("DUTCHMAN_FAKE_SLICER_ANY_ARGS").is_none() {

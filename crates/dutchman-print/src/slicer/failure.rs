@@ -27,12 +27,38 @@ const PRUSA: &[(&[&str], &str)] = &[
         "The slicer cannot read the model. It may be damaged or empty: export it again.",
     ),
     (
+        &["No layers were detected"],
+        "The slicer found nothing to print in the model. It may be flat, or several meters away from the origin: move it to the origin in the CAD program and export it again.",
+    ),
+    (
         &["No such file: "],
         "The slicer cannot open Print's job folder. A Flatpak or Snap slicer sees only some folders: set --data-dir to a folder below your home folder.",
     ),
 ];
 
+/// For a model of several parts that is wider than the bed.
+pub(super) const LEFT_OUT: &str = "The parts do not all fit on the bed of the printer preset where the model has them. Move them closer together, print them separately, or choose a larger printer.";
+const CRASHED: &str = "The slicer crashed. Open the model in the slicer to see what it says, or export it again as one STL.";
+/// PrusaSlicer 2.9.8 crashed after it wrote this about two parts that touch.
+const CRASHED_TOUCHING: &str = "The slicer crashed on parts that touch or overlap. Join them in the CAD program, or export them as one STL.";
+
+/// Whether the slicer was stopped by a fault of its own. A shell or a Flatpak reports the signal
+/// as a status above 128.
+fn crashed(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+    #[cfg(not(unix))]
+    let signal: Option<i32> = None;
+    // Illegal instruction, abort, bus error (Linux, then macOS), arithmetic, and memory faults.
+    signal
+        .or_else(|| status.code()?.checked_sub(128))
+        .is_some_and(|signal| [4, 6, 7, 10, 8, 11].contains(&signal))
+}
+
 fn advice(kind: &str, out: &str, err: &str) -> Option<&'static str> {
+    if kind == "orcaslicer" {
+        return super::orca::advice(out, err);
+    }
     let known = if kind == "prusaslicer" { PRUSA } else { &[] };
     known
         .iter()
@@ -42,6 +68,15 @@ fn advice(kind: &str, out: &str, err: &str) -> Option<&'static str> {
                 .any(|phrase| out.contains(phrase) || err.contains(phrase))
         })
         .map(|(_, advice)| *advice)
+}
+
+/// The advice of this module that an error contains.
+pub(super) fn public(error: &str) -> Option<&'static str> {
+    PRUSA
+        .iter()
+        .map(|(_, advice)| *advice)
+        .chain([LEFT_OUT, CRASHED, CRASHED_TOUCHING])
+        .find(|advice| error.contains(advice))
 }
 
 fn with_output(message: &str, out: &str, err: &str) -> String {
@@ -56,7 +91,15 @@ pub(super) fn failed(
     err: &[u8],
 ) -> String {
     let (out, err) = (last_lines(out), last_lines(err));
-    let advice = advice(kind, &out, &err).unwrap_or("Check its profiles.");
+    let advice = advice(kind, &out, &err).unwrap_or_else(|| {
+        if !crashed(status) {
+            "Check its profiles."
+        } else if out.contains("path conflicts found") || err.contains("path conflicts found") {
+            CRASHED_TOUCHING
+        } else {
+            CRASHED
+        }
+    });
     with_output(&format!("Slicer failed ({status}). {advice}"), &out, &err)
 }
 
@@ -103,12 +146,20 @@ mod tests {
                 "input.3mf: The 3MF file does not contain a valid mesh.",
                 "cannot read the model",
             ),
+            (
+                "No layers were detected. You might want to repair your STL file(s) or check their size or thickness and retry.",
+                "move it to the origin",
+            ),
             ("No such file: /example/input.stl", "--data-dir"),
         ] {
+            assert_eq!(public(output), None);
             for (out, err) in [(output, ""), ("", output)] {
                 let message = no_output("prusaslicer", out.as_bytes(), err.as_bytes());
                 assert!(message.contains(expected), "{message}");
                 assert!(message.contains(output), "{message}");
+                // A real printer's refusal shows the advice without the slicer's own words.
+                let shown = public(&message).unwrap();
+                assert!(shown.contains(expected) && !shown.contains(output), "{shown}");
             }
         }
     }
@@ -119,6 +170,27 @@ mod tests {
         for (kind, out) in [("cura", &bed[..]), ("prusaslicer", b"something else")] {
             let message = no_output(kind, out, b"");
             assert!(message.contains("Check the model and the slicer's profiles."));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_is_not_blamed_on_the_profiles() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let status = std::process::ExitStatus::from_raw;
+        let conflict = b"[error] gcode path conflicts found between Post and Plate";
+        // A memory fault, as the slicer's own signal and as a Flatpak reports it.
+        for crash in [status(11), status(139 << 8)] {
+            let message = failed("prusaslicer", crash, conflict, b"");
+            assert!(message.contains(CRASHED_TOUCHING), "{message}");
+            assert_eq!(public(&message), Some(CRASHED_TOUCHING));
+            let message = failed("cura", crash, b"", b"");
+            assert_eq!(public(&message), Some(CRASHED), "{message}");
+        }
+        // An ordinary refusal, and a slicer that was stopped from outside.
+        for other in [status(1 << 8), status(15), status(143 << 8)] {
+            let message = failed("prusaslicer", other, conflict, b"");
+            assert!(message.contains("Check its profiles."), "{message}");
         }
     }
 

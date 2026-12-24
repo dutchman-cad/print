@@ -58,6 +58,10 @@ pub(super) fn finish_plate(
     }
     let regions = comment_regions(gcode)?;
     let mut estimate = parse(&regions);
+    if estimate.layers.is_none() {
+        let gcode = File::open(gcode).map_err(io_error)?;
+        estimate.layers = super::parts::counts(gcode).map_err(io_error)?.layers;
+    }
     if !have_preview {
         if let Some(png) = thumbnail(&regions) {
             have_preview = std::fs::write(&preview, png).is_ok();
@@ -135,8 +139,13 @@ pub(crate) fn sliced_binary(input: &Path, volume: bool) -> Result<Prepared> {
     let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
     let decoded = crate::upload::decode_binary(&bytes)?;
     let size = decoded.text.len() as u64;
-    let regions = regions(std::io::Cursor::new(decoded.text), size)?;
+    let mut text = std::io::Cursor::new(decoded.text);
+    let regions = regions(&mut text, size)?;
     let mut estimate = parse(&regions);
+    if estimate.layers.is_none() {
+        let counts = super::parts::counts_again(text).map_err(io_error)?;
+        estimate.layers = counts.layers;
+    }
     estimate.sliced = true;
     estimate.note = Some(sliced_note(OutputKind::Gcode, volume));
     if let Some(png) = decoded.preview {
@@ -189,7 +198,7 @@ fn io_error(error: std::io::Error) -> String {
 fn zip_error(error: zip::result::ZipError) -> String {
     format!("Cannot read or save slicer 3MF: {error}")
 }
-fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>> {
+pub(super) fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>> {
     let file = File::open(path).map_err(io_error)?;
     if file.metadata().map_err(io_error)?.len() > MAX_GCODE {
         return Err("Slicer 3MF exceeds 512 MiB.".into());

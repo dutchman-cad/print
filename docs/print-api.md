@@ -1364,6 +1364,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The live job differs from the reviewed job or readiness is unknown. Read fresh status. | Nothing was sent |
 | The live job differs from the reviewed job. Read fresh status and confirm again. | Nothing was sent |
 | The model does not fit on the bed of the printer preset. Make it smaller, move it onto the bed in the slicer, or choose a larger printer. | Check `sent` |
+| The parts do not all fit on the bed of the printer preset where the model has them. Move them closer together, print them separately, or choose a larger printer. | Check `sent` |
 | The print profile is not made for this printer profile. Choose one that is; `dutchman-print profiles --kind print` lists the names. | Check `sent` |
 | The printer changed since you confirmed. Ask for a new confirmation. | Check `sent` |
 | The printer connection changed after you confirmed. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
@@ -1389,7 +1390,10 @@ does not say so, it adds “Nothing happened at the printer.”
 | The slicer cannot open Print's job folder. A Flatpak or Snap slicer sees only some folders: set --data-dir to a folder below your home folder. | Check `sent` |
 | The slicer cannot read its data folder. Finish the slicer's setup, or set slicer.datadir to its data folder. A Flatpak or Snap slicer may not be allowed to open that folder. | Check `sent` |
 | The slicer cannot read the model. It may be damaged or empty: export it again. | Check `sent` |
+| The slicer crashed on parts that touch or overlap. Join them in the CAD program, or export them as one STL. | Check `sent` |
+| The slicer crashed. Open the model in the slicer to see what it says, or export it again as one STL. | Check `sent` |
 | The slicer does not have a preset, or the presets do not fit together. Run `dutchman-print profiles` to list the names, and choose print and filament presets made for the printer preset. | Check `sent` |
+| The slicer found nothing to print in the model. It may be flat, or several meters away from the origin: move it to the origin in the CAD program and export it again. | Check `sent` |
 | The Snapmaker connect reply carried no usable token. Read status again to retry. | Check `sent` |
 | The Snapmaker printer no longer accepts this connection. Read status again to request a new one, then approve it on the touchscreen. | Check `sent` |
 | The Snapmaker printer refused the connection request. Check the touchscreen, then read status again. | Check `sent` |

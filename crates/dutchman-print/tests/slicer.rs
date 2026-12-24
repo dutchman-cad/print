@@ -613,6 +613,105 @@ async fn a_slicer_that_writes_nothing_is_quoted_with_the_next_step() {
     );
 }
 
+/// A job folder with a 3MF of two parts, as a CAD program or as a slicer saves it, and what the
+/// fake slicer answers: a 180 mm bed, two parts, and G-code that prints `printed` of them.
+fn two_parts(dir: &Path, project: bool, printed: usize) -> PathBuf {
+    use std::io::Write as _;
+    let path = dir.join("input.3mf");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let settings = project.then_some("Metadata/Slic3r_PE_model.config");
+    for name in ["3D/3dmodel.model", "Metadata/thumbnail.png"]
+        .into_iter()
+        .chain(settings)
+    {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"<model/>").unwrap();
+    }
+    zip.finish().unwrap();
+    let block = "[input.3mf]\nsize_x = 20.000000\nnumber_of_parts =  1\n";
+    std::fs::write(dir.join("info"), block.repeat(2)).unwrap();
+    std::fs::write(
+        dir.join("settings"),
+        "bed_shape = 0x0,180x0,180x180,0x180\n",
+    )
+    .unwrap();
+    let objects: Vec<_> = (0..printed)
+        .map(|n| serde_json::json!({"name":n,"polygon":[]}))
+        .collect();
+    let list = serde_json::json!({ "objects": objects });
+    std::fs::write(
+        dir.join("output.gcode"),
+        format!(";LAYER_CHANGE\nG1 X1\n;LAYER_CHANGE\nG1 X2\n; objects_info = {list}\n"),
+    )
+    .unwrap();
+    expected(dir, "prusaslicer");
+    if !project {
+        let file = dir.join("expected.json");
+        let mut args: Vec<String> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        args.insert(args.len() - 1, "--center=90.00,90.00".into());
+        std::fs::write(file, serde_json::to_vec(&args).unwrap()).unwrap();
+    }
+    path
+}
+
+/// PrusaSlicer 2.9.8 leaves out a part that is off the bed and reports success.
+#[tokio::test]
+async fn a_cad_model_is_centered_and_never_loses_a_part_silently() {
+    for printed in [2, 1, 0] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, false, printed);
+        let result = Slicer::new(config(&dir, "prusaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+            .await;
+        if printed == 2 {
+            let prepared = result.unwrap();
+            assert_eq!(prepared.estimate.note, None);
+            // PrusaSlicer writes no layer count, so its layer changes are counted.
+            assert_eq!(prepared.estimate.layers, Some(2));
+        } else {
+            let error = result.err().unwrap();
+            let expected = format!(
+                "PrusaSlicer left out {} of 2 parts. The parts do not all fit on the bed",
+                2 - printed
+            );
+            assert!(error.starts_with(&expected), "{error}");
+        }
+        // The question used this job's presets, and its settings file is gone.
+        let asked: Vec<String> =
+            serde_json::from_slice(&std::fs::read(dir.join("asked.json")).unwrap()).unwrap();
+        for arg in [
+            "--printer-profile=Machine",
+            "--print-profile=Fine ; profile",
+        ] {
+            assert!(asked.iter().any(|a| a == arg), "{asked:?}");
+        }
+        assert!(!asked.iter().any(|a| a == "--export-gcode"), "{asked:?}");
+        assert!(!dir.join("slicer-settings.ini").exists());
+    }
+}
+
+/// A person placed the parts of a slicer's project, perhaps one off the bed on purpose.
+#[tokio::test]
+async fn a_slicer_project_keeps_its_places_and_names_parts_off_the_bed() {
+    for printed in [2, 1] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, true, printed);
+        let prepared = Slicer::new(config(&dir, "prusaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+            .await
+            .unwrap();
+        let note = (printed == 1).then_some(
+            "PrusaSlicer left out 1 of 2 parts, because they are not on the bed in this project. Only the others are printed.",
+        );
+        assert_eq!(prepared.estimate.note.as_deref(), note);
+    }
+}
+
 /// Writes an executable script from a child process, so no other test thread can hold it open
 /// for writing when it is run.
 #[cfg(unix)]

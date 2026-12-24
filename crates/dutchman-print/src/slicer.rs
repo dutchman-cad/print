@@ -6,6 +6,7 @@ mod flatpak;
 mod orca;
 #[doc(hidden)]
 pub mod output;
+mod parts;
 pub(crate) mod presence;
 mod printer_model;
 pub mod profiles;
@@ -223,7 +224,8 @@ impl Slicer {
             return Err("Choose an input filename other than sliced.3mf or sliced.gcode.".into());
         }
         // A successful command must create fresh output, including on retries.
-        for path in [&gcode, &archive, &folder.join("preview.png")] {
+        let settings = folder.join(parts::SETTINGS);
+        for path in [&gcode, &archive, &folder.join("preview.png"), &settings] {
             match std::fs::remove_file(path) {
                 Ok(()) => (),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -232,28 +234,54 @@ impl Slicer {
         }
         let datadir = self.config.datadir.as_deref().map(absolute).transpose()?;
         let shared: Vec<&Path> = std::iter::once(folder).chain(datadir.as_deref()).collect();
-        let mut command = flatpak::command(&self.executable, &shared);
-        command
-            .current_dir(folder)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(datadir) = &datadir {
-            command.arg(flag_value("--datadir", datadir));
-        }
-        let profiles = profiles(printer, options);
-        if self.config.kind == "prusaslicer" {
+        let start = || {
+            let mut command = flatpak::command(&self.executable, &shared);
             command
-                .args(["--export-gcode", "--no-binary-gcode"])
-                .arg(flag_value("--output", &gcode));
-            for (flag, name) in ["--printer-profile", "--print-profile", "--material-profile"]
+                .current_dir(folder)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(datadir) = &datadir {
+                command.arg(flag_value("--datadir", datadir));
+            }
+            #[cfg(unix)]
+            command.process_group(0);
+            command
+        };
+        let mut command = start();
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_seconds);
+        let profiles = profiles(printer, options);
+        let mut wanted = None;
+        if self.config.kind == "prusaslicer" {
+            let names: Vec<_> = ["--printer-profile", "--print-profile", "--material-profile"]
                 .into_iter()
                 .zip(profiles)
-            {
-                if let Some(name) = name {
-                    command.arg(format!("{flag}={name}"));
+                .filter_map(|(flag, name)| Some(format!("{flag}={}", name?)))
+                .collect();
+            command
+                .args(["--export-gcode", "--no-binary-gcode"])
+                .arg(flag_value("--output", &gcode))
+                .args(&names);
+            if model == ModelKind::ThreeMf {
+                let mut ask = start();
+                ask.args(&names)
+                    .arg(flag_value("--save", &settings))
+                    .arg("--info")
+                    .arg(&input);
+                let (status, list, _) = self.run(&mut ask, deadline, parts::MAX_LIST).await?;
+                // If it fails, slicing fails for the same reason and says why.
+                if status.success() {
+                    let placed = parts::placed(&input);
+                    if !placed {
+                        if let Some(center) = parts::center(&settings) {
+                            command.arg(format!("--center={center}"));
+                        }
+                    }
+                    wanted = Some((parts::listed(&list), placed));
                 }
+                let _ = std::fs::remove_file(&settings);
             }
         } else if self.config.kind == "cura" {
             if profiles.iter().any(|profile| profile.is_some()) {
@@ -305,16 +333,12 @@ impl Slicer {
                 .args(["--slice=0", "--export-3mf=sliced.3mf"])
                 .arg(flag_value("--outputdir", folder));
         }
-        #[cfg(unix)]
-        command.process_group(0);
         command.arg(&input);
         let orca = self.config.kind == "orcaslicer";
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_seconds);
         let mut newer = false;
         let mut again = true;
         loop {
-            let (status, out, err) = self.run(&mut command, deadline).await?;
+            let (status, out, err) = self.run(&mut command, deadline, 8192).await?;
             if status.success() {
                 if !orca && !gcode.exists() {
                     return Err(failure::no_output(&self.config.kind, &out, &err));
@@ -338,7 +362,13 @@ impl Slicer {
         }
         let (mut prepared, plates) = tokio::task::spawn_blocking(move || {
             if !orca {
-                return output::finish(&input, &gcode, &archive, kind, false).map(|p| (p, 1));
+                let left_out = match wanted {
+                    Some((wanted, placed)) => left_out(&gcode, wanted, placed)?,
+                    None => None,
+                };
+                let mut prepared = output::finish(&input, &gcode, &archive, kind, false)?;
+                prepared.estimate.note = left_out;
+                return Ok((prepared, 1));
             }
             // The first plate can be empty, and then has no G-code.
             let plates = output::sliced_plates(&archive)?;
@@ -372,6 +402,7 @@ impl Slicer {
         &self,
         command: &mut tokio::process::Command,
         deadline: tokio::time::Instant,
+        keep: usize,
     ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
         let mut child = command
             .spawn()
@@ -385,7 +416,8 @@ impl Slicer {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let run = async {
-            let (stdout, stderr) = tokio::join!(tail(stdout, &mut out), tail(stderr, &mut err));
+            let (stdout, stderr) =
+                tokio::join!(tail(stdout, &mut out, keep), tail(stderr, &mut err, keep));
             // Wait last: until then the system cannot give the slicer's process ID, and so
             // its group ID, to another program, and the cleanup below can only reach it.
             let status = child.wait().await;
@@ -436,7 +468,34 @@ fn profiles<'a>(
     ]
 }
 
-async fn tail(mut reader: impl AsyncRead + Unpin, result: &mut Vec<u8>) -> Result<(), String> {
+/// Compares the parts PrusaSlicer found in the model with those in the G-code. A slicer's own
+/// project can have parts off the bed on purpose, so that only gets a note.
+fn left_out(gcode: &Path, wanted: usize, placed: bool) -> Result<Option<String>, String> {
+    let file = std::fs::File::open(gcode)
+        .map_err(|error| format!("Cannot read or save slicer output: {error}"))?;
+    let printed = parts::counts(file)
+        .map_err(|error| format!("Cannot read or save slicer output: {error}"))?
+        .parts;
+    let Some(missing) = printed.and_then(|printed| wanted.checked_sub(printed)) else {
+        return Ok(None);
+    };
+    if missing == 0 {
+        return Ok(None);
+    }
+    let what = format!("PrusaSlicer left out {missing} of {wanted} parts");
+    if placed {
+        return Ok(Some(format!(
+            "{what}, because they are not on the bed in this project. Only the others are printed."
+        )));
+    }
+    Err(format!("{what}. {}", failure::LEFT_OUT))
+}
+
+async fn tail(
+    mut reader: impl AsyncRead + Unpin,
+    result: &mut Vec<u8>,
+    keep: usize,
+) -> Result<(), String> {
     let mut buffer = [0; 8192];
     loop {
         let count = reader
@@ -451,7 +510,7 @@ async fn tail(mut reader: impl AsyncRead + Unpin, result: &mut Vec<u8>) -> Resul
                 .get(..count)
                 .ok_or("Cannot read slicer diagnostics.")?,
         );
-        let excess = result.len().saturating_sub(8192);
+        let excess = result.len().saturating_sub(keep);
         result.drain(..excess);
     }
 }

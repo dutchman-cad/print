@@ -241,13 +241,13 @@ Both Orca IDs are public; the newer ID is listed on
 [Flathub](https://github.com/flathub/com.orcaslicer.OrcaSlicer).
 These exports are executable launcher scripts and receive the same slicer arguments.
 
-**PrusaSlicer as a Flatpak.** Print finds it without a `path`, or set
-`path = "/var/lib/flatpak/exports/bin/com.prusa3d.PrusaSlicer"`. A Flatpak sees only your home folder
-and removable media, and its launcher reports success even when slicing failed. So when `flatpak` is
-on PATH, Print starts the same app with `flatpak run`, shares only the job folder and `datadir` with
-it, and runs its `prusa-slicer` program. It needs no display. If you set `path` to a wrapper script
-of your own, let the script share Print's data folder (`--filesystem=<folder>`), or set `--data-dir`
-to a folder below your home folder: the default is in the temporary folder, which a Flatpak does not see.
+**A slicer installed as a Flatpak.** Print finds PrusaSlicer or OrcaSlicer without a `path`, or set
+`path` to one of the launchers above. A Flatpak sees only your home folder and removable media, and
+PrusaSlicer's launcher reports success even when slicing failed. So when `flatpak` is on PATH, Print
+starts the same app with `flatpak run` and shares only the job folder and `datadir` with it. If you
+set `path` to a wrapper script of your own, let the script share Print's data folder
+(`--filesystem=<folder>`), or set `--data-dir` to a folder below your home folder: the default is in
+the temporary folder, which a Flatpak does not see.
 
 For other locations, including AppImages, set `slicer.path` to the executable file.
 A missing executable error tells you to set that field. Relative paths use the companion's
@@ -367,9 +367,8 @@ These come from trying OrcaSlicer 2.3.0; its Linux Flatpak calls itself 2.0.0 in
   Print says so. It does not refuse a filament preset made for another printer, so check that name.
 - **Previews.** It needs a display to draw the plate picture. Without one, as in a service or over
   SSH, it slices normally and the job has no preview.
-- **Flatpak.** The slicer sees only your home folder, not the temporary folder where Print keeps
-  jobs by default. Set `--data-dir` to a folder in your home folder, also for `print` and
-  `check --prepare`. See [Flatpak manual check](#flatpak-manual-check).
+- **Flatpak.** Print shares the job folder with it; see
+  [a slicer installed as a Flatpak](#slicer) for wrapper scripts.
 
 For a real printer, a failed preparation shows only what to do next, because the slicer's own
 output can hold private paths. To see that output, prepare the file with the
@@ -380,7 +379,18 @@ output can hold private paths. To see that output, prepare the file with the
 `print`, `check --prepare`, `queue add`, and both upload forms take an `.stl` as well as a
 `.3mf` when a slicer is configured (for the simulator, `backend.slice = true`). Binary and
 text STL both work, including binary files whose header starts with `solid`.
-PrusaSlicer puts an STL in the middle of the bed. The parts of a 3MF stay where the file has them.
+PrusaSlicer puts an STL in the middle of the bed. It leaves the parts of a 3MF where the file has
+them, and it leaves out a part that is off the bed without saying so. So with PrusaSlicer:
+
+- A 3MF from a CAD program is put in the middle of the bed of the printer preset. Its parts keep
+  their places next to each other. If PrusaSlicer still leaves a part out, the job is refused, with
+  the number of missing parts.
+- A project that a slicer saved is not moved. If parts are off the bed there, the estimate and the
+  Start question say how many are not printed.
+
+For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few
+seconds more for a 3MF. The check needs the list of parts that PrusaSlicer 2.9.8 writes into its G-code;
+without that list, nothing is compared.
 
 An STL holds only triangles, so check two things that a 3MF would carry:
 
@@ -588,7 +598,9 @@ other slicers, and any file on a real printer, are not tested yet.
 Text and binary files from PrusaSlicer 2.9.8 were tried with simulated printers: MINI, MK4, and MK4S
 presets, preset and model names with accents, arcs, `M117` messages, and a filament change (`M600`).
 The commands unpacked from each `.bgcode` file were the same as in the text file. Not tried: files
-with thumbnails, because its command line wrote none, and sliced 3MFs from a real slicer.
+with thumbnails, because its command line wrote none. Files that OrcaSlicer 2.3.0 sliced were started
+on simulated Bambu and Klipper printers: with one plate, with three, with two of three plates sliced,
+and with accents in a preset name. No file has been tried on a real printer yet.
 
 ### Upload from a slicer
 
@@ -659,9 +671,10 @@ does not begin.
 
 Estimates come from the slicer's own G-code comments: time, filament length in mm, weight
 in g, and layer count when present. Unavailable values remain absent in JSON and display
-as `unavailable` on the command line. PrusaSlicer 2.9.8 writes no layer count, and run by Print it
-makes no thumbnail, so its jobs have neither. A plate PNG or G-code PNG thumbnail is kept for the
-preview route. Only the first and last 256 KiB of G-code are inspected for comments and
+as `unavailable` on the command line. PrusaSlicer 2.9.8 writes no layer count, so Print counts the
+layer changes in the file; for parts printed one after another, the layers of each are added. Run by
+Print, it makes no thumbnail, so its jobs have none. A plate PNG or G-code PNG thumbnail is kept for the
+preview route. Only the first and last 256 KiB of G-code are inspected for the other comments and
 thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
 5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
 corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
@@ -672,7 +685,8 @@ The child runs in the private job folder, with arguments passed directly rather 
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
 messages show at most 20 lines from each, and 400 characters of a line. For PrusaSlicer's messages
 about a missing or unsuitable preset, a model that does not fit on the bed, or a model it cannot
-read, the error also says what to do. A slicer that reports success but writes no G-code is an error
+read, the error also says what to do. It also says when the slicer crashed: PrusaSlicer 2.9.8 did so
+on 3MF parts that touch each other, and the same parts as one STL worked. A slicer that reports success but writes no G-code is an error
 too. Timeout and request cancellation kill the child.
 Slicer diagnostics may contain local file paths and profile names.
 
