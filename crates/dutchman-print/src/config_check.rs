@@ -100,11 +100,12 @@ fn inspect(config: &Config, report: &mut Report) {
 
     for printer in &config.printers {
         let id = public(&printer.id);
-        let slices = if real {
-            !crate::config::sliceless(printer)
-        } else {
-            config.backend.slice
-        };
+        let slices = !config.sliced_only(printer)
+            && if real {
+                !crate::config::sliceless(printer)
+            } else {
+                config.backend.slice
+            };
         let mut slicer = None;
         if slices {
             match config.slicer_for(printer) {

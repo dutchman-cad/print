@@ -2497,6 +2497,25 @@ async fn cura_job_starts_only_while_its_files_are_unchanged() {
     assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
 }
 
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/api/files/local/dutchman-").await;
+}
+
 #[tokio::test]
 async fn a_file_transfer_is_not_offered_as_a_print_to_stop() {
     let f = Fake::new().await;

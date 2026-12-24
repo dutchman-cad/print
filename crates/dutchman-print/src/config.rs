@@ -85,6 +85,9 @@ pub struct Printer {
     pub id: String,
     pub name: String,
     pub model: String,
+    /// Other names that sliced files give this machine, such as `MINI`, besides `model`.
+    #[serde(default)]
+    pub sliced_for: Vec<String>,
     pub printer_profile: Option<String>,
     pub print_profile: Option<String>,
     pub filament_profile: Option<String>,
@@ -328,6 +331,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         }
                         "nozzle_diameter" => "Use a positive number in millimeters.",
                         "ams_mapping" => "Use a table of integer tray numbers.",
+                        "sliced_for" => "Use a list of printer model names, such as [\"MINI\", \"MINIIS\"].",
                         "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",
                         _ => "Use a string.",
                     }
@@ -679,6 +683,7 @@ impl Config {
                     );
                 }
                 if !sliceless(printer)
+                    && !self.sliced_only(printer)
                     && self.uses_preset_names(printer)
                     && [
                         &printer.printer_profile,
@@ -694,7 +699,10 @@ impl Config {
                 }
             }
             // Print never slices for monitoring-only kinds, so they take no slicer.
-            if (self.backend.kind == "printers" || self.backend.slice) && !sliceless(printer) {
+            if (self.backend.kind == "printers" || self.backend.slice)
+                && !sliceless(printer)
+                && !self.sliced_only(printer)
+            {
                 let slicer = self.slicer_for(printer)?;
                 if slicer.kind == "cura"
                     && [
@@ -737,6 +745,15 @@ impl Config {
             if printer.model.len() > 256 || printer.model.chars().any(char::is_control) {
                 return Err("Give each printer a plain model of at most 256 bytes.".into());
             }
+            if printer.sliced_for.len() > 16
+                || printer.sliced_for.iter().any(|name| {
+                    name.trim().is_empty()
+                        || name.len() > crate::sliced_model::NAME
+                        || name.chars().any(char::is_control)
+                })
+            {
+                return Err("Give each printer at most 16 plain names in sliced_for, of at most 128 bytes each.".into());
+            }
         }
         Ok(())
     }
@@ -754,6 +771,11 @@ impl Config {
                         .any(|slicer| slicer.kind == "cura")
             }
         }
+    }
+    /// Whether this printer has `slicer = "none"`, so that it needs no slicer and takes only
+    /// files that are already sliced. A slicer table with that name keeps its meaning.
+    pub(crate) fn sliced_only(&self, printer: &Printer) -> bool {
+        printer.slicer.as_deref() == Some("none") && !self.slicers.contains_key("none")
     }
     /// Resolves an explicit name or the sole compatible slicer.
     pub fn slicer_for(&self, printer: &Printer) -> Result<&crate::slicer::Config, String> {

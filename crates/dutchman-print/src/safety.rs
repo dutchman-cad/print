@@ -1176,6 +1176,9 @@ impl Backend for Safety {
     fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
         self.inner.check_stl(printer, options)
     }
+    fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        self.inner.check_gcode(printer, options)
+    }
 
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {

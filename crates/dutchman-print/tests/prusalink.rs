@@ -3077,6 +3077,25 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
     }
 }
 
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    // Refused files reached no printer, and Start uploaded the good one once.
+    assert_eq!(f.count(Method::PUT).await, 1);
+    sliced::stop(&started).await;
+    assert_eq!(f.count(Method::PUT).await, 1);
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "GET /api/v1/storage").await;
+}
+
 #[tokio::test]
 async fn stop_reaches_a_live_job_while_busy_in_error_or_unnamed() {
     for (state, reported, change) in [

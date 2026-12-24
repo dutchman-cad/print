@@ -178,6 +178,9 @@ pub struct Options {
     pub print_profile: Option<String>,
     pub filament_profile: Option<String>,
     pub name: Option<String>,
+    /// The plate of an already sliced 3MF to print, from 1. Needed when the file has several sliced plates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate: Option<u32>,
 }
 
 /// Validates a preset name before it can reach an external slicer.
@@ -220,9 +223,12 @@ pub struct Estimate {
     pub filament_g: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<u64>,
-    /// What was assumed about the model, for the person reviewing the job.
+    /// What was assumed about the file or not checked, for the person reviewing the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The file was already sliced when Print got it, so it belongs to the job's printer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sliced: bool,
     // Local paths stay in the companion; the API serves the preview separately.
     #[serde(skip)]
     pub preview: Option<PathBuf>,
@@ -350,6 +356,14 @@ pub trait Backend: Send + Sync {
     /// it needs a slicer and presets for everything a 3MF project could supply.
     fn check_stl(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
         Err(stl_needs_slicing())
+    }
+    /// Whether text G-code that is already sliced can be prepared for this printer. Slicer
+    /// presets cannot apply to it.
+    fn check_gcode(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
+        Err(Error::Refused(
+            "Files that are already sliced are not supported yet for this printer. Choose a .3mf file."
+                .into(),
+        ))
     }
     fn prepare<'a>(
         &'a self,

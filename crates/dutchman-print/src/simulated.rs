@@ -58,6 +58,8 @@ pub struct Simulated {
     jobs: Mutex<BTreeMap<String, Running>>,
     clock: Arc<dyn Clock>,
     slicers: BTreeMap<String, crate::slicer::Slicer>,
+    /// Printers that take only files that are already sliced.
+    sliced_only: BTreeSet<String>,
     /// Printers whose configured external job has been stopped.
     ended_external: Mutex<BTreeSet<String>>,
 }
@@ -70,15 +72,22 @@ impl Simulated {
         config.validate()?;
         let mut slicers = BTreeMap::new();
         if config.backend.slice {
-            for printer in &config.printers {
+            for printer in config.printers.iter().filter(|p| !config.sliced_only(p)) {
                 slicers.insert(
                     printer.id.clone(),
                     crate::slicer::Slicer::new(config.slicer_for(printer)?.clone())?,
                 );
             }
         }
+        let sliced_only = config
+            .printers
+            .iter()
+            .filter(|p| config.sliced_only(p))
+            .map(|p| p.id.clone())
+            .collect();
         Ok(Self {
             slicers,
+            sliced_only,
             printers: config.printers,
             jobs: Mutex::new(BTreeMap::new()),
             ended_external: Mutex::new(BTreeSet::new()),
@@ -324,6 +333,7 @@ impl Backend for Simulated {
                 print_profile: p.print_profile.clone(),
                 filament_profile: p.filament_profile.clone(),
                 name: None,
+                plate: None,
             },
         ))
     }
@@ -453,7 +463,14 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        crate::sliced::check_gcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
+
     fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        if self.sliced_only.contains(printer) {
+            return Err(crate::sliced::needs_slicer());
+        }
         if self.slicers.is_empty() {
             return Err(crate::backend::stl_needs_slicing());
         }
@@ -485,7 +502,20 @@ impl Backend for Simulated {
             if ModelKind::from_name(input) == Some(ModelKind::Stl) {
                 self.check_stl(printer, &options)?;
             }
-            let estimate = if let Some(slicer) = self.slicers.get(printer) {
+            let sliced = crate::sliced::read(input, profile, &options).await?;
+            let estimate = if let Some(mut sliced) = sliced {
+                let bytes = crate::safety::file_bytes(input).await?;
+                let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
+                crate::sliced_model::check(
+                    profile,
+                    &bytes,
+                    three_mf.then_some(sliced.plate),
+                    &mut sliced.estimate,
+                )?;
+                sliced.estimate
+            } else if self.sliced_only.contains(printer) {
+                return Err(crate::sliced::needs_slicer());
+            } else if let Some(slicer) = self.slicers.get(printer) {
                 if slicer.setup().is_some()
                     && (options.printer_profile.is_some()
                         || options.print_profile.is_some()
@@ -509,6 +539,7 @@ impl Backend for Simulated {
                     filament_g: Some(size as f64 / 1000.0),
                     layers: Some(1 + size / 4096),
                     note: None,
+                    sliced: false,
                     preview: None,
                 }
             };
@@ -752,6 +783,7 @@ pub(crate) mod coverage_tests {
                     filament_g: None,
                     layers: None,
                     note: None,
+                    sliced: false,
                     preview: None,
                 },
                 progress: Some(0.0),

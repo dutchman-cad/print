@@ -723,9 +723,9 @@ impl Client {
         .map_err(|_| Error::Unavailable)?
     }
     /// Stages bytes without starting a print, after a read-only readiness check.
-    pub async fn upload(&self, filename: &str, bytes: &[u8]) -> Result<(), Error> {
+    pub async fn upload(&self, filename: &str, bytes: &[u8], plate: u32) -> Result<(), Error> {
         self.check_control()?;
-        self.check_materials(bytes).await?;
+        self.check_materials(bytes, plate).await?;
         if self
             .state
             .borrow()
@@ -741,9 +741,9 @@ impl Client {
         ftps::upload(&self.config, filename, bytes).await
     }
 
-    pub async fn check_materials(&self, bytes: &[u8]) -> Result<(), Error> {
+    pub async fn check_materials(&self, bytes: &[u8], plate: u32) -> Result<(), Error> {
         self.ready().await?;
-        control::check_materials(&self.config, bytes, &self.state.borrow().fields).map_err(
+        control::check_materials(&self.config, bytes, &self.state.borrow().fields, plate).map_err(
             |error| match error {
                 Error::Refused(mut message) => {
                     if let Some(secret) = self.config.access_code.as_deref() {

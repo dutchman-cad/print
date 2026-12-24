@@ -39,6 +39,7 @@ fn printer() -> crate::backend::Printer {
 
 fn options() -> crate::backend::Options {
     crate::backend::Options {
+        plate: Some(1),
         printer_profile: Some("synthetic".into()),
         print_profile: Some("synthetic".into()),
         filament_profile: Some("synthetic".into()),
@@ -53,6 +54,7 @@ fn estimate() -> crate::backend::Estimate {
         filament_g: Some(0.5),
         layers: Some(1),
         note: Some("synthetic".into()),
+        sliced: true,
         preview: Some("preview.png".into()),
     }
 }

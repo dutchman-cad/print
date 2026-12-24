@@ -3787,6 +3787,67 @@ async fn cura_job_starts_only_while_its_files_are_unchanged() {
     assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
 }
 
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_ignores_the_cura_files_of_its_printer() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = cura::configure(sliced::named(f.config()), dir.path());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+    let path = dir.path().join("input.gcode");
+    std::fs::write(&path, sliced::GCODE).unwrap();
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    std::fs::write(dir.path().join("quality.json"), r#"{"changed":true}"#).unwrap();
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
+#[tokio::test]
+async fn sliced_gcode_changed_after_review_never_starts() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = sliced::named(f.config());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+    let path = dir.path().join("input.gcode");
+    std::fs::write(&path, sliced::GCODE).unwrap();
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    std::fs::write(&path, sliced::GCODE.replace("X0", "X9")).unwrap();
+    b.clear("test").await.unwrap();
+    let error = b.start("one").await.unwrap_err().to_string();
+    assert!(error.contains("changed"), "{error}");
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/server/files/metadata").await;
+}
+
+#[tokio::test]
+async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
+    let f = Fake::new().await;
+    sliced::setup_change_refuses_start(f.config()).await;
+    assert!(f.commands().await.is_empty());
+}
+
 #[tokio::test]
 async fn stop_reaches_a_live_job_while_busy_or_in_error() {
     for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]

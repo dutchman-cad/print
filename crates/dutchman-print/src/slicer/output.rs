@@ -23,20 +23,33 @@ pub(super) fn finish(
     kind: OutputKind,
     orca: bool,
 ) -> Result<Prepared> {
+    finish_plate(input, gcode, archive, kind, orca, 1)
+}
+
+/// As `finish`, with the plate to read from an archive. Fresh slicer output is always plate 1.
+fn finish_plate(
+    input: &Path,
+    gcode: &Path,
+    archive: &Path,
+    kind: OutputKind,
+    orca: bool,
+    number: u32,
+) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     let preview = folder.join("preview.png");
     let mut have_preview = false;
     if orca {
         let mut zip = open_zip(archive)?;
         {
+            let name = format!("Metadata/plate_{number}.gcode");
             let plate = zip
-                .by_name("Metadata/plate_1.gcode")
-                .map_err(|_| "Slicer 3MF has no Metadata/plate_1.gcode.")?;
+                .by_name(&name)
+                .map_err(|_| format!("Slicer 3MF has no {name}."))?;
             copy_bounded(plate, gcode, MAX_GCODE)?;
         }
         // Preview metadata is optional. Check the declared size before decompression,
         // and cap actual output independently (ZIP sizes are untrusted).
-        if let Ok(png) = zip.by_name("Metadata/plate_1.png") {
+        if let Ok(png) = zip.by_name(&format!("Metadata/plate_{number}.png")) {
             if png.size() <= MAX_PNG {
                 have_preview = copy_bounded(png, &preview, MAX_PNG).is_ok()
                     && png_file(&preview).unwrap_or(false);
@@ -86,7 +99,62 @@ pub(super) fn finish(
             archive.into()
         },
         estimate,
+        plate: number,
     })
+}
+
+/// Reads a file that was sliced elsewhere exactly as `finish` reads fresh slicer output, and
+/// notes what Print did not check. The printer model is compared where the bytes to send are read.
+pub(crate) fn sliced(
+    input: &Path,
+    kind: OutputKind,
+    plate: u32,
+    plate_note: &str,
+) -> Result<Prepared> {
+    let folder = input.parent().ok_or("Cannot locate job folder.")?;
+    // Text G-code is printed from the kept file. A 3MF's plate is extracted beside it.
+    let extracted = folder.join("sliced.gcode");
+    let gcode = if kind == OutputKind::Gcode {
+        input
+    } else {
+        &extracted
+    };
+    let orca = kind == OutputKind::ThreeMf;
+    let mut prepared = finish_plate(input, gcode, input, kind, orca, plate)?;
+    prepared.estimate.sliced = true;
+    prepared.estimate.note = Some(sliced_note(kind) + plate_note);
+    Ok(prepared)
+}
+
+fn sliced_note(kind: OutputKind) -> String {
+    let mut note = String::from("This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's ");
+    note.push_str(if kind == OutputKind::Gcode {
+        "build volume or material."
+    } else {
+        // Material names are compared with the loaded filament before a Bambu Start.
+        "build volume. Its material is compared with the loaded filament only before Start."
+    });
+    note
+}
+
+/// The plates a 3MF holds G-code for. Empty for a project that still needs slicing.
+pub(crate) fn sliced_plates(path: &Path) -> Result<std::collections::BTreeSet<u32>> {
+    let zip = open_zip(path)?;
+    let plates = zip
+        .file_names()
+        .flatten()
+        .filter_map(|name| plate_number(&name))
+        .collect();
+    Ok(plates)
+}
+
+fn plate_number(name: &str) -> Option<u32> {
+    let digits = name
+        .strip_prefix("Metadata/plate_")?
+        .strip_suffix(".gcode")?;
+    // Plates count from 1. A sign or a leading zero is not a name a slicer writes.
+    let number = digits.parse::<u32>().ok()?;
+    (number > 0 && number.to_string() == digits).then_some(number)
 }
 
 fn io_error(error: std::io::Error) -> String {
@@ -159,18 +227,18 @@ fn comment_regions(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn parse(text: &str) -> Estimate {
-    let mut estimate = Estimate::default();
-    for line in text
-        .lines()
+/// The names and values in slicer comments.
+fn comments(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines()
         .filter_map(|s| s.trim().strip_prefix(';'))
         .flat_map(|s| s.split(';'))
-    {
-        let Some((key, value)) = line.split_once('=').or_else(|| line.split_once(':')) else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
+        .filter_map(|line| line.split_once('=').or_else(|| line.split_once(':')))
+        .map(|(key, value)| (key.trim(), value.trim()))
+}
+
+fn parse(text: &str) -> Estimate {
+    let mut estimate = Estimate::default();
+    for (key, value) in comments(text) {
         match key {
             "TIME" => estimate.seconds = value.parse().ok(),
             "Filament used" => {
@@ -277,7 +345,10 @@ pub fn fuzz_parse(data: &[u8]) {
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = parse(text);
         let _ = thumbnail(text);
+        let _ = plate_number(text);
     }
+    crate::sliced_model::fuzz(data);
+    crate::upload::fuzz_gcode(data);
 }
 
 /// Exercise archive names, bounded decompression and embedded G-code metadata without files.
@@ -612,6 +683,21 @@ mod tests {
         assert!(comment_regions(&path).unwrap_err().contains("binary"));
         File::create(&path).unwrap().set_len(MAX_GCODE + 1).unwrap();
         assert!(comment_regions(&path).unwrap_err().contains("512 MiB"));
+    }
+    #[test]
+    fn plates_are_read_from_plain_names() {
+        for (name, expected) in [
+            ("Metadata/plate_1.gcode", Some(1)),
+            ("Metadata/plate_12.gcode", Some(12)),
+            ("Metadata/plate_01.gcode", None),
+            ("Metadata/plate_0.gcode", None),
+            ("Metadata/plate_+1.gcode", None),
+            ("Metadata/plate_1.gcode.md5", None),
+            ("Metadata/plate_99999999999.gcode", None),
+            ("plate_1.gcode", None),
+        ] {
+            assert_eq!(plate_number(name), expected, "{name}");
+        }
     }
     #[test]
     fn thumbnails_and_invalid_estimates() {
