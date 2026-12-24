@@ -526,7 +526,14 @@ async fn resin_stop_with_a_lost_reply_is_not_resent() {
     // No fresh report on the new connection yet: Stop cannot even be confirmed.
     let dir = tempfile::tempdir().unwrap();
     let app = router(&f, "resin", dir.path());
-    assert_eq!(challenge(&app, "stop").await.0, StatusCode::CONFLICT);
+    // Reading a silent printer takes nearly as long as Print waits, so a busy machine
+    // answers "unavailable" instead of "no live job". Both refuse, and nothing is sent.
+    let (code, body) = challenge(&app, "stop").await;
+    assert!(
+        [StatusCode::CONFLICT, StatusCode::SERVICE_UNAVAILABLE].contains(&code),
+        "{code}: {body}"
+    );
+    assert_eq!(f.commands(130).await.len(), 1);
     f.machine.lock().await.silent = false;
     f.push().await;
     until("fresh after reconnect", || async {

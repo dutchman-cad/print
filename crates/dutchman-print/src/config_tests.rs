@@ -1585,3 +1585,70 @@ fn short_private_values_reused_as_unknown_settings_are_redacted() {
         }
     }
 }
+
+/// `Cargo.toml` stands in for Cura's files: loading checks only that they exist.
+const CURA: &str = "kind='cura'\ndefinition='Cargo.toml'\nsettings=['Cargo.toml']\n";
+const PRESETS: &str = "printer_profile='p'\nprint_profile='p'\nfilament_profile='p'\n";
+
+#[test]
+fn cura_printers_load_without_preset_names_and_refuse_them() {
+    for (kind, address) in [
+        ("octoprint", "url='http://127.0.0.1'\napi_key='key'\n"),
+        ("moonraker", "url='http://127.0.0.1'\n"),
+        ("snapmaker-u1", "url='http://127.0.0.1'\n"),
+        ("duet", "url='http://127.0.0.1'\n"),
+        ("duet-sbc", "url='http://127.0.0.1'\n"),
+        (
+            "repetier",
+            "url='http://127.0.0.1'\napi_key='key'\nslug='demo'\n",
+        ),
+    ] {
+        let base = format!("[backend]\nkind='printers'\n[slicer]\n{CURA}[[printers]]\nid='p'\nname='P'\nmodel='M'\nkind='{kind}'\n{address}");
+        assert_eq!(Config::from_text(&base, None).err(), None, "{kind}");
+        for name in PRESETS.lines() {
+            assert_eq!(
+                Config::from_text(&format!("{base}{name}\n"), None)
+                    .err()
+                    .as_deref(),
+                Some(crate::slicer::CURA_NAMES),
+                "{kind} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn preset_names_depend_on_the_slicer_each_printer_uses() {
+    let text = |choice: &str, names: &str| {
+        format!("[backend]\nkind='printers'\n[slicers.presets]\nkind='prusaslicer'\n[slicers.files]\n{CURA}[[printers]]\nid='p'\nname='P'\nmodel='M'\nkind='moonraker'\nurl='http://127.0.0.1'\n{choice}{names}")
+    };
+    let error = |choice, names| Config::from_text(&text(choice, names), None).err();
+    let missing = "Set printer, print, and filament profiles for each printer.";
+    assert_eq!(error("slicer='files'\n", ""), None);
+    assert_eq!(error("slicer='presets'\n", PRESETS), None);
+    assert_eq!(error("slicer='presets'\n", "").as_deref(), Some(missing));
+    assert_eq!(
+        error("slicer='files'\n", PRESETS).as_deref(),
+        Some(crate::slicer::CURA_NAMES)
+    );
+    // Until a slicer is chosen, whether names are needed is unknown.
+    assert!(error("", "").unwrap().contains("ambiguous slicer choices"));
+    // PrusaLink never uses Cura, so its missing names are still what to fix first.
+    let prusalink = text("", "").replace("kind='moonraker'", "kind='prusalink'\napi_key='key'");
+    assert_eq!(
+        Config::from_text(&prusalink, None).err().as_deref(),
+        Some(missing)
+    );
+}
+
+#[test]
+fn simulated_printers_refuse_preset_names_only_when_cura_slices() {
+    let text = |slice: bool| {
+        format!("[backend]\nkind='simulated'\nslice={slice}\n[slicer]\n{CURA}[[printers]]\nid='p'\nname='P'\nmodel='M'\nprint_profile='p'\n")
+    };
+    assert_eq!(Config::from_text(&text(false), None).err(), None);
+    assert_eq!(
+        Config::from_text(&text(true), None).err().as_deref(),
+        Some(crate::slicer::CURA_NAMES)
+    );
+}

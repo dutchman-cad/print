@@ -935,3 +935,69 @@ fn add_refusals_leave_the_file_untouched() {
     assert!(text(&out.stderr).contains("without --add"));
     assert!(!path.exists());
 }
+
+#[test]
+fn a_piped_secret_reaches_only_the_file() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .args(["init", "--kind", "octoprint", "--url", "http://127.0.0.1:9"])
+        .args(["--secret-stdin", "--output"])
+        .arg(&path)
+        .env_remove("DUTCHMAN_PRINT_CONFIG")
+        .env("HOME", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{SECRET}").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains(SECRET));
+    assert!(!text(&out.stderr).contains(SECRET));
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.printers[0].api_key.as_deref(), Some(SECRET));
+    assert_private(&path);
+}
+
+#[test]
+fn a_secret_given_the_wrong_way_is_not_repeated() {
+    const KEY: &str = "synthetic-key-0123";
+    let dir = tempfile::tempdir().unwrap();
+    let inline = format!("--secret-stdin={KEY}");
+    let misspelled = format!("--apikey={KEY}");
+    let dashed = format!("-{KEY}");
+    for args in [
+        &["--secret-stdin", KEY][..],
+        &[inline.as_str()],
+        &[misspelled.as_str()],
+        &["--api-key", "one", KEY],
+        &["--password", "one", KEY],
+        &["--access-code", "one", KEY],
+        &["--api-key", dashed.as_str()],
+        &["--password", KEY, "--password", KEY],
+        &["--password", KEY, "--port", KEY],
+    ] {
+        let out = init(dir.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let shown = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(!shown.contains("synthetic"), "{args:?}: {shown}");
+        assert!(shown.contains("standard input"), "{args:?}: {shown}");
+    }
+    // Without a secret flag, and for other commands, the usual message stays.
+    for args in [
+        &["init", "--nozle", "x"][..],
+        &["printers", "--api-key", "x"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains("unexpected argument"));
+    }
+}

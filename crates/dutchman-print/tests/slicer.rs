@@ -480,6 +480,16 @@ G1 X0
         Arc::new(dutchman_print::simulated::SystemClock::default()),
     )
     .unwrap();
+    let named = Options {
+        filament_profile: Some("PLA".into()),
+        ..Default::default()
+    };
+    let refused = backend.prepare("named", &input, "demo", named).await;
+    assert!(matches!(
+        refused,
+        Err(dutchman_print::backend::Error::Refused(message))
+            if message.contains("slicer.definition")
+    ));
     let estimate = backend
         .prepare("cura", &input, "demo", Options::default())
         .await

@@ -2050,6 +2050,22 @@ async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
     }
 }
 
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(f.config(), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
 #[tokio::test]
 async fn stop_reaches_a_live_file_while_busy_but_not_after_an_emergency_stop() {
     let f = Fake::new().await;

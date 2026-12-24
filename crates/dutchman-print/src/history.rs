@@ -380,7 +380,8 @@ pub async fn summary(root: &Path, filter: &SummaryFilter) -> Result<Summary, Err
     Ok(summarize(&query(root, &filter.clone().into()).await?))
 }
 
-fn hms(seconds: f64) -> String {
+/// A print time such as `1h20m05s`.
+pub fn hms(seconds: f64) -> String {
     let s = seconds.round() as u64;
     format!("{}h{:02}m{:02}s", s / 3600, s % 3600 / 60, s % 60)
 }

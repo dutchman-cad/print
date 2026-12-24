@@ -1,9 +1,12 @@
 //! `init`: writes a commented config for one printer, or with `--add` appends one printer to a
-//! config. It never contacts a printer, the network, or a slicer; it only writes the file after
-//! the config loader accepts it.
+//! config. It never runs a slicer, and contacts nothing unless asked to read a Bambu printer's
+//! certificate. It only writes the file after the config loader accepts it.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+
+use crate::bambu::Fingerprint;
+use crate::private_write::Pending;
 
 const MAX_ANSWER: u64 = 4096;
 
@@ -37,9 +40,20 @@ pub struct Flags {
     /// Bambu LAN access code.
     #[arg(long)]
     pub access_code: Option<String>,
+    /// Read the API key, password, or access code from standard input, so that it is not
+    /// visible in the process list or your shell history.
+    #[arg(long)]
+    pub secret_stdin: bool,
     /// Bambu certificate fingerprint, 64 hexadecimal digits.
     #[arg(long)]
     pub cert_sha256: Option<String>,
+    /// Read the Bambu certificate from the printer now. Contacts the printer, but sends no
+    /// access code. Asks before trusting it; without a terminal, needs --accept-certificate.
+    #[arg(long)]
+    pub read_certificate: bool,
+    /// Trust the certificate that --read-certificate reads only if it has this fingerprint.
+    #[arg(long, value_name = "SHA256")]
+    pub accept_certificate: Option<String>,
     /// Bambu CA file, used instead of a fingerprint.
     #[arg(long)]
     pub ca_file: Option<PathBuf>,
@@ -244,7 +258,7 @@ impl Ask for Terminal {
     }
 
     fn secret(&mut self, prompt: &str) -> Result<String, String> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(quiet) = EchoOff::new() {
             let answer = self.line(prompt);
             drop(quiet);
@@ -258,52 +272,10 @@ impl Ask for Terminal {
     }
 }
 
-/// Hides typed characters until dropped, and restores them if Ctrl-C ends the program first.
+#[cfg(windows)]
+use crate::console_echo::EchoOff;
 #[cfg(unix)]
-struct EchoOff(rustix::termios::Termios);
-
-#[cfg(unix)]
-fn restore(saved: &rustix::termios::Termios) {
-    let _ = rustix::termios::tcsetattr(
-        std::io::stdin(),
-        rustix::termios::OptionalActions::Now,
-        saved,
-    );
-}
-
-#[cfg(unix)]
-impl EchoOff {
-    fn new() -> Option<Self> {
-        use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
-        let stdin = std::io::stdin();
-        let saved = tcgetattr(&stdin).ok()?;
-        let mut quiet = saved.clone();
-        quiet.local_modes.remove(LocalModes::ECHO);
-        quiet.local_modes.insert(LocalModes::ECHONL);
-        // Listening for Ctrl-C replaces its default action for the rest of the run, so the
-        // listener stays until exit; restoring the saved settings again is harmless.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let saved = saved.clone();
-            runtime.spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    restore(&saved);
-                    eprintln!();
-                    eprintln!("Stopped. No file was written.");
-                    std::process::exit(130);
-                }
-            });
-        }
-        tcsetattr(&stdin, OptionalActions::Now, &quiet).ok()?;
-        Some(Self(saved))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for EchoOff {
-    fn drop(&mut self) {
-        restore(&self.0);
-    }
-}
+use crate::terminal_echo::EchoOff;
 
 fn finish_answer(answer: &str) -> Result<String, String> {
     if answer.is_empty() {
@@ -316,7 +288,7 @@ fn finish_answer(answer: &str) -> Result<String, String> {
 }
 
 /// Runs `init`: asks on a terminal, otherwise takes flags only, then writes the file.
-pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
+pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     use std::io::IsTerminal as _;
     let path = match flags.output.clone().or(config) {
         Some(path) => path,
@@ -336,22 +308,25 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else {
         None
     };
+    let interactive = std::io::stdin().is_terminal();
+    if flags.secret_stdin {
+        if interactive {
+            return Err("Pipe the secret into --secret-stdin, or leave the flag out and init asks for it without showing it. Nothing was written.".into());
+        }
+        secret_from(&mut flags, std::io::stdin().lock())?;
+    }
     let mut terminal = Terminal::new();
-    let ask: Option<&mut dyn Ask> = if std::io::stdin().is_terminal() {
+    let ask: Option<&mut dyn Ask> = if interactive {
         Some(&mut terminal)
     } else {
         None
     };
-    let setup = build_onto(&flags, ask, existing.as_ref())?;
+    let setup = build_onto(&flags, ask, existing.as_ref(), &read_certificate)?;
     match &existing {
         Some(existing) => existing.replace(&path, &setup.text)?,
         None => write(&path, &setup.text, flags.force)?,
     }
-    let config = if crate::config::default_path().ok().as_deref() == Some(path.as_path()) {
-        String::new()
-    } else {
-        format!(" --config {}", shell_path(&path))
-    };
+    let config = config_argument(&path);
     if existing.is_some() {
         println!(
             "Added {} ({}) to {}.",
@@ -370,6 +345,8 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     }
     if setup.kind == "simulated" {
         println!("The simulated printer contacts nothing.");
+    } else if setup.read_certificate {
+        println!("init only read the printer's certificate; it sent no access code or command.");
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
     }
@@ -431,18 +408,19 @@ impl Existing {
             )
         };
         let staged = staged_path(&self.target);
-        let result = write_new(&staged, text).and_then(|()| {
+        // Dropping `pending` removes the staged file, only if this run created it.
+        let result = Pending::create(&staged, text).and_then(|pending| {
             #[cfg(unix)]
-            std::fs::set_permissions(&staged, std::fs::metadata(&self.target)?.permissions())?;
+            std::fs::set_permissions(
+                pending.path(),
+                std::fs::metadata(&self.target)?.permissions(),
+            )?;
             if read_bounded(&self.target)? != self.text.as_bytes() {
                 return Ok(false);
             }
-            std::fs::rename(&staged, &self.target)?;
+            pending.rename(&self.target)?;
             Ok(true)
         });
-        if !matches!(result, Ok(true)) {
-            let _ = std::fs::remove_file(&staged);
-        }
         match result {
             Ok(true) => Ok(()),
             Ok(false) => Err(changed()),
@@ -588,6 +566,15 @@ fn append(original: &str, block: &str) -> String {
     text
 }
 
+/// ` --config FILE` for the commands shown, or nothing for the default file.
+pub(crate) fn config_argument(path: &Path) -> String {
+    if crate::config::default_path().ok().as_deref() == Some(path) {
+        String::new()
+    } else {
+        format!(" --config {}", shell_path(path))
+    }
+}
+
 fn shell_path(path: &Path) -> String {
     let text = path.display().to_string();
     if text
@@ -608,6 +595,22 @@ pub struct Setup {
     pub name: String,
     /// A Bambu printer written without cert_sha256 or ca_file.
     pub needs_trust: bool,
+    /// The certificate was read from the printer, accepted or not.
+    pub read_certificate: bool,
+}
+
+/// Reads a Bambu printer's certificate; tests replace it.
+type ReadCertificate<'a> = &'a dyn Fn(&crate::config::Printer) -> Result<Fingerprint, String>;
+
+/// The `fingerprint` command's read, from code that is not async.
+fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, String> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    // Blocking here is allowed only on this kind of runtime, which `main` starts.
+    let runtime = Handle::try_current()
+        .ok()
+        .filter(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)
+        .ok_or("Cannot start reading the certificate.")?;
+    tokio::task::block_in_place(|| runtime.block_on(crate::bambu::fingerprint(printer)))
 }
 
 #[derive(Default)]
@@ -622,6 +625,8 @@ struct Answers {
     access_code: Option<String>,
     cert_sha256: Option<String>,
     ca_file: Option<String>,
+    /// The certificate was read from the printer, accepted or not.
+    read_certificate: bool,
     profile: Option<String>,
     nozzle_diameter: Option<f64>,
     storage: Option<String>,
@@ -715,6 +720,21 @@ impl Session<'_> {
         }
     }
 
+    /// A yes or no question; an empty answer is no.
+    fn yes(&mut self, prompt: &str) -> Result<bool, String> {
+        let Some(ask) = self.ask.as_deref_mut() else {
+            return Ok(false);
+        };
+        loop {
+            let answer = ask.line(&format!("{prompt} (yes or no) [no]: "))?;
+            match answer.to_ascii_lowercase().as_str() {
+                "y" | "yes" => return Ok(true),
+                "" | "n" | "no" => return Ok(false),
+                _ => ask.say("Type yes or no.")?,
+            }
+        }
+    }
+
     /// A numbered choice; answers are a number or one of the names.
     fn choose(
         &mut self,
@@ -802,6 +822,14 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
             "cert-sha256",
             flags.cert_sha256.is_some() && name != "bambu",
         ),
+        (
+            "read-certificate",
+            flags.read_certificate && name != "bambu",
+        ),
+        (
+            "accept-certificate",
+            flags.accept_certificate.is_some() && name != "bambu",
+        ),
         ("ca-file", flags.ca_file.is_some() && name != "bambu"),
         ("profile", flags.profile.is_some() && name != "elegoo-sdcp"),
         (
@@ -830,12 +858,26 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
     if flags.cert_sha256.is_some() && flags.ca_file.is_some() {
         return Err("Use either --cert-sha256 or --ca-file, not both.".into());
     }
+    if flags.read_certificate && (flags.cert_sha256.is_some() || flags.ca_file.is_some()) {
+        return Err(
+            "Use only one of --read-certificate, --cert-sha256, and --ca-file. Nothing was written."
+                .into(),
+        );
+    }
+    if let Some(accepted) = &flags.accept_certificate {
+        if !flags.read_certificate {
+            return Err("Use --accept-certificate together with --read-certificate. To trust a fingerprint without contacting the printer, use --cert-sha256. Nothing was written.".into());
+        }
+        if accepted.len() != 64 || !accepted.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Set --accept-certificate to the certificate's 64 hexadecimal SHA-256 digits. Nothing was written.".into());
+        }
+    }
     Ok(())
 }
 
 /// Gathers answers from flags and, when `ask` is given, questions; returns checked config text.
 pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> {
-    build_onto(flags, ask, None)
+    build_onto(flags, ask, None, &read_certificate)
 }
 
 /// `build`, or with `existing` the same file with one printer appended.
@@ -843,6 +885,7 @@ fn build_onto(
     flags: &Flags,
     ask: Option<&mut dyn Ask>,
     existing: Option<&Existing>,
+    read: ReadCertificate<'_>,
 ) -> Result<Setup, String> {
     let mut session = Session { ask };
     let kind = match &flags.kind {
@@ -908,10 +951,15 @@ fn build_onto(
         Address::None => {}
     }
     secrets(flags, kind, &mut session, &mut answers)?;
+    let accepted = if kind.name == "bambu" {
+        certificate(flags, &mut session, &mut answers, existing.is_some(), read)?
+    } else {
+        None
+    };
     let needs_trust =
         kind.name == "bambu" && answers.cert_sha256.is_none() && answers.ca_file.is_none();
     if needs_trust && existing.is_some() {
-        return Err("Adding a Bambu printer without --cert-sha256 or --ca-file is not supported yet, because other commands could not load the file. Write it to its own file with init --output FILE, read its fingerprint with fingerprint, then run init --add with --cert-sha256. Nothing was written.".into());
+        return Err("Adding a Bambu printer without a trusted certificate is not supported yet, because other commands could not load the file. Run init --add --read-certificate to read it from the printer, or give --cert-sha256 or --ca-file. Nothing was written.".into());
     }
     if kind.name == "repetier" {
         answers.slug = Some(session.required(
@@ -1000,13 +1048,161 @@ fn build_onto(
     let enrollment = needs_trust.then_some(answers.id.as_str());
     crate::config::Config::from_text(&text, enrollment)
         .map_err(|err| format!("{err} No file was written."))?;
+    if let Some(printer) = &accepted {
+        // Answering the other questions takes time, so check that the same printer still answers.
+        let now = read(printer).map_err(|err| unread(&err, existing.is_some()))?;
+        if Some(&now.cert_sha256) != answers.cert_sha256.as_ref() {
+            return Err(format!(
+                "The certificate changed after it was accepted; its SHA-256 is now {}. Nothing was written. Check that the address belongs to this printer only, then run init again.",
+                now.cert_sha256
+            ));
+        }
+    }
     Ok(Setup {
         text,
         kind: kind.name,
         id: answers.id,
         name: answers.name,
         needs_trust,
+        read_certificate: answers.read_certificate,
     })
+}
+
+/// What to do when the certificate could not be read.
+fn unread(err: &str, adding: bool) -> String {
+    let next = if adding {
+        "Then run init --add --read-certificate again."
+    } else {
+        "Then run init --read-certificate again. Or run init without it, and read the certificate later with dutchman-print fingerprint <id>."
+    };
+    format!(
+        "{err} Nothing was written. Check that the printer is on, in LAN mode, and on this network, and that its address and port are right. {next}"
+    )
+}
+
+/// Settles a Bambu printer's trust. Contacts the printer only with --read-certificate or after a
+/// yes, and then returns what to read again before writing, if the certificate was accepted.
+fn certificate(
+    flags: &Flags,
+    session: &mut Session<'_>,
+    answers: &mut Answers,
+    adding: bool,
+    read: ReadCertificate<'_>,
+) -> Result<Option<crate::config::Printer>, String> {
+    if answers.ca_file.is_some() {
+        return Ok(None);
+    }
+    if !flags.read_certificate {
+        answers.cert_sha256 = session.optional(
+            flags.cert_sha256.as_ref(),
+            "Certificate SHA-256 fingerprint, if you already checked it (leave empty if not)",
+        )?;
+        if answers.cert_sha256.is_some() || session.ask.is_none() {
+            return Ok(None);
+        }
+        session.say("init can read the certificate from the printer now. That contacts the printer, but sends no access code. Or read it later with fingerprint.")?;
+        if !session.yes("Read the certificate now?")? {
+            return Ok(None);
+        }
+    }
+    let printer = crate::config::Printer {
+        kind: Some("bambu".into()),
+        host: answers.host.clone(),
+        port: answers.port,
+        serial: answers.serial.clone(),
+        access_code: answers.access_code.clone(),
+        ..Default::default()
+    };
+    crate::bambu::validate_enrollment(&printer, true)
+        .map_err(|err| format!("{err} Nothing was written."))?;
+    let seen = read(&printer).map_err(|err| unread(&err, adding))?;
+    answers.read_certificate = true;
+    let report = format!(
+        "{}\nAccepting it trusts whatever answered at the address you gave, so compare it first. If you accept it here, init writes cert_sha256 for you.",
+        seen.text()
+    );
+    match &flags.accept_certificate {
+        Some(accepted) if accepted.eq_ignore_ascii_case(&seen.cert_sha256) => {
+            session.say(&report)?;
+        }
+        Some(_) => {
+            return Err(format!(
+                "The printer's certificate does not match --accept-certificate. Nothing was written. It has:\n{report}"
+            ))
+        }
+        None if session.ask.is_none() => {
+            return Err(format!(
+                "Without a terminal, --read-certificate also needs --accept-certificate. Nothing was written. The printer's certificate has:\n{report}\nThen run the same command again with --accept-certificate and that SHA-256."
+            ))
+        }
+        None => {
+            session.say(&report)?;
+            if !session.yes("Trust this certificate?")? {
+                if adding {
+                    return Err("The certificate was not accepted. Nothing was written. Compare it, then run init --add --read-certificate again.".into());
+                }
+                session.say("Not accepted. The file will leave out cert_sha256 until you add it.")?;
+                return Ok(None);
+            }
+        }
+    }
+    answers.cert_sha256 = Some(seen.cert_sha256);
+    Ok(Some(printer))
+}
+
+/// Fills in the one secret this printer kind uses. Messages never repeat what was read.
+fn secret_from(flags: &mut Flags, input: impl std::io::Read) -> Result<(), String> {
+    let kind = kind_by_name(
+        &flags
+            .kind
+            .as_deref()
+            .ok_or_else(|| missing("kind"))?
+            .to_ascii_lowercase(),
+    )?;
+    let (secret, flag) = match kind.name {
+        "prusalink" if flags.username.is_some() => (&mut flags.password, "password"),
+        "prusalink" | "octoprint" | "moonraker" | "snapmaker-u1" | "repetier" => {
+            (&mut flags.api_key, "api-key")
+        }
+        "duet" | "duet-sbc" => (&mut flags.password, "password"),
+        "bambu" => (&mut flags.access_code, "access-code"),
+        name => {
+            return Err(format!(
+                "A {name} printer needs no key, password, or access code. Leave out --secret-stdin. Nothing was written."
+            ))
+        }
+    };
+    if secret.is_some() {
+        return Err(format!(
+            "Use either --{flag} or --secret-stdin, not both. Nothing was written."
+        ));
+    }
+    let mut bytes = Vec::new();
+    // Two more bytes for a line ending.
+    input
+        .take(MAX_ANSWER + 3)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read the secret from standard input. Nothing was written.")?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| "The secret on standard input is not plain text. Nothing was written.")?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.is_empty() {
+        return Err(
+            "Standard input held no secret. Pipe it into init --secret-stdin. Nothing was written."
+                .into(),
+        );
+    }
+    if line.len() as u64 > MAX_ANSWER {
+        return Err(format!(
+            "The secret on standard input is longer than {MAX_ANSWER} bytes. Nothing was written."
+        ));
+    }
+    if line.contains(['\n', '\r']) {
+        return Err("Standard input held more than one line. Pipe only the secret into init --secret-stdin. Nothing was written.".into());
+    }
+    *secret = Some(line.to_owned());
+    Ok(())
 }
 
 fn secrets(
@@ -1099,12 +1295,6 @@ fn secrets(
                 ),
                 None => None,
             };
-            if answers.ca_file.is_none() {
-                answers.cert_sha256 = session.optional(
-                    flags.cert_sha256.as_ref(),
-                    "Certificate SHA-256 fingerprint (leave empty to read it later with fingerprint)",
-                )?;
-            }
         }
         _ => {}
     }
@@ -1592,13 +1782,9 @@ pub fn write(path: &Path, text: &str, force: bool) -> Result<(), String> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(format!("{shown} is a folder. Choose a file with --output."));
     }
-    let staged = staged_path(path);
-    let result = write_new(&staged, text).and_then(|()| std::fs::rename(&staged, path));
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&staged);
-        return Err(format!("Cannot write {shown}: {err}"));
-    }
-    Ok(())
+    Pending::create(&staged_path(path), text)
+        .and_then(|pending| pending.rename(path))
+        .map_err(|err| format!("Cannot write {shown}: {err}"))
 }
 
 fn staged_path(path: &Path) -> PathBuf {
@@ -1608,19 +1794,7 @@ fn staged_path(path: &Path) -> PathBuf {
 }
 
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    if written.is_err() {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-    }
-    written
+    Pending::create(path, text).map(Pending::keep)
 }
 
 #[cfg(test)]
@@ -1637,7 +1811,14 @@ mod tests {
         runtime.block_on(async {
             let mut terminal = Terminal::new();
             assert_eq!(terminal.secret("Secret: ").unwrap(), "synthetic-answer");
-            assert_eq!(case, "answer");
+            // The signals that end the program never get this far.
+            assert!(
+                matches!(
+                    case.as_str(),
+                    "answer" | "stop" | "continued" | "ctrl-z-without-job-control"
+                ),
+                "{case}"
+            );
         });
     }
 
@@ -1657,6 +1838,123 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Answers every question of any kind. Hidden answers are marked, so that a secret asked
+    /// any other way shows in the file.
+    struct Marked {
+        /// Leave the first hidden question empty, to reach the other way in, where one exists.
+        skip_first: bool,
+        hidden: usize,
+    }
+
+    impl Ask for Marked {
+        fn say(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn line(&mut self, prompt: &str) -> Result<String, String> {
+            let answer = if prompt.ends_with("]: ") || prompt.contains("leave empty") {
+                ""
+            } else if prompt.starts_with("Printer address") {
+                "http://127.0.0.1:9"
+            } else if prompt.starts_with("Printer IP address") {
+                "127.0.0.1"
+            } else if prompt.starts_with("Installed nozzle") {
+                "0.4"
+            } else if prompt.starts_with("Elegoo printer") {
+                "1"
+            } else {
+                "shown"
+            };
+            Ok(answer.into())
+        }
+
+        fn secret(&mut self, _: &str) -> Result<String, String> {
+            self.hidden += 1;
+            assert!(self.hidden < 10, "a hidden question keeps repeating");
+            if self.skip_first && self.hidden == 1 {
+                return Ok(String::new());
+            }
+            Ok("hidden-answer".into())
+        }
+    }
+
+    #[test]
+    fn every_kind_asks_each_key_password_and_code_without_showing_it() {
+        const SECRETS: [&str; 5] = ["key", "password", "code", "token", "secret"];
+        for kind in &KINDS {
+            let mut asked = std::collections::BTreeSet::new();
+            for skip_first in [false, true] {
+                let flags = Flags {
+                    kind: Some(kind.name.into()),
+                    ..Flags::default()
+                };
+                let mut ask = Marked {
+                    skip_first,
+                    hidden: 0,
+                };
+                let setup = build(&flags, Some(&mut ask)).unwrap();
+                let file: toml::Table = setup.text.parse().unwrap();
+                let printers = file.get("printers").and_then(|p| p.as_array()).unwrap();
+                for (key, value) in printers[0].as_table().unwrap() {
+                    if SECRETS.iter().any(|word| key.contains(word)) {
+                        // An example value stands in when nothing was typed.
+                        assert_eq!(
+                            value.as_str(),
+                            Some("hidden-answer"),
+                            "{}: {key}",
+                            kind.name
+                        );
+                        asked.insert(key.clone());
+                    }
+                }
+            }
+            // Every secret flag the kind takes must also be a hidden question.
+            let given = Some("synthetic".to_owned());
+            for (key, flags) in [
+                (
+                    "api_key",
+                    Flags {
+                        api_key: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+                (
+                    "password",
+                    Flags {
+                        password: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+                (
+                    "access_code",
+                    Flags {
+                        access_code: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    check_flags(&flags, kind).is_ok(),
+                    asked.contains(key),
+                    "{}: {key}",
+                    kind.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_keeps_a_staged_file_this_run_did_not_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_new(&path, "old").unwrap();
+        let staged = staged_path(&path);
+        std::fs::write(&staged, "someone else's").unwrap();
+        assert!(write(&path, "new", true).is_err());
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "someone else's");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
     }
 
     #[test]
@@ -1767,7 +2065,7 @@ mod tests {
                         .count(),
                     1
                 );
-                assert!(stderr.contains("First secret: Second secret: "));
+                assert!(stderr.contains("including secrets.\nFirst secret: Second secret: "));
             }
         }
     }
@@ -1984,7 +2282,7 @@ mod tests {
     }
 
     #[test]
-    fn write_refusals_preserve_existing_files_and_clean_staging() {
+    fn write_refusals_preserve_existing_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "original").unwrap();
@@ -2020,7 +2318,8 @@ mod tests {
         assert!(write(&path, "replacement", true)
             .unwrap_err()
             .starts_with(&format!("Cannot write {}:", path.display())));
-        assert!(!staged.exists());
+        // This run did not create that file, so it is left alone.
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "stale");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
     }
 
@@ -2150,7 +2449,8 @@ mod tests {
             "192.168.1.40",
             "01S00A000000000",
             "12345678",
-            "",
+            "", // no fingerprint yet
+            "", // read it later
             "Bench A1",
             "a1",
             "Bambu Lab A1",
@@ -2165,6 +2465,195 @@ mod tests {
         assert!(crate::config::Config::from_text(&setup.text, None).is_err());
         let config = crate::config::Config::from_text(&setup.text, Some("a1")).unwrap();
         assert!(!config.printers[0].lan_control);
+    }
+
+    #[test]
+    fn a_piped_secret_goes_to_the_field_its_kind_uses() {
+        for (kind, username, field) in [
+            ("prusalink", None, "api_key"),
+            ("PrusaLink", Some("workshop"), "password"),
+            ("octoprint", None, "api_key"),
+            ("moonraker", None, "api_key"),
+            ("snapmaker-u1", None, "api_key"),
+            ("repetier", None, "api_key"),
+            ("duet", None, "password"),
+            ("duet-sbc", None, "password"),
+            ("bambu", None, "access_code"),
+        ] {
+            for ending in ["", "\n", "\r\n"] {
+                let mut flags = Flags {
+                    kind: Some(kind.into()),
+                    username: username.map(String::from),
+                    ..Flags::default()
+                };
+                let input = format!("synthetic secret{ending}");
+                secret_from(&mut flags, input.as_bytes()).unwrap();
+                let found: Vec<_> = [
+                    ("api_key", &flags.api_key),
+                    ("password", &flags.password),
+                    ("access_code", &flags.access_code),
+                ]
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value.clone()?)))
+                .collect();
+                assert_eq!(found, [(field, "synthetic secret".to_owned())], "{kind}");
+                let error = secret_from(&mut flags, input.as_bytes()).unwrap_err();
+                assert!(error.contains("not both"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_piped_secret_is_refused_without_repeating_it() {
+        let longest = "x".repeat(MAX_ANSWER as usize);
+        let bambu = |bytes: &[u8]| {
+            let mut flags = Flags {
+                kind: Some("bambu".into()),
+                ..Flags::default()
+            };
+            secret_from(&mut flags, bytes).map(|()| flags.access_code.unwrap())
+        };
+        assert_eq!(
+            bambu(format!("{longest}\r\n").as_bytes()),
+            Ok(longest.clone())
+        );
+        for (bytes, message) in [
+            (b"".to_vec(), "held no secret"),
+            (b"\n".to_vec(), "held no secret"),
+            (b"synthetic\nother\n".to_vec(), "more than one line"),
+            (b"synthetic\xff".to_vec(), "not plain text"),
+            (format!("{longest}x").into_bytes(), "longer than"),
+        ] {
+            let error = bambu(&bytes).unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert!(error.contains("Nothing was written."), "{error}");
+            assert!(!error.contains("synthetic") && !error.contains("xxx"));
+        }
+        for kind in [None, Some("simulated"), Some("elegoo-sdcp")] {
+            let mut flags = Flags {
+                kind: kind.map(String::from),
+                ..Flags::default()
+            };
+            assert!(secret_from(&mut flags, b"synthetic".as_slice()).is_err());
+        }
+    }
+
+    fn synthetic_certificate(digit: &str) -> Fingerprint {
+        Fingerprint {
+            cert_sha256: digit.repeat(64),
+            subject: "CN=TEST\u{1b}[2JSERIAL".into(),
+            issuer: "CN=Synthetic CA".into(),
+            not_before: "synthetic start".into(),
+            not_after: "synthetic end".into(),
+            instruction: "Compare this fingerprint.",
+        }
+    }
+
+    fn bambu_flags() -> Flags {
+        Flags {
+            kind: Some("bambu".into()),
+            host: Some("127.0.0.1".into()),
+            serial: Some("TESTSERIAL".into()),
+            access_code: Some("synthetic-code".into()),
+            ..Flags::default()
+        }
+    }
+
+    #[test]
+    fn a_yes_reads_the_certificate_and_only_a_second_yes_trusts_it() {
+        // No fingerprint yet, read now, then the trust answer; the rest use defaults.
+        for (trust, accepted) in [("yes", true), ("Y", true), ("no", false), ("", false)] {
+            let reads = std::cell::Cell::new(0);
+            let read = |printer: &crate::config::Printer| {
+                assert_eq!(printer.host.as_deref(), Some("127.0.0.1"));
+                reads.set(reads.get() + 1);
+                Ok(synthetic_certificate("a"))
+            };
+            let mut script = Script::new(&["", "maybe", "yes", trust, "", "a1", "", "", "", ""]);
+            let setup = build_onto(&bambu_flags(), Some(&mut script), None, &read).unwrap();
+            assert!(script.answers.is_empty());
+            assert!(setup.read_certificate);
+            assert_eq!(setup.needs_trust, !accepted);
+            assert_eq!(reads.get(), if accepted { 2 } else { 1 });
+            let config = crate::config::Config::from_text(&setup.text, Some("a1")).unwrap();
+            let expected = accepted.then(|| "a".repeat(64));
+            assert_eq!(config.printers[0].cert_sha256, expected);
+            for shown in [
+                "Type yes or no.",
+                &"a".repeat(64),
+                "CN=Synthetic CA",
+                "synthetic start",
+                "synthetic end",
+                "Compare this fingerprint.",
+                "trusts whatever answered",
+            ] {
+                assert!(script.shown.contains(shown), "{shown}: {}", script.shown);
+            }
+            assert!(!script.shown.contains('\u{1b}'), "{}", script.shown);
+            assert!(!script.shown.contains("synthetic-code"));
+        }
+    }
+
+    #[test]
+    fn a_certificate_that_changes_while_answering_is_refused() {
+        let reads = std::cell::Cell::new(0);
+        let read = |_: &crate::config::Printer| {
+            reads.set(reads.get() + 1);
+            Ok(synthetic_certificate(if reads.get() == 1 {
+                "a"
+            } else {
+                "b"
+            }))
+        };
+        let flags = Flags {
+            read_certificate: true,
+            ..bambu_flags()
+        };
+        let mut script = Script::new(&["yes", "", "", "", "", "", ""]);
+        let error = build_onto(&flags, Some(&mut script), None, &read)
+            .err()
+            .unwrap();
+        assert!(error.contains("certificate changed"), "{error}");
+        assert!(error.contains(&"b".repeat(64)), "{error}");
+    }
+
+    #[test]
+    fn adding_stops_when_the_certificate_is_declined_or_left_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_new(
+            &path,
+            "[backend]\nkind = \"printers\"\n[slicer]\nkind = \"orcaslicer\"\n",
+        )
+        .unwrap();
+        let existing = Existing::read(&path).unwrap();
+        for (answers, reads, message) in [
+            (["", "yes", "no"].as_slice(), 1, "was not accepted"),
+            (["", "no"].as_slice(), 0, "init --add --read-certificate"),
+        ] {
+            let seen = std::cell::Cell::new(0);
+            let read = |_: &crate::config::Printer| {
+                seen.set(seen.get() + 1);
+                Ok(synthetic_certificate("a"))
+            };
+            let mut script = Script::new(answers);
+            let error = build_onto(&bambu_flags(), Some(&mut script), Some(&existing), &read)
+                .err()
+                .unwrap();
+            assert!(error.contains(message), "{error}");
+            assert!(error.contains("Nothing was written."), "{error}");
+            assert_eq!(seen.get(), reads);
+        }
+    }
+
+    #[test]
+    fn reading_a_certificate_without_a_runtime_is_an_error() {
+        let flags = Flags {
+            read_certificate: true,
+            ..bambu_flags()
+        };
+        let error = build(&flags, None).err().unwrap();
+        assert!(error.contains("Nothing was written."), "{error}");
     }
 
     #[test]

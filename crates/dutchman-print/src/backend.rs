@@ -1,5 +1,6 @@
 //! The asynchronous seam implemented by print backends.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -219,6 +220,9 @@ pub struct Estimate {
     pub filament_g: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<u64>,
+    /// What was assumed about the model, for the person reviewing the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     // Local paths stay in the companion; the API serves the preview separately.
     #[serde(skip)]
     pub preview: Option<PathBuf>,
@@ -237,13 +241,43 @@ pub struct Job {
     pub seconds_left: Option<u64>,
 }
 
+/// What a stored job says about itself, without its live state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobSummary {
+    pub printer: String,
+    pub name: String,
+    /// Estimated print time.
+    pub seconds: Option<u64>,
+    pub ready: bool,
+}
+
 /// Stable report order for backends supporting every machine action.
 pub const ALL_CONTROLS: &[&str] = &["start", "pause", "resume", "cancel", "stop", "clear"];
+
+pub(crate) fn stl_needs_slicing() -> Error {
+    Error::Refused("STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file.".into())
+}
+
+impl From<&Job> for JobSummary {
+    fn from(job: &Job) -> Self {
+        Self {
+            printer: job.printer.clone(),
+            name: job.name.clone(),
+            seconds: job.estimate.seconds,
+            ready: job.state == JobState::Ready,
+        }
+    }
+}
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
+        None
+    }
+    /// Identity of a slicer setup that has no preset names, such as Cura's files. The queue
+    /// matches two printers only when both this and their preset names agree.
+    fn queue_setup(&self, _printer: &str) -> Option<String> {
         None
     }
     fn printer_kind(&self, _printer: &str) -> &str {
@@ -312,6 +346,11 @@ pub trait Backend: Send + Sync {
                 .ok_or(Error::NotFound)
         })
     }
+    /// Whether an STL can be prepared for this printer. An STL carries no print settings, so
+    /// it needs a slicer and presets for everything a 3MF project could supply.
+    fn check_stl(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
+        Err(stl_needs_slicing())
+    }
     fn prepare<'a>(
         &'a self,
         job_id: &'a str,
@@ -342,11 +381,34 @@ pub trait Backend: Send + Sync {
     fn history_file<'a>(&'a self, _job: &'a str) -> Reply<'a, Option<(String, u64)>> {
         Box::pin(async { Ok(None) })
     }
+    /// Stored facts about these jobs, by id, without reading a printer. Unknown ids are left out.
+    fn job_summaries<'a>(&'a self, _ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
     /// Resolve a stored job's printer without reading machine status.
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.job(job).await?.printer) })
     }
     fn job<'a>(&'a self, job_id: &'a str) -> Reply<'a, Job>;
+    /// Add one ready job per id that prints the source job's prepared file, without reading a
+    /// printer or slicing again. The jobs share that file. Adds a job for every id or for none.
+    fn copy_job<'a>(&'a self, _job: &'a str, _ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async {
+            Err(Error::Refused(
+                "Several copies are not supported yet for this printer. Queue one copy at a time."
+                    .into(),
+            ))
+        })
+    }
+    /// Undo `copy_job` for jobs that nobody could start yet, without waiting for a printer.
+    fn drop_copies<'a>(&'a self, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            for id in ids {
+                self.forget(id).await?;
+            }
+            Ok(())
+        })
+    }
     /// Release expired job state as well as its files.
     fn forget<'a>(&'a self, job_id: &'a str) -> Reply<'a, ()>;
 }

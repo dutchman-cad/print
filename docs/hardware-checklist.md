@@ -266,6 +266,10 @@ read-only checks pass.
 - [ ] Set `cert_sha256` to the fingerprint after checking it independently. If you have a
   trusted Bambu CA file, also try `ca_file` instead (one at a time) and record whether status
   connects with it.
+- [ ] Try the one-step setup into a second file: `dutchman-print init --kind bambu
+  --read-certificate --output a1-init.toml`. Pass: it shows the same fingerprint, and the file
+  has it as `cert_sha256` only after you answer yes. Delete `a1-init.toml` afterwards; it holds
+  the access code.
 
 ### Read-only checks
 

@@ -3766,6 +3766,22 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
     }
 }
 
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(f.config(), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
 #[tokio::test]
 async fn stop_reaches_a_live_job_while_busy_or_in_error() {
     for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]

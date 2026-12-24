@@ -1,13 +1,15 @@
 //! In-memory demonstration backend. Optional external slicing; no printer connections.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    Backend, Error, Estimate, Job, JobState, Options, Printer, PrinterState, Reply,
+    Backend, Error, Estimate, Job, JobState, JobSummary, Options, Printer, PrinterState, Reply,
 };
+
+use crate::upload::ModelKind;
 
 pub trait Clock: Send + Sync {
     fn now(&self) -> Duration;
@@ -187,9 +189,15 @@ impl Simulated {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.save_inner(path, false)
+    }
+
+    fn save_inner(&self, path: &Path, service: bool) -> Result<(), String> {
         let mut jobs = self.jobs().map_err(|error| error.to_string())?;
         jobs.retain(|id, r| {
-            let keep = matches!(r.job.state, JobState::Printing | JobState::Paused)
+            // The service expires jobs itself: only it knows which are queued or share files.
+            let keep = service
+                || matches!(r.job.state, JobState::Printing | JobState::Paused)
                 || self.clock.now().saturating_sub(r.created) <= Duration::from_secs(3600);
             if !keep {
                 remove_job_files(path, id);
@@ -304,6 +312,9 @@ impl Simulated {
 }
 
 impl Backend for Simulated {
+    fn queue_setup(&self, printer: &str) -> Option<String> {
+        self.slicers.get(printer)?.setup()
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         let p = self.printers.iter().find(|p| p.id == printer)?;
         Some((
@@ -369,7 +380,7 @@ impl Backend for Simulated {
         })
     }
     fn persist_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
-        Box::pin(async move { self.save(path).map_err(Error::Failed) })
+        Box::pin(async move { self.save_inner(path, true).map_err(Error::Failed) })
     }
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {
@@ -442,6 +453,18 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        if self.slicers.is_empty() {
+            return Err(crate::backend::stl_needs_slicing());
+        }
+        let profile = self.config(printer).ok_or(Error::NotFound)?;
+        self.slicers
+            .get(printer)
+            .ok_or(Error::NotFound)?
+            .check_stl(profile, options)
+            .map_err(Error::Refused)
+    }
+
     fn prepare<'a>(
         &'a self,
         job_id: &'a str,
@@ -459,7 +482,17 @@ impl Backend for Simulated {
                 .iter()
                 .find(|p| p.id == printer)
                 .ok_or(Error::NotFound)?;
+            if ModelKind::from_name(input) == Some(ModelKind::Stl) {
+                self.check_stl(printer, &options)?;
+            }
             let estimate = if let Some(slicer) = self.slicers.get(printer) {
+                if slicer.setup().is_some()
+                    && (options.printer_profile.is_some()
+                        || options.print_profile.is_some()
+                        || options.filament_profile.is_some())
+                {
+                    return Err(Error::Refused(crate::slicer::CURA_NAMES.into()));
+                }
                 slicer
                     .prepare(input, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
@@ -475,6 +508,7 @@ impl Backend for Simulated {
                     filament_mm: Some(size as f64 / 10.0),
                     filament_g: Some(size as f64 / 1000.0),
                     layers: Some(1 + size / 4096),
+                    note: None,
                     preview: None,
                 }
             };
@@ -513,6 +547,42 @@ impl Backend for Simulated {
                 },
             );
             Ok(estimate)
+        })
+    }
+
+    fn copy_job<'a>(&'a self, job: &'a str, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let mut jobs = self.jobs()?;
+            let source = jobs.get(job).ok_or(Error::NotFound)?.job.clone();
+            if source.state != JobState::Ready {
+                return Err(Error::Refused(
+                    "Only a job that was never started can be copied. Prepare a new job.".into(),
+                ));
+            }
+            if ids.iter().any(|id| jobs.contains_key(id)) {
+                return Err(Error::Refused("This job id is already in use.".into()));
+            }
+            if jobs.len().saturating_add(ids.len()) > 5000 {
+                return Err(Error::Refused(
+                    "Too many saved jobs. Wait for jobs to expire.".into(),
+                ));
+            }
+            let created = self.clock.now();
+            for id in ids {
+                jobs.insert(
+                    id.clone(),
+                    Running {
+                        job: Job {
+                            id: id.clone(),
+                            ..source.clone()
+                        },
+                        created,
+                        elapsed: Duration::ZERO,
+                        since: None,
+                    },
+                );
+            }
+            Ok(())
         })
     }
 
@@ -616,6 +686,15 @@ impl Backend for Simulated {
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
         Box::pin(async move { self.change(printer, false) })
     }
+    fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async move {
+            let jobs = self.jobs()?;
+            Ok(ids
+                .iter()
+                .filter_map(|id| Some(((*id).to_owned(), (&jobs.get(*id)?.job).into())))
+                .collect())
+        })
+    }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         Box::pin(async move {
             self.jobs()?
@@ -672,6 +751,7 @@ pub(crate) mod coverage_tests {
                     filament_mm: None,
                     filament_g: None,
                     layers: None,
+                    note: None,
                     preview: None,
                 },
                 progress: Some(0.0),

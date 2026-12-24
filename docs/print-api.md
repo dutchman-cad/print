@@ -1,6 +1,6 @@
 # Print job API version 1
 
-This is an open HTTP protocol for preparing 3MF print jobs and controlling their execution.
+This is an open HTTP protocol for preparing 3MF and STL print jobs and controlling their execution.
 Any server can implement it; it does not require Dutchman or a particular printer backend.
 SolidCraft's host and standalone clients can use the same protocol. All paths below are
 relative to the server's base URL. JSON uses UTF-8 and `Content-Type: application/json`.
@@ -19,7 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
-| `POST /api/v1/jobs` | Raw 3MF or multipart, described below | 201, prepared job object |
+| `POST /api/v1/jobs` | Raw 3MF, raw STL, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
 | `POST /api/v1/confirmations` | Action, printer, optional job JSON | 201, confirmation challenge |
@@ -72,16 +72,18 @@ Content-Type: model/3mf
 <3MF bytes>
 ```
 
+An STL body, binary or text, uses `Content-Type: model/stl` with the same query parameters.
+
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
-ends in `.3mf`, and the following text parts. Multipart fields come from the body, not the
+ends in `.3mf` or `.stl`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
-preserving the `.3mf` ending; stored inputs use companion-built paths. An explicit
+preserving the `.3mf` or `.stl` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `printer` | string | Yes | Printer ID from the printer list |
-| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf` for raw bodies |
+| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf` or `input.stl` for raw bodies |
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
@@ -97,6 +99,14 @@ and refuse paths outside the extraction folder. Dutchman Print defaults to 200 M
 uploaded file bytes, 5,000 zip entries, and 2 GiB expanded bytes. Unsupported media types
 return 415 with a message naming the accepted forms. Uploads are streamed to private job
 storage and removed on failure.
+
+An STL has no units or print settings. Millimetres are assumed, and the settings come from
+the slicer's presets. The prepared job says so in `estimate.note`, and so does the summary of
+its Start confirmation. Dutchman Print refuses with 409 when slicing is off or a needed preset
+is missing, naming the preset. It returns 400 when the STL has no triangles, its triangle count
+does not match the file length, a coordinate is not a finite number, a text line is over 1,024
+bytes, or the contents do not match the declared type. The upload size limit is the same as for
+3MF. See [STL files](print.md#stl-files).
 
 ## Printer JSON
 
@@ -451,6 +461,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
+| `note` | string | Optional; what was assumed about the model, in plain words. Present for an STL. Show it when the job is reviewed; do not parse its wording |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
 use the preview route.
@@ -751,7 +762,7 @@ returns 403 before resolving an unknown target. Queue dispatch first checks queu
 membership, returning 404 for an unknown entry; queue confirmation creation returns
 409 when the entry has no matching current proposal.
 
-Upload bodies are 3MF or multipart, not JSON. Unknown raw-upload query fields return
+Upload bodies are 3MF, STL, or multipart, not JSON. Unknown raw-upload query fields return
 400 with `Use each documented job field once.`; uploaded file bytes above the
 configured limit return 413. JSON syntax checks do not apply to uploads.
 Unknown job/printer ids return 404 on read routes. See [Job JSON and states](#job-json-and-states)
@@ -893,7 +904,7 @@ backend addresses. Clients branch on status codes rather than matching message t
 
 | Status | Meaning |
 |---|---|
-| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF contents |
+| 400 | Missing or malformed fields, interrupted upload or unreadable multipart body, or invalid 3MF or STL contents |
 | 401 | Authentication required or credentials refused |
 | 403 | Browser origin refused or machine confirmation header missing, malformed, or duplicated; missing challenge id |
 | 404 | Printer, job, preview, or route not found |
@@ -915,7 +926,8 @@ Slicer selection belongs to the companion's private configuration: named
 `[slicers.<name>]` tables and each printer's optional `slicer` name determine preparation.
 The API does not accept a slicer override. Certificate enrollment uses the standalone
 `dutchman-print fingerprint <printer> [--json]` command described in
-[the companion guide](print.md#bambu-lab-lan-control-experimental); it adds no HTTP route.
+[the companion guide](print.md#bambu-lab-lan-control-experimental), or `init --read-certificate`;
+neither adds an HTTP route.
 
 For PrusaLink, preparation reads the resolved `nozzle_diameter` setting from PrusaSlicer's
 output text G-code comments (first and last 256 KiB). Missing, ambiguous, or multiple-nozzle
@@ -1047,6 +1059,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Cannot read sliced 3MF metadata. | Check `sent` |
 | Cannot read sliced filament settings. Prepare again. | Check `sent` |
 | Cannot read sliced settings. Prepare again. | Check `sent` |
+| Cannot read the Cura definition or settings files. Check slicer.definition and slicer.settings, then prepare and review again. | Check `sent` |
 | Cannot read the FTPS reply. Check printer compatibility. | Check `sent` |
 | Cannot read the printer. Nothing was sent; read fresh status and confirm again. | Nothing was sent |
 | Cannot verify proxy TLS. Install a trusted proxy certificate and check the proxy hostname. | Check `sent` |
@@ -1060,6 +1073,9 @@ does not say so, it adds “Nothing happened at the printer.”
 | Connected, but the printer has not answered the SACP module-info request. Snapmaker has not published how J1 and Artisan printers pair with network clients, so Print cannot complete a pairing step; check the touchscreen for a connection request. | Check `sent` |
 | Connecting to the Snapmaker printer. | Check `sent` |
 | Controller firmware information is missing. Read fresh status and review the printer. | Check `sent` |
+| Cura definition or settings files changed during slicing. Prepare again. | Check `sent` |
+| Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings. | Check `sent` |
+| CuraEngine did not write the nozzle diameter, so it cannot be checked. Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files. Then prepare again. | Check `sent` |
 | Duet does not report its nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
 | Duet has no free sessions. Close another connected client or wait for its session to expire, then read status again. | Check `sent` |
 | Elegoo Centauri control is not supported yet. Use the printer's screen or Elegoo's software. | Check `sent` |
@@ -1068,11 +1084,13 @@ does not say so, it adds “Nothing happened at the printer.”
 | Elegoo connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
 | Elegoo connection unavailable. Check the printer's host, port, and network. | Check `sent` |
 | Elegoo status is stale. Wait for fresh reports. | Check `sent` |
+| Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone. | Check `sent` |
 | FTPS data TLS could not be verified. No print was started. | Check `sent` |
 | FTPS data TLS did not resume the control session. No file bytes were sent. | Check `sent` |
 | FTPS reply is too long. Check printer compatibility. | Check `sent` |
 | FTPS TLS identity could not be verified. Check this printer's CA or fingerprint. | Check `sent` |
 | Invalid proxy reply. Check proxy configuration. | Check `sent` |
+| Job storage has no room for these copies. Remove queue entries or ask for fewer copies. | Check `sent` |
 | Job storage is full or this id is already in use. | Check `sent` |
 | Live Bambu execution changed or telemetry is unavailable. Read fresh status and confirm again. | Nothing was sent |
 | Live file identity is missing. Read fresh status. | Nothing was sent |
@@ -1107,6 +1125,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | OctoPrint printer profile is missing. Review its configuration. | Check `sent` |
 | OctoPrint readiness is unknown, busy, or the serial connection is disconnected. Read fresh status and resolve the printer problem. | Check `sent` |
 | OctoPrint staging file already exists or storage cannot be checked. Prepare a new job after inspecting storage. | Check `sent` |
+| Only a job that was never started can be copied. Prepare a new job. | Check `sent` |
 | Pause and resume act on a job this companion started, and Print never starts resin jobs. Pause or resume on the printer, or use Stop. | Check `sent` |
 | Plate tool selection exceeds its filament metadata. Prepare and review again. | Check `sent` |
 | Prepare and review the original job again. | Check `sent` |
@@ -1197,6 +1216,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Storage has insufficient or unknown free space. Check printer storage. | Check `sent` |
 | Stored file identity differs from the tracked job. Read fresh status. | Check `sent` |
 | The active toolhead is unknown. Read fresh status and review the printer. | Check `sent` |
+| The Cura definition and settings files exceed 256 files or 64 MiB with their inherited definitions. Use smaller files, then prepare and review again. | Check `sent` |
 | The installed head is not a printing head, so this machine is not a printer right now. | Check `sent` |
 | The job is already in that state. Read fresh status before another action. | Nothing was sent |
 | The live job changed. Confirm Stop again. | Nothing was sent |
@@ -1375,8 +1395,10 @@ printers.rs 4c644b6ef17e624505eb0a280e6af7466cedc4050a219f234ebabdb69a558946
 printers.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
 printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
 printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
+printers.rs 588b829310aa3405373546e9d6d3274f8696db14ee462733858c3507c4c9ec04
 printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
 printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
+printers.rs 5c8ed23fcb9509dff7c3760f328550b2a6a76858ef77d18ea2a46d559c0433e5
 printers.rs 5f37364deef4aa945a25a5f0b1ddfcbd9eeec343698e62f6c3624b5aadefb083
 printers.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
 printers.rs 66e9864feff7db238fd078299971ac2d32bd0fe51ea1b88fc1bf5e8cc612e6b3
@@ -1399,6 +1421,7 @@ printers.rs 8a5beb59a41902f9696fadc03188b5565eb58077f6e6cd20304ed60448396498
 printers.rs 8f0ef858aa1a0b70d2ae9f701c7879be7f5051d5111b81b5f0940f86716ca0b5
 printers.rs 9f1878478be909c756e86051bc419b7c959781ae62ad980bc47826b22ff7e230
 printers.rs aa7c539860e5f00b3fd8ca872f21f5955e1248330df553e1c5010ef8d34e0cb1
+printers.rs aba6927181f633f1e71bd06a5bcf4682fbc2fdbc92daa4fdb75dca52a991a5e0
 printers.rs adcf83157c06a456c2b633f90c33e3b6f3da992048f2a4952922dc5a586360bc
 printers.rs b0f72f7dca32a3491388e0c6742b97d551e63f45e52bde331cab2e369be5ad9e
 printers.rs b465b7afbd58dbe388e52858a09be06ba6c8f8ad97faf16ce2c2aa70064c6205
@@ -1413,6 +1436,7 @@ printers.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
 printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
 printers.rs dafce18c18650cf35010e91277b83308f4a35ed39510fefaf026557471f333f9
+printers.rs de337211104385b11b4dd8bae17a921141fbd4a15040d1efe005ce64ed521405
 printers.rs e020798a7a4427eeb3b903983085755de28c4ae1117ba504c8ac469faa58b21f
 printers.rs e4b8d4b3403c88558a41c4c31e99e9c616b4851042d30c45d34966d8eaa2c61e
 printers.rs e4f196a125859be21f75108d07bbd8be8126e7f9a2158849a8af4b3f847fd8b0
@@ -1423,6 +1447,7 @@ printers.rs eba356358a01718ca7913563b34e4579ed466cfa449cd6ce3bb0751cdd1661ae
 printers.rs ebcdf45fc4da85d172d30a25af470d23911ffe33955bf613da6ae7958cc29de3
 printers.rs ef8b40d1ae691ddaeafb502e43ab3c05995c25e9c60119bcb8192eef3c0c7bff
 printers.rs f552c31098676013457d303b544f10472ee21dc98f6419eaec01668cd666456c
+printers.rs f5c808aa04f298c03421f8ed0508eb206157ab5a2b6c639d43bf04ebb452ecf5
 printers.rs f8c84e3bc678027d6ba5746b7e7a4b46a5f8efcf7007125047e9983e00d52ec3
 printers.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 printers.rs ff77743ef70519324f9d320831ce2c4dd0eab0adc0ce9f4eab0175e53db55c6e
@@ -1506,6 +1531,7 @@ prusalink.rs fdb46877fea1cb1a68a9bbc94a52dc516e1ab27cb047462ed5a47922fb5bd268
 prusalink.rs fef9ea1e06520921b665cf65e25ad4d5957e956f286b93ba25599a50c495db6e
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
+queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
@@ -1640,11 +1666,11 @@ without an explicit confirmed dispatch.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `GET /api/v1/queue` | No body | 200, entry array in FIFO order |
-| `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}` | 201, entry |
-| `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained |
+| `GET /api/v1/queue` | No body | 200, entry array in FIFO order. With `?details=true`, each entry also has [details](#queue-details) |
+| `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}`, optionally with `"copies":20` | 201, entry; with `copies`, an array of the new entries |
+| `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained. With `?copies=unstarted`, 200 and an array of the removed entries |
 | `POST /api/v1/queue/{id}/move` | `{"position":0}` (zero-based, within queue) | 200, ordered entry array |
-| `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order |
+| `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order. With `?details=true`, each proposal also has [details](#queue-details) |
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
 
@@ -1663,6 +1689,36 @@ without an explicit confirmed dispatch.
 | `reason` | string or null | Safe refusal explanation |
 | `prepared` | string or null | Bound prepared job id |
 | `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
+| `copy` | object | Optional; present when one request queued several copies. See [Several copies](#several-copies) |
+
+### Several copies
+
+`copies` in `POST /api/v1/queue` queues a prepared job 1 to 100 times. Other numbers return 400.
+The first entry uses the given job. Each other entry gets a tracked job of its own, with its own
+job id, review, and history record; the jobs share one set of uploaded and sliced files. Every
+rule below applies to each entry on its own: it needs its own confirmation and bed check, and
+its job is started at most once. A copy for a different printer is prepared for that printer first.
+
+The reply is an array whenever `copies` is present, even for 1. Without `copies`, one entry is
+added and returned as an object.
+
+Either all copies are added or none. If the queue has too little room (503), too many jobs are
+saved (503), disk space is short (503), or a save fails (500), the queue stays as it was. After a
+restart in the middle, the queue holds all of the copies or none.
+
+With more than one copy, `copy` in each entry holds:
+
+- `number` (integer): which copy this is, from 1.
+- `of` (integer): how many copies were added together.
+- `batch` (string): an id shared by those copies.
+- `label` (string): job name and numbers, for example `bracket.3mf, 3 of 20`.
+
+The numbers do not change when other copies leave the queue.
+
+`DELETE /api/v1/queue/{id}?copies=unstarted` removes every copy from the same request as entry
+`{id}`, except entries with `attempted: true`. It returns 409 if only attempted copies are left,
+and 400 if the entry is not one of several copies. Shared files are deleted when the last job
+that uses them expires; queued, printing, and paused jobs do not expire.
 
 ### Queue proposal fields
 
@@ -1671,6 +1727,26 @@ without an explicit confirmed dispatch.
 | `id` | string | Queue entry id |
 | `printer` | string or null | Proposed compatible printer id |
 | `reason` | string or null | Explanation when no printer is proposed |
+
+### Queue details
+
+`?details=true` on `GET /api/v1/queue` and `GET /api/v1/queue/proposals` adds these optional
+fields to each entry or proposal, so a list of 5,000 entries needs one request. Without it, or
+with `details=false`, the reply is unchanged. Any other value returns 400.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Job name; for one of several copies, the same text as `copy.label` |
+| `estimate_seconds` | integer | Estimated print time of the prepared job, in seconds |
+| `bed_check` | string | Printer id. Once this printer's bed is checked and acknowledged, the entry can be proposed for it |
+| `maybe_started` | boolean | Present only with the value `true`: dispatch was attempted, so the part may have been started |
+
+A field is left out when it is unknown, for example when the tracked job is gone. A missing
+job, or one that is slow to read, never fails the list.
+
+`bed_check` in the queue list comes from the last status read of each printer, because the list
+reads no printer. Proposals read every printer first. Each printer is named for one entry only:
+the one that would get it next. It is a hint for people; dispatch still makes every check itself.
 
 Reading queue proposals clears an unattempted entry's stored refusal reason when fresh
 matching selects a printer for it; the queue list itself only reads. Printer status
@@ -1695,7 +1771,8 @@ This explains bed checks after Stop, cancellation of a started job, or service r
 Matching reads fresh
 printer status, requires `idle`, `needs_clearing: false`, and `start` in `controls`,
 and compares backend kind and resolved printer, print, and filament preset names
-against the original preparation. Absent presets must match absent presets. Optional
+against the original preparation. Absent presets must match absent presets. Printers using
+Cura must also share its engine path, definition, and ordered settings paths. Optional
 profile/kind filters must match too. Candidates use configured printer order; each
 printer is proposed at most once, assigned to its earliest compatible entry. Entries
 without a match do not prevent later entries matching different printers. Matching
@@ -1748,7 +1825,9 @@ not followed. The JSON schemas are unchanged.
 
 Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
 Their G-code TIME seconds and filament metres populate the existing estimate seconds
-and filament_mm fields; FLAVOR adds no report field. See [the guide](print.md#slicer).
+and filament_mm fields; FLAVOR adds no report field. A job for a Cura printer that sets
+`printer_profile`, `print_profile`, or `filament_profile` is refused with 409. On a real printer,
+Start is refused after a change to the Cura files. See [the guide](print.md#slicer).
 
 The standalone `check <printer>` command uses fresh backend printer reports twice and
 optional local preparation without any machine action or upload. The [HTTP checklist route](#read-only-checklist) returns the same status report,

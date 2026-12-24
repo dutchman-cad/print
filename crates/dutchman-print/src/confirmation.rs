@@ -349,6 +349,13 @@ impl Confirmations {
             .progress
             .map(|p| format!(", {}%", (p * 100.0).floor()))
             .unwrap_or_default();
+        // Only Start prints the model, so only its question states what was assumed about it.
+        let note = job
+            .as_ref()
+            .filter(|_| intent.action == "start")
+            .and_then(|job| job.estimate.note.as_ref())
+            .map(|note| format!(" {note}"))
+            .unwrap_or_default();
         let challenge = Challenge {
             id: crate::new_job_id().map_err(Error::Failed)?,
             summary: if intent.action == "clear" {
@@ -358,7 +365,7 @@ impl Confirmations {
                 )
             } else {
                 format!(
-                    "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?",
+                    "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?{note}",
                     printer.name
                 )
             },
