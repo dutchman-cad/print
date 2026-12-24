@@ -277,7 +277,7 @@ fn text_files_give_their_best_picture() {
         let input = dir.path().join("input.gcode");
         std::fs::write(&input, format!("{text}G1 X0\n;TIME:17\n")).unwrap();
         let kind = crate::slicer::OutputKind::Gcode;
-        let prepared = crate::slicer::output::sliced(&input, kind, 1, "").unwrap();
+        let prepared = crate::slicer::output::sliced(&input, kind, 1, "", false).unwrap();
         assert_eq!(prepared.estimate.seconds, Some(17), "{what}");
         let found = prepared.estimate.preview.map(|path| {
             let png = std::fs::read(path).unwrap();
