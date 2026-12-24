@@ -547,10 +547,18 @@ async fn both_upload_forms_take_binary_gcode_and_it_can_be_queued() {
         let request = raw("application/x-bgcode", query, bytes.clone());
         assert_eq!(reply(&app, request, status).await["error"], message);
     }
-    // Like text G-code, it stays with its printer, and copies are read again.
+    // Like text G-code, a file that names its printer may go to an identical one.
     let entry = json!({"job":jobs[0],"target":"any"});
-    let error = post(&app, "/api/v1/queue", entry, 409).await;
-    assert!(error["error"].as_str().unwrap().starts_with(QUEUE));
+    let entry = post(&app, "/api/v1/queue", entry, 201).await;
+    assert_eq!(entry["file_model"], "Example MK9");
+    let ask = json!({"action":"clear","printer":"twin"});
+    let asked = post(&app, "/api/v1/confirmations", ask, 201).await;
+    let body = json!({"confirmation":asked["id"]});
+    post(&app, "/api/v1/printers/twin/clear", body, 204).await;
+    let request = Request::get("/api/v1/queue/proposals")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(reply(&app, request, 200).await[0]["printer"], "twin");
     let entry = json!({"job":jobs[0],"target":"demo","copies":2});
     let entries = post(&app, "/api/v1/queue", entry, 201).await;
     assert_eq!(entries.as_array().unwrap().len(), 2);
