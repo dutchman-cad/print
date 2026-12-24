@@ -25,9 +25,14 @@ const PLATES: &str = "Metadata/slice_info.config";
 /// Longest tag that is read as one. Those that count here are far shorter.
 const MAX_TAG: u64 = 64 << 10;
 
-pub(super) const CENTERED: &str = "The model was put in the middle of the bed.";
-const NOT_COMPARED: &str =
-    "Print could not check that every part of the model is in the sliced file.";
+/// Added to the estimate when Print moved the model.
+pub(super) fn centered_note() -> String {
+    "The model was put in the middle of the bed.".into()
+}
+
+fn not_compared_note() -> String {
+    "Print could not check that every part of the model is in the sliced file.".into()
+}
 
 /// Whether a slicer saved this 3MF, so that its parts are where a person put them. Slicers keep
 /// their settings beside the model. A file that cannot be read is not moved either.
@@ -164,10 +169,10 @@ pub(super) fn compare(
     placed: bool,
 ) -> Result<Option<String>, String> {
     let (Some(wanted), Some(printed)) = (wanted.filter(|count| *count > 0), printed) else {
-        return Ok(Some(NOT_COMPARED.into()));
+        return Ok(Some(not_compared_note()));
     };
     let Some(missing) = wanted.checked_sub(printed) else {
-        return Ok(Some(NOT_COMPARED.into()));
+        return Ok(Some(not_compared_note()));
     };
     if missing == 0 {
         return Ok(None);
@@ -327,7 +332,7 @@ mod tests {
         ] {
             for placed in [false, true] {
                 let note = compare("Example", wanted, printed, placed).unwrap();
-                assert_eq!(note.as_deref(), Some(NOT_COMPARED));
+                assert_eq!(note, Some(not_compared_note()));
             }
         }
         assert_eq!(compare("Example", Some(2), Some(2), false), Ok(None));
