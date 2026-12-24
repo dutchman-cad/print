@@ -68,11 +68,11 @@ pub(super) fn command(executable: &Path, folders: &[&Path]) -> tokio::process::C
     tokio::process::Command::new(executable)
 }
 
-#[cfg(test)]
+// Flatpak is for Linux only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_flatpak_launcher_is_started_with_the_job_folders_shared() {
         let folders = [Path::new("/tmp/print/job 1"), Path::new("/data/a:ro")];
@@ -101,7 +101,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn both_orcaslicer_apps_are_started_with_the_job_folder_shared() {
         for (app, program) in [
@@ -125,7 +124,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn other_programs_and_unclear_folders_are_started_as_they_are() {
         let launcher = Path::new("/var/lib/flatpak/exports/bin/com.prusa3d.PrusaSlicer");
