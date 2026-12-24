@@ -3213,6 +3213,11 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
             std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let (child, address) = launch(&config, &data).await;
+        // A review allows one second for loading the saved jobs, which a busy computer can miss
+        // right after the start. This read waits until they are loaded.
+        let (code, job) =
+            request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+        assert_eq!(code, 200, "{phase}: {job}");
         assert_eq!(action(address, "clear", JOB).await.0, 204);
         if phase != "start" {
             assert_eq!(action(address, "start", JOB).await.0, 200);
