@@ -117,6 +117,7 @@ async fn read(kind: &str, partial: bool) {
             },
             slicer: None,
             slicers: Default::default(),
+            notify: None,
             printers: vec![p.clone()],
         };
         let backend = dutchman_print::printers::Printers::new(config).unwrap();

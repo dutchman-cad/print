@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by dutchman-print service-file. Holds no keys or passwords. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dutchman-print</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/dutchman-print</string>
+    <string>--config</string>
+    <string>/Users/maker/Library/Application Support/dutchman-print/config.toml</string>
+    <string>--data-dir</string>
+    <string>/Users/maker/print data</string>
+    <string>serve</string>
+    <string>--listen</string>
+    <string>127.0.0.1:8730</string>
+    <string>--log-file</string>
+    <string>/Users/maker/print logs/print.log</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- Print needs up to six seconds to shut down cleanly. -->
+  <key>ExitTimeOut</key>
+  <integer>10</integer>
+</dict>
+</plist>

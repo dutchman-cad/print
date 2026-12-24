@@ -25,6 +25,7 @@ fn empty() -> Printers {
         },
         slicer: None,
         slicers: BTreeMap::new(),
+        notify: None,
         printers: vec![],
     })
     .unwrap()

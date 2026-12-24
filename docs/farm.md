@@ -79,8 +79,8 @@ resume_commissioned = false
 Make the file private (`chmod 600 config.toml` on Unix).
 Print refuses group and other permissions on Unix, including write or execute permission.
 To create a config for your first printer, run `dutchman-print init`.
-It asks questions on a terminal and contacts nothing, except to read a Bambu printer's
-certificate when you ask for it. To add each further printer, run
+It asks questions on a terminal and contacts nothing, except to look for printers on
+the network or read a Bambu printer's certificate when you ask for it. To add each further printer, run
 [`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
 [print.md](print.md). To look up addresses, run
 [`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
@@ -123,6 +123,10 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir "$H
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
   [Server settings and hardening](print.md#server-settings-and-hardening).
+- **Messages.** `serve` writes what it did and what failed to its window. Add
+  `--log-file "$HOME/print-data/print.log"` to keep the messages in a private file of limited
+  size, without keys, passwords, or serial numbers. A problem with that file never delays Stop.
+  See [Log file](print.md#log-file).
 - **Restarts.** The queue and its order survive a restart.
   Entries keep their assigned printers, refusal reasons, and marks that Start may have been sent.
   Bed acknowledgements do not. Before control, Print compares tracked jobs with live
@@ -338,7 +342,7 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   `POST /api/v1/jobs/{id}/cancel` with a confirmation (CLI jobs: `dutchman-print cancel
   JOB_ID`). A ready job cancelled before Start is cleaned up.
 - **Stop a printer.** Stops whatever the printer is running, including work started at
-  its screen or by another program:
+  its screen or by another program, also while it is busy (such as heating) or in error:
 
   ```sh
   dutchman-print --config config.toml stop mini
@@ -494,7 +498,7 @@ Angle brackets stand for names, ids, or numbers.
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
 | `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
-| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
+| `Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
 | `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |
 | `Printer connection was refused. Check its port and enable the printer API.` | Check the configured port and turn on the printer API. |
 | `Printer reply timed out. Check connectivity and the printer API.` | Check power, network access, and the printer API before reading status again. |

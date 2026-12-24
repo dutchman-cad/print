@@ -16,7 +16,7 @@ fn invalid() -> String {
     "Set proxy to an http or https URL with a host and port, optional Basic credentials, and no path or query. Use an HTTPS printer URL with an HTTP proxy.".into()
 }
 /// Undo URL percent-encoding in `user:password`, so a password may hold `@`, `:` or `%`.
-fn decode_credentials(value: &str) -> Result<String, String> {
+pub(crate) fn decode_credentials(value: &str) -> Result<String, String> {
     let (user, password) = value.split_once(':').ok_or_else(invalid)?;
     let decode = |part: &str| -> Result<String, String> {
         let mut out = Vec::with_capacity(part.len());

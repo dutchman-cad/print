@@ -152,9 +152,9 @@ fn plate_number(name: &str) -> Option<u32> {
     let digits = name
         .strip_prefix("Metadata/plate_")?
         .strip_suffix(".gcode")?;
-    // A sign or a leading zero is not a plate name a slicer writes.
+    // Plates count from 1. A sign or a leading zero is not a name a slicer writes.
     let number = digits.parse::<u32>().ok()?;
-    (number.to_string() == digits).then_some(number)
+    (number > 0 && number.to_string() == digits).then_some(number)
 }
 
 fn io_error(error: std::io::Error) -> String {
@@ -690,6 +690,7 @@ mod tests {
             ("Metadata/plate_1.gcode", Some(1)),
             ("Metadata/plate_12.gcode", Some(12)),
             ("Metadata/plate_01.gcode", None),
+            ("Metadata/plate_0.gcode", None),
             ("Metadata/plate_+1.gcode", None),
             ("Metadata/plate_1.gcode.md5", None),
             ("Metadata/plate_99999999999.gcode", None),
