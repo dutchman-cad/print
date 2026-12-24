@@ -812,6 +812,10 @@ Show the returned summary verbatim, for example:
 `Start printing 'bracket' on Workbench MINI (idle, bed clear)?`.
 A clear challenge asks about the bed instead, for example
 `Have you checked that the bed on Workbench MINI is clear? (idle)`.
+Cancelling a job that was never started asks
+`Discard the file 'bracket', prepared for Workbench MINI? It has not been started.` The question
+names the file and the printer. The live job's id and progress are in `observed`; a job without a
+name is told by its id.
 The challenge expires after 60 seconds (`--confirmation-seconds`, 1–600).
 Lifetimes and confirmation-header replay retention use elapsed time, so wall-clock
 adjustments do not shorten or extend them. `expires_at` remains a Unix-time display
