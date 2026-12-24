@@ -1752,9 +1752,12 @@ async fn printer_stop_confirms_external_execution_and_rejects_replacement() {
         assert!(!summary.contains("clearance required"));
         assert!(
             summary.contains("External cube.gcode")
-                && summary.contains("41")
-                && summary.contains('%')
+                && !summary.contains("job ")
+                && !summary.contains('%'),
+            "{summary}"
         );
+        // The question is short; what it stands for is still compared.
+        assert_eq!(challenge["observed"]["job_id"], "41");
         f.shared.machine.lock().await.id += 1;
         let stop = |challenge: &Value, token: &str| {
             axum::http::Request::post("/api/v1/printers/test/stop")
