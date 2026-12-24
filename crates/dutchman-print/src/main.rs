@@ -1295,10 +1295,10 @@ async fn real_command(
         if login.is_none() && !listen.ip().is_loopback() {
             say("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
         }
-        let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
+        let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let mut settings = ServerConfig {
             login,
             public_origin,

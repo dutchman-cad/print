@@ -158,6 +158,9 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
     let mut lines = BufReader::new(child.stderr.take().unwrap());
     let mut warning = String::new();
     lines.read_line(&mut warning).unwrap();
+    let mut page = String::new();
+    lines.read_line(&mut page).unwrap();
+    assert!(page.contains("the farm page is off"), "{page}");
     let mut listening = String::new();
     lines.read_line(&mut listening).unwrap();
     let port: u16 = listening
