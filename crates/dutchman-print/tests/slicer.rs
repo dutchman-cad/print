@@ -709,7 +709,7 @@ async fn a_slicer_project_keeps_its_places_and_names_parts_off_the_bed() {
             .await
             .unwrap();
         let note = (printed == 1).then_some(
-            "PrusaSlicer left out 1 of 2 parts, because they are not on the bed in this project. Only the others are printed.",
+            "PrusaSlicer left out 1 of 2 parts, because it is not on the bed in this project. Only the other part is printed.",
         );
         assert_eq!(prepared.estimate.note.as_deref(), note);
     }
@@ -771,7 +771,7 @@ async fn orca_never_loses_a_part_silently() {
             );
         } else {
             let note = result.unwrap().estimate.note.unwrap_or_default();
-            let lost = lost.then_some("OrcaSlicer left out 1 of 2 parts, because they are not on the bed in this project. Only the others are printed.");
+            let lost = lost.then_some("OrcaSlicer left out 1 of 2 parts, because it is not on the bed in this project. Only the other part is printed.");
             assert_eq!(note, lost.unwrap_or_default());
         }
     }

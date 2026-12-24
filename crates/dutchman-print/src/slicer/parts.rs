@@ -179,8 +179,10 @@ pub(super) fn compare(
     }
     let what = format!("{slicer} left out {missing} of {wanted} parts");
     if placed && printed > 0 {
+        let because = if missing == 1 { "it is" } else { "they are" };
+        let others = if printed == 1 { "part is" } else { "parts are" };
         return Ok(Some(format!(
-            "{what}, because they are not on the bed in this project. Only the others are printed."
+            "{what}, because {because} not on the bed in this project. Only the other {others} printed."
         )));
     }
     Err(format!("{what}. {}", super::failure::LEFT_OUT))
@@ -342,10 +344,9 @@ mod tests {
             "{refused}"
         );
         let note = compare("Example", Some(3), Some(1), true).unwrap().unwrap();
-        assert!(
-            note.starts_with("Example left out 2 of 3 parts, "),
-            "{note}"
-        );
+        assert_eq!(note, "Example left out 2 of 3 parts, because they are not on the bed in this project. Only the other part is printed.");
+        let note = compare("Example", Some(3), Some(2), true).unwrap().unwrap();
+        assert_eq!(note, "Example left out 1 of 3 parts, because it is not on the bed in this project. Only the other parts are printed.");
         // Nothing would be printed at all.
         assert!(compare("Example", Some(3), Some(0), true).is_err());
     }
