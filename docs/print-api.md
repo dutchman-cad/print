@@ -611,9 +611,11 @@ For example, plain-text `history` output for two unresolved records is:
 service checkpoints. History uses it only for a matching cancelled file execution
 started before the receipt. History reads also reconcile archived `cancelled` entries whose end time falls between the Stop request and successful receipt, before filtering, CSV export or summary counting. This retains one entry even if the service polled before the CLI saved its receipt. Older receipts without a request time continue to match pending jobs only. Missing or damaged receipts do not block actions.
 `ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
-`unresolved_after_restart` means an attempted job could not be reconciled during a bounded
-startup read (including a missing expired snapshot), except that a tracked job already
-marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
+`unresolved_after_restart` means Print lost track of an attempted job around a restart: the
+printer answered but the job could not be matched (including a missing expired snapshot), or
+the printer still could not be read [seven days after Start](print.md#print-history). A job
+that is only out of reach stays pending. A tracked job already marked `stopped` keeps that
+outcome and gets a history record even if its snapshot expired.
 The unresolved outcome does not assert success, alter machine state, or permit retries.
 A refused Stop does not mark a job `stopped`. Each execution, keyed by printer id, job id, and start time, contributes at most one history record;
 repeated reads and restarts do not duplicate it. History begins with jobs prepared after

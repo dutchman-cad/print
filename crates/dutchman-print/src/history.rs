@@ -162,6 +162,11 @@ async fn read(root: &Path) -> Result<(Vec<Record>, u64, bool), Error> {
         .map_err(storage_error)?;
     parse_history(&bytes)
 }
+/// Every complete record, oldest first. Takes no lock, so it never delays a write; a record
+/// still being written is left for the next read.
+pub(crate) async fn journal(root: &Path) -> Result<Vec<Record>, Error> {
+    read(root).await.map(|(records, _, _)| records)
+}
 fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(storage_error("size limit"));

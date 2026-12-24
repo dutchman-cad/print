@@ -765,6 +765,7 @@ the pending Start from being sent.
 | `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
 | `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
+| `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
@@ -773,7 +774,7 @@ the pending Start from being sent.
 | `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
-| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
 | `*/input.3mf` or `*/input.stl`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
@@ -971,11 +972,18 @@ and UTC RFC 3339 times. Start
 is the companion's Start-attempt time; end is when it observes the terminal result.
 Duration is elapsed wall-clock seconds, including pauses, and is absent without a start.
 History is polled while the server runs, also on requests and CLI commands. CLI simulation
-results are archived before expired snapshots are removed. A restart preserves history;
-if an attempted job cannot be reconciled during startup's bounded read, a single
-`unresolved_after_restart` record states that uncertainty. This does not change tracked
-machine state, authorize a control, or retry Start. Known active jobs stay tracked through
-normal service expiry until a terminal outcome is observed.
+results are archived before expired snapshots are removed. A restart preserves history.
+
+A print that was started before a restart stays pending while its printer cannot be read:
+switched off, out of reach, or not signed in yet. It gets its real outcome once the printer
+answers, also after more restarts. For a print that finished while its printer could not be
+read, the end time and duration are those of when Print saw the answer. A single
+`unresolved_after_restart` record is written instead when the printer answers but the job
+cannot be matched, or when the printer still cannot be read seven days after Start (and at
+least ten minutes after the current run first looked). A Bambu job that was last seen printing
+stays pending until its printer answers, however long that takes. This does not change tracked machine
+state, authorize a control, or retry Start. Known active jobs stay tracked through normal
+service expiry until a terminal outcome is observed.
 
 Records contain metadata only: no file contents, credentials, confirmation values, backend
 addresses, or local directory paths. Input labels are basenames, limited to 256 bytes;
@@ -2988,6 +2996,76 @@ inputs and in-memory parsing helpers without contacting printers. Coverage inclu
 PrusaLink Digest challenges, Duet session-login replies, and SDCP reply/ack
 envelopes. Repetier API-key reply validation is covered by its existing target. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
+
+## Notifications
+
+`dutchman-print serve` can run a program of yours when a print ends or a printer needs
+attention. This is off unless the config has a `[notify]` table. This example works offline:
+it adds one line to a file for each event. Replace `/home/you` with your own home folder; do not
+use a folder that other people can write to, such as `/tmp`.
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench demo"
+model = "Example printer"
+fail_after_seconds = 5
+
+[notify]
+command = ["/usr/bin/tee", "-a", "/home/you/print-events.jsonl"]
+events = ["done", "failed", "stopped", "attention"]
+timeout_seconds = 10
+```
+
+Start the service with this config, then prepare and start a job through the API or the
+SolidCraft plugin. It fails after five seconds, and a line like this is in the file within
+about ten more:
+
+```json
+{"event":"failed","printer_id":"workbench","printer_name":"Workbench demo","job_name":"bracket.3mf","outcome":"failed","time":"2026-12-23T10:00:00.5Z"}
+```
+
+| Setting | Meaning |
+|---|---|
+| `command` | Required. The program's full path, then its arguments; at most 32 items. Batch files are not supported yet. |
+| `events` | Which events run it; all four when left out. |
+| `timeout_seconds` | How long it may run, 1 to 300; 10 when left out. |
+
+| Event | `outcome` | When |
+|---|---|---|
+| `done` | `done` | The print finished. |
+| `failed` | `failed` | The print failed. |
+| `stopped` | `stopped` or `cancelled` | The print was ended by Stop or Cancel. A job cancelled before Start gives no event. |
+| `attention` | `attention` or `error` | The printer began to report that state. |
+| `attention` | `ended` | The print ended, but Print cannot tell how. Look at the printer. |
+| `attention` | `unresolved_after_restart` | Print lost track of this print around a restart. Look at the printer. |
+
+The program gets the event as one line of JSON on standard input. `job_name` is null when
+unknown, and `time` is UTC. The event has no addresses, keys, serial numbers, or file paths.
+Print starts the program directly, not through a shell. Names appear only in that JSON,
+never in arguments or environment variables. The program does not get the service's own
+`DUTCHMAN_PRINT_` environment variables, and its output is discarded.
+
+Each ended print is announced once, from [print history](#print-history). A print recorded
+while the service was down is announced when it starts again, and prints from before
+notifications were turned on are not. If the service stops while the program is running, the
+program is ended and that event is not sent again. Jobs run from the command line are
+announced by a service that uses the same data folder and has that printer in its config.
+Print looks for changes at the `--clearance-interval-seconds` interval, 5 seconds by default.
+With `attention` in `events` it also reads every printer's status that often.
+
+`attention` runs the program once when the state begins, not on every status read. A printer
+already in that state when Print first sees it gives no event. A failed print can give both
+`failed` and `attention` when the printer also reports an error.
+
+Notifications never delay a print, Stop, Cancel, or shutdown. One program runs at a time for
+each printer and up to 16 events wait; after that the oldest are dropped. A missing program,
+an error exit, or a program that runs too long gives a log line and is not tried again. A
+program that runs too long is ended, on Linux and macOS with the programs it started.
+A damaged `notify.json` is logged, and announcements start again from that moment.
 
 ## Read-only checklist command
 
