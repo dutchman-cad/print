@@ -18,6 +18,8 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::backend::{Backend, Error, Job, Options};
 use crate::confirmation::{Confirmations, Intent};
 use crate::simulated::{Clock, WallClock};
+use crate::slicer_upload::{self, Gate};
+use crate::upload::ModelKind;
 
 /// Upload, storage, expiry, and preparation limits.
 #[derive(Clone, Debug)]
@@ -52,23 +54,35 @@ impl Default for StorageConfig {
 pub struct ServerConfig {
     pub login: Option<(String, String)>,
     pub public_origin: Vec<String>,
+    /// Whether the service listens beyond this computer.
+    pub on_network: bool,
     /// Upload, disk, expiry, and concurrency limits, with Dutchman Web's defaults.
     pub storage: StorageConfig,
     pub clock: Arc<dyn Clock>,
     pub clearance_interval: Duration,
     pub clearance_expiry: Duration,
     pub confirmation_ttl: Duration,
+    /// Runs a program when a print ends; nothing runs without it.
+    pub notify: Option<crate::notify::Settings>,
+    /// Keys for uploads from slicers; none turns those routes off.
+    pub slicer_upload: crate::slicer_upload::Keys,
+    /// Serve the read-only farm page at `/` and `/farm`.
+    pub farm_page: bool,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             login: None,
             public_origin: Vec::new(),
+            on_network: false,
             storage: StorageConfig::default(),
             clock: Arc::new(WallClock),
             clearance_interval: Duration::from_secs(5),
             clearance_expiry: Duration::from_secs(900),
             confirmation_ttl: Duration::from_secs(60),
+            notify: None,
+            slicer_upload: Default::default(),
+            farm_page: true,
         }
     }
 }
@@ -78,11 +92,21 @@ struct Saved {
     options: Options,
     created: Duration,
     preview: Option<PathBuf>,
+    /// The job whose folder holds this copy's files. A job without it has its own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<String>,
+}
+impl Saved {
+    fn folder<'a>(&'a self, id: &'a str) -> &'a str {
+        self.files.as_deref().unwrap_or(id)
+    }
 }
 struct App {
     backend: Arc<crate::safety::Safety>,
     // Stop uses this while the saved files cannot be read: it never reads or writes them.
     stateless: Arc<crate::safety::Safety>,
+    /// Jobs whose direct start is under way. The queue does not take them.
+    starting: std::sync::Mutex<Vec<String>>,
     raw: Arc<dyn Backend>,
     initialized: Mutex<bool>,
     actions: Mutex<()>,
@@ -222,11 +246,24 @@ pub fn router_with_shutdown(
             ),
     );
     safety.monitor();
+    let announces = config.notify.is_some();
+    if let Some(settings) = config.notify.clone() {
+        let interval = config
+            .clearance_interval
+            .clamp(Duration::from_secs(2), Duration::from_secs(30));
+        crate::notify::start(
+            settings,
+            config.storage.data_dir.clone(),
+            &backend,
+            interval,
+        );
+    }
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
         backend: safety.clone(),
         stateless: Arc::new(crate::safety::Safety::new(backend.clone())),
+        starting: Default::default(),
         raw: backend,
         initialized: Mutex::new(false),
         actions: Mutex::new(()),
@@ -241,16 +278,26 @@ pub fn router_with_shutdown(
         queue: Mutex::new(Vec::new()),
     });
     spawn_expiry(&app);
+    if announces {
+        spawn_initialize(&app);
+    }
     let router = Router::new()
         .route("/healthz", get(health))
+        .route("/", get(crate::farm_page::page))
+        .route("/farm", get(crate::farm_page::page))
+        .route("/farm.js", get(crate::farm_page::script))
+        .route("/farm.css", get(crate::farm_page::style))
         .route(
             "/api/v1/queue",
-            get(queue::list)
+            get(queue::list_request)
                 .post(queue::add)
                 .layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/api/v1/queue/proposals", get(queue::proposals))
-        .route("/api/v1/queue/{id}", axum::routing::delete(queue::remove))
+        .route("/api/v1/queue/proposals", get(queue::proposals_request))
+        .route(
+            "/api/v1/queue/{id}",
+            axum::routing::delete(queue::remove_request),
+        )
         .route(
             "/api/v1/queue/{id}/move",
             post(queue::move_entry).layer(DefaultBodyLimit::max(4096)),
@@ -268,7 +315,7 @@ pub fn router_with_shutdown(
             "/api/v1/confirmations",
             post(challenge).layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/api/v1/jobs", post(create))
+        .route("/api/v1/jobs", get(waiting::list).post(create))
         .route("/api/v1/jobs/{id}", get(job))
         .route("/api/v1/jobs/{id}/preview.png", get(preview))
         .route("/api/v1/jobs/{id}/start", post(start))
@@ -277,9 +324,12 @@ pub fn router_with_shutdown(
         .route("/api/v1/printers/{id}/pause", post(pause))
         .route("/api/v1/printers/{id}/resume", post(resume))
         .route("/api/v1/printers/{id}/clear", post(clear))
+        .route("/slicer/api/version", get(slicer_routes::version))
+        .route("/slicer/api/files/local", post(slicer_routes::upload))
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
+        .layer(middleware::from_fn(crate::farm_page::policy))
         .with_state(app);
     (router, safety)
 }
@@ -345,7 +395,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     if matches!(*request.method(), Method::POST | Method::DELETE)
-        && !hardening::allowed_origin(request.headers(), &app.config.public_origin)
+        && !crate::own_names::sent_from_here(request.headers(), &app.config.public_origin)
     {
         return (
             StatusCode::FORBIDDEN,
@@ -353,7 +403,28 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         )
             .into_response();
     }
-    if let Some((user, password)) = &app.config.login {
+    if crate::own_names::plain_form(&request) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            crate::own_names::JSON_ONLY,
+        )
+            .into_response();
+    }
+    let gate = slicer_upload::gate(&app.config.slicer_upload, &mut request);
+    // A printer's key keeps other sites out as a password does.
+    if app.config.login.is_none()
+        && !matches!(gate, Gate::Open | Gate::Closed(..))
+        && !crate::own_names::known(request.headers(), &app.config)
+    {
+        return (StatusCode::FORBIDDEN, crate::own_names::REFUSAL).into_response();
+    }
+    let login = match gate {
+        Gate::Closed(status, message) => return (status, message).into_response(),
+        // A printer's key replaces the login on the two slicer routes, and nowhere else.
+        Gate::Open => None,
+        Gate::Other | Gate::Off => app.config.login.as_ref(),
+    };
+    if let Some((user, password)) = login {
         if !hardening::credentials(request.headers()).is_some_and(|(u, p)| {
             hardening::same(u.as_bytes(), user.as_bytes())
                 & hardening::same(p.as_bytes(), password.as_bytes())
@@ -368,6 +439,20 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             )
                 .into_response();
         }
+    }
+    if matches!(gate, Gate::Off) {
+        return (
+            StatusCode::NOT_FOUND,
+            "Uploads from slicers are turned off. To turn them on, add [slicer_upload] to Print's config; see Upload from a slicer in docs/print.md.",
+        )
+            .into_response();
+    }
+    // The page needs none of the saved files, so it opens even when they cannot be read.
+    if crate::farm_page::owns(request.uri().path()) {
+        return match crate::farm_page::blocked(&app.config) {
+            Some(response) => response,
+            None => next.run(request).await,
+        };
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -438,8 +523,9 @@ async fn initialize(app: &App) -> Result<(), Problem> {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
                     serde_json::from_slice(&bytes).map_err(|_| saved_state_error())?;
-                for id in saved.keys() {
+                for (id, job) in &saved {
                     crate::validate_job_id(id).map_err(internal)?;
+                    crate::validate_job_id(job.folder(id)).map_err(internal)?;
                 }
                 *app.saved.lock().await = saved;
             }
@@ -448,9 +534,36 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         }
         *app.queue.lock().await = queue::load(app).await?;
         app.backend.poll_history_best_effort(true).await;
+        // Listed before the first upload can make a folder; removed without holding up Stop.
+        let data = app.config.storage.data_dir.clone();
+        // A slow disk leaves them for the next start instead of holding up the first request.
+        let listing = tokio::task::spawn_blocking(move || job_folders::orphans(&data));
+        let orphans = match tokio::time::timeout(Duration::from_secs(2), listing).await {
+            Ok(Ok(orphans)) => orphans,
+            _ => Vec::new(),
+        };
+        tokio::task::spawn_blocking(move || {
+            for folder in orphans {
+                job_folders::remove(&folder);
+            }
+        });
         *initialized = true;
     }
     Ok(())
+}
+/// Saved jobs normally load with the first request. Announcing a print that ended while the
+/// service was down cannot wait for one.
+fn spawn_initialize(app: &Shared) {
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Some(app) = weak.upgrade() {
+            if initialize(&app).await.is_ok() {
+                break;
+            }
+            drop(app);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
 }
 fn spawn_expiry(app: &Shared) {
     // Expiry shares queue membership locking, so queued inputs cannot be deleted
@@ -499,6 +612,10 @@ async fn save_state(app: &App) -> Result<(), Problem> {
         .save(&app.config.storage.data_dir.join("safety.json"))
         .await
         .map_err(internal)?;
+    write_saved(app).await
+}
+/// The caller holds the `actions` lock.
+async fn write_saved(app: &App) -> Result<(), Problem> {
     let saved = app.saved.lock().await;
     let bytes = serde_json::to_vec(&*saved).map_err(internal)?;
     crate::safety::write_state(&app.config.storage.data_dir.join("saved.json"), &bytes)
@@ -583,10 +700,22 @@ async fn expire(app: &App) -> Result<(), Problem> {
         app.expiry_dirty
             .store(true, std::sync::atomic::Ordering::SeqCst);
         app.backend.forget(&id).await.map_err(backend_error)?;
-        let _ = tokio::fs::remove_dir_all(
-            crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?,
-        )
-        .await;
+        // Copies share one folder: the last job that uses it takes it along. The held queue
+        // lock keeps new copies from being added meanwhile.
+        let unused = {
+            let saved = app.saved.lock().await;
+            let folder = saved.get(&id).map_or(id.as_str(), |job| job.folder(&id));
+            let shared = saved
+                .iter()
+                .any(|(other, job)| *other != id && job.folder(other) == folder);
+            (!shared).then(|| folder.to_owned())
+        };
+        if let Some(folder) = unused {
+            let _ = tokio::fs::remove_dir_all(
+                crate::job_dir(&app.config.storage.data_dir, &folder).map_err(internal)?,
+            )
+            .await;
+        }
         app.saved.lock().await.remove(&id);
     }
     Ok(())
@@ -613,8 +742,14 @@ fn printer_reports(
     printers
         .into_iter()
         .map(|printer| {
+            let tracked = app.raw.tracked_job(&printer);
             serde_json::to_value(printer)
-                .map(|report| with_save_health(app, report))
+                .map(|mut report| {
+                    if let (Some(id), Some(object)) = (tracked, report.as_object_mut()) {
+                        object.insert("tracked_job_id".into(), id.into());
+                    }
+                    with_save_health(app, report)
+                })
                 .map_err(internal)
         })
         .collect::<Result<Vec<_>, _>>()
@@ -664,6 +799,11 @@ async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<J
     Ok(Json(app.backend.job(&id).await.map_err(backend_error)?))
 }
 async fn create(State(app): State<Shared>, request: Request) -> Result<impl IntoResponse, Problem> {
+    let job = create_job(&app, request).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+/// Receives, checks, and prepares one job. A refused or dropped upload leaves no folder.
+async fn create_job(app: &Shared, request: Request) -> Result<Job, Problem> {
     if app.saved.lock().await.len() >= 5000 {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
@@ -691,18 +831,25 @@ async fn create(State(app): State<Shared>, request: Request) -> Result<impl Into
     })?;
     let id = crate::new_job_id().map_err(internal)?;
     let dir = crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?;
-    tokio::fs::create_dir(&dir).await.map_err(internal)?;
-    let result = create_in(&app, &id, &dir, request).await;
+    let folder = job_folders::Unfinished::new(app.clone(), &id, &dir);
+    folder.make().await.map_err(internal)?;
+    let result = create_in(app, &id, &dir, request, &folder).await;
     if result.is_err() {
         let _ = app.backend.forget(&id).await;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let removed = dir.clone();
+        let _ = tokio::task::spawn_blocking(move || job_folders::remove(&removed)).await;
     }
-    result.map(|job| (StatusCode::CREATED, Json(job)))
+    folder.keep();
+    result
 }
-fn too_big() -> Problem {
+fn too_big(model: ModelKind) -> Problem {
     (
         StatusCode::PAYLOAD_TOO_LARGE,
-        "The upload is too big. Choose a smaller 3MF file.".into(),
+        format!(
+            "The upload is too big. Choose a smaller {} file.",
+            model.label()
+        )
+        .into(),
     )
 }
 
@@ -713,7 +860,7 @@ fn job_field(
 ) -> Result<(), Problem> {
     if !matches!(
         key.as_str(),
-        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name"
+        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate"
     ) || fields.contains_key(&key)
     {
         return Err(bad("Use each documented job field once."));
@@ -757,27 +904,22 @@ fn upload_error(error: &axum::extract::multipart::MultipartError, message: &str)
 fn upload_name(original: &str) -> String {
     let name = upload::safe_name(original);
     let original = original.trim();
-    let ending = original
-        .len()
-        .checked_sub(4)
-        .and_then(|at| original.split_at_checked(at))
-        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"));
-    match ending {
-        Some((stem, ending)) if original.chars().count() > 196 => {
-            let stem: String = upload::safe_name(stem).chars().take(196).collect();
-            format!("{stem}{ending}")
-        }
-        _ => name,
+    let (stem, ending) = crate::upload::split_ending(original);
+    if ending.is_empty() || original.chars().count() <= 196 {
+        return name;
     }
+    let stem: String = upload::safe_name(stem).chars().take(196).collect();
+    format!("{stem}{ending}")
 }
 
 async fn create_in(
     app: &App,
     id: &str,
     dir: &std::path::Path,
-    request: Request,
+    mut request: Request,
+    folder: &Arc<job_folders::Unfinished>,
 ) -> Result<Job, Problem> {
-    let path = dir.join("input.3mf");
+    let mut slicer = request.extensions_mut().remove::<slicer_upload::Form>();
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -786,13 +928,27 @@ async fn create_in(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let raw = matches!(
-        content_type.as_str(),
-        "model/3mf" | "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
-    );
+    let raw = match content_type.as_str() {
+        "model/3mf" | "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" => {
+            Some(ModelKind::ThreeMf)
+        }
+        "model/stl" => Some(ModelKind::Stl),
+        "text/x.gcode" => Some(ModelKind::Gcode),
+        "application/x-bgcode" => Some(ModelKind::Bgcode),
+        _ => None,
+    };
+    if slicer.is_some() && content_type != "multipart/form-data" {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send the sliced file as multipart/form-data, in a field named file.".into(),
+        ));
+    }
+    // A form names its file later.
+    let mut model = raw.unwrap_or(ModelKind::ThreeMf);
+    let mut path = dir.join(model.file_name());
     let mut fields = HashMap::new();
     let mut filename = None;
-    if raw {
+    if raw.is_some() {
         let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
             .map_err(|_| bad("Cannot read the job query fields."))?;
         for (key, value) in query {
@@ -807,18 +963,18 @@ async fn create_in(
             if let Ok(chunk) = frame.into_data() {
                 total = total.saturating_add(chunk.len() as u64);
                 if total > app.config.storage.max_upload {
-                    return Err(too_big());
+                    return Err(too_big(model));
                 }
                 file.write_all(&chunk).await.map_err(internal)?;
             }
         }
         file.flush().await.map_err(internal)?;
-        filename = Some("input.3mf".to_owned());
+        filename = Some(model.file_name().to_owned());
     } else {
         if content_type != "multipart/form-data" {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send a 3MF body with Content-Type: model/3mf, or use multipart/form-data.".into(),
+                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, binary G-code with Content-Type: application/x-bgcode, or use multipart/form-data.".into(),
             ));
         }
         let mut form = Multipart::from_request(request, &())
@@ -840,12 +996,10 @@ async fn create_in(
                         .file_name()
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
                 );
-                if !std::path::Path::new(&name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
-                {
-                    return Err(bad("Choose one .3mf file."));
-                }
+                let named = std::path::Path::new(&name);
+                model = ModelKind::from_name(named)
+                    .ok_or_else(|| bad("Choose one .3mf, .stl, .gcode, or .bgcode file."))?;
+                path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
                 while let Some(chunk) = field
@@ -855,7 +1009,7 @@ async fn create_in(
                 {
                     total = total.saturating_add(chunk.len() as u64);
                     if total > app.config.storage.max_upload {
-                        return Err(too_big());
+                        return Err(too_big(model));
                     }
                     file.write_all(&chunk).await.map_err(internal)?;
                 }
@@ -872,11 +1026,20 @@ async fn create_in(
                     }
                     bytes.extend_from_slice(&chunk);
                 }
+                if let Some(form) = slicer.as_mut() {
+                    form.field(&key, &bytes);
+                    continue;
+                }
                 let value =
                     String::from_utf8(bytes).map_err(|_| bad("Use plain UTF-8 job fields."))?;
                 job_field(&mut fields, key, value)?;
             }
         }
+    }
+    if let Some(form) = &slicer {
+        form.check_start()
+            .map_err(|message| (StatusCode::CONFLICT, message.into()))?;
+        fields.insert("printer".into(), form.printer.clone());
     }
     let name = fields
         .remove("name")
@@ -888,22 +1051,54 @@ async fn create_in(
     let printer = fields
         .remove("printer")
         .ok_or_else(|| bad("Choose a printer."))?;
-    let checked = path.clone();
-    let scratch = dir.join("check");
-    let limits = app.config.storage.zip;
-    tokio::task::spawn_blocking(move || {
-        crate::upload::check_3mf_for_service(&checked, &scratch, limits)
-    })
-    .await
-    .map_err(internal)?
-    .map_err(validation_error)?;
     let options = Options {
         name: Some(name),
         printer_profile: fields.remove("printer_profile"),
         print_profile: fields.remove("print_profile"),
         filament_profile: fields.remove("filament_profile"),
+        plate: fields
+            .remove("plate")
+            .map(|value| crate::sliced::plate_field(&value))
+            .transpose()
+            .map_err(bad)?,
     };
-    let _run = app.runs.acquire().await.map_err(internal)?;
+    if slicer.is_some() {
+        let takes_gcode = app.backend.check_gcode(&printer, &options).is_ok();
+        slicer_upload::Form::check_kind(model, takes_gcode).map_err(bad)?;
+    }
+    match model {
+        ModelKind::ThreeMf => Ok(()),
+        ModelKind::Stl => app.backend.check_stl(&printer, &options),
+        ModelKind::Gcode => app.backend.check_gcode(&printer, &options),
+        ModelKind::Bgcode => app.backend.check_bgcode(&printer, &options),
+    }
+    .map_err(backend_error)?;
+    let checked = path.clone();
+    let scratch = dir.join("check");
+    let limits = app.config.storage.zip;
+    let writing = folder.clone();
+    // Unpacked binary G-code is large, so its run starts before the file is unpacked.
+    let run = match model {
+        ModelKind::Bgcode => Some(app.runs.acquire().await.map_err(internal)?),
+        _ => None,
+    };
+    let turn = crate::upload::unpack_turn(model).await;
+    tokio::task::spawn_blocking(move || {
+        let _writing = writing;
+        let _turn = turn;
+        crate::upload::check_model_for_service(model, &checked, &scratch, limits)?;
+        if slicer.is_some() {
+            slicer_upload::Form::check_sliced(model, &checked)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(internal)?
+    .map_err(validation_error)?;
+    let _run = match run {
+        Some(run) => run,
+        None => app.runs.acquire().await.map_err(internal)?,
+    };
     let estimate = app
         .backend
         .prepare(id, &path, &printer, options.clone())
@@ -915,33 +1110,7 @@ async fn create_in(
             .await
             .map_err(backend_error)?;
     }
-    let preview = if let Some(source) = estimate.preview {
-        use tokio::io::AsyncReadExt as _;
-        // A backend preview must never invalidate an already prepared job.
-        let target = dir.join("preview.png");
-        let copied = async {
-            let file = tokio::fs::File::open(source).await.ok()?;
-            if file.metadata().await.ok()?.len() > 16 << 20 {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            file.take((16 << 20) + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .ok()?;
-            if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return None;
-            }
-            tokio::fs::write(&target, bytes).await.ok()?;
-            Some(target)
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(2), copied)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
+    let preview = keep_preview(estimate.preview, dir).await;
 
     let mut saved = app.saved.lock().await;
     if saved.len() >= 5000 {
@@ -956,20 +1125,51 @@ async fn create_in(
             created: app.config.clock.now(),
             preview,
             options,
+            files: None,
         },
     );
     drop(saved);
+    folder.keep();
     checkpoint(app).await?;
     app.backend.job(id).await.map_err(backend_error)
 }
 
+/// Keeps a prepared job's preview image in its folder, or none when it cannot be read.
+async fn keep_preview(source: Option<PathBuf>, dir: &std::path::Path) -> Option<PathBuf> {
+    use tokio::io::AsyncReadExt as _;
+    let source = source?;
+    // A backend preview must never invalidate an already prepared job.
+    let target = dir.join("preview.png");
+    let copied = async {
+        let file = tokio::fs::File::open(source).await.ok()?;
+        if file.metadata().await.ok()?.len() > 16 << 20 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take((16 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .ok()?;
+        if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        tokio::fs::write(&target, bytes).await.ok()?;
+        Some(target)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), copied)
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn preview(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response, Problem> {
     let saved = app.saved.lock().await;
-    saved
+    let folder = saved
         .get(&id)
-        .and_then(|saved| saved.preview.as_ref())
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "This job has no preview.".into()))?;
-    let path = crate::job_dir(&app.config.storage.data_dir, &id)
+        .filter(|saved| saved.preview.is_some())
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "This job has no preview.".into()))?
+        .folder(&id);
+    let path = crate::job_dir(&app.config.storage.data_dir, folder)
         .map_err(bad)?
         .join("preview.png");
     let metadata = tokio::fs::metadata(&path).await.map_err(internal)?;
@@ -1126,8 +1326,42 @@ async fn start(
             "This job belongs to the queue. Use queue dispatch.".into(),
         ));
     }
+    // Claimed before the queue is free again, so a job is never queued and started at once.
+    let _claim = Starting::new(&app, &id);
     drop(queue);
     action(&app, &id, headers, request, "start").await
+}
+/// A direct start under way, until it is answered or its request goes away.
+struct Starting {
+    app: Shared,
+    id: String,
+}
+impl Starting {
+    fn new(app: &Shared, id: &str) -> Self {
+        app.starting().push(id.into());
+        Self {
+            app: app.clone(),
+            id: id.into(),
+        }
+    }
+}
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let mut starting = self.app.starting();
+        if let Some(at) = starting.iter().position(|id| *id == self.id) {
+            starting.swap_remove(at);
+        }
+    }
+}
+impl App {
+    fn starting(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.starting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn is_starting(&self, id: &str) -> bool {
+        self.starting().iter().any(|started| started == id)
+    }
 }
 async fn cancel(
     State(app): State<Shared>,
@@ -1178,16 +1412,14 @@ async fn stop(
         .job_id
         .as_deref()
         .ok_or_else(|| bad("Read a live job before stopping."))?;
-    let name = observed
-        .job_name
-        .as_deref()
-        .ok_or_else(|| bad("Read a live job before stopping."))?;
+    let name = observed.job_name.as_deref().unwrap_or_default();
     if unreadable {
         // Save nothing: that would replace the files someone has to repair.
         let stopped = app
             .stateless
             .stop(&id, identity, name, observed.job_path.as_deref())
             .await;
+        crate::log_stop(&id, stopped.is_ok()).await;
         return Ok(Json(stopped.map_err(backend_error)?));
     }
     let result = app
@@ -1195,6 +1427,7 @@ async fn stop(
         .stop(&id, identity, name, observed.job_path.as_deref())
         .await;
     let saved = action_checkpoint(&app, "stop").await;
+    crate::log_stop(&id, result.is_ok()).await;
     let printer = result.map_err(backend_error)?;
     saved.map_err(|_| sent_action_save_error("stop"))?;
     Ok(Json(printer))
@@ -1258,8 +1491,14 @@ async fn history_summary(
     ))
 }
 
+#[path = "job_folders.rs"]
+mod job_folders;
 #[path = "queue.rs"]
 mod queue;
+#[path = "slicer_routes.rs"]
+mod slicer_routes;
+#[path = "waiting.rs"]
+mod waiting;
 
 #[doc(hidden)]
 pub fn fuzz_queue(bytes: &[u8]) {
@@ -1291,6 +1530,12 @@ mod coverage_tests {
         fuzz_headers(&[]);
     }
 
+    /// A test keeps its own folder.
+    fn kept(app: &Shared, dir: &tempfile::TempDir) -> Arc<job_folders::Unfinished> {
+        let folder = job_folders::Unfinished::new(app.clone(), "synthetic", dir.path());
+        folder.keep();
+        folder
+    }
     pub(super) fn app(dir: &std::path::Path) -> Shared {
         app_with(dir, Arc::new(crate::backend::coverage_tests::Bare))
     }
@@ -1298,6 +1543,7 @@ mod coverage_tests {
         Arc::new(App {
             backend: Arc::new(crate::safety::Safety::new(raw.clone())),
             stateless: Arc::new(crate::safety::Safety::new(raw.clone())),
+            starting: Default::default(),
             raw,
             initialized: Mutex::new(true),
             actions: Mutex::new(()),
@@ -1347,6 +1593,7 @@ mod coverage_tests {
                     options: Options::default(),
                     created: Duration::ZERO,
                     preview: None,
+                    files: None,
                 },
             );
         }
@@ -1354,6 +1601,73 @@ mod coverage_tests {
         let saved = app.saved.lock().await;
         assert!(!saved.contains_key(&"d".repeat(32)));
         assert!(saved.contains_key(&"e".repeat(32)));
+    }
+    /// The sender can go away in the very moment the folder is being made.
+    #[test]
+    fn an_upload_dropped_while_its_folder_is_made_leaves_no_folder() {
+        // One thread for file work, so that the test decides when the folder is made.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let data = tempfile::tempdir().unwrap();
+            let config = toml::from_str(
+                "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+            )
+            .unwrap();
+            let clock = Arc::new(crate::simulated::SystemClock::default());
+            let raw = Arc::new(crate::simulated::Simulated::new(config, clock).unwrap());
+            let app = app_with(data.path(), raw);
+            let id = "b".repeat(32);
+            let dir = data.path().join(&id);
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || wait.recv());
+            let folder = job_folders::Unfinished::new(app, &id, &dir);
+            let making = tokio::spawn(async move { folder.make().await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            making.abort();
+            assert!(making.await.unwrap_err().is_cancelled());
+            assert!(!dir.exists());
+            go.send(()).unwrap();
+            busy.await.unwrap().unwrap();
+            // This runs after the folder was made.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            let gone = async {
+                while dir.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), gone)
+                .await
+                .expect("the folder stayed");
+        });
+    }
+    #[tokio::test]
+    async fn binary_gcode_takes_its_run_before_it_is_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = toml::from_str(
+            "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+        )
+        .unwrap();
+        let clock = Arc::new(crate::simulated::SystemClock::default());
+        let raw = Arc::new(crate::simulated::Simulated::new(config, clock).unwrap());
+        let app = app_with(dir.path(), raw);
+        let run = app.runs.acquire().await.unwrap();
+        let request = Request::builder()
+            .uri("/?printer=demo")
+            .header(header::CONTENT_TYPE, "application/x-bgcode")
+            .body(axum::body::Body::from("GCDE"))
+            .unwrap();
+        let id = "a".repeat(32);
+        let folder = kept(&app, &dir);
+        let mut create = std::pin::pin!(create_in(&app, &id, dir.path(), request, &folder));
+        // The broken file is not even read while every run is taken.
+        let wait = Duration::from_millis(200);
+        assert!(tokio::time::timeout(wait, &mut create).await.is_err());
+        drop(run);
+        assert_eq!(create.await.err().unwrap().0, StatusCode::BAD_REQUEST);
     }
     #[tokio::test]
     async fn truncated_multipart_fields_report_read_failures() {
@@ -1372,9 +1686,15 @@ mod coverage_tests {
                     "--test\r\nContent-Disposition: form-data; {disposition}\r\n\r\ntruncated"
                 )))
                 .unwrap();
-            let error = create_in(&app, &"a".repeat(32), dir.path(), request)
-                .await
-                .unwrap_err();
+            let error = create_in(
+                &app,
+                &"a".repeat(32),
+                dir.path(),
+                request,
+                &kept(&app, &dir),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(error, bad(message));
             assert!(app.saved.lock().await.is_empty());
         }
@@ -1432,6 +1752,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: app.config.clock.now(),
                 preview: None,
+                files: None,
             },
         );
         if action_name == "cancel" {
@@ -1650,6 +1971,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let guard = app.expiring.lock().await;
@@ -1671,6 +1993,7 @@ mod coverage_tests {
                     options: Options::default(),
                     created: Duration::ZERO,
                     preview: None,
+                    files: None,
                 },
             );
         }
@@ -1700,9 +2023,15 @@ mod coverage_tests {
                 .body(axum::body::Body::from(body))
                 .unwrap();
             assert_eq!(
-                create_in(&app, &"a".repeat(32), dir.path(), request)
-                    .await
-                    .unwrap_err(),
+                create_in(
+                    &app,
+                    &"a".repeat(32),
+                    dir.path(),
+                    request,
+                    &kept(&app, &dir)
+                )
+                .await
+                .unwrap_err(),
                 bad(message)
             );
             assert!(app.saved.lock().await.is_empty());

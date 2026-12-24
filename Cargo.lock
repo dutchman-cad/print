@@ -389,7 +389,9 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
+ "crc32fast",
  "dutchman-serve",
+ "flate2",
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
@@ -413,6 +415,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "tower",
+ "winapi-util",
  "x509-parser",
  "zip",
 ]
@@ -1663,6 +1666,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,7 +1,17 @@
 //! External slicer commands. Presets belong to the installed slicer.
 
+pub(crate) mod cura;
+mod failure;
+mod flatpak;
+mod orca;
 #[doc(hidden)]
 pub mod output;
+mod parts;
+mod placement;
+pub(crate) mod presence;
+mod printer_model;
+pub mod profiles;
+mod vendor;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -12,15 +22,19 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::backend::{Estimate, Options};
+use crate::upload::ModelKind;
+
+/// Refused wherever a preset name meets Cura: at load, for a job, and before slicing.
+pub(crate) const CURA_NAMES: &str = "Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.";
 
 // process_group(0) makes the child's PID its group ID. Keep this independent
 // of Child::id(), which becomes None after wait reaps a wrapper that exited.
 #[cfg(unix)]
-struct SlicerGroup(Option<rustix::process::Pid>);
+pub(crate) struct SlicerGroup(Option<rustix::process::Pid>);
 
 #[cfg(unix)]
 impl SlicerGroup {
-    fn new(child: &tokio::process::Child) -> Self {
+    pub(crate) fn new(child: &tokio::process::Child) -> Self {
         Self(child.id().filter(|id| *id > 1).and_then(|id| {
             i32::try_from(id)
                 .ok()
@@ -28,7 +42,12 @@ impl SlicerGroup {
         }))
     }
 
-    fn kill(&mut self) {
+    /// Leaves the group alone: its leader finished, so its ID may be used again.
+    pub(crate) fn release(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn kill(&mut self) {
         if let Some(pid) = self.0.take() {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
@@ -93,6 +112,30 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Refuses an STL when a setting only a 3MF project could supply has no preset. Cura
+    /// takes every setting from its definition and settings files, which are always set.
+    pub(crate) fn check_stl(
+        &self,
+        printer: &crate::config::Printer,
+        options: &Options,
+    ) -> Result<(), String> {
+        if self.kind == "cura" {
+            return Ok(());
+        }
+        let missing: Vec<_> = ["printer_profile", "print_profile", "filament_profile"]
+            .into_iter()
+            .zip(profiles(printer, options))
+            .filter_map(|(name, profile)| profile.is_none().then_some(name))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "An STL has no print settings, and this printer has no {}. Set it in the configuration or for this job, or choose a .3mf file.",
+            missing.join(", ")
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +147,8 @@ pub enum OutputKind {
 pub struct Prepared {
     pub path: PathBuf,
     pub estimate: Estimate,
+    /// The plate of a 3MF that was read, which is the plate to start.
+    pub plate: u32,
 }
 
 pub struct Slicer {
@@ -111,11 +156,29 @@ pub struct Slicer {
     executable: PathBuf,
 }
 
+/// The advice inside a slicer error, which has no profile name and no path. A real printer's
+/// refusal shows only this part of the error.
+pub(crate) fn advice_in(error: &str) -> Option<&'static str> {
+    orca::public(error).or_else(|| failure::public(error))
+}
+
 impl Slicer {
     pub fn new(config: Config) -> Result<Self, String> {
         config.validate()?;
         let executable = executable(&config)?;
         Ok(Self { config, executable })
+    }
+
+    /// What tells this setup apart when it has no preset names.
+    pub(crate) fn setup(&self) -> Option<String> {
+        cura::setup(&self.config)
+    }
+    pub(crate) fn check_stl(
+        &self,
+        printer: &crate::config::Printer,
+        options: &Options,
+    ) -> Result<(), String> {
+        self.config.check_stl(printer, options)
     }
 
     /// Runs in the input's private job folder. The caller chooses the printer's file kind.
@@ -137,9 +200,22 @@ impl Slicer {
         {
             crate::backend::validate_profile_name(name)?;
         }
-        let input =
-            std::fs::canonicalize(input).map_err(|e| format!("Cannot locate the 3MF: {e}"))?;
-        let folder = input.parent().ok_or("Choose a 3MF in a job folder.")?;
+        let model = ModelKind::from_name(input).unwrap_or(ModelKind::ThreeMf);
+        if model == ModelKind::Stl {
+            self.check_stl(printer, options)?;
+            // Only Orca writes the sliced 3MF itself. The others need the input's 3MF parts.
+            if kind == OutputKind::ThreeMf && self.config.kind != "orcaslicer" {
+                return Err(format!(
+                    "Making a sliced 3MF from an STL is not supported yet with {}. Choose a .3mf file or use orcaslicer.",
+                    self.config.kind
+                ));
+            }
+        }
+        let input = std::fs::canonicalize(input)
+            .map_err(|e| format!("Cannot locate the {}: {e}", model.label()))?;
+        let folder = input
+            .parent()
+            .ok_or_else(|| format!("Choose {} in a job folder.", model.a_label()))?;
         let gcode = folder.join("sliced.gcode");
         let archive = folder.join("sliced.3mf");
         if input.file_name().is_some_and(|name| {
@@ -149,52 +225,76 @@ impl Slicer {
             return Err("Choose an input filename other than sliced.3mf or sliced.gcode.".into());
         }
         // A successful command must create fresh output, including on retries.
-        for path in [&gcode, &archive, &folder.join("preview.png")] {
+        let settings = folder.join(parts::SETTINGS);
+        for path in [&gcode, &archive, &folder.join("preview.png"), &settings] {
             match std::fs::remove_file(path) {
                 Ok(()) => (),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                 Err(e) => return Err(format!("Cannot clear slicer output: {e}")),
             }
         }
-        let mut command = tokio::process::Command::new(&self.executable);
-        command
-            .current_dir(folder)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(datadir) = &self.config.datadir {
-            command.arg(flag_value("--datadir", absolute(datadir)?));
-        }
-        let profiles = [
-            options
-                .printer_profile
-                .as_ref()
-                .or(printer.printer_profile.as_ref()),
-            options
-                .print_profile
-                .as_ref()
-                .or(printer.print_profile.as_ref()),
-            options
-                .filament_profile
-                .as_ref()
-                .or(printer.filament_profile.as_ref()),
-        ];
-        if self.config.kind == "prusaslicer" {
+        let datadir = self.config.datadir.as_deref().map(absolute).transpose()?;
+        let shared: Vec<&Path> = std::iter::once(folder).chain(datadir.as_deref()).collect();
+        let start = || {
+            let mut command = flatpak::command(&self.executable, &shared);
             command
-                .args(["--export-gcode", "--no-binary-gcode"])
-                .arg(flag_value("--output", &gcode));
-            for (flag, name) in ["--printer-profile", "--print-profile", "--material-profile"]
+                .current_dir(folder)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(datadir) = &datadir {
+                command.arg(flag_value("--datadir", datadir));
+            }
+            #[cfg(unix)]
+            command.process_group(0);
+            command
+        };
+        let mut command = start();
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_seconds);
+        let profiles = profiles(printer, options);
+        let mut survey = None;
+        if self.config.kind == "prusaslicer" {
+            let names: Vec<_> = ["--printer-profile", "--print-profile", "--material-profile"]
                 .into_iter()
                 .zip(profiles)
-            {
-                if let Some(name) = name {
-                    command.arg(format!("{flag}={name}"));
+                .filter_map(|(flag, name)| Some(format!("{flag}={}", name?)))
+                .collect();
+            command
+                .args(["--export-gcode", "--no-binary-gcode"])
+                .arg(flag_value("--output", &gcode))
+                .args(&names);
+            if model == ModelKind::ThreeMf {
+                let mut ask = start();
+                ask.args(&names)
+                    .arg(flag_value("--save", &settings))
+                    .arg("--info")
+                    .arg(&input);
+                let (status, list, err) = self.run(&mut ask, deadline, parts::MAX_LIST).await?;
+                let (model, saved) = (input.clone(), settings.clone());
+                let (placed, wanted, center, list) = tokio::task::spawn_blocking(move || {
+                    let center = parts::center(&saved);
+                    let _ = std::fs::remove_file(&saved);
+                    let wanted = parts::wanted(&list, &model);
+                    (parts::placed(&model), wanted, center, list)
+                })
+                .await
+                .map_err(|_| "Cannot read the model.".to_string())?;
+                if !status.success() && !placed {
+                    // Without an answer, a lost part would not be noticed.
+                    return Err(failure::failed(&self.config.kind, status, &list, &err));
                 }
+                let center = center.filter(|_| !placed);
+                if let Some(center) = &center {
+                    command.arg(format!("--center={center}"));
+                }
+                let wanted = wanted.filter(|_| status.success());
+                survey = Some((wanted, placed, center.is_some()));
             }
         } else if self.config.kind == "cura" {
             if profiles.iter().any(|profile| profile.is_some()) {
-                return Err("Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.".into());
+                return Err(CURA_NAMES.into());
             }
             command.arg("slice");
             for path in self.config.definition.iter().chain(&self.config.settings) {
@@ -220,12 +320,7 @@ impl Slicer {
                     })
                     .await
                     .map_err(|_| "Cannot search Orca presets.".to_string())??;
-                    if path.to_string_lossy().contains(';') {
-                        return Err(
-                            "Orca preset paths cannot contain semicolons. Move slicer.datadir."
-                                .into(),
-                        );
-                    }
+                    refuse_semicolon(&path)?;
                     if category == "filament" {
                         command.arg(flag_value("--load-filaments", path));
                     } else {
@@ -247,9 +342,95 @@ impl Slicer {
                 .args(["--slice=0", "--export-3mf=sliced.3mf"])
                 .arg(flag_value("--outputdir", folder));
         }
-        #[cfg(unix)]
-        command.process_group(0);
         command.arg(&input);
+        let orca = self.config.kind == "orcaslicer";
+        let mut newer = false;
+        let mut again = true;
+        loop {
+            let (status, out, err) = self.run(&mut command, deadline, 8192).await?;
+            if status.success() {
+                if !orca && !gcode.exists() {
+                    return Err(failure::no_output(&self.config.kind, &out, &err));
+                }
+                break;
+            }
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            let (all_out, all_err) = (text(&out), text(&err));
+            // Neither refusal has sliced anything yet, so running it once more is safe.
+            if orca && !newer && orca::newer_project(&all_out) {
+                newer = true;
+                command.arg(orca::ALLOW_NEWER);
+                continue;
+            }
+            if orca && again && orca::never_started(&all_out, &all_err) {
+                again = false;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            return Err(failure::failed(&self.config.kind, status, &out, &err));
+        }
+        let (mut prepared, plates, checked, raised) = tokio::task::spawn_blocking(move || {
+            let raised = (model == ModelKind::ThreeMf)
+                .then(|| placement::note(&input))
+                .flatten();
+            if !orca {
+                let mut notes = Vec::new();
+                if let Some((wanted, placed, centered)) = survey {
+                    let printed = std::fs::File::open(&gcode)
+                        .and_then(parts::counts)
+                        .map_err(|e| format!("Cannot read or save slicer output: {e}"))?
+                        .parts;
+                    notes.extend(parts::compare("PrusaSlicer", wanted, printed, placed)?);
+                    notes.extend(centered.then(parts::centered_note));
+                } else if model == ModelKind::ThreeMf {
+                    // CuraEngine is not asked about the parts.
+                    notes.extend(parts::compare("CuraEngine", None, None, true)?);
+                }
+                let prepared = output::finish(&input, &gcode, &archive, kind, false)?;
+                return Ok((prepared, 1, notes, raised));
+            }
+            // The first plate can be empty, and then has no G-code.
+            let plates = output::sliced_plates(&archive)?;
+            let plate = plates.first().copied().unwrap_or(1);
+            let mut notes = Vec::new();
+            if model == ModelKind::ThreeMf {
+                let (wanted, printed) = parts::plated(&input, &archive);
+                let placed = parts::placed(&input);
+                notes.extend(parts::compare("OrcaSlicer", wanted, printed, placed)?);
+            }
+            let prepared = output::finish_plate(&input, &gcode, &archive, kind, true, plate)?;
+            Ok::<_, String>((prepared, plates.len(), notes, raised))
+        })
+        .await
+        .map_err(|_| "Cannot read slicer output.".to_string())??;
+        if model == ModelKind::Stl {
+            prepared.estimate.note = Some("STL files have no units or print settings: millimetres are assumed, and all settings come from the slicer presets.".into());
+        }
+        for note in [
+            (plates > 1).then(|| orca::plates_note(plates, prepared.plate)),
+            newer.then(orca::newer_note),
+            raised,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(checked)
+        {
+            let all = prepared.estimate.note.get_or_insert_with(String::new);
+            if !all.is_empty() {
+                all.push(' ');
+            }
+            all.push_str(&note);
+        }
+        Ok(prepared)
+    }
+
+    /// Runs the slicer once and returns its exit status and the end of its two outputs.
+    async fn run(
+        &self,
+        command: &mut tokio::process::Command,
+        deadline: tokio::time::Instant,
+        keep: usize,
+    ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Cannot run slicer: {e}. Set slicer.path to its executable."))?;
@@ -262,7 +443,8 @@ impl Slicer {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let run = async {
-            let (stdout, stderr) = tokio::join!(tail(stdout, &mut out), tail(stderr, &mut err));
+            let (stdout, stderr) =
+                tokio::join!(tail(stdout, &mut out, keep), tail(stderr, &mut err, keep));
             // Wait last: until then the system cannot give the slicer's process ID, and so
             // its group ID, to another program, and the cleanup below can only reach it.
             let status = child.wait().await;
@@ -270,12 +452,7 @@ impl Slicer {
             stderr?;
             status.map_err(|e| format!("Cannot wait for slicer: {e}"))
         };
-        let status = match tokio::time::timeout(
-            Duration::from_secs(self.config.timeout_seconds),
-            run,
-        )
-        .await
-        {
+        let status = match tokio::time::timeout_at(deadline, run).await {
             Ok(result) => result?,
             Err(_) => {
                 #[cfg(unix)]
@@ -291,23 +468,38 @@ impl Slicer {
         };
         #[cfg(unix)]
         {
-            group.0 = None;
+            group.release();
         }
-        if !status.success() {
-            return Err(format!(
-                "Slicer failed ({status}). Check its profiles.\nstdout:\n{}\nstderr:\n{}",
-                last_lines(&out),
-                last_lines(&err)
-            ));
-        }
-        let orca = self.config.kind == "orcaslicer";
-        tokio::task::spawn_blocking(move || output::finish(&input, &gcode, &archive, kind, orca))
-            .await
-            .map_err(|_| "Cannot read slicer output.".to_string())?
+        Ok((status, out, err))
     }
 }
 
-async fn tail(mut reader: impl AsyncRead + Unpin, result: &mut Vec<u8>) -> Result<(), String> {
+/// The printer, print and filament presets of one job: its own choice, else the printer's.
+fn profiles<'a>(
+    printer: &'a crate::config::Printer,
+    options: &'a Options,
+) -> [Option<&'a String>; 3] {
+    [
+        options
+            .printer_profile
+            .as_ref()
+            .or(printer.printer_profile.as_ref()),
+        options
+            .print_profile
+            .as_ref()
+            .or(printer.print_profile.as_ref()),
+        options
+            .filament_profile
+            .as_ref()
+            .or(printer.filament_profile.as_ref()),
+    ]
+}
+
+async fn tail(
+    mut reader: impl AsyncRead + Unpin,
+    result: &mut Vec<u8>,
+    keep: usize,
+) -> Result<(), String> {
     let mut buffer = [0; 8192];
     loop {
         let count = reader
@@ -322,15 +514,22 @@ async fn tail(mut reader: impl AsyncRead + Unpin, result: &mut Vec<u8>) -> Resul
                 .get(..count)
                 .ok_or("Cannot read slicer diagnostics.")?,
         );
-        let excess = result.len().saturating_sub(8192);
+        let excess = result.len().saturating_sub(keep);
         result.drain(..excess);
     }
 }
+/// The most characters of one diagnostic line that are shown. A preset with settings the slicer
+/// does not know makes it write lines of several KiB.
+const MAX_LINE: usize = 400;
+
 fn last_lines(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     let mut lines: Vec<_> = text.lines().rev().take(20).collect();
     lines.reverse();
     lines
+        .into_iter()
+        .map(|line| line.chars().take(MAX_LINE).collect::<String>())
+        .collect::<Vec<_>>()
         .join("\n")
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
@@ -361,6 +560,27 @@ fn executable(config: &Config) -> Result<PathBuf, String> {
         )
     })
     .and_then(|path| absolute(&path))
+}
+
+/// The executable a slicer would start, and where it was looked for: the configured path, or
+/// the folders searched. Starts nothing.
+pub(crate) fn locate(config: &Config) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut searched = executable_candidates(
+        config,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref().map(Path::new),
+    )
+    .unwrap_or_default();
+    if config.path.is_none() {
+        let mut seen = std::collections::HashSet::new();
+        searched = searched
+            .iter()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter(|folder| seen.insert(folder.clone()))
+            .take(64)
+            .collect();
+    }
+    (executable(config).ok(), searched)
 }
 
 fn executable_candidates(
@@ -467,18 +687,26 @@ fn flatpak_candidates(kind: &str, home: Option<&Path>) -> Vec<PathBuf> {
 
 fn orca_data_folder(executable: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
-    if let Some(id) = executable.file_name().and_then(|n| n.to_str()) {
-        if ORCA_FLATPAK_IDS.contains(&id) {
-            return std::env::var_os("HOME").map(|home| {
-                PathBuf::from(home)
-                    .join(".var/app")
-                    .join(id)
-                    .join("config/OrcaSlicer")
-            });
-        }
+    if let Some(folder) = flatpak_data_folder(executable, ORCA_FLATPAK_IDS, "OrcaSlicer") {
+        return Some(folder);
     }
     let _ = executable;
     data_folder("OrcaSlicer")
+}
+
+#[cfg(target_os = "linux")]
+fn flatpak_data_folder(executable: &Path, ids: &[&str], app: &str) -> Option<PathBuf> {
+    let id = executable.file_name().and_then(|n| n.to_str())?;
+    if !ids.contains(&id) {
+        return None;
+    }
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join(".var/app")
+            .join(id)
+            .join("config")
+            .join(app)
+    })
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -511,23 +739,26 @@ fn data_folder(app: &str) -> Option<PathBuf> {
     base.map(|p| p.join(app))
 }
 
-fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
+struct CatalogEntry {
+    path: PathBuf,
+    name: String,
+    /// A base preset other presets inherit from; the slicer does not offer it for selection.
+    base: bool,
+}
+
+const MAX_PRESET_ENTRIES: usize = 20000;
+
+/// Every named Orca preset of one category below the data folder's `user` and `system`.
+fn catalog(
+    root: &Path,
+    category: &str,
+    total_bytes: &mut usize,
+    searched: &str,
+) -> Result<Vec<CatalogEntry>, String> {
     let roots = [root.join("user"), root.join("system")];
-    let searched = format!(
-        "{} and {} (category {category})",
-        roots
-            .first()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
-        roots
-            .last()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    );
     let mut stack: Vec<_> = roots.into_iter().map(|p| (p, 0)).collect();
     let mut count = 0;
     let mut catalog = Vec::new();
-    let mut total_bytes = 0usize;
     while let Some((dir, depth)) = stack.pop() {
         if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
             continue;
@@ -544,7 +775,7 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         };
         for entry in entries {
             count += 1;
-            if count > 20000 {
+            if count > MAX_PRESET_ENTRIES {
                 return Err(format!("Too many Orca preset files. Searched {searched}."));
             }
             let entry = entry.map_err(|e| format!("Cannot list Orca presets: {e}"))?;
@@ -568,26 +799,142 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
             {
                 continue;
             }
-            let value = read_preset(&path, &mut total_bytes)?;
+            let value = read_preset(&path, total_bytes)?;
+            if orca::is_model(&value) {
+                continue;
+            }
             if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
-                catalog.push((path, name.to_string()));
+                let base = value.get("instantiation").and_then(|v| v.as_str()) == Some("false");
+                catalog.push(CatalogEntry {
+                    path,
+                    name: name.to_string(),
+                    base,
+                });
             }
         }
     }
-    let missing = |name: &str| {
-        format!(
-            "Orca profile \"{}\" was not found. Searched {searched}. Set slicer.datadir to the slicer's data folder.", crate::terminal_line(name)
-        )
+    Ok(catalog)
+}
+
+/// Orca reads several settings files from one option, separated by semicolons.
+fn refuse_semicolon(path: &Path) -> Result<(), String> {
+    if path.to_string_lossy().contains(';') {
+        return Err("Orca preset paths cannot contain semicolons. Move slicer.datadir.".into());
+    }
+    Ok(())
+}
+
+/// Whether an Orca lookup failed because a file or folder could not be read, so that what a
+/// job would find is not known. Every other failure is in what was read. These are the
+/// openings of the messages `catalog` and `read_preset` give for a failed read.
+fn unreadable(message: &str) -> bool {
+    [
+        "Cannot search Orca presets in ",
+        "Cannot list Orca presets: ",
+        "Cannot check Orca preset: ",
+        "Cannot open Orca preset: ",
+        "Cannot read Orca preset: ",
+    ]
+    .iter()
+    .any(|start| message.starts_with(start))
+}
+
+/// The folders an Orca preset is looked for in, for messages.
+fn searched(root: &Path, category: &str) -> String {
+    format!(
+        "{} and {} (category {category})",
+        root.join("user").display(),
+        root.join("system").display()
+    )
+}
+
+/// The preset file for one job. Inherited settings are merged into a file in `folder`.
+fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<PathBuf, String> {
+    let searched = searched(root, category);
+    let mut total_bytes = 0usize;
+    let catalog = catalog(root, category, &mut total_bytes, &searched)?;
+    let found =
+        resolve(&catalog, category, name, &searched, total_bytes).map_err(LookupError::message)?;
+    let Some(bytes) = found.merged else {
+        return Ok(found.path);
     };
-    let choose = |name: &str, vendor: Option<&Path>| -> Result<usize, String> {
+    let path = folder.join(format!("dutchman-{category}.json"));
+    std::fs::write(&path, bytes).map_err(|e| format!("Cannot save resolved Orca preset: {e}"))?;
+    Ok(path)
+}
+
+struct Resolved {
+    path: PathBuf,
+    /// The preset with everything it inherits, when it inherits anything.
+    merged: Option<Vec<u8>>,
+}
+
+enum LookupError {
+    /// No preset has this name: the wanted one, or one it inherits from.
+    Missing {
+        name: String,
+        message: String,
+    },
+    Refused(String),
+}
+
+impl LookupError {
+    fn message(self) -> String {
+        match self {
+            Self::Missing { message, .. } | Self::Refused(message) => message,
+        }
+    }
+}
+
+impl From<String> for LookupError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+impl From<&str> for LookupError {
+    fn from(message: &str) -> Self {
+        Self::Refused(message.into())
+    }
+}
+
+/// Finds a preset in the catalog and follows its inheritance. Writes nothing.
+fn resolve(
+    catalog: &[CatalogEntry],
+    category: &str,
+    name: &str,
+    searched: &str,
+    mut total_bytes: usize,
+) -> Result<Resolved, LookupError> {
+    let asked = |child: Option<&str>| {
+        child.map_or_else(String::new, |child| {
+            format!(
+                " Profile \"{}\" inherits from it.",
+                crate::terminal_line(child)
+            )
+        })
+    };
+    let missing = |name: &str, child: Option<&str>| {
+        let message = format!(
+            "Orca profile \"{}\" was not found.{} Searched {searched}. Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names.", crate::terminal_line(name), asked(child)
+        );
+        LookupError::Missing {
+            name: name.to_string(),
+            message,
+        }
+    };
+    let choose = |name: &str,
+                  vendor: Option<&Path>,
+                  child: Option<&str>|
+     -> Result<usize, LookupError> {
         let matches: Vec<_> = catalog
             .iter()
             .enumerate()
-            .filter(|(_, (_, candidate))| candidate == name)
+            .filter(|(_, entry)| entry.name == name)
             .collect();
         let local: Vec<_> = matches
             .iter()
-            .filter(|(_, (path, _))| vendor.is_some_and(|v| path.starts_with(v)))
+            .filter(|(_, entry)| vendor.is_some_and(|v| entry.path.starts_with(v)))
             .collect();
         let indices: Vec<_> = if local.is_empty() {
             matches.iter().map(|(i, _)| *i).collect()
@@ -596,21 +943,22 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
         };
         if indices.len() > 1 {
             return Err(format!(
-                "Orca profile \"{}\" is ambiguous. Searched {searched}. Choose a unique preset name.", crate::terminal_line(name)
-            ));
+                "Orca profile \"{}\" is ambiguous.{} Searched {searched}. Choose a unique preset name.", crate::terminal_line(name), asked(child)
+            ).into());
         }
-        indices.first().copied().ok_or_else(|| missing(name))
+        indices.first().copied().ok_or_else(|| missing(name, child))
     };
-    let mut index = choose(name, None)?;
+    let mut index = choose(name, None, None)?;
     let mut chain = Vec::new();
     loop {
         if chain.len() >= 32 || chain.contains(&index) {
             return Err(format!(
                 "Orca profile \"{}\" has cyclic inheritance or exceeds 32 presets. Save a preset with resolved settings.", crate::terminal_line(name)
-            ));
+            ).into());
         }
         chain.push(index);
-        let (path, _) = catalog.get(index).ok_or("Cannot locate Orca preset.")?;
+        let entry = catalog.get(index).ok_or("Cannot locate Orca preset.")?;
+        let path = &entry.path;
         let value = read_preset(path, &mut total_bytes)?;
         let parent = match value.get("inherits") {
             None | Some(serde_json::Value::Null) => "",
@@ -624,17 +972,17 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
             .ancestors()
             .find(|p| p.file_name().is_some_and(|n| n == category))
             .and_then(Path::parent);
-        index = choose(parent, vendor)?;
+        index = choose(parent, vendor, Some(&entry.name))?;
     }
-    if chain.len() == 1 {
-        return catalog
-            .get(index)
-            .map(|(path, _)| path.clone())
-            .ok_or_else(|| missing(name));
-    }
+    let single = chain.len() == 1;
+    let chosen = chain
+        .first()
+        .and_then(|index| catalog.get(*index))
+        .map(|entry| entry.path.clone())
+        .ok_or("Cannot locate Orca preset.")?;
     let mut resolved = serde_json::Map::new();
     for index in chain.into_iter().rev() {
-        let (path, _) = catalog.get(index).ok_or("Cannot locate Orca preset.")?;
+        let path = &catalog.get(index).ok_or("Cannot locate Orca preset.")?.path;
         let value = read_preset(path, &mut total_bytes)?;
         let value = value
             .as_object()
@@ -649,13 +997,22 @@ fn preset(root: &Path, category: &str, name: &str, folder: &Path) -> Result<Path
             return Err("Resolved Orca preset exceeds 1 MiB.".into());
         }
     }
-    let path = folder.join(format!("dutchman-{category}.json"));
+    let reset = category == "machine" && orca::reset_each_layer(&mut resolved);
+    // A complete preset that needs no change is used where it is.
+    if single && !reset {
+        return Ok(Resolved {
+            path: chosen,
+            merged: None,
+        });
+    }
     let bytes = serde_json::to_vec(&resolved).map_err(|_| "Cannot encode Orca preset settings.")?;
     if bytes.len() > 1 << 20 {
         return Err("Resolved Orca preset exceeds 1 MiB.".into());
     }
-    std::fs::write(&path, bytes).map_err(|e| format!("Cannot save resolved Orca preset: {e}"))?;
-    Ok(path)
+    Ok(Resolved {
+        path: chosen,
+        merged: Some(bytes),
+    })
 }
 
 fn read_preset(path: &Path, total_bytes: &mut usize) -> Result<serde_json::Value, String> {
@@ -703,7 +1060,7 @@ mod tests {
         }
         let mut retained = b"earlier diagnostics".to_vec();
         assert_eq!(
-            tail(Broken, &mut retained).await.unwrap_err(),
+            tail(Broken, &mut retained, 8192).await.unwrap_err(),
             "Cannot read slicer diagnostics."
         );
         assert_eq!(retained, b"earlier diagnostics");
@@ -865,7 +1222,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("a.json"), br#"{"name":"A"}"#).unwrap();
         std::os::unix::fs::symlink(dir.path().join("outside"), dir.path().join("user")).unwrap();
-        assert_eq!(preset(dir.path(), "machine", "A", dir.path()).unwrap_err(), format!("Orca profile \"A\" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder.", dir.path().join("user").display(), dir.path().join("system").display()));
+        assert_eq!(preset(dir.path(), "machine", "A", dir.path()).unwrap_err(), format!("Orca profile \"A\" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names.", dir.path().join("user").display(), dir.path().join("system").display()));
     }
 
     #[tokio::test]
@@ -996,7 +1353,7 @@ mod tests {
     async fn diagnostics_keep_only_bounded_tail_and_clean_lines() {
         let bytes = vec![b'x'; 20000];
         let mut retained = Vec::new();
-        tail(bytes.as_slice(), &mut retained).await.unwrap();
+        tail(bytes.as_slice(), &mut retained, 8192).await.unwrap();
         assert_eq!(retained, vec![b'x'; 8192]);
         let lines = (0..25)
             .map(|i| format!("{i}\0\t"))
@@ -1364,7 +1721,7 @@ mod plain_profile_text_tests {
         assert_eq!(
             error,
             format!(
-                r#"Orca profile "A\B" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder."#,
+                r#"Orca profile "A\B" was not found. Searched {} and {} (category machine). Set slicer.datadir to the slicer's data folder. Run `dutchman-print profiles` to list preset names."#,
                 dir.path().join("user").display(),
                 dir.path().join("system").display()
             )

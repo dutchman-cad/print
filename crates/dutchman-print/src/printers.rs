@@ -1,13 +1,15 @@
 //! Individually configured printers and their prepared jobs.
 
-use crate::backend::{Backend, Error, Estimate, Job, JobState, Options, Printer, Reply};
+use crate::backend::{
+    Backend, Error, Estimate, Job, JobState, JobSummary, Options, Printer, Reply,
+};
 use crate::prusalink::{Client, Snapshot};
 use crate::safety::{file_bytes, hash};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -16,6 +18,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 mod duet;
 #[path = "printers_repetier.rs"]
 mod repetier;
+#[path = "printers_sliced.rs"]
+mod sliced;
 #[path = "printers_stop.rs"]
 mod stop;
 
@@ -30,6 +34,13 @@ struct Prepared {
     remote: Option<String>,
     attempted: bool,
     filename: String,
+    /// The plate of the stored 3MF that is checked and started.
+    /// Left out for plate 1, as in jobs saved by earlier versions.
+    #[serde(
+        default = "crate::sliced::first_plate",
+        skip_serializing_if = "crate::sliced::is_first_plate"
+    )]
+    plate: u32,
     #[serde(default)]
     staged: Option<String>,
     profiles: Value,
@@ -60,6 +71,9 @@ pub struct Printers {
     // Non-cancel operations remain ordered through their outcome waits. Stop bypasses
     // this gate. Printer Stop has its own command mutex so held replies cannot block it.
     transitions: BTreeMap<String, Mutex<()>>,
+    // What the queue learned about sliced files on other printers. Never used for a Start.
+    fits: crate::sliced_fit::Fits,
+    setups: sliced::Setups,
 }
 /// The same configuration support used by reports and action guards.
 pub(crate) fn configured_controls(printer: &crate::config::Printer) -> Vec<&'static str> {
@@ -172,7 +186,7 @@ impl Printers {
         let slicers = config
             .printers
             .iter()
-            .filter(|p| !crate::config::sliceless(p))
+            .filter(|p| !crate::config::sliceless(p) && !config.sliced_only(p))
             .map(|p| config.slicer_for(p).map(|s| (p.id.clone(), s.clone())))
             .collect::<Result<_, _>>()?;
         let octoprint = config
@@ -244,6 +258,8 @@ impl Printers {
             slicers,
             jobs: Mutex::new(BTreeMap::new()),
             store: None,
+            fits: Default::default(),
+            setups: Default::default(),
         })
     }
     pub fn with_store(mut self, path: PathBuf) -> Self {
@@ -481,9 +497,79 @@ impl Printers {
             .iter()
             .find(|p| p.id == printer)
             .ok_or(Error::NotFound)?;
-        Ok(
-            serde_json::json!({"model":p.model,"printer":p.printer_profile,"print":p.print_profile,"material":p.filament_profile}),
-        )
+        let mut profiles = serde_json::json!({"model":p.model,"printer":p.printer_profile,"print":p.print_profile,"material":p.filament_profile});
+        // Left out when not set, so that jobs saved without the setting still match.
+        if let Some(volume) = crate::build_volume::Volume::of(p).map_err(Error::Refused)? {
+            profiles
+                .as_object_mut()
+                .ok_or(Error::Unavailable)?
+                .insert("build_volume".into(), volume.describe().into());
+        }
+        Ok(profiles)
+    }
+    /// The setup of a job for an already sliced file, which also depends on the names that the
+    /// file's printer model was compared with.
+    fn sliced_profiles(&self, printer: &str) -> Result<Value, Error> {
+        let mut profiles = self.profiles(printer)?;
+        let p = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        // What makes printers identical beyond the above. Left out when not set, as below.
+        for (name, value) in [
+            ("setup", &p.setup),
+            ("plate_type", &p.plate_type),
+            ("nozzle_type", &p.nozzle_type),
+        ] {
+            if let Some(value) = value {
+                profiles
+                    .as_object_mut()
+                    .ok_or(Error::Unavailable)?
+                    .insert(name.into(), value.clone().into());
+            }
+        }
+        // Left out when empty, so that jobs saved without the setting still match.
+        if !p.sliced_for.is_empty() {
+            profiles
+                .as_object_mut()
+                .ok_or(Error::Unavailable)?
+                .insert("sliced_for".into(), p.sliced_for.clone().into());
+        }
+        Ok(profiles)
+    }
+    /// The setup a prepared job is bound to. Preset names identify the other slicers' setups;
+    /// Cura has none, so its files stand in. Without them two Cura setups would look the same.
+    async fn current_profiles(&self, printer: &str) -> Result<Value, Error> {
+        let mut profiles = self.profiles(printer)?;
+        if let Some(slicer) = self.cura(printer) {
+            let files = crate::slicer::cura::fingerprint(slicer)
+                .await
+                .map_err(Error::Refused)?;
+            profiles
+                .as_object_mut()
+                .ok_or(Error::Unavailable)?
+                .insert("cura".into(), files.into());
+        }
+        Ok(profiles)
+    }
+    /// Whether the setup a job was prepared with changed. A file that was sliced elsewhere does
+    /// not depend on the slicer's own files.
+    async fn profiles_changed(&self, printer: &str, target: &Prepared) -> Result<bool, Error> {
+        let current = if target.job.estimate.sliced {
+            self.sliced_profiles(printer)?
+        } else {
+            self.current_profiles(printer).await?
+        };
+        Ok(current != target.profiles)
+    }
+    fn slicer(&self, printer: &str) -> Result<&crate::slicer::Config, Error> {
+        self.slicers
+            .get(printer)
+            .ok_or_else(crate::sliced::needs_slicer)
+    }
+    fn cura(&self, printer: &str) -> Option<&crate::slicer::Config> {
+        self.slicers.get(printer).filter(|s| s.kind == "cura")
     }
     fn client(&self, printer: &str) -> Result<&Client, Error> {
         self.configs
@@ -919,7 +1005,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("PrusaLink {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("PrusaLink {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {
@@ -1118,7 +1204,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("OctoPrint {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("OctoPrint {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {
@@ -1138,7 +1224,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.profiles_changed(&target.job.printer, target).await? {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self
@@ -1415,7 +1501,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("Moonraker {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("Moonraker {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {
@@ -1435,7 +1521,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.profiles_changed(&target.job.printer, target).await? {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self
@@ -1545,7 +1631,7 @@ impl Printers {
             if target.attempted || target.job.state != JobState::Ready {
                 return Err(refuse("Start was already attempted. Read status to reconcile it; Start will not be repeated."));
             }
-            if self.profiles(&target.job.printer)? != target.profiles {
+            if self.profiles_changed(&target.job.printer, target).await? {
                 return Err(refuse(
                     "Printer profiles changed. Prepare and review again.",
                 ));
@@ -1561,13 +1647,21 @@ impl Printers {
                 .find(|p| p.id == target.job.printer)
                 .ok_or(Error::NotFound)?;
             let name = target.filename.trim_end_matches(".gcode.3mf").to_owned();
-            let payload = crate::bambu::start_payload(profile, &target.filename, &name, &bytes)?;
+            let payload = crate::bambu::start_payload(
+                profile,
+                &target.filename,
+                &name,
+                &bytes,
+                target.plate,
+            )?;
             if target.info != payload {
                 return Err(refuse(
                     "Start configuration changed. Prepare and review again.",
                 ));
             }
-            client.upload(&target.filename, &bytes).await?;
+            client
+                .upload(&target.filename, &bytes, target.plate)
+                .await?;
             target.staged = Some(target.filename.clone());
             self.publish(target).await?;
             client.ready().await?;
@@ -1588,7 +1682,7 @@ impl Printers {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
         let client = self.client(&target.job.printer)?;
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.profiles_changed(&target.job.printer, target).await? {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         ready(&client.snapshot().await?)?;
@@ -1599,7 +1693,15 @@ impl Printers {
                 "Prepared file changed. Prepare and review the job again.",
             ));
         }
-        check_nozzle(&bytes, &current_info)?;
+        // The unpacked text is dropped before the upload, which takes long.
+        {
+            let (text, _turn) = if target.filename.ends_with(".bgcode") {
+                crate::upload::binary_text(bytes.clone()).await?
+            } else {
+                (bytes.clone(), None)
+            };
+            check_nozzle(&text, &current_info)?;
+        }
         if current_info != target.info {
             return Err(refuse(
                 "Machine identity, firmware, or tooling changed. Prepare and review the job again.",
@@ -1685,8 +1787,13 @@ impl Backend for Printers {
                 print_profile: p.print_profile.clone(),
                 filament_profile: p.filament_profile.clone(),
                 name: None,
+                plate: None,
             },
         ))
+    }
+
+    fn queue_setup(&self, printer: &str) -> Option<String> {
+        crate::slicer::cura::setup(self.slicers.get(printer)?)
     }
 
     fn history_file<'a>(&'a self, id: &'a str) -> Reply<'a, Option<(String, u64)>> {
@@ -1711,6 +1818,22 @@ impl Backend for Printers {
             .find(|p| p.id == printer)
             .and_then(|p| p.kind.as_deref())
             .unwrap_or("prusalink")
+    }
+    fn tracked_job(&self, live: &Printer) -> Option<String> {
+        live.job_id.as_ref()?;
+        // Saving can hold this lock; leave the id out of one report rather than wait.
+        let jobs = self.jobs.try_lock().ok()?;
+        jobs.iter()
+            .find(|(_, target)| {
+                target.attempted
+                    && target.job.printer == live.id
+                    && target.remote == live.job_id
+                    && matches!(
+                        target.job.state,
+                        JobState::Ready | JobState::Printing | JobState::Paused
+                    )
+            })
+            .map(|(id, _)| id.clone())
     }
     fn controls(&self, printer: &str) -> Vec<&'static str> {
         self.configs
@@ -1838,12 +1961,14 @@ impl Backend for Printers {
                         ));
                     }
                     let bytes = file_bytes(&target.path).await?;
-                    if hash(&bytes) != target.digest || self.profiles(printer)? != target.profiles {
+                    if hash(&bytes) != target.digest
+                        || self.profiles_changed(printer, &target).await?
+                    {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
                         ));
                     }
-                    client.check_materials(&bytes).await?;
+                    client.check_materials(&bytes, target.plate).await?;
                 } else if target.attempted
                     && (target.remote.is_none() || target.remote != live.job_id)
                 {
@@ -1882,7 +2007,7 @@ impl Backend for Printers {
                     check_nozzle(&bytes, &info)?;
                     if hash(&bytes) != target.digest
                         || info != target.info
-                        || self.profiles(printer)? != target.profiles
+                        || self.profiles_changed(printer, &target).await?
                     {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
@@ -1929,7 +2054,7 @@ impl Backend for Printers {
                     check_nozzle(&bytes, &info)?;
                     if hash(&bytes) != target.digest
                         || info != target.info
-                        || self.profiles(printer)? != target.profiles
+                        || self.profiles_changed(printer, &target).await?
                     {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
@@ -1979,7 +2104,7 @@ impl Backend for Printers {
                     check_nozzle(&bytes, &info)?;
                     if hash(&bytes) != target.digest
                         || info != target.info
-                        || self.profiles(printer)? != target.profiles
+                        || self.profiles_changed(printer, &target).await?
                     {
                         return Err(refuse(
                             "Prepared file or printer changed. Prepare and review again.",
@@ -2027,7 +2152,7 @@ impl Backend for Printers {
                 check_nozzle(&bytes, &info)?;
                 if hash(&bytes) != target.digest
                     || info != target.info
-                    || self.profiles(printer)? != target.profiles
+                    || self.profiles_changed(printer, &target).await?
                 {
                     return Err(refuse(
                         "Prepared file or printer changed. Prepare and review again.",
@@ -2219,6 +2344,65 @@ impl Backend for Printers {
             Ok(printers.into_values().collect())
         })
     }
+    fn check_stl(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        let profile = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        if let Some(client) = self.sdcp.get(printer) {
+            return Err(client.refusal("prepare"));
+        }
+        if let Some(client) = self.snapmaker.get(printer) {
+            return Err(client.refusal());
+        }
+        crate::sliced::check_no_plate(options)?;
+        self.slicer(printer)?
+            .check_stl(profile, options)
+            .map_err(Error::Refused)
+    }
+    fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        let profile = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        if let Some(client) = self.sdcp.get(printer) {
+            return Err(client.refusal("prepare"));
+        }
+        if let Some(client) = self.snapmaker.get(printer) {
+            return Err(client.refusal());
+        }
+        crate::sliced::check_gcode(profile, options)
+    }
+    fn check_sliced<'a>(
+        &'a self,
+        files: &'a str,
+        file: &'a Path,
+        source: &'a str,
+        printer: &'a str,
+        options: &'a Options,
+        fresh: bool,
+    ) -> Reply<'a, ()> {
+        Box::pin(self.check_other(files, file, source, printer, options, fresh))
+    }
+    fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
+        self.fits.last(files, printer)
+    }
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        let profile = self
+            .configs
+            .iter()
+            .find(|p| p.id == printer)
+            .ok_or(Error::NotFound)?;
+        if let Some(client) = self.sdcp.get(printer) {
+            return Err(client.refusal("prepare"));
+        }
+        if let Some(client) = self.snapmaker.get(printer) {
+            return Err(client.refusal());
+        }
+        crate::sliced::check_bgcode(profile, options)
+    }
     fn prepare<'a>(
         &'a self,
         id: &'a str,
@@ -2237,6 +2421,19 @@ impl Backend for Printers {
             }
             if let Some(client) = self.snapmaker.get(printer) {
                 return Err(client.refusal());
+            }
+            let sliced = crate::sliced::read(path, profile, &options).await?;
+            if sliced.is_none() {
+                // Nothing to do on the printer for a model this printer cannot slice.
+                self.slicer(printer)?;
+            }
+            let cura = sliced.is_none() && self.cura(printer).is_some();
+            if cura
+                && (options.printer_profile.is_some()
+                    || options.print_profile.is_some()
+                    || options.filament_profile.is_some())
+            {
+                return Err(refuse(crate::slicer::CURA_NAMES));
             }
             for (label, selected, configured) in [
                 (
@@ -2260,23 +2457,26 @@ impl Backend for Printers {
                 if status.state == crate::backend::PrinterState::Offline {
                     return Err(Error::Unavailable);
                 }
-                let slicer = crate::slicer::Slicer::new(
-                    self.slicers.get(printer).ok_or(Error::NotFound)?.clone(),
-                )
-                .map_err(|_| {
-                    Error::Failed(
-                        "Cannot find OrcaSlicer. Set slicer.path to its executable.".into(),
-                    )
-                })?;
-                let output = slicer
-                    .prepare(path, profile, &options, crate::slicer::OutputKind::ThreeMf)
-                    .await
-                    .map_err(|_| {
-                        Error::Failed(
-                            "Cannot slice this job. Check the configured OrcaSlicer profiles."
-                                .into(),
-                        )
-                    })?;
+                let mut output = if let Some(sliced) = sliced {
+                    sliced
+                } else {
+                    let slicer = crate::slicer::Slicer::new(self.slicer(printer)?.clone())
+                        .map_err(|_| {
+                            Error::Failed(
+                                "Cannot find OrcaSlicer. Set slicer.path to its executable.".into(),
+                            )
+                        })?;
+                    slicer
+                        .prepare(path, profile, &options, crate::slicer::OutputKind::ThreeMf)
+                        .await
+                        .map_err(|error| {
+                            Error::Failed(format!(
+                                "Cannot slice this job. {}",
+                                crate::slicer::advice_in(&error)
+                                    .unwrap_or("Check the configured OrcaSlicer profiles.")
+                            ))
+                        })?
+                };
                 let bytes = file_bytes(&output.path).await?;
                 let filename = format!("dutchman-{}.gcode.3mf", hash(id.as_bytes()));
                 // Monitor-only preparation remains available; executable review is required for control.
@@ -2286,9 +2486,22 @@ impl Backend for Printers {
                         &filename,
                         filename.trim_end_matches(".gcode.3mf"),
                         &bytes,
+                        output.plate,
                     )?
                 } else {
                     Value::Null
+                };
+                crate::sliced_model::check_file(
+                    profile,
+                    &bytes,
+                    Some(output.plate),
+                    &mut output.estimate,
+                )
+                .await?;
+                let profiles = if output.estimate.sliced {
+                    self.sliced_profiles(printer)?
+                } else {
+                    self.profiles(printer)?
                 };
                 let mut jobs = self.jobs.lock().await;
                 if jobs.len() >= 5000 || jobs.contains_key(id) {
@@ -2313,7 +2526,8 @@ impl Backend for Printers {
                         remote: None,
                         attempted: false,
                         filename,
-                        profiles: self.profiles(printer)?,
+                        plate: output.plate,
+                        profiles,
                         history: Value::Null,
                         staged: None,
                         cancelling: false,
@@ -2323,51 +2537,77 @@ impl Backend for Printers {
                 );
                 return Ok(output.estimate);
             }
-            let info = if let Some(client) = self.moonraker.get(printer) {
-                let snapshot = client.snapshot().await?;
-                crate::moonraker::ready(&snapshot)?;
-                client.review(&snapshot).await?
-            } else if let Some(client) = self.octoprint.get(printer) {
-                let snapshot = client.snapshot().await?;
-                crate::octoprint::ready(&snapshot)?;
-                client.review(&snapshot).await?
-            } else if let Some(client) = self.duet.get(printer) {
-                crate::duet::ready(&client.snapshot().await?)?;
-                client.review().await?
-            } else if let Some(client) = self.repetier.get(printer) {
-                crate::repetier::ready(&client.snapshot().await?)?;
-                client.review().await?
+            let info = self.review_ready(printer).await?;
+            let (mut output, profiles) = if let Some(sliced) = sliced {
+                (sliced, self.sliced_profiles(printer)?)
             } else {
-                let client = self.client(printer)?;
-                client.snapshot().await?;
-                let info = self.review_info(client).await?;
-                if info.pointer("/info/mmu").and_then(Value::as_bool) != Some(false) {
-                    return Err(refuse("Material slot assignments are not supported yet. Use a commissioned single-material printer."));
+                let slicer =
+                    crate::slicer::Slicer::new(self.slicer(printer)?.clone()).map_err(|_| {
+                        Error::Failed(
+                            "Cannot find the slicer. Set slicer.path to its executable.".into(),
+                        )
+                    })?;
+                let profiles = self.current_profiles(printer).await?;
+                let output = slicer
+                    .prepare(path, profile, &options, crate::slicer::OutputKind::Gcode)
+                    .await
+                    .map_err(|error| {
+                        Error::Failed(if let Some(advice) = crate::slicer::advice_in(&error) {
+                            format!("Cannot slice this job. {advice}")
+                        } else if cura {
+                            "Cannot slice this job. Check slicer.path and the Cura definition and settings files.".into()
+                        } else {
+                            "Cannot slice this job. Check the configured slicer profiles.".into()
+                        })
+                    })?;
+                if self.current_profiles(printer).await? != profiles {
+                    return Err(refuse(
+                        "Cura definition or settings files changed during slicing. Prepare again.",
+                    ));
                 }
-                info
+                (output, profiles)
             };
-            let slicer = crate::slicer::Slicer::new(
-                self.slicers.get(printer).ok_or(Error::NotFound)?.clone(),
-            )
-            .map_err(|_| {
-                Error::Failed("Cannot find the slicer. Set slicer.path to its executable.".into())
-            })?;
-            let output = slicer
-                .prepare(path, profile, &options, crate::slicer::OutputKind::Gcode)
-                .await
-                .map_err(|_| {
-                    Error::Failed(
-                        "Cannot slice this job. Check the configured slicer profiles.".into(),
-                    )
-                })?;
             let bytes = file_bytes(&output.path).await?;
-            if bytes.starts_with(b"GCDE") || bytes.contains(&0) || !bytes.is_ascii() {
-                return Err(refuse(
-                    "Use text G-code. Binary G-code support is not established for this printer.",
-                ));
+            // Binary G-code is sent as it is, and checked as the text it unpacks to.
+            let binary =
+                crate::upload::ModelKind::from_name(path) == Some(crate::upload::ModelKind::Bgcode);
+            let (text, turn) = if binary {
+                crate::upload::binary_text(bytes.clone()).await?
+            } else {
+                if let Err(message) = crate::upload::text_gcode(&bytes) {
+                    return Err(message.map_or_else(
+                        || refuse("Use text G-code. Binary G-code support is not established for this printer."),
+                        Error::Refused,
+                    ));
+                }
+                (bytes.clone(), None)
+            };
+            check_nozzle(&text, &info).map_err(|error| match error {
+                error if output.estimate.sliced => crate::sliced::explain_nozzle(error),
+                Error::Refused(message)
+                    if cura && message.starts_with("Sliced nozzle diameter is missing.") =>
+                {
+                    refuse(CURA_NOZZLE)
+                }
+                error => error,
+            })?;
+            // The text that was unpacked, so that a binary file's model is read too.
+            crate::sliced_model::check_file(profile, &text, None, &mut output.estimate).await?;
+            drop((text, turn));
+            // No printer but a Bambu reports its filament, so the person is asked to look.
+            if output.estimate.sliced {
+                if let Some(filament) = &profile.filament_profile {
+                    let filament = serde_json::Value::from(filament.as_str());
+                    output
+                        .estimate
+                        .note
+                        .get_or_insert_with(String::new)
+                        .push_str(&format!(" Check that the loaded filament is {filament}, as this printer's filament_profile says."));
+                }
             }
-            check_nozzle(&bytes, &info)?;
-            let filename = format!("dutchman-{}.gcode", hash(id.as_bytes()));
+            // The printer tells the two apart by the ending.
+            let ending = if binary { "bgcode" } else { "gcode" };
+            let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));
             let job = Job {
                 detail: None,
                 id: id.into(),
@@ -2392,7 +2632,8 @@ impl Backend for Printers {
                     remote: None,
                     attempted: false,
                     filename,
-                    profiles: self.profiles(printer)?,
+                    plate: output.plate,
+                    profiles,
                     history: Value::Null,
                     staged: None,
                     cancelling: false,
@@ -2402,6 +2643,62 @@ impl Backend for Printers {
             );
             self.checkpoint(&jobs).await?;
             Ok(output.estimate)
+        })
+    }
+    fn copy_job<'a>(&'a self, id: &'a str, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let mut jobs = self.jobs.lock().await;
+            let source = jobs.get(id).ok_or(Error::NotFound)?;
+            if source.job.state != JobState::Ready
+                || source.attempted
+                || source.cancelling
+                || source.staged.is_some()
+            {
+                return Err(refuse(
+                    "Only a job that was never started can be copied. Prepare a new job.",
+                ));
+            }
+            if jobs.len().saturating_add(ids.len()) > 5000
+                || ids.iter().any(|id| jobs.contains_key(id))
+            {
+                return Err(refuse("Job storage is full or this id is already in use."));
+            }
+            // The name on the printer comes from the job id. Each copy needs its own, so that
+            // status and Stop can tell the copies apart.
+            let old = hash(id.as_bytes());
+            let mut next = jobs.clone();
+            for id in ids {
+                let new = hash(id.as_bytes());
+                let mut copy = source.clone();
+                copy.job.id = id.clone();
+                copy.filename = copy.filename.replace(&old, &new);
+                rename(&mut copy.info, &old, &new);
+                copy.revision = 0;
+                copy.incarnation = Arc::new(());
+                next.insert(id.clone(), copy);
+            }
+            // A state file over this size is refused at the next restart.
+            if serde_json::to_vec(&next)
+                .map_err(|_| Error::Unavailable)?
+                .len()
+                > 16 << 20
+            {
+                return Err(refuse(
+                    "Job storage has no room for these copies. Remove queue entries or ask for fewer copies.",
+                ));
+            }
+            self.checkpoint(&next).await.map_err(|_| Error::NotSaved)?;
+            *jobs = next;
+            Ok(())
+        })
+    }
+    fn drop_copies<'a>(&'a self, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            let mut jobs = self.jobs.lock().await;
+            for id in ids {
+                jobs.remove(id);
+            }
+            self.checkpoint(&jobs).await
         })
     }
     fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
@@ -2464,6 +2761,33 @@ impl Backend for Printers {
             crate::stop_deadline::control(self.control(printer, "resume", JobState::Paused)).await
         })
     }
+    fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async move {
+            let jobs = self.jobs.lock().await;
+            Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    let stored = jobs.get(*id)?;
+                    let mut summary = JobSummary::from(&stored.job);
+                    summary.ready &= !stored.attempted;
+                    Some(((*id).to_owned(), summary))
+                })
+                .collect())
+        })
+    }
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let jobs = self.jobs.lock().await;
+            Ok(ids
+                .iter()
+                .filter_map(|id| {
+                    let stored = jobs.get(*id)?;
+                    (stored.job.state == JobState::Ready && !stored.attempted && !stored.cancelling)
+                        .then(|| ((*id).to_owned(), stored.job.clone()))
+                })
+                .collect())
+        })
+    }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.tracked(id).await?.job.printer) })
     }
@@ -2503,8 +2827,22 @@ impl Backend for Printers {
     }
 }
 
+/// Replace one job's file name in the reviewed start settings.
+pub(crate) fn rename(value: &mut Value, old: &str, new: &str) {
+    match value {
+        Value::String(text) if text.contains(old) => *text = text.replace(old, new),
+        Value::Array(values) => values.iter_mut().for_each(|v| rename(v, old, new)),
+        Value::Object(values) => values.values_mut().for_each(|v| rename(v, old, new)),
+        _ => {}
+    }
+}
+
+pub(crate) const CURA_NOZZLE: &str = "CuraEngine did not write the nozzle diameter, so it cannot be checked. Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files. Then prepare again.";
+
 // PrusaSlicer's text output includes the resolved printer setting in its comments.
 fn check_nozzle(bytes: &[u8], info: &Value) -> Result<(), Error> {
+    // Refuses lines that this check and the printer could read differently.
+    let _ = crate::gcode_lines::lines(bytes)?;
     if let Some(tools) = info.pointer("/info/tools").and_then(Value::as_array) {
         return crate::moonraker::check_tools(bytes, tools);
     }
@@ -2551,7 +2889,10 @@ mod locking_tests {
             },
             slicer: None,
             slicers: BTreeMap::new(),
+            notify: None,
+            slicer_upload: Default::default(),
             printers: Vec::new(),
+            server: Default::default(),
         };
         let backend = Printers::new(config).unwrap().with_store(path);
         let target: Prepared = serde_json::from_value(serde_json::json!({
@@ -2561,6 +2902,95 @@ mod locking_tests {
         })).unwrap();
         backend.jobs.lock().await.insert("one".into(), target);
         backend
+    }
+
+    #[tokio::test]
+    async fn copies_get_their_own_file_name_and_are_added_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("jobs.json");
+        let backend = fixture(store.clone()).await;
+        let name = |id: &str| format!("dutchman-{}.gcode.3mf", hash(id.as_bytes()));
+        {
+            let mut jobs = backend.jobs.lock().await;
+            let source = jobs.get_mut("one").unwrap();
+            source.filename = name("one");
+            source.info =
+                serde_json::json!({"print":{"url":format!("file:///sdcard/{}", name("one"))}});
+        }
+        let ids = ["two".to_owned(), "three".to_owned()];
+        backend.copy_job("one", &ids).await.unwrap();
+        let restored = fixture(store.clone()).await;
+        restored.restore(&store).await.unwrap();
+        for id in &ids {
+            let copy = restored.tracked(id).await.unwrap();
+            assert_eq!(copy.job.id, *id);
+            assert_eq!(copy.job.state, JobState::Ready);
+            assert_eq!(copy.filename, name(id));
+            assert_eq!(
+                copy.info["print"]["url"],
+                format!("file:///sdcard/{}", name(id))
+            );
+            assert_eq!(copy.path, PathBuf::from("synthetic.gcode"));
+            assert!(!copy.attempted);
+        }
+        // An id already in use adds none of the copies.
+        let ids = ["four".to_owned(), "two".to_owned()];
+        assert!(backend.copy_job("one", &ids).await.is_err());
+        assert_eq!(backend.jobs.lock().await.len(), 3);
+
+        backend.drop_copies(&ids).await.unwrap();
+        assert_eq!(backend.jobs.lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn attempted_jobs_and_failed_saves_make_no_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = fixture(dir.path().join("missing/jobs.json")).await;
+        let ids = ["two".to_owned()];
+        let error = backend.copy_job("one", &ids).await.unwrap_err();
+        assert!(matches!(error, Error::NotSaved));
+        assert_eq!(backend.jobs.lock().await.len(), 1);
+
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        backend.jobs.lock().await.get_mut("one").unwrap().attempted = true;
+        let error = backend.copy_job("one", &ids).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Only a job that was never started can be copied. Prepare a new job."
+        );
+        assert_eq!(backend.jobs.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tracked_job_needs_a_matching_live_execution_and_never_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        let live = |printer: &str, job: Option<&str>| -> Printer {
+            serde_json::from_value(serde_json::json!({
+                "id": printer, "name": "Synthetic", "model": "Synthetic",
+                "state": "printing", "controls": [], "job_id": job
+            }))
+            .unwrap()
+        };
+        assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+        {
+            let mut jobs = backend.jobs.lock().await;
+            let target = jobs.get_mut("one").unwrap();
+            target.attempted = true;
+            target.remote = Some("77".into());
+            target.job.state = JobState::Printing;
+            // A save holds this lock; the printer list, which Stop needs, must not wait for it.
+            assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+        }
+        assert_eq!(
+            backend.tracked_job(&live("test", Some("77"))).as_deref(),
+            Some("one")
+        );
+        assert_eq!(backend.tracked_job(&live("test", Some("78"))), None);
+        assert_eq!(backend.tracked_job(&live("test", None)), None);
+        assert_eq!(backend.tracked_job(&live("other", Some("77"))), None);
+        backend.jobs.lock().await.get_mut("one").unwrap().job.state = JobState::Done;
+        assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
     }
 
     #[tokio::test]

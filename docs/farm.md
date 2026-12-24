@@ -16,7 +16,8 @@ each step links to [print.md](print.md) (the companion guide) or [print-api.md](
 
 ## What Print does for a farm
 
-Print keeps one list of your printers and prepares 3MF files with your own slicer.
+Print keeps one list of your printers and prepares 3MF and STL files with your own slicer.
+It also takes [files that are already sliced](print.md#already-sliced-files).
 It holds prepared jobs in arrival order and suggests which idle printer can take each job.
 It records finished jobs and bed checks in a history.
 
@@ -60,7 +61,7 @@ url = "http://mini.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 
 [[printers]]
 kind = "moonraker"
@@ -78,9 +79,13 @@ resume_commissioned = false
 Make the file private (`chmod 600 config.toml` on Unix).
 Print refuses group and other permissions on Unix, including write or execute permission.
 To create a config for your first printer, run `dutchman-print init`.
-It asks questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
-again with `--output` and copy the block. The key names for each kind are in its section of
-[print.md](print.md); the slicer rules (named `[slicers.<name>]` tables, which kind each
+It asks questions on a terminal and contacts nothing, except to look for printers on
+the network or read a Bambu printer's certificate when you ask for it. To add each further printer, run
+[`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
+[print.md](print.md). To look up addresses, run
+[`dutchman-print find`](print.md#find-printers-on-your-network): it lists OctoPrint and Moonraker
+printers that announce themselves, and with `--identify` also PrusaLink and Duet printers. It marks
+those already in the config, and shows the `init --add` command for the rest. The slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
 [Config](print.md#config).
 
@@ -90,15 +95,23 @@ Check that Print can read every printer:
 dutchman-print --config config.toml printers
 ```
 
-It prints one line per printer, such as `Shelf MINI: idle`.
+It prints one line per printer, such as:
+
+```text
+Shelf MINI: idle, Bed check needed: Check the bed, then confirm it is clear.
+```
+
+The bed note is expected from this command: bed acknowledgements are kept by the running
+service (see [Bed clearance](#bed-clearance)).
 
 ## Run the service
 
-The queue needs the running service:
+The queue needs the running service. This starts it by hand; to start it automatically, see
+[Run the service in the background](print.md#run-the-service-in-the-background):
 
 ```sh
 export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
-dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /srv/print-data
+dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir "$HOME/print-data"
 ```
 
 - **Data folder.** `--data-dir` (or `DUTCHMAN_PRINT_DATA`) holds the queue, tracked jobs,
@@ -110,6 +123,10 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
   `DUTCHMAN_PRINT_PASSWORD` unless everyone who can reach the port may read job names and
   control jobs; the user name defaults to `dutchman` (`--user`). See
   [Server settings and hardening](print.md#server-settings-and-hardening).
+- **Messages.** `serve` writes what it did and what failed to its window. Add
+  `--log-file "$HOME/print-data/print.log"` to keep the messages in a private file of limited
+  size, without keys, passwords, or serial numbers. A problem with that file never delays Stop.
+  See [Log file](print.md#log-file).
 - **Restarts.** The queue and its order survive a restart.
   Entries keep their assigned printers, refusal reasons, and marks that Start may have been sent.
   Bed acknowledgements do not. Before control, Print compares tracked jobs with live
@@ -123,30 +140,96 @@ dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /sr
 
 Queue commands talk to the running server. They use `--server` (default
 `http://127.0.0.1:8730`) and `--user`, and read `DUTCHMAN_PRINT_PASSWORD` for the password.
+They print readable text; add `--json` for the server's reply as JSON, for example in a script.
 The full description is [Print farm queue](print.md#print-farm-queue); the routes are in the
 [API](print-api.md#print-farm-queue).
 
 ### 1. Prepare and queue a job
 
-`queue add` uploads the 3MF and slices it with the presets of the printer named in
+`queue add` uploads the 3MF or STL and slices it with the presets of the printer named in
 `--printer`. It then appends the prepared job to the queue:
 
 ```sh
 dutchman-print queue add bracket.3mf --printer mini
 dutchman-print queue add lid.3mf --printer mini --target mini
 dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
+dutchman-print queue add bracket.3mf --printer mini --copies 20
 ```
 
-- `--target` is a printer id or `any` (the default). A named target limits the job to that
-  printer.
+To queue a file the service already has, list the waiting jobs with `dutchman-print jobs`, then use
+`queue add --job JOB_ID`. See [Find and start a waiting job](print.md#find-and-start-a-waiting-job).
+
+- `--target` is a printer id or `any` (the default for a 3MF or STL). A named target limits the
+  job to that printer.
+- An [already sliced file](print.md#already-sliced-files) goes only to the printer in `--printer`
+  unless you add `--target`. With `--target any`, or another printer's id, one file serves all
+  identical printers: `queue add part.gcode --printer mini --target any`. See
+  [Sliced files on several printers](#sliced-files-on-several-printers).
 - `--kind` and `--profile` are optional filters that narrow which printers may take the job:
   `--kind` matches a printer's `kind`, and `--profile` matches its `printer_profile`.
 - Printers must share the preparation printer's kind and its resolved printer, print, and
   filament preset names. A job prepared on `mini` will not be proposed to `klipper`
   because the kinds differ. To run a part on `klipper`, queue it with `--printer klipper`.
+- CuraEngine has no presets. Printers using it must share the same engine path, definition, and
+  settings files, in the same order, and `--profile` never matches them.
 - A different printer of the same kind and presets gets its own preparation before its Start
   review, so its tooling and readiness checks still apply. Check yourself that printers
   sharing presets are physically compatible (nozzle, plate, loaded material).
+
+- `--copies` queues a part 1 to 100 times from one upload. Either all copies are added or none.
+  Each copy is its own entry: check the bed and confirm Start for every one. `queue list` shows
+  which is which, for example `bracket.3mf, 3 of 20`.
+
+To drop one copy, use `queue remove ENTRY_ID`; the others stay. To drop the rest of a batch, add
+`--unstarted-copies` with the id of any copy still in the queue. Copies that may have been
+started stay until you [reconcile](#5-when-something-fails) and remove them one by one.
+
+#### Sliced files on several printers
+
+Slice a part once and print it on any printer that is identical to the one you add it for. The
+file must name its printer model, as described in
+[Already sliced files](print.md#already-sliced-files); a file that names none is refused for any
+target but its own printer. An entry is proposed to another printer only if the file passes that
+printer's nozzle, tool, and build volume checks, and everything in this table is known for both
+printers and the same. Nothing is guessed: what is missing is named, and the entry waits.
+
+| What | Where it comes from |
+|---|---|
+| Kind and `model` | the configuration; the model the file names must match the other printer |
+| Nozzle diameter of every tool | the printer, or `nozzle_diameter` where it reports none |
+| Nozzle type | the printer (Bambu), or `nozzle_type`, such as `nozzle_type = "brass"` |
+| Bed | `build_volume` and `build_volume_origin` set for both, or the size both printers report (Klipper, OctoPrint, Duet, Repetier-Server). Reported sizes must agree |
+| Plate type | `plate_type` set for both, such as `plate_type = "Textured PEI Plate"`. If the file names one, it must be the same |
+| Filament | a Bambu reports what is loaded; every other printer needs the same `filament_profile` |
+| Firmware and its settings | what the printer reports, and the same `setup` for both on every kind but Moonraker, below |
+
+For Klipper (Moonraker), Print compares the Klipper and controller firmware versions and every
+setting that Klipper reports, macros included. Only wiring and ports, temperature control (PID), and
+calibration are left out: offsets, meshes, pressure advance, input shaping, and the like. The highest
+temperatures and the lowest one for extruding count. Any other section that
+only one printer has keeps them apart.
+
+No other kind reports all of its firmware settings. Print compares what there is, such as the
+version and the material unit of PrusaLink and the board and firmware of a Duet. For the rest, such as
+`config.g`, say it once: add the same line, such as `setup = "shelf-a"`, to the `[[printers]]`
+entry of both printers, only when you know that they have the same firmware with the same
+settings.
+
+A `setup` name counts on any printer: two different names, or a name on only one of two printers,
+keep them apart. Take it out when you change one of them. `filament_profile`, `setup`,
+`plate_type`, and a `nozzle_type` that you set are your word, and Print cannot check them, so look
+at the printer before you confirm Start. A
+printer that uses Cura cannot have a `filament_profile`; give it `slicer = "none"` to share sliced
+files.
+
+Slicer presets do not count otherwise, because nothing is sliced again. For a named target,
+`queue proposals` says why an entry waits. The printer you add the file for must be on and
+reachable, because the other one is compared with it, again right before it prepares the file.
+The chosen printer gets its own preparation of the same file with every check. A bed check and a
+confirmed Start are needed as always.
+
+If you remove the printer in `--printer` from the configuration, its entries wait: add the file
+again for a printer that is still there.
 
 ### 2. Read the queue and the proposals
 
@@ -159,7 +242,31 @@ dutchman-print queue move ENTRY_ID 0
 Proposals check the entries in queue order and the printers in config order. Each printer is
 proposed once, to its earliest compatible entry. Busy, offline, uncleared, incompatible,
 and monitoring-only printers are skipped, and an entry with no match does not block later
-ones. An entry without a match shows a reason. `move` takes a zero-based position.
+ones. An entry without a match shows a reason.
+
+`queue list` shows what is next. Its first column is the position that `move` takes, from 0:
+
+```text
+POS  PART                 TARGET  STATE                      EST. TIME  ENTRY ID
+  0  bracket.3mf, 1 of 2  any     needs a bed check on mini  1h10m00s   4f0c2a7e91d35b68a0e4c7f1d2b39658
+  1  bracket.3mf, 2 of 2  any     waiting                    1h10m00s   9be1760d43fa28c5517e0dc48a62f39b
+
+2 entries. Estimated time: 2h20m00s in total.
+```
+
+| State | What to do |
+|---|---|
+| waiting | Nothing yet. It waits for its turn or for a matching printer. |
+| needs a bed check on mini | Check that bed, then [dispatch](#3-check-the-bed-and-dispatch) with `--bed-clear`. |
+| may have been started, check the printer | Follow [When something fails](#5-when-something-fails). |
+
+The list does not contact printers: a bed check comes from the last status read. `queue proposals`
+reads them now, and gives the command to dispatch each part:
+
+```text
+bracket.3mf, 1 of 2 (4f0c2a7e91d35b68a0e4c7f1d2b39658): Check the bed, then confirm it is clear.
+  After checking the bed on mini: dutchman-print queue dispatch 4f0c2a7e91d35b68a0e4c7f1d2b39658 --printer mini --bed-clear
+```
 
 ### 3. Check the bed and dispatch
 
@@ -169,9 +276,11 @@ Look at the printer's bed yourself: empty, clean, the right plate. Then:
 dutchman-print queue dispatch ENTRY_ID --printer mini --bed-clear
 ```
 
-`--printer` must be the printer the entry is currently proposed for. `--bed-clear` asks for
+`--printer` must be the printer the entry is proposed for once that bed is cleared. Until
+then `queue proposals` does not name the printer (`printer` is `null`) as ready, so name the one whose
+bed you checked. `--bed-clear` asks for
 a separate Clear confirmation first; Print then shows a Start summary, for example
-`Start printing 'bracket' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is
+`Start printing 'bracket.3mf' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is
 its own question. `--yes` approves both without asking; use it only in a script that
 follows your own bed check. Once you review an entry for a printer it stays bound to that printer.
 To change it before any attempt, `queue remove` it and add the original job again.
@@ -198,6 +307,11 @@ retry. Read the tracked job and queue, inspect the printer, and reconcile any re
 entry before removing it.
 
 ### 4. Monitor
+
+For a screen beside the printers, open the service's address in a browser, for example
+`http://127.0.0.1:8730/`. The [farm page](print.md#farm-page) shows every printer, what each queue
+entry waits for, and the last history entries, and refreshes by itself. It cannot change
+anything: Stop is on the printer, in SolidCraft, and in `dutchman-print stop PRINTER`.
 
 `dutchman-print --config config.toml printers` shows each printer's state. The same
 information is in `GET /api/v1/printers`, and a tracked job is in
@@ -281,7 +395,7 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   `POST /api/v1/jobs/{id}/cancel` with a confirmation (CLI jobs: `dutchman-print cancel
   JOB_ID`). A ready job cancelled before Start is cleaned up.
 - **Stop a printer.** Stops whatever the printer is running, including work started at
-  its screen or by another program:
+  its screen or by another program, also while it is busy (such as heating) or in error:
 
   ```sh
   dutchman-print --config config.toml stop mini
@@ -336,8 +450,9 @@ distinguish them. No branch retries an action. Never resend Start automatically.
 Finished tracked jobs and bed acknowledgements are saved in the data folder.
 
 ```sh
-dutchman-print --data-dir /srv/print-data history --printer mini --outcome done --since 2026-10-01T00:00:00Z --limit 20
-dutchman-print --data-dir /srv/print-data history --json
+dutchman-print --data-dir "$HOME/print-data" history --printer mini --outcome done --since 2026-10-01T00:00:00Z --limit 20
+dutchman-print --data-dir "$HOME/print-data" history --json
+dutchman-print --data-dir "$HOME/print-data" history --csv
 ```
 
 Filters combine:
@@ -378,7 +493,9 @@ SolidCraft's print plugin uses the service's job API, as do the queue commands a
 The standalone job commands keep separate state, as explained under [Monitor](#4-monitor).
 This section describes the Plugin API; for the plugin itself, see [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
-- The host sends the 3MF as a raw body with `Content-Type: model/3mf`.
+- The host sends the 3MF as a raw body with `Content-Type: model/3mf`. An STL uses `model/stl`,
+  already sliced text G-code uses `text/x.gcode`, and binary
+  G-code uses `application/x-bgcode`.
 - For each machine action, the plugin's read step fetches a challenge from
   `POST /api/v1/confirmations` and returns its summary for the host's own confirmation
   dialog. Only after the person approves does the host attach a fresh `Plugin-Confirmation`
@@ -412,7 +529,8 @@ Angle brackets stand for names, ids, or numbers.
 | `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
 | `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under [Damaged private state](print.md#damaged-private-state); use Stop if needed. |
 | `No compatible idle printer with a cleared bed is available.` | The entry shows this reason in `queue proposals`. Wait for a matching printer to be idle, check its bed, and acknowledge it. Check the entry's `--target`, `--kind`, and `--profile` filters and that a printer has the same kind and presets. |
-| `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
+| `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. If it names none because the bed needs a check, check the bed and dispatch with `--bed-clear`. |
+| `This action is not possible now. Read fresh status and check bed clearance.` | The printer's state does not allow this action, for example Clear while it is printing or Stop while it is idle. Read its status and wait or choose a supported control. |
 | `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |
 | `This entry is already reviewed for another printer. Remove it and queue the original job again.` | An entry stays bound to the printer you reviewed. `queue remove` it and `queue add` the file again. |
 | `Bed clearance needs acknowledgement. Check the bed, then confirm it is clear.` | Look at the bed, then dispatch with `--bed-clear`. |
@@ -423,13 +541,19 @@ Angle brackets stand for names, ids, or numbers.
 | `This confirmation is no longer available. Ask for a new confirmation.` | Challenges last 60 seconds and work once. Dispatch again for a new one. |
 | `This action needs confirmation in SolidCraft (or --yes on the command line).` | An API call lacked a confirmation. Request a challenge first. |
 | `Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically.` | See [When something fails](#5-when-something-fails). Read the `prepared` job, check the printer, then `queue remove`. |
+| `This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer.` | Queue it for that printer. To print it on others, export it from a printer preset that writes the model as a `printer_model` comment, then add it again. |
+| `This file was added for a printer that is no longer in the configuration, so Print cannot tell which printers are of the same kind. Remove this entry and add the file again for a configured printer.` | Remove the entry, then add the file with a printer that is still in the configuration. |
+| `This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model.` | Add the file without profiles, or add the model and let Print slice it. |
 | `This job is already queued.` | Each prepared job can be queued once. |
 | `The queue is full. Remove entries first.` | The queue holds 5,000 entries. |
+| `The queue has no room for all of these copies. Remove entries or ask for fewer copies.` | Nothing was added. The queue holds 5,000 entries; make room or lower `--copies`. |
+| `The server has too little storage for these copies. Free space, then add them again.` | Nothing was added. Free disk space in the data folder, then run `queue add` again. |
+| `Every copy left in the queue may have been started. Read its tracked job, then remove it by its id alone.` | Reconcile each copy as under [When something fails](#5-when-something-fails), then `queue remove` it without `--unstarted-copies`. |
 | `Queue entry not found. List the queue again.` | Run `queue list` for current ids. |
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
 | `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
-| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
+| `Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
 | `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |
 | `Printer connection was refused. Check its port and enable the printer API.` | Check the configured port and turn on the printer API. |
 | `Printer reply timed out. Check connectivity and the printer API.` | Check power, network access, and the printer API before reading status again. |

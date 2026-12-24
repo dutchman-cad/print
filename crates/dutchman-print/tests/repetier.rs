@@ -1109,3 +1109,54 @@ async fn confirmed_controls_drain_before_dispatch_at_shutdown() {
         }
     }
 }
+
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(f.config(), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 3);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(
+        b.cancel("one").await.unwrap().state,
+        dutchman_print::backend::JobState::Cancelled
+    );
+}
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "listModels").await;
+}
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+    offered.dispatch().await;
+    assert!(a.commands().await.is_empty());
+    assert!(!b.commands().await.is_empty());
+}

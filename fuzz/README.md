@@ -1,6 +1,6 @@
 # Printer response fuzzing
 
-Twenty-eight independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
+Twenty-nine independent cargo-fuzz targets call only in-memory code. Seeds are synthetic
 JSON, TOML, Digest headers, G-code comments, FTP text and binary bytes in the shapes used by crate tests.
 No target constructs a client, opens a file, runs a slicer or connects to a printer.
 New archive targets use at most 128 entries and 64 KiB of input; slicer archive
@@ -22,7 +22,7 @@ Summary crash counts include retained artifacts from earlier runs.
 
 ## Scheduled runs and results
 
-The GitHub Actions **Fuzz** workflow runs all twenty-eight targets every Sunday at
+The GitHub Actions **Fuzz** workflow runs all twenty-nine targets every Sunday at
 06:00 UTC on the default branch. To run it manually, open **Actions → Fuzz →
 Run workflow**, choose a branch and optionally set `seconds` (default 300 per
 target; integer from 1 to 3600). Each target has its own Ubuntu job, nightly Rust,
@@ -63,10 +63,12 @@ matrix in `.github/workflows/fuzz.yml`. CI checks agreement with
 | server_headers | confirmation header multiplicity and values, confirmation JSON |
 | confirmation | persisted confirmation ledger and intent JSON |
 | upload_3mf | 3MF archive entry names, model-part selection and entry limit |
+| upload_stl | upload::stl::check (binary length and numbers, text lines) |
 | slicer_archive | bounded archive decompression and embedded G-code metadata |
+| upload_bgcode | binary G-code blocks, checksums, decompression and MeatPack |
 | bambu | Telemetry::report (newline-separated sequences) |
 | ftps | parse_reply_line, passive_port |
-| slicer | output::parse, numbers, time, thumbnail |
+| slicer | output::parse, numbers, time, thumbnail; thumbnail::fuzz (PNG and QOI pictures); printer_model, plate_number; upload::gcode::check |
 | config | Config::from_text and validation |
 | sacp | Decoder::push/next_packet, parse_modules, parse_machine, Reader |
 | snapmaker_http | Machine::from_connect, status |
@@ -111,7 +113,8 @@ correlation and machine actions remain outside its scope.
 | snapmaker_sacp.rs | `snapmaker_sacp.rs:crc8`, `snapmaker_sacp.rs:checksum`, `snapmaker_sacp.rs:request`, `snapmaker_sacp.rs:encode`, `snapmaker_sacp.rs:push`, `snapmaker_sacp.rs:rejected`, `snapmaker_sacp.rs:buffered`, `snapmaker_sacp.rs:discard`, `snapmaker_sacp.rs:next_packet`, `snapmaker_sacp.rs:take`, `snapmaker_sacp.rs:u8`, `snapmaker_sacp.rs:u16`, `snapmaker_sacp.rs:u32`, `snapmaker_sacp.rs:string`, `snapmaker_sacp.rs:done`, `snapmaker_sacp.rs:module`, `snapmaker_sacp.rs:parse_modules`, `snapmaker_sacp.rs:parse_machine`, `snapmaker_sacp.rs:machine_name`, `snapmaker_sacp.rs:module_name`, `snapmaker_sacp.rs:printing_module`, `snapmaker_sacp.rs:status`, `snapmaker_sacp.rs:default`, `snapmaker_sacp.rs:drop`, `snapmaker_sacp.rs:shutdown`, `snapmaker_sacp.rs:new`, `snapmaker_sacp.rs:with_timing`, `snapmaker_sacp.rs:begin`, `snapmaker_sacp.rs:live`, `snapmaker_sacp.rs:printer`, `snapmaker_sacp.rs:snapshot`, `snapmaker_sacp.rs:run`, `snapmaker_sacp.rs:serve`, `snapmaker_sacp.rs:apply` |
 | progress.rs | `progress.rs:channel`, `progress.rs:touch`, `progress.rs:new`, `progress.rs:poll_read`, `progress.rs:poll_write`, `progress.rs:poll_flush`, `progress.rs:poll_shutdown`, `progress.rs:timeout` |
 | config.rs | `config.rs:has_scenario`, `config.rs:validate_scenario`, `config.rs:load`, `config.rs:load_for_fingerprint`, `config.rs:load_mode`, `config.rs:from_text`, `config.rs:validate`, `config.rs:validate_mode`, `config.rs:slicer_for`, `config.rs:sliceless`, `config.rs:default_path`, `config.rs:unknown_kind` |
-| slicer/output.rs | `slicer/output.rs:finish`, `slicer/output.rs:io_error`, `slicer/output.rs:zip_error`, `slicer/output.rs:open_zip`, `slicer/output.rs:copy_bounded`, `slicer/output.rs:png_file`, `slicer/output.rs:comment_regions`, `slicer/output.rs:parse`, `slicer/output.rs:numbers`, `slicer/output.rs:time`, `slicer/output.rs:thumbnail` |
+| slicer/output.rs | `slicer/output.rs:finish`, `slicer/output.rs:io_error`, `slicer/output.rs:zip_error`, `slicer/output.rs:open_zip`, `slicer/output.rs:copy_bounded`, `slicer/output.rs:png_file`, `slicer/output.rs:comment_regions`, `slicer/output.rs:parse`, `slicer/output.rs:numbers`, `slicer/output.rs:time`, `slicer/output.rs:thumbnail`, `slicer/output.rs:printer_model`, `slicer/output.rs:plate_number` |
+| upload/gcode.rs | `upload/gcode.rs:check` |
 
 The `queue`, `safety`, `history_pending` and `history` targets exercise bounded state-file parsers, including legacy pending metadata in safety snapshots. History preserves recovery of an incomplete final JSONL line.
 The history retry queue contains in-memory tasks only; its saved audit metadata is

@@ -215,7 +215,10 @@ async fn simulated_backend_slices_when_enabled() {
         },
         slicer: Some(config(&dir, "prusaslicer")),
         slicers: Default::default(),
+        notify: None,
+        slicer_upload: Default::default(),
         printers: vec![printer()],
+        server: Default::default(),
     };
     let backend = dutchman_print::simulated::Simulated::new(
         cfg,
@@ -473,13 +476,26 @@ G1 X0
         },
         slicer: Some(slicer),
         slicers: Default::default(),
+        notify: None,
+        slicer_upload: Default::default(),
         printers: vec![p],
+        server: Default::default(),
     };
     let backend = dutchman_print::simulated::Simulated::new(
         cfg,
         Arc::new(dutchman_print::simulated::SystemClock::default()),
     )
     .unwrap();
+    let named = Options {
+        filament_profile: Some("PLA".into()),
+        ..Default::default()
+    };
+    let refused = backend.prepare("named", &input, "demo", named).await;
+    assert!(matches!(
+        refused,
+        Err(dutchman_print::backend::Error::Refused(message))
+            if message.contains("slicer.definition")
+    ));
     let estimate = backend
         .prepare("cura", &input, "demo", Options::default())
         .await
@@ -573,6 +589,196 @@ async fn missing_truncated_and_oversized_outputs_are_bounded() {
     }
 }
 
+/// PrusaSlicer 2.9.8 exits with 0 and writes no file for a model outside the bed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_slicer_that_writes_nothing_is_quoted_with_the_next_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let input = input(&dir);
+    let script = dir.join("silent-slicer");
+    write_script(
+        &script,
+        "#!/bin/sh\necho 'All objects are outside of the print volume.'\n",
+    );
+    let mut cfg = config(&dir, "prusaslicer");
+    cfg.path = Some(script);
+    let error = Slicer::new(cfg)
+        .unwrap()
+        .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "Cannot read or save slicer output: the slicer wrote no G-code. The model does not fit on the bed of the printer preset. Make it smaller, move it onto the bed in the slicer, or choose a larger printer.\nstdout:\nAll objects are outside of the print volume.\nstderr:\n"
+    );
+}
+
+/// A job folder with a 3MF of two parts, as a CAD program or as a slicer saves it, and what the
+/// fake slicer answers: a 180 mm bed, two parts, and G-code that prints `printed` of them.
+fn two_parts(dir: &Path, project: bool, printed: usize) -> PathBuf {
+    use std::io::Write as _;
+    let path = dir.join("input.3mf");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    let settings = project.then_some("Metadata/Slic3r_PE_model.config");
+    for name in ["3D/3dmodel.model", "Metadata/thumbnail.png"]
+        .into_iter()
+        .chain(settings)
+    {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"<model/>").unwrap();
+    }
+    zip.finish().unwrap();
+    let block = "[input.3mf]\nsize_x = 20.000000\nnumber_of_parts =  1\n";
+    std::fs::write(dir.join("info"), block.repeat(2)).unwrap();
+    std::fs::write(
+        dir.join("settings"),
+        "bed_shape = 0x0,180x0,180x180,0x180\n",
+    )
+    .unwrap();
+    let objects: Vec<_> = (0..printed)
+        .map(|n| serde_json::json!({"name":n,"polygon":[]}))
+        .collect();
+    let list = serde_json::json!({ "objects": objects });
+    std::fs::write(
+        dir.join("output.gcode"),
+        format!(";LAYER_CHANGE\nG1 X1\n;LAYER_CHANGE\nG1 X2\n; objects_info = {list}\n"),
+    )
+    .unwrap();
+    expected(dir, "prusaslicer");
+    if !project {
+        let file = dir.join("expected.json");
+        let mut args: Vec<String> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        args.insert(args.len() - 1, "--center=90.00,90.00".into());
+        std::fs::write(file, serde_json::to_vec(&args).unwrap()).unwrap();
+    }
+    path
+}
+
+/// PrusaSlicer 2.9.8 leaves out a part that is off the bed and reports success.
+#[tokio::test]
+async fn a_cad_model_is_centered_and_never_loses_a_part_silently() {
+    for printed in [2, 1, 0] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, false, printed);
+        let result = Slicer::new(config(&dir, "prusaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+            .await;
+        if printed == 2 {
+            let prepared = result.unwrap();
+            assert_eq!(
+                prepared.estimate.note.as_deref(),
+                Some("The model was put in the middle of the bed.")
+            );
+            // PrusaSlicer writes no layer count, so its layer changes are counted.
+            assert_eq!(prepared.estimate.layers, Some(2));
+        } else {
+            let error = result.err().unwrap();
+            let expected = format!(
+                "PrusaSlicer left out {} of 2 parts. Some parts may not fit on the bed",
+                2 - printed
+            );
+            assert!(error.starts_with(&expected), "{error}");
+        }
+        // The question used this job's presets, and its settings file is gone.
+        let asked: Vec<String> =
+            serde_json::from_slice(&std::fs::read(dir.join("asked.json")).unwrap()).unwrap();
+        for arg in [
+            "--printer-profile=Machine",
+            "--print-profile=Fine ; profile",
+        ] {
+            assert!(asked.iter().any(|a| a == arg), "{asked:?}");
+        }
+        assert!(!asked.iter().any(|a| a == "--export-gcode"), "{asked:?}");
+        assert!(!dir.join("slicer-settings.ini").exists());
+    }
+}
+
+/// A person placed the parts of a slicer's project, perhaps one off the bed on purpose.
+#[tokio::test]
+async fn a_slicer_project_keeps_its_places_and_names_parts_off_the_bed() {
+    for printed in [2, 1] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, true, printed);
+        let prepared = Slicer::new(config(&dir, "prusaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+            .await
+            .unwrap();
+        let note = (printed == 1).then_some(
+            "PrusaSlicer left out 1 of 2 parts, perhaps because it is not on the bed in this project. Only the other part is printed.",
+        );
+        assert_eq!(prepared.estimate.note.as_deref(), note);
+    }
+}
+
+/// If PrusaSlicer does not say how many parts there are, a CAD model is not sliced at all.
+#[tokio::test]
+async fn no_answer_about_the_parts_is_refused_or_noted() {
+    for project in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, project, 2);
+        std::fs::write(dir.join("mode"), "info-fails").unwrap();
+        let result = Slicer::new(config(&dir, "prusaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+            .await;
+        if project {
+            assert_eq!(
+                result.unwrap().estimate.note.as_deref(),
+                Some("Print could not check that every part of the model is in the sliced file.")
+            );
+        } else {
+            let error = result.err().unwrap();
+            assert!(error.starts_with("Slicer failed (exit"), "{error}");
+            assert!(!dir.join("sliced.gcode").exists());
+        }
+    }
+}
+
+/// OrcaSlicer 2.0.0 leaves out a part that fits on no plate and reports success.
+#[tokio::test]
+async fn orca_never_loses_a_part_silently() {
+    const ITEMS: &str =
+        "<item objectid=\"2\" printable=\"1\"/><item objectid=\"4\" printable=\"1\"/>";
+    const OFF: &str =
+        "<item objectid=\"2\" printable=\"1\"/><item objectid=\"4\" printable=\"0\"/>";
+    for (build, project, lost) in [
+        (ITEMS, false, true),
+        (ITEMS, true, true),
+        (OFF, false, false),
+        (OFF, true, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, project, 2);
+        expected(&dir, "orcaslicer");
+        // One part is on a plate.
+        std::fs::write(dir.join("build"), build).unwrap();
+        let result = Slicer::new(config(&dir, "orcaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::ThreeMf)
+            .await;
+        if lost && !project {
+            let error = result.err().unwrap();
+            assert!(
+                error.starts_with("OrcaSlicer left out 1 of 2 parts. "),
+                "{error}"
+            );
+        } else {
+            let note = result.unwrap().estimate.note.unwrap_or_default();
+            let lost = lost.then_some("OrcaSlicer left out 1 of 2 parts, perhaps because it is not on the bed in this project. Only the other part is printed.");
+            assert_eq!(note, lost.unwrap_or_default());
+        }
+    }
+}
+
 /// Writes an executable script from a child process, so no other test thread can hold it open
 /// for writing when it is run.
 #[cfg(unix)]
@@ -645,7 +851,10 @@ async fn stop_on_another_printer_answers_while_slicing() {
                 },
                 slicer: Some(cfg),
                 slicers: Default::default(),
+                notify: None,
+                slicer_upload: Default::default(),
                 printers: vec![printer(), other],
+                server: Default::default(),
             },
             Arc::new(dutchman_print::simulated::SystemClock::default()),
         )
@@ -764,7 +973,10 @@ async fn odd_estimates_do_not_block_prepare_or_stop() {
             },
             slicer: Some(config(&dir, "prusaslicer")),
             slicers: Default::default(),
+            notify: None,
+            slicer_upload: Default::default(),
             printers: vec![printer()],
+            server: Default::default(),
         };
         let backend = dutchman_print::simulated::Simulated::new(cfg, Arc::new(FixedClock)).unwrap();
         let estimate = backend

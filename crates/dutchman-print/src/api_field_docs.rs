@@ -39,6 +39,7 @@ fn printer() -> crate::backend::Printer {
 
 fn options() -> crate::backend::Options {
     crate::backend::Options {
+        plate: Some(1),
         printer_profile: Some("synthetic".into()),
         print_profile: Some("synthetic".into()),
         filament_profile: Some("synthetic".into()),
@@ -52,6 +53,8 @@ fn estimate() -> crate::backend::Estimate {
         filament_mm: Some(0.5),
         filament_g: Some(0.5),
         layers: Some(1),
+        note: Some("synthetic".into()),
+        sliced: true,
         preview: Some("preview.png".into()),
     }
 }
@@ -102,6 +105,8 @@ fn totals() -> crate::history::Totals {
         average_seconds: Some(0.5),
         last_finished_at: Some("synthetic".into()),
         bed_clears: 1,
+        estimated_filament_g: Some(0.5),
+        filament_jobs: 1,
     }
 }
 
@@ -177,6 +182,11 @@ fn printer_fields_are_documented() {
         .as_object_mut()
         .unwrap()
         .insert("last_save_failed_at".into(), 1_700_000_000_u64.into());
+    // It also adds the id of its own running job.
+    value
+        .as_object_mut()
+        .unwrap()
+        .insert("tracked_job_id".into(), "synthetic".into());
     assert_fields(&value, "## Printer JSON");
 }
 

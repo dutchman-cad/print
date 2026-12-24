@@ -595,6 +595,21 @@ impl Client {
             "volume":volume,
         }))
     }
+    /// The server's version and the firmware's name. It reports no firmware version.
+    pub async fn firmware(&self) -> Result<std::collections::BTreeMap<String, Value>, Error> {
+        let version = self.command("version", json!({}), false).await?;
+        let config = self
+            .command("getPrinterConfig", json!({"printer":self.slug}), false)
+            .await?;
+        Ok([
+            ("Repetier-Server version", version.get("version")),
+            ("Repetier-Server build", version.get("build")),
+            ("firmware name", config.pointer("/general/firmwareName")),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?.clone())))
+        .collect())
+    }
     pub fn offline(&self, error: &Error) -> Printer {
         Printer {
             controls: controls().into_iter().map(String::from).collect(),

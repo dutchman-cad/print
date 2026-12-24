@@ -23,25 +23,34 @@ impl Printers {
         self.check_action(printer, "stop")?;
         let mut guard = self.stop_machine(printer).await?;
         let live = self.read_printer(printer, false).await?;
-        if live.job_id.as_deref() != Some(identity)
-            || live.job_name.as_deref() != Some(name)
-            || live.job_path.as_deref() != job_path
-            || !matches!(
-                live.state,
-                PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
-            )
-        {
+        let same = live.job_id.as_deref() == Some(identity)
+            && live.job_name.as_deref().unwrap_or_default() == name
+            && live.job_path.as_deref() == job_path;
+        // The reviewed job is gone, or it is the same one and no longer a running print.
+        if live.job_id.is_none() || same && !live.has_live_job() {
+            return Err(live.nothing_to_stop());
+        }
+        if !same {
             return Err(Error::NotSent(
                 "The live job changed. Read fresh status and confirm Stop again.".into(),
             ));
         }
+        // A tracked job's own Cancel needs its name, and most kinds refuse it while busy or in
+        // error. Such a job is stopped by its live identity instead, like an external one.
+        let prusalink = self.client(printer).is_ok();
+        let by_job = match live.state {
+            PrinterState::Busy => prusalink || self.bambu.contains_key(printer),
+            PrinterState::Error => self.bambu.contains_key(printer),
+            _ => true,
+        } && !(prusalink && name.is_empty());
         let target = self
             .jobs
             .lock()
             .await
             .values()
             .find(|p| {
-                p.job.printer == printer
+                by_job
+                    && p.job.printer == printer
                     && p.attempted
                     && (p.remote.as_deref() == Some(identity)
                         || p.remote.is_none()
@@ -134,11 +143,8 @@ impl Printers {
             let fresh = client.snapshot().await?.printer;
             if fresh.job_id.as_deref() != Some(identity)
                 || fresh.job_path.as_deref() != job_path
-                || fresh.job_name.as_deref() != Some(name)
-                || !matches!(
-                    fresh.state,
-                    PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
-                )
+                || fresh.job_name.as_deref().unwrap_or_default() != name
+                || !fresh.has_live_job()
             {
                 return Err(Error::NotSent(
                     "The live job changed. Confirm Stop again.".into(),
@@ -181,7 +187,7 @@ impl Printers {
                 ));
             }
         }
-        eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
+        log_line!("Stop is pending. Waiting for fresh status; do not repeat the command.");
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
         loop {
             let observe = async {
@@ -267,6 +273,7 @@ impl Printers {
             // Persisted paths must still address exactly the unique name made for this job.
             let expected = format!("dutchman-{}", hash(target.job.id.as_bytes()));
             if target.filename != format!("{expected}.gcode")
+                && target.filename != format!("{expected}.bgcode")
                 && target.filename != format!("{expected}.gcode.3mf")
             {
                 return Err(Error::Unavailable);

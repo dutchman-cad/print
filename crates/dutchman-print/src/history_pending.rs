@@ -94,7 +94,7 @@ impl Pending {
                     Some(records)
                 }
                 _ => {
-                    eprintln!("{READ_ERROR}");
+                    log_line!("{READ_ERROR}");
                     // The next history write replaces this file, so keep what it held.
                     // Damaged history must never stop printer actions.
                     let copy = path.with_extension("damaged.json");
@@ -106,7 +106,7 @@ impl Pending {
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => {
-                eprintln!("{READ_ERROR}");
+                log_line!("{READ_ERROR}");
                 None
             }
         };
@@ -124,8 +124,8 @@ impl Pending {
                         self.changed(path, &records);
                     }
                 }
-                Err(message) => eprintln!("{message}"),
-                Ok(_) => eprintln!("{READ_ERROR}"),
+                Err(message) => log_line!("{message}"),
+                Ok(_) => log_line!("{READ_ERROR}"),
             }
         }
     }

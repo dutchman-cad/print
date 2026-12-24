@@ -98,7 +98,7 @@ pub(crate) fn label(value: &str) -> String {
         .collect()
 }
 pub fn log_error() {
-    eprintln!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
+    log_line!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
 }
 fn storage_error(_: impl std::fmt::Display) -> Error {
     Error::Failed("Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.".into())
@@ -162,6 +162,11 @@ async fn read(root: &Path) -> Result<(Vec<Record>, u64, bool), Error> {
         .map_err(storage_error)?;
     parse_history(&bytes)
 }
+/// Every complete record, oldest first. Takes no lock, so it never delays a write; a record
+/// still being written is left for the next read.
+pub(crate) async fn journal(root: &Path) -> Result<Vec<Record>, Error> {
+    read(root).await.map(|(records, _, _)| records)
+}
 fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(storage_error("size limit"));
@@ -183,10 +188,65 @@ fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
     }
     Ok((records, complete, complete != bytes.len() as u64))
 }
+/// Changes saved cancellations to stops in place, for the given entries. The replacement has
+/// the same length, so a write that outlives its deadline and the journal lock can never move,
+/// drop or overwrite another process's entry.
+async fn save_stopped(root: &Path, entries: &[usize]) -> Result<(), Error> {
+    const CANCELLED: &[u8] = br#""outcome":"cancelled""#;
+    const STOPPED: &[u8] = br#""outcome":"stopped"  "#;
+    let path = root.join("history.jsonl");
+    let mut file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .await
+        .map_err(storage_error)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(storage_error)?;
+    let mut start = 0_u64;
+    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        if entries.contains(&index) {
+            // Quotes inside values are escaped, so this matches only the field itself.
+            let at = line
+                .windows(CANCELLED.len())
+                .position(|part| part == CANCELLED)
+                .ok_or_else(|| storage_error("outcome"))?;
+            file.seek(std::io::SeekFrom::Start(start + at as u64))
+                .await
+                .map_err(storage_error)?;
+            file.write_all(STOPPED).await.map_err(storage_error)?;
+        }
+        start += line.len() as u64;
+    }
+    file.sync_all().await.map_err(storage_error)
+}
 pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
     filter.validate().map_err(Error::Refused)?;
     let _lock = lock(root).await?;
-    let (records, _, _) = read(root).await?;
+    let (mut records, _, _) = read(root).await?;
+    let before: Vec<bool> = records.iter().map(|r| r.outcome == "cancelled").collect();
+    crate::safety::reconcile_stop_receipts(root, &mut records).await;
+    let stopped: Vec<usize> = records
+        .iter()
+        .zip(before)
+        .enumerate()
+        .filter(|(_, (record, was_cancelled))| *was_cancelled && record.outcome == "stopped")
+        .map(|(index, _)| index)
+        .collect();
+    if !stopped.is_empty() {
+        // Keep the correction after the per-printer receipt is replaced.
+        let save = save_stopped(root, &stopped);
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), save).await,
+            Ok(Ok(()))
+        ) {
+            log_error();
+        }
+    }
     let since = filter
         .since
         .as_deref()
@@ -228,6 +288,11 @@ pub struct Totals {
     pub average_seconds: Option<f64>,
     pub last_finished_at: Option<String>,
     pub bed_clears: u64,
+    /// Grams estimated for the done jobs that have a value, absent when none has.
+    pub estimated_filament_g: Option<f64>,
+    /// Done jobs counted in `estimated_filament_g`.
+    #[serde(default)]
+    pub filament_jobs: u64,
 }
 impl Totals {
     fn add(&mut self, r: &Record) {
@@ -245,6 +310,7 @@ impl Totals {
             "unresolved_after_restart" => self.unresolved_after_restart += 1,
             _ => {}
         }
+        crate::history_export::add_filament(self, r);
         self.ran += u64::from(r.started_at.is_some());
         if let Some(seconds) = r.duration_seconds {
             self.timed_jobs += 1;
@@ -260,9 +326,10 @@ impl Totals {
         }
     }
     fn finish(&mut self) {
-        self.success_rate = (self.ran > 0).then(|| self.done as f64 / self.ran as f64);
+        crate::history_export::round_filament(self);
+        self.success_rate = (self.ran > 0).then_some(self.done as f64 / self.ran as f64);
         self.average_seconds =
-            (self.timed_jobs > 0).then(|| self.total_seconds as f64 / self.timed_jobs as f64);
+            (self.timed_jobs > 0).then_some(self.total_seconds as f64 / self.timed_jobs as f64);
     }
 }
 
@@ -325,7 +392,8 @@ pub async fn summary(root: &Path, filter: &SummaryFilter) -> Result<Summary, Err
     Ok(summarize(&query(root, &filter.clone().into()).await?))
 }
 
-fn hms(seconds: f64) -> String {
+/// A print time such as `1h20m05s`.
+pub fn hms(seconds: f64) -> String {
     let s = seconds.round() as u64;
     format!("{}h{:02}m{:02}s", s / 3600, s % 3600 / 60, s % 60)
 }
@@ -346,6 +414,7 @@ impl Summary {
             "AVG TIME",
             "LAST FINISHED",
             "BED CLEARS",
+            "ESTIMATED FILAMENT (DONE JOBS)",
         ]
         .map(|label| outcome_label(label).to_uppercase())];
         let row = |name: &str, t: &Totals| {
@@ -368,11 +437,12 @@ impl Summary {
                 t.average_seconds.map_or("-".into(), hms),
                 t.last_finished_at.clone().unwrap_or_else(|| "-".into()),
                 t.bed_clears.to_string(),
+                crate::history_export::filament_text(t),
             ]
         };
         rows.extend(self.printers.iter().map(|p| row(&p.printer, &p.totals)));
         rows.push(row("TOTAL", &self.total));
-        let widths: Vec<usize> = (0..13)
+        let widths: Vec<usize> = (0..14)
             .map(|c| {
                 rows.iter()
                     .filter_map(|r| r.get(c))
@@ -406,6 +476,7 @@ pub fn outcome_label(outcome: &str) -> &str {
 
 const CSV_HEADER: &str = "printer,printer_kind,job_id,job_name,file_name,file_size,source,outcome,started_at,ended_at,duration_seconds,estimate";
 fn csv_field(value: &str) -> String {
+    let value = crate::history_export::safe_cell(value);
     if value.contains([',', '"', '\r', '\n']) {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
@@ -413,7 +484,8 @@ fn csv_field(value: &str) -> String {
     }
 }
 /// RFC 4180 CSV with a header row. Absent values are empty cells; the estimate
-/// is its JSON text. Lines end with CRLF.
+/// is its JSON text. Text a spreadsheet would run as a formula starts with a single
+/// quote. Lines end with CRLF.
 pub fn csv(records: &[Record]) -> String {
     let mut out = format!("{CSV_HEADER}\r\n");
     for r in records {
@@ -627,6 +699,38 @@ url = "http://127.0.0.1/?token=private-token"
             estimate: None,
         }
     }
+    #[tokio::test]
+    async fn saving_a_stop_changes_only_that_entry_and_keeps_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut lines = Vec::new();
+        for id in 0..3 {
+            let mut cancelled = record(id);
+            cancelled.outcome = "cancelled".into();
+            cancelled.job_name = Some(r#""outcome":"cancelled""#.into());
+            let mut value = serde_json::to_value(&cancelled).unwrap();
+            value["added_later"] = "kept".into();
+            lines.push(format!("{value}\n"));
+        }
+        // An entry still being written must survive too.
+        let torn = r#"{"printer":"a""#;
+        let before = lines.concat() + torn;
+        tokio::fs::write(&path, &before).await.unwrap();
+        save_stopped(dir.path(), &[1]).await.unwrap();
+        let after = tokio::fs::read_to_string(&path).await.unwrap();
+        assert_eq!(after.len(), before.len());
+        let saved: Vec<_> = after.split_inclusive('\n').collect();
+        assert_eq!(saved[0], lines[0]);
+        assert_eq!(saved[2], lines[2]);
+        assert_eq!(saved[3], torn);
+        let changed: serde_json::Value = serde_json::from_str(saved[1]).unwrap();
+        let mut expected: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        expected["outcome"] = "stopped".into();
+        assert_eq!(changed, expected);
+        let (records, _, _) = read(dir.path()).await.unwrap();
+        assert_eq!(records[1].outcome, "stopped");
+    }
+
     #[test]
     fn unresolved_labels_preserve_json_and_csv_codes() {
         for (code, label) in [
@@ -1072,9 +1176,21 @@ url = "http://127.0.0.1/?token=private-token"
             .await
             .unwrap();
         safety.flush_history().await;
-        let rows = query(root.path(), &Filter::default()).await.unwrap();
+        let mut rows = query(root.path(), &Filter::default()).await.unwrap();
+        // On a busy computer a write can hit its time limit. It is kept, and the next poll
+        // writes it: five ended jobs and four bed checks.
+        for _ in 0..100 {
+            if rows.len() >= 9 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            safety.poll_history_best_effort(false).await;
+            safety.flush_history().await;
+            rows = query(root.path(), &Filter::default()).await.unwrap();
+        }
         for outcome in ["done", "failed", "ended", "cancelled", "stopped"] {
-            assert_eq!(rows.iter().filter(|r| r.outcome == outcome).count(), 1);
+            let count = rows.iter().filter(|r| r.outcome == outcome).count();
+            assert_eq!(count, 1, "{outcome}: {rows:?}");
         }
         assert_eq!(rows.iter().filter(|r| r.outcome == "bed_clear").count(), 4);
         let done = rows.iter().find(|r| r.outcome == "done").unwrap();

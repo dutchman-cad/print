@@ -29,7 +29,9 @@ use std::time::{Duration, SystemTime};
 
 use clap::{Parser, Subcommand};
 use dutchman_print::backend::{Backend, Options};
+use dutchman_print::log_file::say;
 use dutchman_print::simulated::{Clock, Simulated};
+use dutchman_print::upload::ModelKind;
 use dutchman_print::{config, terminal_json, terminal_line, terminal_text, ServerConfig};
 
 #[derive(Parser)]
@@ -55,6 +57,9 @@ enum Command {
         printer: String,
         #[arg(long)]
         prepare: Option<PathBuf>,
+        /// The plate to prepare from an already sliced 3MF, for Bambu printers.
+        #[arg(long, requires = "prepare", value_parser = clap::value_parser!(u32).range(1..))]
+        plate: Option<u32>,
         #[arg(long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -73,10 +78,40 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         csv: bool,
     },
-    /// Write a config for one printer, asking on a terminal. Contacts nothing.
+    /// Write a config for one printer, or add one with --add. Contacts nothing, except to
+    /// look for printers on the network or read a Bambu printer's certificate when you ask for it.
     Init(Box<dutchman_print::init::Flags>),
+    /// List printers that announce themselves on the local network.
+    ///
+    /// Sends the standard multicast DNS question (RFC 6762) for OctoPrint and Moonraker printers
+    /// and for devices with a web page to the local network, repeats it while listening, and
+    /// reads the answers. Without --identify it never connects to, signs in to, or commands a
+    /// device. With --identify it also sends plain GET requests, without a key, to devices with
+    /// a web page; it still never signs in to or commands one.
+    Find(dutchman_print::find::Flags),
+    /// Check the config without contacting a printer or starting a program.
+    ConfigCheck {
+        /// Also look for each slicer's program, presets, and Cura files.
+        #[arg(long)]
+        slicer: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// List the running server's jobs that are prepared and waiting.
+    Jobs(queue_cli::JobsFlags),
+    /// List the preset names installed for each configured slicer. Runs no slicer.
+    Profiles {
+        /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
+        #[arg(long, value_name = "NAME")]
+        slicer: Option<String>,
+        /// List only one kind of preset.
+        #[arg(long, value_enum)]
+        kind: Option<dutchman_print::slicer::profiles::Kind>,
+        #[arg(long)]
+        json: bool,
+    },
     /// List printers.
     Printers {
         #[arg(long)]
@@ -88,7 +123,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Prepare a 3MF and ask before starting it.
+    /// Prepare a 3MF, an STL, or an already sliced file and ask before starting it.
     Print {
         file: PathBuf,
         #[arg(long)]
@@ -99,6 +134,9 @@ enum Command {
         print_profile: Option<String>,
         #[arg(long)]
         filament_profile: Option<String>,
+        /// The plate to print from an already sliced 3MF with several, for Bambu printers.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        plate: Option<u32>,
         /// Acknowledge the checked, clear bed in this run.
         #[arg(long)]
         bed_clear: bool,
@@ -159,7 +197,12 @@ enum Command {
         clearance_expiry_minutes: u64,
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=600))]
         confirmation_seconds: u64,
+        /// Also keep messages in this private file: at most 5 MB, plus one older file PATH.1.
+        #[arg(long, value_name = "PATH")]
+        log_file: Option<PathBuf>,
     },
+    /// Print a file that keeps serve running in the background. Installs nothing.
+    ServiceFile(dutchman_print::service_file::Flags),
 }
 struct WallClock;
 impl Clock for WallClock {
@@ -226,8 +269,33 @@ impl Drop for Lock {
 
 use dutchman_print::error_reply::CliError;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// The stack of each thread. Windows gives the main thread only 1 MB, which a command such as
+/// `stop` can use up. The memory is taken only as it is needed.
+const STACK: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let started = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .thread_stack_size(STACK)
+                .enable_all()
+                .build()
+                .map(|runtime| runtime.block_on(whole_command()))
+        });
+    match started.map(std::thread::JoinHandle::join) {
+        Ok(Ok(Ok(code))) => code,
+        // The thread said why before it ended. This is the exit status of a panic.
+        Ok(Err(_)) => ExitCode::from(101),
+        Ok(Ok(Err(err))) | Err(err) => {
+            eprintln!("dutchman-print: Cannot start: {err}. Close other programs, then try again.");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn whole_command() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().collect();
     let json = json_requested(&raw);
     let args = match Args::try_parse_from(&raw) {
@@ -239,11 +307,16 @@ async fn main() -> ExitCode {
                     &serde_json::json!({"error": "Invalid command arguments. Read stderr for usage."}),
                 );
             }
-            let _ = err.print();
+            match hidden_init_error(&raw).filter(|_| code != 0) {
+                Some(message) => eprintln!("dutchman-print: {message}"),
+                None => {
+                    let _ = err.print();
+                }
+            }
             return ExitCode::from(u8::try_from(code).unwrap_or(2));
         }
     };
-    match run(args).await {
+    let code = match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             // A save can fail after the command wrote its result. Stdout stays one document,
@@ -253,19 +326,50 @@ async fn main() -> ExitCode {
                 let _ = output(&document);
             }
             let message = terminal_text(&err);
+            dutchman_print::log_file::failed(&format!("dutchman-print: {message}"));
             eprintln!("dutchman-print: {message}");
             if err.not_sent && needs_not_sent_notice(&message) {
                 eprintln!("Nothing was sent to the printer.");
             }
             ExitCode::FAILURE
         }
-    }
+    };
+    dutchman_print::log_file::finish();
+    code
 }
 fn needs_not_sent_notice(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     !["nothing was sent", "not sent", "was not sent"]
         .iter()
         .any(|phrase| message.contains(phrase))
+}
+
+/// clap's messages repeat arguments. For `init` with a flag for a secret, this one does not.
+fn hidden_init_error(raw: &[std::ffi::OsString]) -> Option<&'static str> {
+    let mut values = raw.iter().skip(1);
+    loop {
+        let value = values.next()?;
+        if value == "--config" || value == "--data-dir" {
+            let _ = values.next();
+        } else if !value.to_string_lossy().starts_with('-') {
+            if value != "init" {
+                return None;
+            }
+            break;
+        }
+    }
+    // Misspelled flags count too, such as --apikey or -password.
+    let secret = values.any(|value| {
+        let value = value.to_string_lossy().to_ascii_lowercase();
+        let flag = value.split('=').next().unwrap_or_default();
+        flag.starts_with('-')
+            && ["secret", "key", "pass", "access", "code"]
+                .iter()
+                .any(|word| flag.contains(word))
+    });
+    secret.then_some(
+        "init cannot read these arguments. They are not repeated here, because one may be a key, password, or access code. --secret-stdin takes no value: leave the secret out of the command and send it on standard input, as in init --secret-stdin < key.txt. See dutchman-print init --help. Nothing was written.",
+    )
 }
 
 // Recognize the output contract even when clap cannot construct Args. Skip global
@@ -281,8 +385,11 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             continue;
         }
         return match value.to_str() {
-            Some("print" | "status" | "cancel" | "stop" | "pause" | "resume" | "queue") => true,
-            Some("check" | "history" | "printers" | "fingerprint") => values.any(|v| v == "--json"),
+            Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
+            Some(
+                "check" | "config-check" | "find" | "history" | "printers" | "profiles"
+                | "fingerprint" | "queue",
+            ) => values.any(|v| v == "--json"),
             _ => false,
         };
     }
@@ -292,8 +399,20 @@ async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
+    if let Command::Find(flags) = &args.command {
+        let report = dutchman_print::find::run(flags, args.config).await?;
+        if flags.json {
+            output(&report)?;
+        } else {
+            print!("{}", report.text());
+        }
+        return Ok(());
+    }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
+    }
+    if let Command::Jobs(flags) = args.command {
+        return queue_cli::jobs(flags).await;
     }
     if let Command::Status {
         server: Some(server),
@@ -312,6 +431,9 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
+    if let Command::ConfigCheck { slicer, json } = args.command {
+        return config_check(args.config, slicer, json);
+    }
     let path = args.config.map(Ok).unwrap_or_else(config::default_path)?;
     if let Command::Fingerprint { printer, json } = &args.command {
         let config = config::Config::load_for_fingerprint(&path, printer)?;
@@ -329,26 +451,46 @@ async fn run(args: Args) -> Result<(), CliError> {
         if *json {
             output(&report)?;
         } else {
-            println!(
-                "SHA-256: {}\nSubject: {}\nIssuer: {}\nValid from: {}\nValid until: {}\n{}",
-                report.cert_sha256,
-                report.subject,
-                report.issuer,
-                report.not_before,
-                report.not_after,
-                report.instruction
+            println!("{}", report.text());
+        }
+        return Ok(());
+    }
+    let data_dir = args
+        .data_dir
+        .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+    if let Command::ServiceFile(flags) = &args.command {
+        return dutchman_print::service_file::run(flags, &path, &data_dir).map_err(Into::into);
+    }
+    let config = config::Config::load(&path);
+    if let Command::Serve {
+        log_file: Some(log),
+        ..
+    } = &args.command
+    {
+        // Before any printer connection, and also when the config is refused.
+        dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
+        dutchman_print::log_file::start(log, &data_dir, &path, config.as_ref().ok())?;
+    }
+    let config = config?;
+    if let Command::Profiles { slicer, kind, json } = &args.command {
+        let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
+        if *json {
+            output(&report)?;
+        } else {
+            print!("{}", report.text());
+        }
+        if report.failed() {
+            return Err(
+                "Some presets could not be listed. Fix the problem shown in the list.".into(),
             );
         }
         return Ok(());
     }
-    let config = config::Config::load(&path)?;
-    let data_dir = args
-        .data_dir
-        .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
     let _save_health = dutchman_print::save_health::SaveHealth::register(&data_dir);
     if let Command::Check {
         printer,
         prepare,
+        plate,
         out,
         json,
     } = args.command
@@ -383,7 +525,10 @@ async fn run(args: Args) -> Result<(), CliError> {
                     &id,
                     &file,
                     &printer,
-                    Options::default(),
+                    Options {
+                        plate,
+                        ..Options::default()
+                    },
                     &dir,
                 )
                 .await;
@@ -416,8 +561,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         // Listing also reflects jobs prepared by earlier CLI commands when storage exists.
         let state = state_path(&data_dir, &path)?;
         if data_dir.exists() {
-            dutchman_serve::prepare_data_dir(&data_dir)
-                .map_err(|_| "Cannot use the private data folder.")?;
+            dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
         }
         let _lock = if data_dir.exists() {
             let path = state.with_extension("lock");
@@ -455,8 +599,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
-    dutchman_serve::prepare_data_dir(&data_dir)
-        .map_err(|_| "Cannot use the private data folder.")?;
+    dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
     if let Command::Serve {
         listen,
         user,
@@ -464,9 +607,13 @@ async fn run(args: Args) -> Result<(), CliError> {
         clearance_interval_seconds,
         clearance_expiry_minutes,
         confirmation_seconds,
+        log_file: _,
     } = args.command
     {
         let _server_lock = server_lock(&data_dir)?;
+        let notify = notify_settings(&config, &data_dir);
+        let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
+        let farm_page = config.server.farm_page;
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -476,22 +623,27 @@ async fn run(args: Args) -> Result<(), CliError> {
             .await
             .map_err(|err| format!("Cannot listen on {listen}: {err}"))?;
         if login.is_none() && !listen.ip().is_loopback() {
-            eprintln!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password");
+            say(&format!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password"));
         }
+        let farm_page = farm_page_allowed(farm_page, login.is_some(), listen);
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
+            slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        eprintln!("dutchman-print: listening on http://{address}");
+        say(&format!("dutchman-print: listening on http://{address}"));
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|err| err.to_string().into());
@@ -518,12 +670,49 @@ async fn run(args: Args) -> Result<(), CliError> {
     jobs_saved?;
     result
 }
+fn config_check(config: Option<PathBuf>, slicer: bool, json: bool) -> Result<(), CliError> {
+    use dutchman_print::config_check::{check, ChosenBy};
+    // Clap merges the flag and the variable, so look for the flag itself.
+    let flag = std::env::args_os().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "--config" || arg.starts_with("--config=")
+    });
+    let (path, chosen_by) = match config {
+        Some(path) if flag => (path, ChosenBy::Flag),
+        Some(path) => (path, ChosenBy::Environment),
+        None => (config::default_path()?, ChosenBy::Default),
+    };
+    let report = check(&path, chosen_by, slicer);
+    if json {
+        output(&report)?;
+    } else {
+        print!("{}", report.summary());
+    }
+    if report.ok {
+        Ok(())
+    } else {
+        Err("Fix the config problems listed by config-check, then run it again.".into())
+    }
+}
 fn server_lock(data: &Path) -> Result<Lock, String> {
-    let path = data.join("serve.lock");
+    const SERVICE_LOCK_FILE: &str = "serve.lock";
+    let path = data.join(SERVICE_LOCK_FILE);
     Lock::take(path).ok_or_else(|| {
-        "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
+        "Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.".into()
     })
 }
+/// The service's `[notify]` settings. Its position is forgotten while it is not configured.
+fn notify_settings(
+    config: &config::Config,
+    data: &Path,
+) -> Option<dutchman_print::notify::Settings> {
+    let settings = dutchman_print::notify::Settings::from_config(config);
+    if settings.is_none() {
+        dutchman_print::notify::forget(data);
+    }
+    settings
+}
+
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};
     let config = std::fs::canonicalize(config).map_err(|_| "Cannot locate the config file.")?;
@@ -608,6 +797,19 @@ async fn confirm_action(
     Ok(true)
 }
 
+/// Why the data folder cannot be used; a missing one is usually a place the user cannot write.
+fn data_dir_refusal(data: &std::path::Path) -> &'static str {
+    if let Ok(found) = data.symlink_metadata() {
+        if found.is_dir() {
+            "Cannot use the private data folder. It must belong to you, and nobody else may write to it. Correct that, for example with chmod go-w, or choose another folder with --data-dir."
+        } else {
+            "Cannot use the private data folder. Choose a folder with --data-dir, not a file or a link."
+        }
+    } else {
+        "Cannot create the data folder. Choose a folder you can write to with --data-dir."
+    }
+}
+
 async fn command(
     command: Command,
     backend: &dutchman_print::safety::Safety,
@@ -648,6 +850,7 @@ async fn command(
                 printer_profile,
                 print_profile,
                 filament_profile,
+                plate,
                 bed_clear,
                 yes,
                 json,
@@ -669,6 +872,7 @@ async fn command(
                         printer_profile,
                         print_profile,
                         filament_profile,
+                        plate,
                     },
                     &dir,
                 )
@@ -698,6 +902,9 @@ async fn command(
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "unavailable".into())
                     );
+                    if let Some(note) = &estimate.note {
+                        eprintln!("{}", terminal_line(note));
+                    }
                 }
                 let start = if json && !yes { false } else {
                     if yes && !bed_clear {
@@ -751,7 +958,7 @@ async fn command(
                 if confirm(&challenge.summary, yes).map_err(dutchman_print::backend::Error::Refused)? {
                     let observed = confirmations.consume(backend, &challenge.id, &intent, None, WallClock.now()).await?;
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
-                    let name = observed.job_name.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
+                    let name = observed.job_name.as_deref().unwrap_or_default();
                     output(&backend.stop(&printer, identity, name, observed.job_path.as_deref()).await?).map_err(dutchman_print::backend::Error::Failed)?;
                 } else {
                     output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
@@ -780,9 +987,14 @@ async fn command(
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Init(_)
+            | Command::Find(_)
+            | Command::ConfigCheck { .. }
             | Command::Queue(_)
+            | Command::Jobs(_)
             | Command::Printers { .. }
+            | Command::Profiles { .. }
             | Command::Serve { .. }
+            | Command::ServiceFile(_)
             | Command::Fingerprint { .. } => {}
         }
         Ok(())
@@ -801,17 +1013,20 @@ async fn prepare_cli(
     use dutchman_print::backend::Error;
     options.validate().map_err(Error::Refused)?;
     let settings = dutchman_print::StorageConfig::default();
-    if !file
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
-    {
-        return Err(Error::Refused("Choose a .3mf file.".into()));
+    let model = ModelKind::from_name(file)
+        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, .gcode, or .bgcode file.".into()))?;
+    match model {
+        ModelKind::ThreeMf => {}
+        ModelKind::Stl => backend.check_stl(printer, &options)?,
+        ModelKind::Gcode => backend.check_gcode(printer, &options)?,
+        ModelKind::Bgcode => backend.check_bgcode(printer, &options)?,
     }
+    let label = model.label();
     let metadata = tokio::fs::metadata(file)
         .await
-        .map_err(|_| Error::Failed("Cannot read the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot read the {label} file.")))?;
     if metadata.len() > settings.max_upload {
-        return Err(Error::Refused("The 3MF file is too big.".into()));
+        return Err(Error::Refused(format!("The {label} file is too big.")));
     }
     hardening_storage(
         dir.parent().unwrap_or(dir),
@@ -821,35 +1036,35 @@ async fn prepare_cli(
     tokio::fs::create_dir(dir)
         .await
         .map_err(|_| Error::Failed("Cannot create a job folder.".into()))?;
-    let input = dir.join("input.3mf");
+    let input = dir.join(model.file_name());
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let source = tokio::fs::File::open(file)
         .await
-        .map_err(|_| Error::Failed("Cannot read the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot read the {label} file.")))?;
     let mut target = tokio::fs::File::create(&input)
         .await
-        .map_err(|_| Error::Failed("Cannot keep the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot keep the {label} file.")))?;
     let copied = tokio::io::copy(
         &mut source.take(settings.max_upload.saturating_add(1)),
         &mut target,
     )
     .await
-    .map_err(|_| Error::Failed("Cannot keep the 3MF file.".into()))?;
+    .map_err(|_| Error::Failed(format!("Cannot keep the {label} file.")))?;
     if copied > settings.max_upload {
-        return Err(Error::Refused("The 3MF file is too big.".into()));
+        return Err(Error::Refused(format!("The {label} file is too big.")));
     }
     target
         .flush()
         .await
-        .map_err(|_| Error::Failed("Cannot keep the 3MF file.".into()))?;
+        .map_err(|_| Error::Failed(format!("Cannot keep the {label} file.")))?;
     drop(target);
     let checked = input.clone();
     let scratch = dir.join("check");
     tokio::task::spawn_blocking(move || {
-        dutchman_print::upload::check_3mf(&checked, &scratch, settings.zip)
+        dutchman_print::upload::check_model(model, &checked, &scratch, settings.zip)
     })
     .await
-    .map_err(|_| Error::Failed("Cannot check the 3MF file.".into()))?
+    .map_err(|_| Error::Failed(format!("Cannot check the {label} file.")))?
     .map_err(Error::Refused)?;
     // The slicer runs in its own process group, so the terminal's Ctrl-C does not reach it.
     // Dropping the preparation ends it.
@@ -868,7 +1083,7 @@ async fn prepare_cli(
     });
     prepared
 }
-/// Starts listening for Ctrl-C and termination now, and finishes when either arrives.
+/// Registers platform stop signals now, and finishes when any arrives.
 fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     #[cfg(unix)]
     {
@@ -889,13 +1104,20 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
     }
     #[cfg(windows)]
     {
-        let interrupt = tokio::signal::windows::ctrl_c().ok();
+        use tokio::signal::windows;
+        // Register every handler before returning the future, even if another fails.
+        let interrupt = windows::ctrl_c().ok();
+        let quit = windows::ctrl_break().ok();
+        let close = windows::ctrl_close().ok();
+        let logoff = windows::ctrl_logoff().ok();
+        let shutdown = windows::ctrl_shutdown().ok();
         async move {
-            match interrupt {
-                Some(mut interrupt) => {
-                    interrupt.recv().await;
-                }
-                None => std::future::pending::<()>().await,
+            tokio::select! {
+                () = registered_stop_event(interrupt.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(quit.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(close.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(logoff.map(|mut s| async move { s.recv().await })) => {}
+                () = registered_stop_event(shutdown.map(|mut s| async move { s.recv().await })) => {}
             }
         }
     }
@@ -904,6 +1126,17 @@ fn stop_listener() -> impl std::future::Future<Output = ()> + Send + 'static {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
+// Failed registrations and closed streams must not request a shutdown themselves.
+#[cfg(any(windows, test))]
+async fn registered_stop_event(event: Option<impl std::future::Future<Output = Option<()>>>) {
+    if let Some(event) = event {
+        if event.await.is_some() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
 fn hardening_storage(
     dir: &Path,
     max: u64,
@@ -931,6 +1164,8 @@ async fn real_commands(
             return stop_without_state(cmd, config, data).await;
         }
     }
+    let settings = config.clone();
+    let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -949,14 +1184,13 @@ async fn real_commands(
     let serving = matches!(cmd, Command::Serve { .. });
     // Keep the CLI lock through cleanup, including older Duet IP-based authentication.
     if !serving && lock.is_none() && !matches!(cmd, Command::Printers { .. }) {
-        dutchman_serve::prepare_data_dir(data)
-            .map_err(|_| "Cannot use the private data folder.")?;
+        dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
         lock = Some(
             Lock::take(state.with_extension("lock"))
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), data, &state).await;
+    let result = real_command(cmd, backend.clone(), &settings, data, &state, slicer_upload).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1001,13 +1235,14 @@ use dutchman_print::service::serve_until;
 async fn real_command(
     cmd: Command,
     backend: Arc<dutchman_print::printers::Printers>,
+    config: &config::Config,
     data: &Path,
     state: &Path,
+    slicer_upload: dutchman_print::slicer_upload::Keys,
 ) -> Result<(), CliError> {
     if let Command::Printers { json } = cmd {
         if data.exists() {
-            dutchman_serve::prepare_data_dir(data)
-                .map_err(|_| "Cannot use the private data folder.")?;
+            dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
         }
         let _lock = if data.exists() {
             let path = state.with_extension("lock");
@@ -1042,7 +1277,7 @@ async fn real_command(
         }
         return Ok(());
     }
-    dutchman_serve::prepare_data_dir(data).map_err(|_| "Cannot use the private data folder.")?;
+    dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
     if let Command::Serve {
         listen,
         user,
@@ -1050,25 +1285,32 @@ async fn real_command(
         clearance_interval_seconds,
         clearance_expiry_minutes,
         confirmation_seconds,
+        log_file: _,
     } = cmd
     {
         let _server_lock = server_lock(data)?;
+        let notify = notify_settings(config, data);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
             .filter(|v| !v.is_empty())
             .map(|password| (user, password));
         if login.is_none() && !listen.ip().is_loopback() {
-            eprintln!("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
+            say("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
         }
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
+        let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
+            slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
@@ -1078,7 +1320,7 @@ async fn real_command(
         // Listen for signals before announcing the service, so one sent right away still
         // drains a confirmed Stop and shuts down cleanly.
         let stop = stop_listener();
-        eprintln!("dutchman-print: listening on http://{address}");
+        say(&format!("dutchman-print: listening on http://{address}"));
         let (app, safety) = dutchman_print::router_with_shutdown(backend.clone(), settings);
         let result = serve_until(listener, app, safety.as_ref(), stop).await;
         return result.map_err(|_| "Print server stopped unexpectedly.".into());
@@ -1100,6 +1342,15 @@ async fn real_command(
     result
 }
 
+/// The page shows every job name, so it never opens to a whole network without a password.
+fn farm_page_allowed(wanted: bool, login: bool, listen: std::net::SocketAddr) -> bool {
+    let open = !login && !listen.ip().is_loopback();
+    if wanted && open {
+        say("dutchman-print: the farm page is off, because this service can be reached from other computers without a password. Set DUTCHMAN_PRINT_PASSWORD to turn the page on.");
+    }
+    wanted && !open
+}
+
 #[cfg(test)]
 #[path = "../tests/helpers/snapmaker.rs"]
 mod shutdown_fake;
@@ -1111,6 +1362,37 @@ mod ipv6;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_stop_event_registration_leaves_each_other_event_working() {
+        // Model each of the five Windows registrations failing in turn.
+        for failed in 0..5 {
+            for active in (0..5).filter(|active| *active != failed) {
+                let mut senders = Vec::new();
+                let mut listeners = Vec::new();
+                for slot in 0..5 {
+                    let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
+                    senders.push(sender);
+                    let event = (slot != failed).then_some(async move { receiver.await.ok() });
+                    listeners.push(Box::pin(registered_stop_event(event)));
+                }
+                let mut arrival = Box::pin(futures_util::future::select_all(listeners));
+                // A failed registration alone must leave shutdown pending.
+                assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
+                senders.into_iter().nth(active).unwrap().send(()).unwrap();
+                let (_, winner, _) = tokio::time::timeout(Duration::from_secs(10), arrival)
+                    .await
+                    .unwrap();
+                assert_eq!(winner, active);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_stop_event_does_not_request_shutdown() {
+        let mut arrival = Box::pin(registered_stop_event(Some(async { None })));
+        assert!(futures_util::FutureExt::now_or_never(&mut arrival).is_none());
+    }
+
     #[tokio::test]
     async fn printer_text_explains_bed_check_after_stop_and_started_cancel() {
         for action in ["stop", "cancel"] {
@@ -1243,6 +1525,7 @@ mod tests {
                 command: Command::Check {
                     printer: "missing".into(),
                     prepare: None,
+                    plate: None,
                     out: None,
                     json: false,
                 },
@@ -1293,7 +1576,9 @@ mod tests {
         let backend = Simulated::new(config, Arc::new(WallClock)).unwrap();
         let dir = root.path().join("job");
         for (name, message) in [
-            ("input.stl", "Choose a .3mf file."),
+            ("input.stl", "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
+            ("input.obj", "Choose a .3mf, .stl, .gcode, or .bgcode file."),
+            ("input", "Choose a .3mf, .stl, .gcode, or .bgcode file."),
             ("missing.3mf", "Cannot read the 3MF file."),
         ] {
             let error = prepare_cli(
@@ -1331,6 +1616,7 @@ mod tests {
             Command::Check {
                 printer: "demo".into(),
                 prepare: None,
+                plate: None,
                 out: None,
                 json: false,
             },
