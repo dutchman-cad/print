@@ -100,8 +100,22 @@ async fn check_action(kind: &str, action: &str) {
         (&pipe).write_all(&bytes).unwrap();
         std::fs::rename(&replacement, &path).unwrap();
         drop(pipe);
-        let (code, queue) = service::request(&address, "GET", "/api/v1/queue", Value::Null).await;
-        assert_eq!(code, 200, "{blocked}: {queue}");
+        // The read that hung can still hold the file for a moment, and a request in that time is
+        // refused. The next ones load it.
+        let released = std::time::Instant::now();
+        loop {
+            let (code, queue) =
+                service::request(&address, "GET", "/api/v1/queue", Value::Null).await;
+            if code == 200 {
+                break;
+            }
+            assert_eq!(code, 500, "{blocked}: {queue}");
+            assert!(
+                released.elapsed() < Duration::from_secs(20),
+                "{blocked}: {queue}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         for _ in 0..2 {
             let (code, job) =
                 service::request(&address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null)
