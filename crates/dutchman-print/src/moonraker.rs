@@ -639,6 +639,41 @@ impl Client {
         )
     }
 
+    /// What changes what the same G-code does: the firmware versions, and all settings of
+    /// Klipper but calibration, ports, and temperature control.
+    pub async fn firmware(
+        &self,
+        live: &Snapshot,
+    ) -> Result<std::collections::BTreeMap<String, Value>, Error> {
+        let host = self.json("/printer/info").await?;
+        let settings = live
+            .objects
+            .pointer("/configfile/settings")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                refuse("Machine configuration is missing. Review the printer before preparing.")
+            })?;
+        let mut found = crate::klipper_settings::that_count(settings);
+        let mut add = |name: String, value: Option<&Value>| {
+            if let Some(value) = value {
+                found.insert(name, value.clone());
+            }
+        };
+        add("Klipper version".into(), host.get("software_version"));
+        let controllers = settings
+            .keys()
+            .filter(|s| *s == "mcu" || s.starts_with("mcu "));
+        for name in controllers {
+            add(
+                format!("firmware version of {name}"),
+                live.objects
+                    .get(name)
+                    .and_then(|controller| controller.get("mcu_version")),
+            );
+        }
+        Ok(found)
+    }
+
     pub fn offline(&self, error: &Error) -> Printer {
         Printer {
             controls: controls(&self.config)

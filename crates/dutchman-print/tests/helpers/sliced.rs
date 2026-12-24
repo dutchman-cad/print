@@ -323,14 +323,16 @@ pub async fn sends_the_checked_bytes(config: Config, marker: &'static str) {
     assert!(exact, "The mock did not get exactly the checked bytes");
 }
 
-/// A sliced job is bound to the printer's model and `sliced_for` as they were at review.
+/// A sliced job is bound to the printer's model, `sliced_for`, and build volume as they were at
+/// review.
 #[allow(dead_code)]
 pub async fn setup_change_refuses_start(config: Config) {
     let config = without_slicer(config);
-    let changes: [fn(&mut Config); 3] = [
+    let changes: [fn(&mut Config); 4] = [
         |c| c.printers[0].model.push_str(" changed"),
         |c| c.printers[0].sliced_for.push("Another".into()),
         |c| c.printers[0].sliced_for.clear(),
+        |c| c.printers[0].build_volume = Some(vec![250.0, 210.0, 220.0]),
     ];
     for change in changes {
         let dir = tempfile::tempdir().unwrap();

@@ -127,7 +127,12 @@ declared type. It returns 409 when the file does not fit the printer's nozzle or
 diameter, comes with profile fields, or is binary G-code for another kind of printer. It also returns
 409 when the file names a printer model that matches neither the printer's `model` nor a name in its
 `sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. A 3MF
-with two zip entries of one name is refused with 400. A text or binary file whose last heating commands leave the nozzle or bed heating is not refused: `estimate.note`, and so the summary of the Start confirmation, say that the file does not show a complete end. `estimate.sliced` is then `true`, and
+with two zip entries of one name is refused with 400. For a printer with a `build_volume` setting,
+it returns 409 for any file that extrudes outside it, also one that Dutchman Print sliced;
+`estimate.note` then says whether the file could be compared (see
+[Build volume](print.md#build-volume)). A text or binary file whose last heating commands leave the
+nozzle or bed heating is not refused: `estimate.note`, and so the summary of the Start confirmation,
+say that the file does not show a complete end. `estimate.sliced` is then `true`, and
 `estimate.note` and the summary of the Start confirmation say what was not checked, and whether the
 printer model could be compared. See
 [Already sliced files](print.md#already-sliced-files).
@@ -574,7 +579,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
-| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL and an already sliced file. Show it when the job is reviewed; do not parse its wording |
+| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, and any file for a printer with a `build_volume` setting. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
@@ -1388,14 +1393,20 @@ does not say so, it adds “Nothing happened at the printer.”
 | This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
+| This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer. | Check `sent` |
+| Print cannot tell whether printers {source} and {target} are identical: the {what} of printer {id} is not known. {fix} Or queue the file for printer {source}. | Check `sent` |
+| Printers {source} and {target} are not identical: their {what} differs. {fix} Or queue the file for printer {source}. | Check `sent` |
+| Print cannot read the setup of printer {source}, which the file was added for, so it cannot compare printer {target} with it. Check that printer {source} is on and reachable, or queue the file for it. | Check `sent` |
+| The file names more than one plate type, so Print cannot tell which plate printer {target} needs. Slice the file for one plate type. | Check `sent` |
+| The file is sliced for the plate type {plate}, and the configuration does not say that printer {target} has it. Put that plate on the printer and set plate_type = {plate} for it in the configuration file. | Check `sent` |
 | This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | A binary G-code file over 200 MiB is not supported yet. Slice a smaller job. | Check `sent` |
 | This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
-| This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer. | Check `sent` |
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
+| Line {line} of the G-code extrudes at {axis} {position} mm, but this printer's build volume {starts or ends} at {axis} {limit} mm, so the file was not prepared. Slice it with a profile for this printer. If the printer can print there, correct build_volume or build_volume_origin for printer {id} in the configuration file, restart Print, and add the file again. | Check `sent` |
 | This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
@@ -1581,7 +1592,6 @@ printers.rs c3621e9ea1c089c3c12a3f8d71e1dbdeb014a137874ef7ccdd8162c2e9ac1e96
 printers.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
 printers.rs c477d44e3d0164b658088bf606a8eae191050eb03dc9f89e8cae232220c6df47
 printers.rs c4cb3c9e80cc46782ecb3f3fb377f89ab4e4b7a63e8c717a5c988aa1394c78b2
-printers.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
 printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
 printers.rs da140960744c1f967746d32f575b9c78f27f204d68ec928fe0689b598a5af950
@@ -1645,6 +1655,7 @@ printers_repetier.rs c2db93b8daf2ab635619faf9385a27f7a3344275985ebc84863a79ef812
 printers_repetier.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
 printers_repetier.rs d972c8d3c42fdf910af6575e148e99c0664a5df967fccf6b245354057162cca0
 printers_repetier.rs f4ab54499abe259f83e3e8780b33427aa0f1c46c2a597d142b1ca5b1379958fb
+printers_sliced.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
 printers_stop.rs 1f8a3ff9bd2564f0cc9c9125acc27e0da391eb78ee48d97ebe4ffb329564353e
 printers_stop.rs 624bfd567ffd57f3e1698840af897685eb88f19fcb3919e51a2542bb3203495d
 printers_stop.rs 6f4dd5a13de8d0301d49b2e147254fe5191cf4c8adf291b2653977d515413f27
@@ -1683,17 +1694,19 @@ queue.rs 05c0136e709a0451f774737d0d98039a7a96aaffe5b961a1201da6e31e895022
 queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
 queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
 queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
-queue.rs 3527bc08738778dd67023803311f856b6ae4c8d5418116db89f7f03bc1ce43bd
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
-queue.rs 3c6325b981aaddcb47cfb55dd10c54e2d638022741ec6d28c56b77bbf2e7eb93
+queue.rs 3c5bad077d56f4ca9d07aa88f59dbd49fedb0f3d452f4f4b5aed3aa66250654c
 queue.rs 8b61ca8e2a33a63c789961f9f7301a4ee484c6f3b6b820eb6c45577ab5c3406e
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
+queue.rs bd1e92831891ed41c7db9ad0da2b02cb61616a1f4af0e115ad215f86a46b3fad
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
 queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b
 queue.rs ed27805831e1a0c573536119ceb2ea9ff5ec1a250e10614de494bc605ea02550
 queue.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 queue.rs f83d71add102b387b2a5233ae77d7086ebf41c9ddaa0a419814cb09003771509
 queue.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+queue_sliced.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
+queue_sliced.rs 820a1a8f93572d953215dbf78411b662566474a90f566890b915f3732c36fcb0
 repetier.rs 0025f6e01bbcba3463a9758bb7047ba68239c1d2a2b1698b282bf5c9aca23683
 repetier.rs 07dcb28f3d8ba8ad4c79c51d09c7082b3e0bab0ef6b61a06eb5ca1dc01b9161e
 repetier.rs 07f0b3c57293feb82bfb7670542c93479b9b0905b98282deecf4e523b8faf0e4
@@ -1848,12 +1861,25 @@ without an explicit confirmed dispatch.
 | `prepared` | string or null | Bound prepared job id |
 | `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
 | `copy` | object | Optional; present when one request queued several copies. See [Several copies](#several-copies) |
+| `file_model` | string | Optional; the first printer model that an already sliced file names. Present only when the entry may go to other printers than the job's. See [Already sliced jobs](#already-sliced-jobs) |
 
 ### Already sliced jobs
 
-A job with `estimate.sliced: true` can only be queued for the printer it was prepared for. Nothing
-compares the file with another printer, so `POST /api/v1/queue` returns 409 for `any`, for another
-`target`, and for a `profile`. Set `target` to the job's `printer`. Copies work as below.
+For a job with `estimate.sliced: true`, set `target` to the job's `printer` to keep the file on that
+printer. `any`, or the id of another printer, lets it go to other printers too, and the entry then has
+`file_model`. That needs a file that names a printer model; `POST /api/v1/queue` returns 409 for one
+that names none, and for a `profile`. Copies work as below.
+
+Such an entry is proposed to another printer only if the file passes that printer's checks and the
+two printers are identical: the same kind and configured model, nozzles, bed, filament, and
+firmware, and the plate type that the file names, as listed in
+[Sliced files on several printers](farm.md#sliced-files-on-several-printers). Anything unknown is
+refused, never assumed, and both printers must be readable. When a printer cannot be reached, the
+entry is not proposed. For a `target` other than `any`, the proposal's `reason` says what is missing
+or differs. The confirmation request compares both printers again, prepares the same bytes, and the
+same plate, as a new job for that printer and checks them; the new job has its own preview image,
+and a confirmation for the original job does not start it. Start checks that printer's setup once
+more. An entry whose original printer was removed from the configuration waits with a `reason`.
 
 ### Several copies
 

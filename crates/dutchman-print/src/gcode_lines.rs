@@ -24,9 +24,9 @@ pub(crate) fn lines(bytes: &[u8]) -> Result<impl Iterator<Item = &[u8]>, Error> 
     Ok(bytes.split(|byte| *byte == b'\n'))
 }
 
-/// The first command word of a line, without what may stand before it: a comment in
-/// parentheses or a line number such as `N12`.
-pub(crate) fn command(line: &[u8]) -> &[u8] {
+/// A line without what may stand before its command: a comment in parentheses or a line number
+/// such as `N12`.
+pub(crate) fn content(line: &[u8]) -> &[u8] {
     let mut rest = line.trim_ascii_start();
     loop {
         if let Some(inside) = rest.strip_prefix(b"(") {
@@ -46,7 +46,13 @@ pub(crate) fn command(line: &[u8]) -> &[u8] {
         }
         break;
     }
-    rest.split(|byte| *byte == b';' || byte.is_ascii_whitespace())
+    rest
+}
+
+/// The first command word of a line.
+pub(crate) fn command(line: &[u8]) -> &[u8] {
+    content(line)
+        .split(|byte| *byte == b';' || byte.is_ascii_whitespace())
         .next()
         .unwrap_or_default()
 }
