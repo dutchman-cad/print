@@ -41,6 +41,7 @@ pub mod elegoo_sdcp;
 pub mod error_reply;
 pub mod find;
 mod gcode_lines;
+mod heaters;
 pub mod history;
 mod history_export;
 mod history_pending;

@@ -371,7 +371,8 @@ already sliced. Print keeps it as it is and runs no slicer. Which file to use de
 
 | Printer kind | File |
 |---|---|
-| PrusaLink, OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
+| PrusaLink | Text `.gcode`, or binary `.bgcode` |
+| OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
 | Bambu | A sliced `.gcode.3mf` or `.3mf` |
 | Elegoo SDCP, Snapmaker 2.0, J1, Artisan | None; Print only monitors these |
 
@@ -385,10 +386,10 @@ The file passes the same checks as one that Print sliced itself, including the n
 a Snapmaker U1, and every check before a Bambu Start. Time and filament come from the file's own
 comments. Print refuses:
 
-- Binary G-code (`.bgcode`), which is not supported yet. PrusaSlicer exports it by default for
-  many Prusa printers, including the MINI. Print cannot read the commands inside, so it cannot
-  check them. In PrusaSlicer, open Preferences, turn off "Use binary G-code when the printer
-  supports it", slice again, and export the `.gcode` file.
+- Binary G-code (`.bgcode`) for a printer that is not PrusaLink. In PrusaSlicer, open
+  Preferences, turn off "Use binary G-code when the printer supports it", slice again, and export
+  the `.gcode` file.
+- A `.bgcode` file that cannot be read in full. The message says why.
 - G-code with characters other than plain ASCII outside a comment, such as an `M117` message with
   accents, or text that is not UTF-8. The message names the line to correct.
 - A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
@@ -407,9 +408,32 @@ runs from a `;` to the end of its line. A `;` inside quotes or parentheses, or a
 not count, because not every printer reads it as a comment. The same rule applies to files that
 Print slices. The printer gets the file's bytes unchanged.
 
+**Binary G-code.** PrusaSlicer exports `.bgcode` by default for many Prusa printers, including the
+MINI. For a PrusaLink printer, Print unpacks the file, checks the commands and settings inside as it
+checks text G-code, and sends the original file under a name ending in `.bgcode`. It reads the
+file again before Start. It refuses a checksum that does not match, a file that ends in the middle
+of a block or lacks a block it must have, a block, compression, or packing it does not know, a file
+without checksums, printer settings over 64 KiB, and one that unpacks to more than 200 MiB. A file
+cut exactly between two G-code blocks looks like a shorter file and is not refused; see below.
+
+**A file without a complete end.** A text or binary file that was cut short can stop before the
+commands that turn the heaters off. When a heating command (`M104`, `M109`, `M140`, or `M190`) with a
+temperature above 0 is not followed by one that sets it to 0 (or by Klipper's
+`TURN_OFF_HEATERS`, or an `END_PRINT` or `PRINT_END` macro),
+the estimate and the Start question say that the file does not show a complete end. It is not
+refused, because a printer or a macro may turn the heaters off itself, and a file can also be cut
+after it turned them off, so no note does not prove that the file is whole. Each nozzle that the
+file names with a `T` number is followed on its own. RepRapFirmware's own heating commands (`G10` and
+`M568` with temperatures) and chamber heating (`M141`) are not read, so they never cause the note.
+
+A PrusaLink printer that only runs text G-code, such as an MK3 with a Raspberry Pi, cannot print
+`.bgcode`, and Print does not know which kind yours is; export text `.gcode` for it. Sending
+`.bgcode` has been tested with a mock printer only, not yet with a real one. A slicer may store a
+lower-case `e` in `M117` display text as `E`; the printer gets the file as it is.
+
 **Printer model.** A file that names a printer model must be for this printer. Print reads the
 name from the slicer's `printer_model` or `TARGET_MACHINE.NAME` comment, and for a sliced 3MF
-also from the project's `printer_model` setting. Every name it finds must match `model` or a name
+also from the project's `printer_model` setting; for a `.bgcode` file, from its settings blocks too. Every name it finds must match `model` or a name
 in `sliced_for`; case and spaces do not count. Slicers often use a short or a different name, for
 example `MINI`, or `MINIIS` with the input shaper profile, in a file for a printer you named
 `Original Prusa MINI+`. If they are the same machine, say so:
@@ -500,9 +524,10 @@ kept. Slicers show nothing about an upload that worked, so you would otherwise w
 does not begin.
 
 - **Files.** The same [already sliced files](#already-sliced-files), checks, and limits as everywhere
-  else: text `.gcode`, or a sliced `.gcode.3mf` for a Bambu printer. A `.gcode.3mf` must hold one
-  sliced plate, because a slicer cannot say which to print. For PrusaSlicer, turn off binary G-code
-  first. Print does not slice a project or an STL that arrives this way.
+  else: text `.gcode`, binary `.bgcode` for a PrusaLink printer, or a sliced `.gcode.3mf` for a
+  Bambu printer. A `.gcode.3mf` must hold one sliced plate, because a slicer cannot say which to
+  print. In PrusaSlicer, turn off binary G-code first for any printer but a PrusaLink one. Print
+  does not slice a project or an STL that arrives this way.
 - **With a service password.** A slicer sends only its key. The key replaces
   `DUTCHMAN_PRINT_PASSWORD` for the test and the upload, and opens nothing else: it cannot list
   printers, read jobs, or start or stop anything. Every other route still asks for the password.
@@ -1105,7 +1130,7 @@ the pending Start from being sent.
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
 | `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
-| `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/input.3mf`, `*/input.stl`, `*/input.gcode`, or `*/input.bgcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
@@ -1411,13 +1436,14 @@ and profile names as query parameters. Without `name`, raw uploads use `input.3m
 A raw STL body uses `Content-Type: model/stl` and the default name `input.stl`.
 An [already sliced](#already-sliced-files) text G-code body uses `Content-Type: text/x.gcode` and
 the default name `input.gcode`.
+A binary G-code body uses `Content-Type: application/x-bgcode` and the default name `input.bgcode`.
 SolidCraft’s host sends this form. Multipart uploads remain available for curl and scripts.
 
-The multipart form takes exactly one `file` with a `.3mf`, `.stl`, or `.gcode` name and a `printer` ID. Optional fields
+The multipart form takes exactly one `file` with a `.3mf`, `.stl`, `.gcode`, or `.bgcode` name and a `printer` ID. Optional fields
 are `printer_profile`, `print_profile`, `filament_profile`, and `name`. Each text field is
 nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused. Without
 `name`, a sanitized uploaded filename is used as metadata. Long names are shortened
-while preserving the `.3mf`, `.stl`, or `.gcode` ending; the stored input uses a companion-built path.
+while preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; the stored input uses a companion-built path.
 An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. [STL files](#stl-files) and [sliced G-code](#already-sliced-files) have their own checks. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
 An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
@@ -2083,8 +2109,9 @@ against the configured presets before confirmation; Dutchman cannot detect an un
 physical change. This backend is intended for commissioned single-material setups.
 
 Preparation reads status and machine information, then slices locally to text G-code.
-Pi-hosted PrusaLink uses text G-code. Dutchman also keeps text output for embedded printers;
-it never uploads `.bgcode`, even where newer firmware supports it. An explicit false or
+Pi-hosted PrusaLink uses text G-code. Dutchman also keeps text output for embedded printers: a
+`.bgcode` file is uploaded only when you give Print one that is
+[already sliced](#already-sliced-files). An explicit false or
 invalid `upload-by-put` capability is refused; legacy upload APIs are not used.
 Missing serial or firmware blocks preparation. If the printer omits its nozzle diameter,
 set `nozzle_diameter` in private config to the physically installed size; without either

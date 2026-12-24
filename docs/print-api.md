@@ -78,18 +78,19 @@ Content-Type: model/3mf
 
 An STL body, binary or text, uses `Content-Type: model/stl` with the same query parameters.
 Text G-code that is already sliced uses `Content-Type: text/x.gcode`, also with the same parameters.
+Binary G-code (`.bgcode`), for PrusaLink printers, uses `Content-Type: application/x-bgcode`.
 Leave out the three profile fields: they are refused with 409.
 
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
-ends in `.3mf`, `.stl`, or `.gcode`, and the following text parts. Multipart fields come from the body, not the
+ends in `.3mf`, `.stl`, `.gcode`, or `.bgcode`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
-preserving the `.3mf`, `.stl`, or `.gcode` ending; stored inputs use companion-built paths. An explicit
+preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `printer` | string | Yes | Printer ID from the printer list |
-| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, or `input.gcode` for raw bodies |
+| `name` | string | No | Display name; defaults to the uploaded filename for multipart, `input.3mf`, `input.stl`, `input.gcode`, or `input.bgcode` for raw bodies |
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
@@ -117,17 +118,18 @@ bytes, or the contents do not match the declared type. The upload size limit is 
 3MF. See [STL files](print.md#stl-files).
 
 An already sliced file is kept as it is and passes the same checks as a freshly sliced one. Dutchman
-Print takes text G-code for printers that are sent text G-code, and a sliced 3MF, sent as an
-ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other than ASCII only in comments
-(see [Already sliced files](print.md#already-sliced-files)). It returns 400 for binary G-code (by its
-contents, or by a `.bgcode` name in a form), such characters outside a comment, text that is not UTF-8, a file
-without G-code commands, or contents that do not match the declared type. It returns 409 when
-the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
-fields. It also returns 409 when the file names a printer model that matches neither the printer's
-`model` nor a name in its `sliced_for` setting, and when a tool command or a line break in it
-cannot be read for certain. A 3MF with two zip entries of one name is refused with 400.
-`estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
-confirmation say what was not checked, and whether the printer model could be compared. See
+Print takes text G-code for printers that are sent text G-code, binary G-code for PrusaLink printers,
+and a sliced 3MF, sent as an ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other
+than ASCII only in comments (see [Already sliced files](print.md#already-sliced-files)). It returns
+400 for binary G-code that cannot be read or that is named or sent as text, such characters outside
+a comment, text that is not UTF-8, a file without G-code commands, or contents that do not match the
+declared type. It returns 409 when the file does not fit the printer's nozzle or tool, has no nozzle
+diameter, comes with profile fields, or is binary G-code for another kind of printer. It also returns
+409 when the file names a printer model that matches neither the printer's `model` nor a name in its
+`sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. A 3MF
+with two zip entries of one name is refused with 400. A text or binary file whose last heating commands leave the nozzle or bed heating is not refused: `estimate.note`, and so the summary of the Start confirmation, say that the file does not show a complete end. `estimate.sliced` is then `true`, and
+`estimate.note` and the summary of the Start confirmation say what was not checked, and whether the
+printer model could be compared. See
 [Already sliced files](print.md#already-sliced-files).
 
 A sliced 3MF can hold several plates. `plate` chooses one. Without it, a file with one sliced plate
@@ -189,8 +191,8 @@ OctoPrint's documented REST API that this needs, for slicers only; other clients
 `GET /slicer/api/version` returns `api`, `server`, and `text`, all strings. `text` starts with
 `OctoPrint`, which slicers look for, and names Dutchman Print.
 
-`POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, or a sliced
-3MF for a Bambu printer. It follows the rules, limits, and errors of an
+`POST /slicer/api/files/local` takes `multipart/form-data` with one `file`: text G-code, binary
+G-code for a PrusaLink printer, or a sliced 3MF for a Bambu printer. It follows the rules, limits, and errors of an
 [already sliced upload](#prepare-a-job), and the file name becomes the job name. A project that still
 needs slicing, an STL, a 3MF with several sliced plates (the route takes no `plate`), or a 3MF for a
 printer that takes text G-code returns 400. Another content
@@ -1382,12 +1384,15 @@ does not say so, it adds “Nothing happened at the printer.”
 | This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
+| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| A binary G-code file over 200 MiB is not supported yet. Slice a smaller job. | Check `sent` |
 | This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
 | This file is already sliced, so it can only be queued for the printer it was added for. Set the target to that printer. | Check `sent` |
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
 | This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
-| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
 | This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls. | Nothing was sent |

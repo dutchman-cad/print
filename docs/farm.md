@@ -441,7 +441,8 @@ The standalone job commands keep separate state, as explained under [Monitor](#4
 This section describes the Plugin API; for the plugin itself, see [dutchman-cad/plugins](https://github.com/dutchman-cad/plugins).
 
 - The host sends the 3MF as a raw body with `Content-Type: model/3mf`. An STL uses `model/stl`,
-  and already sliced text G-code uses `text/x.gcode`.
+  already sliced text G-code uses `text/x.gcode`, and binary
+  G-code uses `application/x-bgcode`.
 - For each machine action, the plugin's read step fetches a challenge from
   `POST /api/v1/confirmations` and returns its summary for the host's own confirmation
   dialog. Only after the person approves does the host attach a fresh `Plugin-Confirmation`

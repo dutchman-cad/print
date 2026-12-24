@@ -23,7 +23,7 @@ jobs:
       # All our repositories share 20 hosted jobs; leave most of them free.
       max-parallel: 6
       matrix:
-        target: [prusalink, duet, repetier, octoprint, moonraker, bambu, ftps, slicer, config, sacp, snapmaker_http, sdcp, prusalink_digest, sdcp_envelope, duet_login, queue, safety, history_pending, history, stop_receipt, confirmations, error_reply, moonraker_monitor, proxy, server_headers, confirmation, upload_3mf, upload_stl, slicer_archive]
+        target: [prusalink, duet, repetier, octoprint, moonraker, bambu, ftps, slicer, config, sacp, snapmaker_http, sdcp, prusalink_digest, sdcp_envelope, duet_login, queue, safety, history_pending, history, stop_receipt, confirmations, error_reply, moonraker_monitor, proxy, server_headers, confirmation, upload_3mf, upload_stl, slicer_archive, upload_bgcode]
     steps:
       - uses: actions/checkout@v7
       - name: Validate duration

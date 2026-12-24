@@ -782,9 +782,10 @@ pub(super) async fn challenge(
         let new_id = crate::new_job_id().map_err(internal)?;
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
         let preparation = async {
-            tokio::fs::create_dir(&dir).await.map_err(internal)?;
-            tokio::fs::write(dir.join(super::job_folders::MARKER), b"")
+            let made = dir.clone();
+            tokio::task::spawn_blocking(move || super::job_folders::create(&made))
                 .await
+                .map_err(internal)?
                 .map_err(internal)?;
             let source = crate::job_dir(&app.config.storage.data_dir, &files).map_err(internal)?;
             let model = crate::upload::ModelKind::stored(&source);
@@ -800,13 +801,25 @@ pub(super) async fn challenge(
             let checked = path.clone();
             let scratch = dir.join("check");
             let limits = app.config.storage.zip;
+            // As for an upload: the run of binary G-code starts before it is unpacked.
+            let run = match model {
+                crate::upload::ModelKind::Bgcode => {
+                    Some(app.runs.acquire().await.map_err(internal)?)
+                }
+                _ => None,
+            };
+            let turn = crate::upload::unpack_turn(model).await;
             tokio::task::spawn_blocking(move || {
+                let _turn = turn;
                 crate::upload::check_model_for_service(model, &checked, &scratch, limits)
             })
             .await
             .map_err(internal)?
             .map_err(validation_error)?;
-            let _run = app.runs.acquire().await.map_err(internal)?;
+            let _run = match run {
+                Some(run) => run,
+                None => app.runs.acquire().await.map_err(internal)?,
+            };
             app.backend
                 .prepare(&new_id, &path, &input.printer, options.clone())
                 .await

@@ -12,6 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tower::ServiceExt as _;
 
+#[path = "helpers/bgcode.rs"]
+mod bgcode;
+
 const DEMO_KEY: &str = "synthetic-demo-key-0001";
 const TWIN_KEY: &str = "synthetic-twin-key-0002";
 const BAMBU_KEY: &str = "synthetic-bambu-key-003";
@@ -407,14 +410,14 @@ async fn only_sliced_files_are_taken_and_refusals_say_what_to_do() {
             "part.bgcode",
             b"GCDE\x01",
             400,
-            "Binary G-code (.bgcode) is not supported yet",
+            "Print could not check this binary G-code",
         ),
         (
             TWIN_KEY,
             "part.gcode",
             b"GCDE\x01",
             400,
-            "Binary G-code (.bgcode) is not supported yet",
+            "For a PrusaLink printer, name the file .bgcode",
         ),
         (
             TWIN_KEY,
@@ -464,6 +467,29 @@ async fn only_sliced_files_are_taken_and_refusals_say_what_to_do() {
     let job = reply(&app, call("GET", job, None), 200).await;
     assert_eq!(job["printer"], "bambu");
     assert_eq!(job["estimate"]["sliced"], true);
+}
+
+#[tokio::test]
+async fn binary_gcode_is_taken_only_for_a_printer_that_can_print_it() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    let bytes = bgcode::file("T0\nG1 X0\n");
+
+    let refused = reply(&app, upload(BAMBU_KEY, form("part.bgcode", &bytes)), 409).await;
+    assert!(
+        error(&refused).starts_with("This is not text G-code."),
+        "{refused}"
+    );
+    assert_eq!(job_folders(root.path()), 0);
+
+    let answer = reply(&app, upload(DEMO_KEY, form("part.bgcode", &bytes)), 201).await;
+    let job = answer["files"]["local"]["refs"]["resource"]
+        .as_str()
+        .unwrap();
+    let job = reply(&app, call("GET", job, None), 200).await;
+    assert_eq!(job["printer"], "demo");
+    assert_eq!(job["estimate"]["sliced"], true);
+    assert_eq!(job["state"], "ready");
 }
 
 #[tokio::test]
@@ -641,7 +667,7 @@ fn the_real_service_answers_refusals_after_the_whole_file_and_never_shows_a_key(
         &form("part.gcode", GCODE.as_bytes()),
     );
     assert!(good.starts_with("HTTP/1.1 201"), "{good}");
-    // Refused by its name, long before the file ends.
+    // Zeros are not binary G-code, and the answer comes after the whole file.
     let large = send(
         TWIN_KEY,
         "POST",
@@ -649,7 +675,10 @@ fn the_real_service_answers_refusals_after_the_whole_file_and_never_shows_a_key(
         &form("part.bgcode", &vec![0; 8 << 20]),
     );
     assert!(large.starts_with("HTTP/1.1 400"), "{large}");
-    assert!(large.contains("Binary G-code (.bgcode)"), "{large}");
+    assert!(
+        large.contains("does not start as binary G-code does"),
+        "{large}"
+    );
     drop(running);
     for text in [wrong, good, large] {
         seen.push_str(&text);

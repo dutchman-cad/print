@@ -569,6 +569,20 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
     task.abort();
 }
 
+#[tokio::test]
+async fn staged_binary_gcode_is_removed_by_its_own_name() {
+    let (backend, mock, task) = prusa_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Cancelled;
+    p.filename = format!("dutchman-{}.bgcode", hash(b"one"));
+    let path = format!("/api/v1/files/usb/{}", p.filename);
+    p.staged = Some(path.clone());
+    backend.cleanup_staged(&mut p).await;
+    assert_eq!(p.staged, None);
+    assert!(mock.requests.lock().await.contains(&(Method::DELETE, path)));
+    task.abort();
+}
+
 // A small public-API fixture for status, review, and Stop. Every mutation is recorded.
 struct PrusaMock {
     after_status: Mutex<Option<String>>,

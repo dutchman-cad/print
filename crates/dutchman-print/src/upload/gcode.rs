@@ -60,7 +60,7 @@ pub(super) fn check(mut reader: impl BufRead) -> Result<(), CheckError> {
                 return Err("This is a zip file, not text G-code. If it is a 3MF, name it .3mf, or send it as model/3mf.".into());
             }
             if bytes.starts_with(b"GCDE") {
-                return Err(binary());
+                return Err(super::BINARY_NAMED_TEXT.into());
             }
             first = false;
         }

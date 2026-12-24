@@ -997,7 +997,7 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
             let message = if control {
                 "Cannot read the multipart upload."
             } else {
-                "Choose one .3mf, .stl, or text .gcode file."
+                "Choose one .3mf, .stl, .gcode, or .bgcode file."
             };
             assert_eq!(reply, json!({"error":message}));
         }

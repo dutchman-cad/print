@@ -463,6 +463,9 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        crate::sliced::check_bgcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
     fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
         crate::sliced::check_gcode(self.config(printer).ok_or(Error::NotFound)?, options)
     }
@@ -504,7 +507,11 @@ impl Backend for Simulated {
             }
             let sliced = crate::sliced::read(input, profile, &options).await?;
             let estimate = if let Some(mut sliced) = sliced {
-                let bytes = crate::safety::file_bytes(input).await?;
+                let mut bytes = crate::safety::file_bytes(input).await?;
+                let mut _turn = None;
+                if ModelKind::from_name(input) == Some(ModelKind::Bgcode) {
+                    (bytes, _turn) = crate::upload::binary_text(bytes).await?;
+                }
                 let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
                 crate::sliced_model::check(
                     profile,

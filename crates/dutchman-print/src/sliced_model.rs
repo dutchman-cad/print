@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 
 use crate::backend::{Error, Estimate};
 use crate::config::Printer;
+use crate::heaters::Heaters;
 
 /// The longest printer model name that is compared, in bytes.
 pub(crate) const NAME: usize = 128;
@@ -84,6 +85,7 @@ struct Comparison<'a> {
     accepted: Vec<String>,
     /// The first name that matched.
     found: Option<String>,
+    heaters: Heaters,
 }
 
 impl<'a> Comparison<'a> {
@@ -96,6 +98,7 @@ impl<'a> Comparison<'a> {
             printer,
             accepted,
             found: None,
+            heaters: Heaters::default(),
         }
     }
 
@@ -151,11 +154,13 @@ impl<'a> Comparison<'a> {
         loop {
             let bytes = reader.fill_buf().map_err(unreadable)?;
             if bytes.is_empty() {
+                self.heaters.line(&line);
                 return self.comment(&line);
             }
             for byte in bytes {
                 if matches!(byte, b'\n' | b'\r') {
                     self.comment(&line)?;
+                    self.heaters.line(&line);
                     line.clear();
                 } else if line.len() < LINE {
                     line.push(*byte);
@@ -215,7 +220,8 @@ impl<'a> Comparison<'a> {
 }
 
 /// Refuses an already sliced file that names another printer model, and adds what was found to
-/// the estimate. `bytes` are the whole file that will be sent; `plate` is given for a 3MF.
+/// the estimate. `bytes` are the whole file that will be sent, or for binary G-code the text it
+/// unpacks to; `plate` is given for a 3MF.
 /// Freshly sliced files are left alone.
 pub(crate) fn check(
     printer: &Printer,
@@ -226,6 +232,10 @@ pub(crate) fn check(
     if !estimate.sliced {
         return Ok(());
     }
+    // Names cannot be read in binary G-code as it is sent, so it must not pass as naming none.
+    if bytes.starts_with(b"GCDE") {
+        return Err(unreadable(()));
+    }
     let mut comparison = Comparison::new(printer);
     match plate {
         Some(plate) => comparison.archive(bytes, plate)?,
@@ -235,6 +245,13 @@ pub(crate) fn check(
         .note
         .get_or_insert_with(String::new)
         .push_str(&comparison.sentence());
+    // A sliced 3MF that is cut short is not a readable zip, so only plain files are looked at.
+    if let Some(sentence) = comparison.heaters.sentence().filter(|_| plate.is_none()) {
+        estimate
+            .note
+            .get_or_insert_with(String::new)
+            .push_str(&sentence);
+    }
     Ok(())
 }
 
@@ -319,6 +336,17 @@ mod tests {
             error.ends_with(": sliced_for = [\"MINI\", \"MK4\"]"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn packed_bytes_never_pass_as_naming_no_model() {
+        let mut estimate = Estimate {
+            sliced: true,
+            ..Default::default()
+        };
+        let printer = Printer::default();
+        assert!(check(&printer, b"GCDE\x01\0\0\0", None, &mut estimate).is_err());
+        assert_eq!(estimate.note, None);
     }
 
     #[test]

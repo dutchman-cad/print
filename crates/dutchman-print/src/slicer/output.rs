@@ -126,6 +126,30 @@ pub(crate) fn sliced(
     Ok(prepared)
 }
 
+/// Reads a `.bgcode` file as `sliced` reads text G-code, from the text it unpacks to. The file
+/// that is kept and sent stays the original.
+pub(crate) fn sliced_binary(input: &Path) -> Result<Prepared> {
+    let folder = input.parent().ok_or("Cannot locate job folder.")?;
+    let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
+    let decoded = crate::upload::decode_binary(&bytes)?;
+    let size = decoded.text.len() as u64;
+    let regions = regions(std::io::Cursor::new(decoded.text), size)?;
+    let mut estimate = parse(&regions);
+    estimate.sliced = true;
+    estimate.note = Some(sliced_note(OutputKind::Gcode));
+    if let Some(png) = decoded.preview {
+        let preview = folder.join("preview.png");
+        if std::fs::write(&preview, png).is_ok() {
+            estimate.preview = Some(preview);
+        }
+    }
+    Ok(Prepared {
+        path: input.into(),
+        estimate,
+        plate: 1,
+    })
+}
+
 fn sliced_note(kind: OutputKind) -> String {
     let mut note = String::from("This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's ");
     note.push_str(if kind == OutputKind::Gcode {
@@ -191,8 +215,13 @@ fn png_file(path: &Path) -> Result<bool> {
         && bytes == PNG)
 }
 fn comment_regions(path: &Path) -> Result<String> {
-    let mut file = File::open(path).map_err(io_error)?;
+    let file = File::open(path).map_err(io_error)?;
     let size = file.metadata().map_err(io_error)?.len();
+    regions(file, size)
+}
+
+/// The start and the end of G-code of this size, where slicers put their comments.
+fn regions(mut file: impl Read + Seek, size: u64) -> Result<String> {
     if size > MAX_GCODE {
         return Err("Slicer G-code exceeds 512 MiB.".into());
     }
