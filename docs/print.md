@@ -1931,6 +1931,10 @@ install; see [Damaged private state](#damaged-private-state).
   Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
   or an exact configured public origin. Requests without either header are allowed. Preserve
   Host through a proxy or set `--public-origin`.
+- Without a password, the service answers only when it is addressed by an IP address, `localhost`, the
+  computer's own name (also with `.local`, `.lan`, `.internal`, or `.home.arpa`), or a
+  `--public-origin`. A web site could otherwise point its own name at your computer and use the
+  service through your browser. Other names get a 403. Uploads with a slicer's key are not affected.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
   not enabled. Config credentials and confirmation values never appear in reports or logs.
 - The private data folder uses the shared folder checks: new folders use mode 0700 on Unix; an existing

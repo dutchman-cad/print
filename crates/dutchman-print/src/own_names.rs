@@ -1,0 +1,138 @@
+//! Which addresses in a browser mean this service.
+//!
+//! A web page elsewhere can point its own name at this computer. The browser then takes the
+//! service for a part of that page, which could read the jobs and send commands. A password keeps
+//! it out, because a browser sends it to the real address only. Without one, the name must be known.
+
+use axum::http::{header, uri::Authority, HeaderMap, Uri};
+use std::sync::OnceLock;
+
+pub(crate) const REFUSAL: &str = "Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address.";
+
+/// Whether the request names this computer or a configured public origin.
+pub(crate) fn known(headers: &HeaderMap, public_origin: &[String]) -> bool {
+    static NAME: OnceLock<String> = OnceLock::new();
+    known_as(headers, public_origin, NAME.get_or_init(name))
+}
+
+#[cfg(unix)]
+fn name() -> String {
+    let system = rustix::system::uname();
+    system.nodename().to_string_lossy().into_owned()
+}
+#[cfg(not(unix))]
+fn name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
+fn known_as(headers: &HeaderMap, public_origin: &[String], own: &str) -> bool {
+    let mut sent = headers.get_all(header::HOST).iter();
+    // Browsers always send Host. Like the origin check, allow tools that do not.
+    let Some(value) = sent.next() else {
+        return true;
+    };
+    let Some(authority) = value
+        .to_str()
+        .ok()
+        .filter(|text| sent.next().is_none() && !text.contains('@'))
+        .and_then(|text| text.parse::<Authority>().ok())
+    else {
+        return false;
+    };
+    let host = plain(authority.host());
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(&host);
+    // An address cannot be pointed anywhere else.
+    if bare.parse::<std::net::IpAddr>().is_ok() || bare == "localhost" {
+        return true;
+    }
+    let own = plain(own);
+    let short = own.split('.').next().unwrap_or_default();
+    let mine = !short.is_empty()
+        && (host == own
+            || host == short
+            // Names with these endings exist only on the local network.
+            || host.strip_prefix(short).is_some_and(|ending| {
+                [".local", ".lan", ".internal", ".home.arpa"].contains(&ending)
+            }));
+    mine || public_origin.iter().any(|origin| {
+        origin
+            .parse::<Uri>()
+            .ok()
+            .and_then(|uri| uri.host().map(plain))
+            .is_some_and(|public| public == host)
+    })
+}
+
+fn plain(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known_to(own: &str, host: &str) -> bool {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, host.parse().unwrap());
+        known_as(&headers, &["https://cad.example.org".into()], own)
+    }
+
+    #[test]
+    fn addresses_own_names_and_public_origins_are_known() {
+        for host in [
+            "127.0.0.1:8730",
+            "192.168.1.20:8730",
+            "[::1]:8730",
+            "[fd00::12]",
+            "localhost:8730",
+            "LocalHost.",
+            "farmbox:8730",
+            "FarmBox.local:8730",
+            "farmbox.local.:8730",
+            "farmbox.lan",
+            "farmbox.home.arpa",
+            "cad.example.org",
+            "CAD.example.org:443",
+        ] {
+            assert!(known_to("farmbox", host), "{host}");
+            assert!(known_to("FarmBox.local", host), "{host}");
+        }
+        assert!(known_to("shop.example.net", "shop.example.net:8730"));
+        assert!(known_as(&HeaderMap::new(), &[], ""));
+    }
+
+    #[test]
+    fn other_names_are_not_known() {
+        for host in [
+            "evil.example:8730",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example",
+            "farmbox.evil.example",
+            "farmboxx",
+            "farmbox.local.evil.example",
+            "printbox.local",
+            "cad.example.org.evil.example",
+            "user@127.0.0.1",
+            "",
+            ".local",
+            "example.net",
+        ] {
+            for own in ["farmbox", "farmbox.example.net", ""] {
+                assert!(!known_to(own, host), "{own}: {host}");
+            }
+        }
+        // Two names in one request are not guessed at.
+        let mut headers = HeaderMap::new();
+        headers.append(header::HOST, "127.0.0.1".parse().unwrap());
+        headers.append(header::HOST, "evil.example".parse().unwrap());
+        assert!(!known_as(&headers, &[], "farmbox"));
+    }
+
+    #[test]
+    fn this_computer_knows_its_name() {
+        assert!(!name().is_empty());
+    }
+}
