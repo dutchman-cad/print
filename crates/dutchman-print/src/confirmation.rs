@@ -335,9 +335,12 @@ impl Confirmations {
         } else {
             ", bed clearance required"
         };
+        // The file and the printer say what is meant. The job's id, its progress, and all else that
+        // was read are compared through `observed`; only a job without a name is told by its id.
         let live = printer
             .job_id
             .as_ref()
+            .filter(|_| job.is_none() && unnamed)
             .map(|id| format!(", job {id}"))
             .unwrap_or_default();
         let file_path = printer
@@ -345,10 +348,20 @@ impl Confirmations {
             .as_ref()
             .map(|path| format!(", file {path}"))
             .unwrap_or_default();
-        let progress = printer
-            .progress
-            .map(|p| format!(", {}%", (p * 100.0).floor()))
-            .unwrap_or_default();
+        // A ready job may still be printing after a start whose reply was lost. Only a job that was
+        // never sent is nothing but a file to discard.
+        let unsent = match &intent.job {
+            Some(id)
+                if intent.action == "cancel"
+                    && job.as_ref().is_some_and(|j| j.state == JobState::Ready) =>
+            {
+                safety
+                    .waiting_jobs(&[id.as_str()])
+                    .await
+                    .is_ok_and(|waiting| waiting.contains_key(id))
+            }
+            _ => false,
+        };
         // Only Start prints the model, so only its question states what was assumed about it.
         let note = job
             .as_ref()
@@ -360,12 +373,17 @@ impl Confirmations {
             id: crate::new_job_id().map_err(Error::Failed)?,
             summary: if intent.action == "clear" {
                 format!(
-                    "Have you checked that the bed on {} is clear? ({detail}{live}{file_path}{progress})",
+                    "Have you checked that the bed on {} is clear? ({detail}{live}{file_path})",
+                    printer.name
+                )
+            } else if unsent {
+                format!(
+                    "Discard the file{name}, prepared for {}? It has not been started.",
                     printer.name
                 )
             } else {
                 format!(
-                    "{action}{name} on {} ({detail}{bed}{live}{file_path}{progress})?{note}",
+                    "{action}{name} on {} ({detail}{bed}{live}{file_path})?{note}",
                     printer.name
                 )
             },
@@ -866,11 +884,14 @@ mod coverage_tests {
                             } else {
                                 "a job whose name is not known"
                             };
+                            let id = if name == Some("Part") {
+                                ""
+                            } else {
+                                ", job live"
+                            };
                             assert_eq!(
                                 result.unwrap().summary,
-                                format!(
-                                    "Stop printing {named} on Printer ({state}, job live, 12%)?"
-                                ),
+                                format!("Stop printing {named} on Printer ({state}{id})?"),
                                 "{case}"
                             );
                             continue;
@@ -1579,8 +1600,103 @@ mod coverage_tests {
             // The saved bed state must not answer the question for the person.
             assert_eq!(
                 challenge.summary,
-                "Have you checked that the bed on Printer is clear? (idle, 12%)"
+                "Have you checked that the bed on Printer is clear? (idle)"
             );
+        }
+    }
+
+    /// One job of a printer, in this state; the last says whether a start of it was ever tried.
+    struct OneJob(Telemetry, JobState, bool);
+    impl Backend for OneJob {
+        fn printers(&self) -> crate::backend::Reply<'_, Vec<Printer>> {
+            self.0.printers()
+        }
+        fn prepare<'a>(
+            &'a self,
+            id: &'a str,
+            path: &'a std::path::Path,
+            printer: &'a str,
+            options: crate::backend::Options,
+        ) -> crate::backend::Reply<'a, crate::backend::Estimate> {
+            self.0.prepare(id, path, printer, options)
+        }
+        fn start<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            self.0.start(id)
+        }
+        fn cancel<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            self.0.cancel(id)
+        }
+        fn pause<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            self.0.pause(id)
+        }
+        fn resume<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            self.0.resume(id)
+        }
+        fn forget<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, ()> {
+            self.0.forget(id)
+        }
+        fn job<'a>(&'a self, id: &'a str) -> crate::backend::Reply<'a, crate::backend::Job> {
+            Box::pin(async move {
+                Ok(crate::backend::Job {
+                    detail: None,
+                    id: id.into(),
+                    printer: "p".into(),
+                    name: "hook.3mf".into(),
+                    state: self.1,
+                    estimate: Default::default(),
+                    progress: None,
+                    seconds_left: None,
+                })
+            })
+        }
+        fn waiting_jobs<'a>(
+            &'a self,
+            ids: &'a [&'a str],
+        ) -> crate::backend::Reply<'a, HashMap<String, crate::backend::Job>> {
+            Box::pin(async move {
+                let mut waiting = HashMap::new();
+                for id in ids.iter().filter(|_| !self.2) {
+                    waiting.insert((*id).to_owned(), self.job(id).await?);
+                }
+                Ok(waiting)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_job_that_was_never_started_is_called_a_file_to_discard() {
+        let discard = "Discard the file 'hook.3mf', prepared for Printer? It has not been started.";
+        for (state, tried, expected) in [
+            (JobState::Ready, false, discard),
+            // The reply to its start was lost, so it may be printing.
+            (
+                JobState::Ready,
+                true,
+                "Cancel printing 'hook.3mf' on Printer (",
+            ),
+            (
+                JobState::Printing,
+                true,
+                "Cancel printing 'hook.3mf' on Printer (",
+            ),
+        ] {
+            let printer = crate::backend::coverage_tests::printer();
+            let backend = OneJob(Telemetry(printer, None), state, tried);
+            let challenge = Confirmations::new(None)
+                .issue(
+                    &Safety::new(std::sync::Arc::new(backend)),
+                    Intent {
+                        action: "cancel".into(),
+                        job: Some("one".into()),
+                        ..intent()
+                    },
+                    Duration::ZERO,
+                    Duration::from_secs(60),
+                )
+                .await
+                .unwrap();
+            let asked = &challenge.summary;
+            assert!(asked.starts_with(expected), "{state:?}, {tried}: {asked}");
         }
     }
 
@@ -1608,7 +1724,7 @@ mod coverage_tests {
             .unwrap();
         assert_eq!(
             stop.summary,
-            "Stop printing 'bracket' on Printer (printing, job j1, 12%)?"
+            "Stop printing 'bracket' on Printer (printing)?"
         );
         let idle = Safety::new(std::sync::Arc::new(Telemetry(
             crate::backend::coverage_tests::printer(),
@@ -1620,7 +1736,7 @@ mod coverage_tests {
             .unwrap();
         assert_eq!(
             clear.summary,
-            "Have you checked that the bed on Printer is clear? (idle, 12%)"
+            "Have you checked that the bed on Printer is clear? (idle)"
         );
     }
 

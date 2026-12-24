@@ -76,6 +76,17 @@ pub struct Printer {
     pub password: Option<String>,
     /// Commissioned nozzle size for printers that do not report one (PrusaLink, Duet, Repetier-Server).
     pub nozzle_diameter: Option<f64>,
+    /// Width, depth, and height that the printer can print, in mm. Sliced files are compared with it.
+    pub build_volume: Option<Vec<f64>>,
+    /// The lowest X and Y of the bed, when that is not 0, 0: negative halves for a centered origin.
+    pub build_volume_origin: Option<Vec<f64>>,
+    /// The person's word that printers with the same name here have the same firmware and settings,
+    /// for printers that do not report all of them: every kind but Moonraker.
+    pub setup: Option<String>,
+    /// The build plate on the printer, as sliced files name it, such as `Textured PEI Plate`.
+    pub plate_type: Option<String>,
+    /// The kind of nozzle fitted, such as `brass`, for printers that do not report it.
+    pub nozzle_type: Option<String>,
     /// PrusaLink storage path component, selected from the live storage list.
     pub storage: Option<String>,
     /// Repetier-Server printer slug; one server can host several printers.
@@ -332,6 +343,12 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                             "Use a list of control names: start, pause, resume, cancel, stop."
                         }
                         "nozzle_diameter" => "Use a positive number in millimeters.",
+                        "build_volume" => {
+                            "Use the width, depth, and height in mm, such as [250, 210, 220]."
+                        }
+                        "build_volume_origin" => {
+                            "Use the lowest X and Y of the bed in mm, such as [-125, -125]."
+                        }
                         "ams_mapping" => "Use a table of integer tray numbers.",
                         "sliced_for" => "Use a list of printer model names, such as [\"MINI\", \"MINIIS\"].",
                         "start_profile" => "Use a table with the documented start_profile fields and types in docs/print.md.",
@@ -697,6 +714,11 @@ impl Config {
                         "Set profile and mainboard_id only for Elegoo SDCP printers.".into(),
                     );
                 }
+                if sliceless(printer) && printer.build_volume.is_some() {
+                    return Err(
+                        "Set build_volume only for printers that Print sends files to.".into(),
+                    );
+                }
                 if !sliceless(printer)
                     && !self.sliced_only(printer)
                     && self.uses_preset_names(printer)
@@ -759,6 +781,19 @@ impl Config {
             }
             if printer.model.len() > 256 || printer.model.chars().any(char::is_control) {
                 return Err("Give each printer a plain model of at most 256 bytes.".into());
+            }
+            crate::build_volume::Volume::of(printer)?;
+            if [&printer.setup, &printer.plate_type, &printer.nozzle_type]
+                .into_iter()
+                .flatten()
+                .any(|name| {
+                    name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control)
+                })
+            {
+                return Err(
+                    "Give setup, plate_type, and nozzle_type a plain name of at most 128 bytes."
+                        .into(),
+                );
             }
             if printer.sliced_for.len() > 16
                 || printer.sliced_for.iter().any(|name| {

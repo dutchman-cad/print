@@ -5,4 +5,4 @@
   `slicer = "none"` for a printer that never uses one.
 - Show in the estimate and the Start question what Print has not compared an already sliced file
   with, and whether the printer model that the file names matches.
-- Queue an already sliced file only for the printer it was added for.
+- Queue an already sliced file for the printer it was added for.
