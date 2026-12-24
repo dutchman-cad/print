@@ -919,7 +919,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("PrusaLink {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("PrusaLink {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {
@@ -1118,7 +1118,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("OctoPrint {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("OctoPrint {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {
@@ -1415,7 +1415,7 @@ impl Printers {
                 }
             }
             if !pending {
-                eprintln!("Moonraker {action} is pending. Waiting for fresh status; do not repeat the command.");
+                log_line!("Moonraker {action} is pending. Waiting for fresh status; do not repeat the command.");
                 pending = true;
             }
             if Instant::now() >= deadline {

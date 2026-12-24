@@ -78,8 +78,8 @@ resume_commissioned = false
 Make the file private (`chmod 600 config.toml` on Unix).
 Print refuses group and other permissions on Unix, including write or execute permission.
 To create a config for your first printer, run `dutchman-print init`.
-It asks questions on a terminal and contacts nothing. Add further printers by hand, or run `init`
-again with `--output` and copy the block. The key names for each kind are in its section of
+It asks questions on a terminal and contacts nothing. To add each further printer, run
+[`dutchman-print init --add`](print.md#add-another-printer). The key names for each kind are in its section of
 [print.md](print.md); the slicer rules (named `[slicers.<name>]` tables, which kind each
 printer needs) are in [Slicer](print.md#slicer), and the file location rules in
 [Config](print.md#config).
@@ -90,15 +90,23 @@ Check that Print can read every printer:
 dutchman-print --config config.toml printers
 ```
 
-It prints one line per printer, such as `Shelf MINI: idle`.
+It prints one line per printer, such as:
+
+```text
+Shelf MINI: idle, Bed check needed: Check the bed, then confirm it is clear.
+```
+
+The bed note is expected from this command: bed acknowledgements are kept by the running
+service (see [Bed clearance](#bed-clearance)).
 
 ## Run the service
 
-The queue needs the running service:
+The queue needs the running service. This starts it by hand; to start it automatically, see
+[Run the service in the background](print.md#run-the-service-in-the-background):
 
 ```sh
 export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
-dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir /srv/print-data
+dutchman-print --config config.toml serve --listen 127.0.0.1:8730 --data-dir "$HOME/print-data"
 ```
 
 - **Data folder.** `--data-dir` (or `DUTCHMAN_PRINT_DATA`) holds the queue, tracked jobs,
@@ -169,9 +177,11 @@ Look at the printer's bed yourself: empty, clean, the right plate. Then:
 dutchman-print queue dispatch ENTRY_ID --printer mini --bed-clear
 ```
 
-`--printer` must be the printer the entry is currently proposed for. `--bed-clear` asks for
+`--printer` must be the printer the entry is proposed for once that bed is cleared. Until
+then `queue proposals` does not name the printer (`printer` is `null`), so name the one whose
+bed you checked. `--bed-clear` asks for
 a separate Clear confirmation first; Print then shows a Start summary, for example
-`Start printing 'bracket' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is
+`Start printing 'bracket.3mf' on Shelf MINI (idle, bed clear)?`, for you to approve. Each is
 its own question. `--yes` approves both without asking; use it only in a script that
 follows your own bed check. Once you review an entry for a printer it stays bound to that printer.
 To change it before any attempt, `queue remove` it and add the original job again.
@@ -336,8 +346,9 @@ distinguish them. No branch retries an action. Never resend Start automatically.
 Finished tracked jobs and bed acknowledgements are saved in the data folder.
 
 ```sh
-dutchman-print --data-dir /srv/print-data history --printer mini --outcome done --since 2026-10-01T00:00:00Z --limit 20
-dutchman-print --data-dir /srv/print-data history --json
+dutchman-print --data-dir "$HOME/print-data" history --printer mini --outcome done --since 2026-10-01T00:00:00Z --limit 20
+dutchman-print --data-dir "$HOME/print-data" history --json
+dutchman-print --data-dir "$HOME/print-data" history --csv
 ```
 
 Filters combine:
@@ -412,7 +423,8 @@ Angle brackets stand for names, ids, or numbers.
 | `Too many saved jobs. Remove entries and wait for jobs to expire.` | Remove unneeded queue entries and wait for inactive jobs to expire. |
 | `Safety state in safety.json exceeds its limits. Check the private data folder.` | Preserve the file and restore a valid backup as described under [Damaged private state](print.md#damaged-private-state); use Stop if needed. |
 | `No compatible idle printer with a cleared bed is available.` | The entry shows this reason in `queue proposals`. Wait for a matching printer to be idle, check its bed, and acknowledge it. Check the entry's `--target`, `--kind`, and `--profile` filters and that a printer has the same kind and presets. |
-| `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. |
+| `Choose this entry's current proposed printer and confirm again.` | Run `queue proposals` and dispatch with the printer it names. If it names none because the bed needs a check, check the bed and dispatch with `--bed-clear`. |
+| `This action is not possible now. Read fresh status and check bed clearance.` | The printer's state does not allow this action, for example Clear while it is printing or Stop while it is idle. Read its status and wait or choose a supported control. |
 | `The proposed printer changed. Ask for a new queue confirmation.` | Read `queue proposals` again, then dispatch again. |
 | `This entry is already reviewed for another printer. Remove it and queue the original job again.` | An entry stays bound to the printer you reviewed. `queue remove` it and `queue add` the file again. |
 | `Bed clearance needs acknowledgement. Check the bed, then confirm it is clear.` | Look at the bed, then dispatch with `--bed-clear`. |

@@ -187,7 +187,7 @@ impl Printers {
                 ));
             }
         }
-        eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
+        log_line!("Stop is pending. Waiting for fresh status; do not repeat the command.");
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
         loop {
             let observe = async {

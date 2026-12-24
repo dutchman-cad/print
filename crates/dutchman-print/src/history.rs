@@ -98,7 +98,7 @@ pub(crate) fn label(value: &str) -> String {
         .collect()
 }
 pub fn log_error() {
-    eprintln!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
+    log_line!("Cannot write print history. Check the private data folder; printer actions are unaffected.");
 }
 fn storage_error(_: impl std::fmt::Display) -> Error {
     Error::Failed("Cannot store print history in history.jsonl. Check permissions, available space and file contents in the private data folder.".into())
@@ -183,10 +183,65 @@ fn parse_history(bytes: &[u8]) -> Result<(Vec<Record>, u64, bool), Error> {
     }
     Ok((records, complete, complete != bytes.len() as u64))
 }
+/// Changes saved cancellations to stops in place, for the given entries. The replacement has
+/// the same length, so a write that outlives its deadline and the journal lock can never move,
+/// drop or overwrite another process's entry.
+async fn save_stopped(root: &Path, entries: &[usize]) -> Result<(), Error> {
+    const CANCELLED: &[u8] = br#""outcome":"cancelled""#;
+    const STOPPED: &[u8] = br#""outcome":"stopped"  "#;
+    let path = root.join("history.jsonl");
+    let mut file = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .await
+        .map_err(storage_error)?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(storage_error)?;
+    let mut start = 0_u64;
+    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        if entries.contains(&index) {
+            // Quotes inside values are escaped, so this matches only the field itself.
+            let at = line
+                .windows(CANCELLED.len())
+                .position(|part| part == CANCELLED)
+                .ok_or_else(|| storage_error("outcome"))?;
+            file.seek(std::io::SeekFrom::Start(start + at as u64))
+                .await
+                .map_err(storage_error)?;
+            file.write_all(STOPPED).await.map_err(storage_error)?;
+        }
+        start += line.len() as u64;
+    }
+    file.sync_all().await.map_err(storage_error)
+}
 pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
     filter.validate().map_err(Error::Refused)?;
     let _lock = lock(root).await?;
-    let (records, _, _) = read(root).await?;
+    let (mut records, _, _) = read(root).await?;
+    let before: Vec<bool> = records.iter().map(|r| r.outcome == "cancelled").collect();
+    crate::safety::reconcile_stop_receipts(root, &mut records).await;
+    let stopped: Vec<usize> = records
+        .iter()
+        .zip(before)
+        .enumerate()
+        .filter(|(_, (record, was_cancelled))| *was_cancelled && record.outcome == "stopped")
+        .map(|(index, _)| index)
+        .collect();
+    if !stopped.is_empty() {
+        // Keep the correction after the per-printer receipt is replaced.
+        let save = save_stopped(root, &stopped);
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_millis(500), save).await,
+            Ok(Ok(()))
+        ) {
+            log_error();
+        }
+    }
     let since = filter
         .since
         .as_deref()
@@ -627,6 +682,38 @@ url = "http://127.0.0.1/?token=private-token"
             estimate: None,
         }
     }
+    #[tokio::test]
+    async fn saving_a_stop_changes_only_that_entry_and_keeps_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let mut lines = Vec::new();
+        for id in 0..3 {
+            let mut cancelled = record(id);
+            cancelled.outcome = "cancelled".into();
+            cancelled.job_name = Some(r#""outcome":"cancelled""#.into());
+            let mut value = serde_json::to_value(&cancelled).unwrap();
+            value["added_later"] = "kept".into();
+            lines.push(format!("{value}\n"));
+        }
+        // An entry still being written must survive too.
+        let torn = r#"{"printer":"a""#;
+        let before = lines.concat() + torn;
+        tokio::fs::write(&path, &before).await.unwrap();
+        save_stopped(dir.path(), &[1]).await.unwrap();
+        let after = tokio::fs::read_to_string(&path).await.unwrap();
+        assert_eq!(after.len(), before.len());
+        let saved: Vec<_> = after.split_inclusive('\n').collect();
+        assert_eq!(saved[0], lines[0]);
+        assert_eq!(saved[2], lines[2]);
+        assert_eq!(saved[3], torn);
+        let changed: serde_json::Value = serde_json::from_str(saved[1]).unwrap();
+        let mut expected: serde_json::Value = serde_json::from_str(&lines[1]).unwrap();
+        expected["outcome"] = "stopped".into();
+        assert_eq!(changed, expected);
+        let (records, _, _) = read(dir.path()).await.unwrap();
+        assert_eq!(records[1].outcome, "stopped");
+    }
+
     #[test]
     fn unresolved_labels_preserve_json_and_csv_codes() {
         for (code, label) in [

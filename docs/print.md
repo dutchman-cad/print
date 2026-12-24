@@ -136,7 +136,7 @@ model = "Example printer"
 ```
 
 To write this file for one printer, run `dutchman-print init` (see [Commands](#commands)).
-Repeat `[[printers]]` to add printers. Leave it out for an empty fleet. Unknown backend kinds
+Repeat `[[printers]]`, or run `dutchman-print init --add`, to add printers. Leave it out for an empty fleet. Unknown backend kinds
 are refused with a list of supported kinds. With `kind = "printers"`, each printer's `kind` must be one
 of `prusalink`, `octoprint`, `moonraker`, `snapmaker-u1`, `snapmaker-2`, `snapmaker-j1`,
 `duet`, `duet-sbc`, `repetier`, `bambu` or `elegoo-sdcp`; any other kind is refused with that
@@ -308,6 +308,27 @@ The command lines follow the public [PrusaSlicer profile selection documentation
 and [OrcaSlicer CLI documentation](https://github.com/OrcaSlicer/OrcaSlicer/wiki/cli_mode).
 Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 
+### Preset names
+
+`dutchman-print profiles` lists the printer, print and filament preset names of each
+configured slicer, marks the printers whose config uses each name, and shows configured names
+it did not find. It runs no slicer, contacts no printer and prints no preset settings.
+`--slicer NAME` lists one `[slicers.<name>]` table (`slicer` for the `[slicer]` shorthand),
+`--kind printer|print|filament` lists one kind, and `--json` returns the same list.
+It reads the data folder preparation uses: `datadir`, or the slicer's normal folder. A missing
+folder is reported with the setting to change.
+
+- OrcaSlicer: user and system presets, with the same lookup limits as above. Base presets that
+  only other presets inherit from are left out unless your config names one. A name that more
+  than one preset has is marked, because preparation cannot choose between them.
+- PrusaSlicer: user presets only, named after the `.ini` files in the data folder's
+  `printer`, `print` and `filament` subfolders. System presets are not listed yet, so a
+  configured name that is not a user preset may still be a system preset. Symbolic links are
+  skipped, and each folder may hold at most 20,000 entries.
+- Cura: it uses settings files, not preset names.
+
+The exit status is 1 if a slicer's presets could not be listed; the list says why.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -319,7 +340,9 @@ or vendor software; read fresh status and confirm again when the running job cha
 
 ```sh
 dutchman-print init
+dutchman-print --config config.toml config-check
 dutchman-print --config config.toml printers
+dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
 dutchman printers --config config.toml --json
 dutchman print bracket.3mf --config config.toml --printer workbench
@@ -334,7 +357,8 @@ dutchman-print resume workbench
 `dutchman printers …` runs `dutchman-print printers …`; `dutchman print …` runs
 `dutchman-print print …`. Other companion commands use `dutchman-print` directly.
 
-`init` writes a commented config for one printer. On a terminal it asks for the printer
+`init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
+more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
 and, for printers Print slices for, the slicer (PrusaSlicer or OrcaSlicer) and its printer,
 print, and filament preset names. Keys, passwords, and access codes are hidden as you type
@@ -363,6 +387,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--name`, `--id`, `--model` | Defaults come from the kind; the id defaults to the name in lower case with hyphens |
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
+| `--add` | Add a printer to an existing file; not with `--force` |
 
 CuraEngine configuration is written by hand using the CuraEngine example above;
 `init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
@@ -383,11 +408,20 @@ the printer, then `serve`. Bambu printers are written with `lan_control = false`
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
 written as monitoring only, without a slicer.
 
+`config-check` loads the config as every command does, without contacting a printer or starting
+a program. It shows which file was used and why, whether others can access it (Unix), what Print
+can do with each printer and with which slicer, and where each slicer's executable is. It never
+shows addresses, serial numbers, keys, or codes. It exits with 0 when everything needed is
+there, and 1 with one `Problem:` line per thing to fix: a config the loader refuses (only the
+first such error is shown), a missing slicer a printer needs, or an unreadable Cura file, slicer
+data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives the same report as
+`config`, `backend`, `printers`, `slicers`, `problems`, and `ok`.
+
 `printers` writes one line per printer, such as `Workbench demo: idle`. `--json` returns
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
 JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
+`printers`, `profiles`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
 and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
 subcommand. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
@@ -458,6 +492,34 @@ Integer divisions round down. These are demonstration values, not slicing result
 Profile names affect slicing only when it is enabled. Started jobs progress with elapsed
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
+
+### Add another printer
+
+`init --add` asks the same questions, or takes the same flags, and appends one `[[printers]]`
+table to an existing config:
+
+```sh
+dutchman-print init --add
+dutchman-print --config farm.toml init --add --kind moonraker --url http://klipper.local:7125
+```
+
+Everything already in the file stays as it was, including comments, order, and line endings,
+and the file keeps its mode. A default name or id that is taken gets a number. When the file
+has `[slicers.<name>]` tables, the new printer names the one it uses. The whole result is
+checked with the loader before it replaces the file. Restart `serve` afterwards.
+
+`--add` writes nothing and says what to do next when:
+
+- the file does not exist or does not load, or it changed while `init` was running;
+- the name or id is already used, or the file already has 64 printers;
+- the printer is simulated and the file holds real printers, or the reverse;
+- the file has no table for the printer's slicer. A file with one `[slicer]` table for another
+  slicer needs `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not
+  rewrite your file;
+- a Bambu printer has neither `--cert-sha256` nor `--ca-file` (not supported yet). Write it to
+  its own file with `init --output`, run `fingerprint` there, then add it with `--cert-sha256`;
+- the file lists printers as `printers = [...]`, or it has two tables for the same slicer and
+  there is no terminal to ask which one to use.
 
 ### Simulated scenarios
 
@@ -546,7 +608,7 @@ the pending Start from being sent.
 | `*/input.3mf`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
-| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; repeated failures may produce diagnostics on each poll, and an external log collector may store them |
+| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
 
 The table includes CLI files and temporary files that may disappear before a directory listing.
 `*` denotes a generated name or archive entry; external slicers may also create their own
@@ -685,7 +747,7 @@ combine; since is an inclusive RFC 3339 timestamp, including an explicit UTC off
 matches `unresolved_after_restart`. The existing outcome codes remain accepted.
 Outcomes are `done`, `cancelled`, `failed`, `stopped` (a tracked job ended by printer Stop),
 `ended` (the execution ended with an unresolved outcome), `unresolved_after_restart`, and
-`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. Damaged or missing receipts never block printer actions.
+`bed_clear`. External printer jobs are not tracked and do not get job-history records. A job is recorded as `stopped` only when the printer took the Stop, and keeps that outcome even if the job expires first. A concurrent CLI Stop saves a separate best-effort receipt so the service can retain `stopped` when it observes cancellation of that file execution. History reads also apply the receipt if the service archived cancellation while the CLI Stop was still returning; JSON, CSV, filters and summaries agree without adding a second entry. Only cancellations observed between that Stop request and its successful receipt qualify. Damaged or missing receipts never block printer actions.
 A ready job cancelled before Start has no start time or duration.
 If a job ends while its Stop is still being answered, Print waits for that answer before it
 records the outcome.
@@ -917,10 +979,22 @@ reads the printer to settle it and never sends it again. Saved jobs stay availab
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
 
+On Windows, Ctrl-C, Ctrl-Break, console window close, logoff, and system shutdown
+request the same graceful shutdown. Each listener registers independently; an unavailable
+listener does not disable the others or stop the service. Windows may allow only about
+five seconds after console close, and logoff or system shutdown may allow less or deliver
+no console notification in some environments. The six-second limit remains the service's
+own budget, not a Windows guarantee: forced termination can cut short a confirmed Stop
+or Cancel, printer disconnection, or history writes. Prefer Ctrl-C and wait for exit before
+closing the console. After an interrupted shutdown, check printer status and saved history;
+never assume a Stop succeeded or resend an uncertain Start.
+
 When installing `serve` under a service manager or container runtime, give it at least
 **ten seconds** after the graceful stop signal before a forced kill. Keep any longer
 existing timeout. The repository does not ship service units, container definitions, or
-Windows service wrappers; apply these settings to your own deployment:
+Windows service wrappers. Start from the examples in
+[Run the service in the background](#run-the-service-in-the-background), or apply these
+settings to your own deployment:
 
 | Deployment | Stop settings |
 |---|---|
@@ -932,6 +1006,224 @@ Windows service wrappers; apply these settings to your own deployment:
 Use the manager's normal stop command and wait for process exit before restarting.
 Avoid immediate forced termination such as SIGKILL or `docker kill`: it skips the
 six-second shutdown and can interrupt a confirmed Stop or Cancel already in flight.
+
+## Run the service in the background
+
+These examples start `serve` when you log in, or at boot on Linux. They are starting points:
+they have not been tested on every system. Change the paths to match yours before using them.
+
+Before you install one:
+
+1. Put `dutchman-print` in a permanent place, and give the slicer `path` in your config file
+   in full. Background programs often get a shorter `PATH` than your terminal.
+2. Keep the config file private: `chmod 600` on Linux and macOS, or a folder only your account can
+   read on Windows. Printer keys and passwords belong in that file, never on the command line,
+   where other programs can see them.
+3. Run the same `serve` command once in a terminal and fix anything it reports. Press Ctrl-C to
+   stop it; only one server can use a data folder.
+
+Each example uses a permanent data folder. The default one is in the system temporary folder,
+which a restart can empty. [Move, back up or remove an install](#move-back-up-or-remove-an-install)
+says what the data folder and config file hold.
+
+**Stopping the service does not stop a print.** The printer carries on without it. The
+service finishes requests it is already answering, such as a confirmed Stop, and exits within
+six seconds, so the Linux and macOS examples wait ten before forcing it. A job still being
+prepared has to be prepared again. To end a print, use [Stop](#stop-read-this-first) first.
+
+**Restarting never sends Start again.** This also holds after a crash or a power cut. The
+service reloads its saved jobs and compares them with what each printer reports. Queued
+jobs wait for you to confirm them. If Start was being sent when the service ended, the
+printer may have received it: look at the printer before doing anything else. After any restart,
+check the bed and acknowledge it again, and ask for new confirmations.
+
+To check that the service is up, on any system:
+
+```sh
+dutchman-print status --server http://127.0.0.1:8730
+```
+
+### Linux: systemd user unit
+
+Save this as `~/.config/systemd/user/dutchman-print.service`. systemd replaces `%h` with your
+home folder.
+
+```ini
+[Unit]
+Description=Dutchman Print
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecStart="%h/.local/bin/dutchman-print" --config "%h/.config/dutchman-print/config.toml" serve --listen 127.0.0.1:8730 --data-dir "%h/.local/share/dutchman-print"
+# To ask for a password, remove the # below and create the file:
+# EnvironmentFile=%h/.config/dutchman-print/serve.env
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+mkdir -p ~/.local/share
+mkdir -m 700 ~/.local/share/dutchman-print
+systemctl --user daemon-reload
+systemctl --user enable --now dutchman-print
+loginctl enable-linger
+```
+
+The last command starts the service at boot; without it, the service runs only while you are
+logged in. `systemctl --user stop dutchman-print` stops it, and
+`journalctl --user -u dutchman-print` shows its messages. systemd restarts it after a crash, but
+gives up after five starts in a minute, for example because of a config mistake. Fix the
+mistake, then run `systemctl --user reset-failed dutchman-print` and start it again.
+
+For a password, put `DUTCHMAN_PRINT_PASSWORD=...` in `serve.env` and run `chmod 600` on that file.
+
+### macOS: launchd agent
+
+Save this as `~/Library/LaunchAgents/local.dutchman-print.plist`. Replace `YOU` with your
+account name; launchd does not expand `~`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.dutchman-print</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/YOU/bin/dutchman-print</string>
+    <string>--config</string>
+    <string>/Users/YOU/Library/Application Support/dutchman-print/config.toml</string>
+    <string>serve</string>
+    <string>--listen</string>
+    <string>127.0.0.1:8730</string>
+    <string>--data-dir</string>
+    <string>/Users/YOU/Library/Application Support/dutchman-print/data</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ExitTimeOut</key><integer>10</integer>
+  <key>StandardErrorPath</key><string>/Users/YOU/Library/Logs/dutchman-print.log</string>
+</dict>
+</plist>
+```
+
+```sh
+mkdir -m 700 ~/Library/"Application Support"/dutchman-print/data
+chmod 600 ~/Library/LaunchAgents/local.dutchman-print.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dutchman-print.plist
+```
+
+The agent starts when you log in. `launchctl bootout gui/$(id -u)/local.dutchman-print` stops it.
+launchd starts it again after a crash or an error, and keeps trying: if it does not come up, read
+the log file, which grows until you delete it.
+
+For a password, add an `EnvironmentVariables` dictionary containing `DUTCHMAN_PRINT_PASSWORD` to
+the plist, and keep the plist at `chmod 600`.
+
+### Windows: Task Scheduler
+
+Run this in PowerShell as the user who will print. If Windows refuses to register the task, open
+PowerShell as administrator under the same account.
+
+```powershell
+$exe = "$env:LOCALAPPDATA\Programs\dutchman-print\dutchman-print.exe"
+$config = "$env:APPDATA\dutchman-print\config.toml"
+$data = "$env:LOCALAPPDATA\dutchman-print"
+$user = "$env:USERDOMAIN\$env:USERNAME"
+$arguments = "--config `"$config`" serve --listen 127.0.0.1:8730 --data-dir `"$data`""
+$action = New-ScheduledTaskAction -Execute $exe -Argument $arguments
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "Dutchman Print" -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName "Dutchman Print"
+```
+
+The time limit of zero matters: by default Task Scheduler ends a task after three days.
+
+`serve` runs in a console window. To stop it, press Ctrl-C in that window and wait for it to
+close. Closing the window or logging off also asks it to stop cleanly, but Windows may end it
+sooner. Choosing End in Task Scheduler can cut it off at once. Either way, a Stop you have just
+confirmed may not go out: check the printer. This example does not restart the
+service after a crash; run the `Start-ScheduledTask` line again.
+
+For a password, add `DUTCHMAN_PRINT_PASSWORD` under "Edit environment variables for your
+account" in Windows settings, then log off and on. Do not put it in the task's arguments.
+
+### Turn off automatic starting
+
+These commands also stop the service. They leave your config file and data folder alone.
+
+- Linux: `systemctl --user disable --now dutchman-print`, then delete
+  `~/.config/systemd/user/dutchman-print.service`.
+- macOS: `launchctl bootout gui/$(id -u)/local.dutchman-print`, then delete
+  `~/Library/LaunchAgents/local.dutchman-print.plist`. If you only run the command, the service
+  starts again at your next login.
+- Windows: press Ctrl-C in the service's window and wait for it to close, then run
+  `Unregister-ScheduledTask -TaskName "Dutchman Print"` in PowerShell.
+
+## Move, back up or remove an install
+
+Print keeps everything in two places:
+
+- **The config file**, `config.toml` unless you chose another with `--config`. It can hold printer
+  passwords, API keys and access codes.
+- **The data folder**, the one you pass as `--data-dir`. It holds your jobs, queue, history and
+  safety records, including the private designs in them. [Saved service state](#saved-service-state)
+  lists every file. Without `--data-dir` or `DUTCHMAN_PRINT_DATA` it is in the system temporary
+  folder, which a restart can empty, so choose a permanent folder first.
+
+### Back up
+
+1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown).
+   Stopping it doesn't stop a print that is running on the printer. Let any other Print command
+   finish too. A copy made while Print runs can mix old and new files.
+2. Copy the config file and the whole data folder.
+3. Copy the slicer profiles, certificates and keys that your config file names, if they are stored
+   somewhere else. A service password set through the environment isn't in the config
+   file or data folder, even if you keep it in `serve.env` or the plist from the
+   [background examples](#run-the-service-in-the-background).
+4. Keep the backup where only you can read it.
+
+### Move to another computer
+
+1. Make a backup as above. On the old computer, also turn off
+   [automatic starting](#turn-off-automatic-starting). Never let two
+   computers control the same printer.
+2. Install Print and your slicer on the new computer.
+3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
+   paths in the config file. The command line finds its jobs by the config file's path, so with a new
+   path it starts with an empty job list. If a prepared job can't be used after the move, prepare it
+   again.
+4. Start Print and read the status of each printer.
+5. Look at each bed, then confirm that it is clear. Print asks again after every restart.
+
+A move counts as a restart: Print never sends Start again by itself, and confirmations you asked
+for before the move no longer work. [Run the service in the background](#run-the-service-in-the-background)
+says what else to expect after a restart.
+
+### Go back to an older version
+
+Make a backup first. An older version ignores saved fields it doesn't know and can drop them when it
+saves. If it refuses a file, go back to the newer version or restore the backup.
+
+### Remove Print
+
+1. Check that no print you still want to follow is running. Removing Print neither stops a print nor
+   deletes files on the printer; see [Stop a printer and clean staged files](#stop-a-printer-and-clean-staged-files).
+2. Stop the service, wait until it has exited, and remove its
+   [automatic start entry](#turn-off-automatic-starting).
+3. Delete the program and any integration you installed.
+4. Delete the config file and the data folder only if you no longer need the passwords, jobs, queue and
+   history in them.
+
+Don't delete `safety.json`, `confirmations.json` or lock files such as `serve.lock` to repair an
+install; see [Damaged private state](#damaged-private-state).
 
 ## Server settings and hardening
 
@@ -2352,7 +2644,8 @@ dutchman-print queue remove ENTRY_ID
 ```
 
 `add` uploads through the existing preparation route using `--printer`'s presets;
-`--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
+The queued job is named after the file (`bracket.3mf`), so its Start question says which
+part it is. `--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.
 A different printer gets a separate preparation and tracked job before Start review,
