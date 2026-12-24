@@ -1025,6 +1025,11 @@ cancel the job because of that refusal, and a fresh confirmed Start or Cancel
 remains available. Concurrent sent or pending Cancels retain their marks.
 
 Origin rejection is 403 with `Use this server's origin or a configured public origin.`
+Without a password, a `Host` that is not one of the service's own names is refused with 403 and
+`Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address.`
+Requests without `Host`, `GET /healthz`, and uploads with a slicer's key are not checked.
+`Referer`, when sent, is checked like `Origin`. Except for uploads, a POST or DELETE whose body is not
+`application/json` is refused with 415 and `Send this request with Content-Type: application/json, or without a body.`
 Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found
 errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with
 `The printer is busy. Wait for its current job to finish.` Unavailable and authentication
@@ -1428,6 +1433,8 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
+| Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
+| Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
 
 <!-- not-sent-boundaries

@@ -618,6 +618,174 @@ async fn authentication_origin_and_security_headers_cover_routes() {
     assert_eq!(accepted(&app, request, 200).await["state"], "idle");
 }
 
+/// Another site can point its name at this computer: the browser then sends that name as Host, and
+/// as the matching Origin of a POST.
+#[tokio::test]
+async fn a_site_that_points_its_name_here_reads_and_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut open = settings(dir.path(), clock.clone());
+    open.public_origin = vec!["https://cad.example.org".into()];
+    let app = router(simulation(clock), open);
+    let asked = |method: &str, path: &str, host: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, host)
+            .header("content-type", "application/json");
+        let request = if method == "POST" {
+            request.header(header::ORIGIN, format!("http://{host}"))
+        } else {
+            request
+        };
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+    let clear = json!({"action": "clear", "printer": "demo"});
+    for host in ["evil.example:8730", "127.0.0.1.evil.example"] {
+        for (method, path) in [
+            ("GET", "/api/v1/printers"),
+            ("GET", "/api/v1/queue"),
+            ("GET", "/api/v1/history"),
+            ("POST", "/api/v1/confirmations"),
+            ("POST", "/api/v1/printers/demo/stop"),
+        ] {
+            let (status, _, body) = send(&app, asked(method, path, host, clear.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {host}");
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address."
+            );
+        }
+    }
+    for host in [
+        "127.0.0.1:8730",
+        "[::1]:8730",
+        "localhost:8730",
+        "cad.example.org",
+    ] {
+        let read = asked("GET", "/api/v1/printers", host, Value::Null);
+        assert_eq!(send(&app, read).await.0, StatusCode::OK, "{host}");
+        let issue = asked("POST", "/api/v1/confirmations", host, clear.clone());
+        assert_eq!(send(&app, issue).await.0, StatusCode::CREATED, "{host}");
+    }
+    // Tools that send no Host keep working.
+    assert_eq!(send(&app, get("/api/v1/printers")).await.0, StatusCode::OK);
+}
+
+/// A page elsewhere can send to this computer's address itself. Its browser says where it is from,
+/// or the body is a plain form.
+#[tokio::test]
+async fn a_page_elsewhere_sends_no_command_to_this_address() {
+    const HOST: &str = "127.0.0.1:8730";
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut open = settings(dir.path(), clock.clone());
+    open.public_origin = vec!["https://cad.example.org".into()];
+    let app = router(simulation(clock), open);
+    let clear = json!({"action": "clear", "printer": "demo"}).to_string();
+    let asked = |path: &str, headers: &[(&str, &str)], body: &str| {
+        let mut request = Request::post(path).header(header::HOST, HOST);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    };
+    let json = ("content-type", "application/json");
+    let paths = [
+        "/api/v1/confirmations",
+        "/api/v1/printers/demo/stop",
+        "/api/v1/jobs",
+        "/api/v1/queue",
+    ];
+    for from in [
+        ("origin", "http://evil.example"),
+        ("origin", "http://127.0.0.1:3000"),
+        ("origin", "null"),
+        ("referer", "http://evil.example/page"),
+        ("referer", "http://127.0.0.1:3000/"),
+        ("referer", "about:blank"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        for path in paths {
+            let (status, ..) = send(&app, asked(path, &[json, from], &clear)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {from:?}");
+        }
+    }
+    // What a page may send without the browser asking this service first.
+    for kind in [
+        Some("application/x-www-form-urlencoded"),
+        Some("multipart/form-data; boundary=x"),
+        Some("text/plain"),
+        Some("text/plain; note=application/json"),
+        None,
+    ] {
+        let headers: Vec<_> = kind
+            .map(|kind| ("content-type", kind))
+            .into_iter()
+            .collect();
+        for path in [
+            "/api/v1/confirmations",
+            "/api/v1/printers/demo/stop",
+            "/api/v1/queue",
+        ] {
+            let (status, _, body) = send(&app, asked(path, &headers, &clear)).await;
+            assert_eq!(
+                status,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{path} {kind:?}"
+            );
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Send this request with Content-Type: application/json, or without a body."
+            );
+        }
+    }
+    // Programs name no page, and the service's own pages are welcome.
+    for headers in [
+        vec![json],
+        vec![("content-type", "application/json; charset=utf-8")],
+        vec![json, ("referer", "http://127.0.0.1:8730/farm")],
+        vec![
+            json,
+            ("origin", "http://127.0.0.1:8730"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        vec![json, ("referer", "https://cad.example.org/farm?x=1")],
+    ] {
+        let issued = send(&app, asked("/api/v1/confirmations", &headers, &clear)).await;
+        assert_eq!(issued.0, StatusCode::CREATED, "{headers:?}");
+    }
+    // Without a body and without a type, only the confirmation is missing.
+    let (status, _, body) = send(&app, asked("/api/v1/printers/demo/stop", &[], "")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body).contains("This action needs confirmation"));
+}
+
+/// A browser sends a password only to the address it was typed for, so the name does not matter.
+#[tokio::test]
+async fn a_password_allows_any_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut locked = settings(dir.path(), clock.clone());
+    // The random name of the folder is a new password for each run.
+    let password = dir.path().display().to_string();
+    locked.login = Some(("dutchman".into(), password.clone()));
+    let app = router(simulation(clock), locked);
+    let request = |auth: Option<String>| {
+        let request = Request::get("/api/v1/printers").header(header::HOST, "prints.example.org");
+        let request = match auth {
+            Some(auth) => request.header(header::AUTHORIZATION, auth),
+            None => request,
+        };
+        request.body(Body::empty()).unwrap()
+    };
+    let login = login_header("dutchman", &password);
+    assert_eq!(send(&app, request(Some(login))).await.0, StatusCode::OK);
+    assert_eq!(send(&app, request(None)).await.0, StatusCode::UNAUTHORIZED);
+}
+
 fn login_header(user: &str, password: &str) -> String {
     format!(
         "Basic {}",
@@ -3688,7 +3856,10 @@ async fn confirmation_headers_refuse_every_action_without_consuming_challenge_an
                 } else {
                     json!({"confirmation":cid}).to_string()
                 };
-                let mut request = Request::post(uri).body(Body::from(body)).unwrap();
+                let mut request = Request::post(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
                 let value = match case {
                     "missing" => None,
                     "empty" => Some(Vec::new()),
@@ -3782,6 +3953,7 @@ async fn confirmation_parser_refuses_ambiguous_or_oversized_requests_without_act
         exact_problem(
             &app,
             Request::post(format!("/api/v1/printers/demo/clear{suffix}"))
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("Plugin-Confirmation", &token)
                 .body(Body::from(body))
                 .unwrap(),

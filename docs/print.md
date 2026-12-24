@@ -1992,10 +1992,17 @@ install; see [Damaged private state](#damaged-private-state).
 - Set a password unless everyone who can reach the service may read job names and control
   jobs. Listening beyond loopback without a password prints a warning. Use an HTTPS reverse
   proxy when basic authentication crosses an untrusted network; keep the companion port private.
-- Every POST and DELETE checks `Sec-Fetch-Site` and `Origin`, in addition to login.
-  Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
-  or an exact configured public origin. Requests without either header are allowed. Preserve
-  Host through a proxy or set `--public-origin`.
+- Every POST and DELETE checks `Sec-Fetch-Site`, `Origin`, and `Referer`, in addition to login.
+  Machine actions also require confirmation. Cross-site requests are refused. Origin and Referer must match Host including its port,
+  or an exact configured public origin. Requests without these headers, as programs send them, are allowed. Preserve
+  Host through a proxy or set `--public-origin`. A proxy that replaces Host must send an IP address.
+- Except for uploads, a POST or DELETE with a body must be `application/json`, so a plain web form is
+  refused with 415.
+- Without a password, the service answers only when it is addressed by an IP address, `localhost`, the
+  computer's own name (also with `.local`, `.lan`, `.internal`, or `.home.arpa`), or a
+  `--public-origin`. When it listens beyond this computer, any `NAME.local` works. For another name,
+  such as one from your router or VPN, set a password or `--public-origin`; the IP address always works. A web site could otherwise point its own name at your computer and use the
+  service through your browser. Other names get a 403. Uploads with a slicer's key are not affected.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
   not enabled. Config credentials and confirmation values never appear in reports or logs.
 - The private data folder uses the shared folder checks: new folders use mode 0700 on Unix; an existing
