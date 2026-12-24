@@ -368,6 +368,13 @@ build_volume = [250, 250, 300]
 build_volume_origin = [-125, -125]
 ```
 
+Two more optional settings matter only when a sliced file may go to
+[another, identical printer](farm.md#sliced-files-on-several-printers): `plate_type`, the build
+plate on the printer as sliced files name it, and `setup`, your word that printers with the same
+name have the same firmware and settings. Each is a name of at most 128 bytes. A sliced file for a
+printer with a `filament_profile` also asks you, at Start, to check that this filament is loaded
+(not on a Bambu, which reports it).
+
 The height always starts at Z 0. The volume is a box: on a round bed, Print does not notice a move
 in the corners. `config-check` shows the volume. After changing it, restart Print; a job prepared
 before the change is not started, so add the file again.

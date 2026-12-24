@@ -516,6 +516,15 @@ impl Printers {
             .iter()
             .find(|p| p.id == printer)
             .ok_or(Error::NotFound)?;
+        // What makes printers identical beyond the above. Left out when not set, as below.
+        for (name, value) in [("setup", &p.setup), ("plate_type", &p.plate_type)] {
+            if let Some(value) = value {
+                profiles
+                    .as_object_mut()
+                    .ok_or(Error::Unavailable)?
+                    .insert(name.into(), value.clone().into());
+            }
+        }
         // Left out when empty, so that jobs saved without the setting still match.
         if !p.sliced_for.is_empty() {
             profiles
@@ -2347,10 +2356,12 @@ impl Backend for Printers {
         &'a self,
         files: &'a str,
         file: &'a Path,
+        source: &'a str,
         printer: &'a str,
         options: &'a Options,
+        fresh: bool,
     ) -> Reply<'a, ()> {
-        Box::pin(self.check_other(files, file, printer, options))
+        Box::pin(self.check_other(files, file, source, printer, options, fresh))
     }
     fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
         self.fits.last(files, printer)
@@ -2550,6 +2561,17 @@ impl Backend for Printers {
             })?;
             // The text that was unpacked, so that a binary file's model is read too.
             crate::sliced_model::check_file(profile, &text, None, &mut output.estimate).await?;
+            // No printer but a Bambu reports its filament, so the person is asked to look.
+            if output.estimate.sliced {
+                if let Some(filament) = &profile.filament_profile {
+                    let filament = serde_json::Value::from(filament.as_str());
+                    output
+                        .estimate
+                        .note
+                        .get_or_insert_with(String::new)
+                        .push_str(&format!(" Check that the loaded filament is {filament}, as this printer's filament_profile says."));
+                }
+            }
             // The printer tells the two apart by the ending.
             let ending = if binary { "bgcode" } else { "gcode" };
             let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));

@@ -183,19 +183,43 @@ started stay until you [reconcile](#5-when-something-fails) and remove them one 
 
 #### Sliced files on several printers
 
-Slice a part once and print it on any printer it was sliced for. The file must name its printer
-model, as described in [Already sliced files](print.md#already-sliced-files); a file that names
-none is refused for any target but its own printer. An entry is proposed to another printer only if:
+Slice a part once and print it on any printer that is identical to the one you add it for. The
+file must name its printer model, as described in
+[Already sliced files](print.md#already-sliced-files); a file that names none is refused for any
+target but its own printer. An entry is proposed to another printer only if the file passes that
+printer's nozzle, tool, and build volume checks, and everything in this table is known for both
+printers and the same. Nothing is guessed: what is missing is named, and the entry waits.
 
-- the printer has the same `kind` as the one in `--printer`,
-- the model named in the file matches its `model` or a name in its `sliced_for`,
-- the file passes its nozzle and tool checks, and on a Bambu the plate and loaded filament checks.
+| What | Where it comes from |
+|---|---|
+| Kind and `model` | the configuration; the model the file names must match the other printer |
+| Nozzle diameter of every tool, and the nozzle type where reported | the printer, or `nozzle_diameter` where it reports none |
+| Bed | `build_volume` and `build_volume_origin` set for both, or the size both printers report (Klipper, OctoPrint, Duet, Repetier-Server). Reported sizes must agree |
+| Plate type, when the file names one | `plate_type` of the other printer, such as `plate_type = "Textured PEI Plate"` |
+| Filament | a Bambu reports what is loaded; every other printer needs the same `filament_profile` |
+| Firmware | what the printer reports, below |
 
-Slicer presets do not count, because nothing is sliced again. If anything cannot be read or does
-not match, the entry waits. For a named target, `queue proposals` says why. Give every identical
-printer the same `model` or `sliced_for`. Before its Start question, the chosen printer gets its own
-preparation of the same file with every check. A bed check and a confirmed Start are needed as
-always.
+For the firmware, Print compares the version and the material unit of PrusaLink; the Klipper and
+controller firmware versions, motion limits, extruder sizes, firmware retraction, arcs, and macros
+of Moonraker; and the board and firmware of a Duet. Calibration such as offsets, pressure advance,
+and mesh is not compared, and neither are temperatures.
+
+OctoPrint, Repetier-Server, and Bambu printers do not report a firmware version that Print reads.
+For these, say it once: add the same line, such as `setup = "shelf-a"`, to the `[[printers]]`
+entry of both printers, only when you know that they have the same firmware with the same
+settings.
+
+A `setup` name counts on any printer: two different names, or a name on only one of two printers,
+keep them apart. Take it out when you change one of them. `filament_profile` and `setup` are your
+word, and Print cannot check them, so look at the loaded filament before you confirm Start. A
+printer that uses Cura cannot have a `filament_profile`; give it `slicer = "none"` to share sliced
+files.
+
+Slicer presets do not count otherwise, because nothing is sliced again. For a named target,
+`queue proposals` says why an entry waits. The printer you add the file for must be on and
+reachable, because the other one is compared with it, again right before it prepares the file.
+The chosen printer gets its own preparation of the same file with every check. A bed check and a
+confirmed Start are needed as always.
 
 If you remove the printer in `--printer` from the configuration, its entries wait: add the file
 again for a printer that is still there.

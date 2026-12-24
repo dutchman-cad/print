@@ -627,6 +627,66 @@ impl Client {
         )
     }
 
+    /// What changes what the same G-code does: the firmware versions, and the settings of Klipper
+    /// that identical printers share. Calibration, ports, and temperatures are left out.
+    pub async fn firmware(
+        &self,
+        live: &Snapshot,
+    ) -> Result<std::collections::BTreeMap<String, Value>, Error> {
+        const PRINTER: [&str; 7] = [
+            "kinematics",
+            "max_velocity",
+            "max_accel",
+            "max_z_velocity",
+            "max_z_accel",
+            "square_corner_velocity",
+            "minimum_cruise_ratio",
+        ];
+        let host = self.json("/printer/info").await?;
+        let mut found = std::collections::BTreeMap::new();
+        let mut add = |name: String, value: Option<&Value>| {
+            if let Some(value) = value {
+                found.insert(name, value.clone());
+            }
+        };
+        add("Klipper version".into(), host.get("software_version"));
+        let settings = live
+            .objects
+            .pointer("/configfile/settings")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                refuse("Machine configuration is missing. Review the printer before preparing.")
+            })?;
+        for (section, values) in settings {
+            if section == "printer" {
+                for name in PRINTER {
+                    add(format!("Klipper [printer] {name}"), values.get(name));
+                }
+            } else if section.starts_with("extruder") {
+                for name in ["nozzle_diameter", "filament_diameter"] {
+                    add(format!("Klipper [{section}] {name}"), values.get(name));
+                }
+            } else if matches!(section.as_str(), "firmware_retraction" | "gcode_arcs")
+                || section.starts_with("gcode_macro ")
+                || section.starts_with("delayed_gcode ")
+            {
+                add(format!("Klipper [{section}] section"), Some(values));
+            }
+        }
+        let controllers = settings
+            .keys()
+            .filter(|s| *s == "mcu" || s.starts_with("mcu "));
+        for name in controllers {
+            add(
+                format!("firmware version of {name}"),
+                live.objects
+                    .get(name)
+                    .and_then(|controller| controller.get("mcu_version")),
+            );
+        }
+        Ok(found)
+    }
+
     pub fn offline(&self, error: &Error) -> Printer {
         Printer {
             controls: controls(&self.config)

@@ -476,15 +476,17 @@ impl Backend for Simulated {
         &'a self,
         files: &'a str,
         file: &'a Path,
+        _source: &'a str,
         printer: &'a str,
         options: &'a Options,
+        fresh: bool,
     ) -> Reply<'a, ()> {
         Box::pin(async move {
             if self.offline(printer) {
                 return Err(Error::Unavailable);
             }
             let config = self.config(printer).ok_or(Error::NotFound)?;
-            if let Some(answer) = self.fits.known(files, printer, "") {
+            if let Some(answer) = self.fits.known(files, printer, "").filter(|_| !fresh) {
                 return answer.map_err(Error::Refused);
             }
             let result = crate::sliced_fit::check(file, options, config, |_, _| Ok(())).await;

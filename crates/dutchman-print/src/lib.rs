@@ -45,6 +45,7 @@ mod gcode_lines;
 pub mod history;
 mod history_export;
 mod history_pending;
+mod identical;
 pub mod init;
 pub mod log_file;
 mod log_limit;

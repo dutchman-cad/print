@@ -16,7 +16,10 @@ const KEPT: usize = 20_000;
 
 /// The plate that preparation reads from a stored sliced file, or nothing for text G-code.
 fn plate(file: &Path, chosen: Option<u32>) -> Result<Option<u32>, Error> {
-    if ModelKind::from_name(file) == Some(ModelKind::Gcode) {
+    if matches!(
+        ModelKind::from_name(file),
+        Some(ModelKind::Gcode | ModelKind::Bgcode)
+    ) {
         return Ok(None);
     }
     let plates = output::sliced_plates(file).map_err(Error::Refused)?;
@@ -31,7 +34,11 @@ async fn examine<T: Send + 'static>(
     options: &Options,
     check: impl FnOnce(&[u8], Option<u32>) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
-    let bytes = crate::safety::file_bytes(file).await?;
+    let mut bytes = crate::safety::file_bytes(file).await?;
+    // Binary G-code is read as the text it unpacks to.
+    if ModelKind::from_name(file) == Some(ModelKind::Bgcode) {
+        bytes = crate::upload::binary_text(bytes).await?;
+    }
     let (file, chosen) = (file.to_path_buf(), options.plate);
     tokio::task::spawn_blocking(move || check(&bytes, plate(&file, chosen)?))
         .await

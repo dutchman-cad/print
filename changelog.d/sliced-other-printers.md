@@ -1,8 +1,7 @@
 ### Command line and install
 
-- Queue an already sliced file for every printer it was sliced for: `queue add part.gcode --printer
-  mini --target any`. It is proposed only to printers of the same kind whose model, nozzle, tool, and
-  plate match, and each one prepares and checks the file again before its Start question.
-- Refuse another target for a sliced file that names no printer model, and say what to do.
-- Describe sliced files on several printers in the farm guide, and the new `file_model` entry field in
-  the job API.
+- Queue an already sliced file for identical printers: `queue add part.gcode --printer mini --target
+  any`. Nozzle, bed, plate, filament, and firmware must be known and the same, or the refusal names
+  what is missing; set the new `setup` and `plate_type` where a printer cannot report it.
+- Each printer prepares and checks the file again, and starts only with your own confirmation. A
+  file that names no printer model stays with its printer.

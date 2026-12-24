@@ -784,6 +784,8 @@ pub(super) async fn challenge(
             .to_owned();
         let new_id = crate::new_job_id().map_err(internal)?;
         let dir = crate::job_dir(&app.config.storage.data_dir, &new_id).map_err(internal)?;
+        // Matching may be seconds old, so both printers are compared again before preparing.
+        let compared = entry.file_model.is_some().then(|| source.printer.clone());
         let preparation = async {
             tokio::fs::create_dir(&dir).await.map_err(internal)?;
             let source = crate::job_dir(&app.config.storage.data_dir, &files).map_err(internal)?;
@@ -806,6 +808,12 @@ pub(super) async fn challenge(
                         "Prepared file changed. Prepare and review the job again.",
                     ));
                 }
+            }
+            if let Some(source) = &compared {
+                app.backend
+                    .check_sliced(&files, &path, source, &input.printer, &options, true)
+                    .await
+                    .map_err(backend_error)?;
             }
             let checked = path.clone();
             let scratch = dir.join("check");

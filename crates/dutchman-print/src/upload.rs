@@ -98,10 +98,16 @@ fn unreadable_binary(reason: &str) -> String {
     format!("Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.")
 }
 
-/// Whether sliced text G-code names no printer model, so that it can only go to the printer it is
+/// Whether sliced G-code, text or binary, names no printer model, so that it can only go to the printer it is
 /// added for. A name that cannot be read is left to the server, which explains it.
 pub fn names_no_printer(gcode: &[u8]) -> bool {
-    matches!(crate::sliced_model::name(gcode, None), Ok(None))
+    let unpacked = gcode.starts_with(b"GCDE").then(|| decode_binary(gcode));
+    let text = match &unpacked {
+        Some(Ok(decoded)) => decoded.text.as_slice(),
+        Some(Err(_)) => return false,
+        None => gcode,
+    };
+    matches!(crate::sliced_model::name(text, None), Ok(None))
 }
 
 /// Unpacks binary G-code and checks what it holds as text G-code is checked.

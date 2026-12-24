@@ -13,6 +13,8 @@ pub(crate) const NAME: usize = 128;
 const LINE: usize = 1024;
 /// The comments that name the printer model.
 const KEYS: [&str; 2] = ["printer_model", "TARGET_MACHINE.NAME"];
+/// The comment and setting that name the build plate.
+const PLATE_KEY: &str = "curr_bed_type";
 const MAX_GCODE: u64 = 512 << 20;
 const MAX_SETTINGS: u64 = 1 << 20;
 /// How many names the settings of a 3MF may list.
@@ -87,6 +89,8 @@ struct Comparison<'a> {
     accepted: Vec<String>,
     /// The first name that matched.
     found: Option<String>,
+    /// The plate types the file names.
+    plates: Vec<String>,
     /// Whether names are compared. Print chose the profile of a file it sliced itself.
     names: bool,
     /// Set for a printer with a build volume.
@@ -104,6 +108,7 @@ impl<'a> Comparison<'a> {
             any: false,
             accepted,
             found: None,
+            plates: Vec::new(),
             names: true,
             track: None,
         }
@@ -137,6 +142,18 @@ impl<'a> Comparison<'a> {
         Ok(())
     }
 
+    /// Keeps each different plate type once. A few show that the file does not say one.
+    fn plate_type(&mut self, value: &str) {
+        let name = plain(value);
+        if !name.is_empty()
+            && self.plates.len() < 4
+            && name.len() <= NAME
+            && !self.plates.contains(&name)
+        {
+            self.plates.push(name);
+        }
+    }
+
     fn file(&mut self, bytes: &[u8], plate: Option<u32>) -> Result<(), Error> {
         match plate {
             Some(plate) => self.archive(bytes, plate),
@@ -155,6 +172,10 @@ impl<'a> Comparison<'a> {
         match text.split_once(['=', ':']) {
             Some((key, _)) if cut && KEYS.contains(&key.trim()) => Err(refused(LONG)),
             Some((key, value)) if KEYS.contains(&key.trim()) => self.name(value.trim()),
+            Some((key, value)) if key.trim() == PLATE_KEY => {
+                self.plate_type(value.trim());
+                Ok(())
+            }
             None if cut && KEYS.iter().any(|key| key.starts_with(text.trim())) => {
                 Err(refused(LONG))
             }
@@ -231,6 +252,9 @@ impl<'a> Comparison<'a> {
         }
         let settings: serde_json::Value =
             serde_json::from_slice(&settings).map_err(|_| refused(SETTINGS))?;
+        if let Some(name) = settings.get(PLATE_KEY).and_then(serde_json::Value::as_str) {
+            self.plate_type(name);
+        }
         match settings.get("printer_model") {
             None | Some(serde_json::Value::Null) => Ok(()),
             Some(serde_json::Value::String(name)) => self.name(name),
@@ -318,6 +342,15 @@ pub(crate) fn name(bytes: &[u8], plate: Option<u32>) -> Result<Option<String>, E
     comparison.any = true;
     comparison.file(bytes, plate)?;
     Ok(comparison.found)
+}
+
+/// The plate types that a sliced file names.
+pub(crate) fn plate_types(bytes: &[u8], plate: Option<u32>) -> Result<Vec<String>, Error> {
+    let printer = Printer::default();
+    let mut comparison = Comparison::new(&printer);
+    comparison.any = true;
+    comparison.file(bytes, plate)?;
+    Ok(comparison.plates)
 }
 
 /// Whether a sliced file names this printer's model: false when it names none, and an error

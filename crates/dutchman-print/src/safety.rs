@@ -1013,10 +1013,13 @@ impl Backend for Safety {
         &'a self,
         files: &'a str,
         file: &'a Path,
+        source: &'a str,
         printer: &'a str,
         options: &'a Options,
+        fresh: bool,
     ) -> Reply<'a, ()> {
-        self.inner.check_sliced(files, file, printer, options)
+        self.inner
+            .check_sliced(files, file, source, printer, options, fresh)
     }
     fn sliced_fit(&self, files: &str, printer: &str) -> Option<Result<(), String>> {
         self.inner.sliced_fit(files, printer)

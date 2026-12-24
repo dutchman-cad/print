@@ -3842,3 +3842,16 @@ async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
     sliced::setup_change_refuses_start(f.config()).await;
     assert!(f.commands().await.is_empty());
 }
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+    offered.dispatch().await;
+    assert!(a.commands().await.is_empty());
+    assert!(!b.commands().await.is_empty());
+}

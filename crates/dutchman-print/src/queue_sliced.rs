@@ -52,7 +52,7 @@ pub(super) async fn fits(app: &App, entry: &Entry, source: &str, printer: &str) 
         return false;
     };
     app.backend
-        .check_sliced(&files, &file, printer, &options)
+        .check_sliced(&files, &file, source, printer, &options, false)
         .await
         .is_ok()
 }

@@ -62,7 +62,8 @@ fn real(dir: &Path, printers: Vec<(&str, Config)>) -> Farm {
         printer.slicer = Some("none".into());
         printer.printer_profile = None;
         printer.print_profile = None;
-        printer.filament_profile = None;
+        // The other kinds report no filament, so it is what the configuration says.
+        printer.filament_profile = Some("PLA".into());
         if printer.model == "Test model" {
             printer.model = "MINI".into();
         }
@@ -430,4 +431,41 @@ async fn a_printer_removed_from_the_configuration_blocks_only_what_needs_it() {
         "{}",
         proposals[1]
     );
+}
+
+#[tokio::test]
+async fn another_firmware_or_an_unread_source_is_never_taken_as_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (moonraker::Fake::new().await, moonraker::Fake::new().await);
+    b.shared.machine.lock().await.mcu_version = "other".into();
+    let farm = real(dir.path(), vec![("a", a.config()), ("b", b.config())]);
+    let entry = farm.add("a", "b").await;
+    farm.clear("b").await;
+    let reason = farm.proposals().await.remove(0);
+    assert!(
+        reason.contains("their firmware version of mcu differs"),
+        "{reason}"
+    );
+    assert_eq!(farm.ask(&entry, "b").await.0, 409);
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn both_printers_are_read_again_right_before_the_other_one_prepares() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (moonraker::Fake::new().await, moonraker::Fake::new().await);
+    let farm = real(dir.path(), vec![("a", a.config()), ("b", b.config())]);
+    let entry = farm.add("a", "any").await;
+    farm.clear("b").await;
+    assert_eq!(farm.proposals().await, ["b"]);
+    // The match is still cached, but the source can no longer be read.
+    a.shared.machine.lock().await.auth = true;
+    let (status, reply) = farm.ask(&entry, "b").await;
+    assert_eq!(status, 409, "{reply}");
+    let error = reply["error"].as_str().unwrap();
+    assert!(
+        error.contains("cannot read the setup of printer a"),
+        "{error}"
+    );
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
 }

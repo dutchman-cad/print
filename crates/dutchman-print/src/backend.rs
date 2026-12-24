@@ -219,8 +219,10 @@ pub trait Backend: Send + Sync {
         &'a self,
         _files: &'a str,
         _file: &'a Path,
+        _source: &'a str,
         _printer: &'a str,
         _options: &'a Options,
+        _fresh: bool,
     ) -> Reply<'a, ()> {
         Box::pin(async { Err(Error::Unavailable) })
     }

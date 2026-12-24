@@ -1283,6 +1283,11 @@ does not say so, it adds “Nothing happened at the printer.”
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
 | This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer. | Check `sent` |
+| Print cannot tell whether printers {source} and {target} are identical: the {what} of printer {id} is not known. {fix} Or queue the file for printer {source}. | Check `sent` |
+| Printers {source} and {target} are not identical: their {what} differs. {fix} Or queue the file for printer {source}. | Check `sent` |
+| Print cannot read the setup of printer {source}, which the file was added for, so it cannot compare printer {target} with it. Check that printer {source} is on and reachable, or queue the file for it. | Check `sent` |
+| The file names more than one plate type, so Print cannot tell which plate printer {target} needs. Slice the file for one plate type. | Check `sent` |
+| The file is sliced for the plate type {plate}, and the configuration does not say that printer {target} has it. Put that plate on the printer and set plate_type = {plate} for it in the configuration file. | Check `sent` |
 | This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | A binary G-code file over 200 MiB is not supported yet. Slice a smaller job. | Check `sent` |
@@ -1724,13 +1729,15 @@ printer. `any`, or the id of another printer, lets it go to other printers too, 
 `file_model`. That needs a file that names a printer model; `POST /api/v1/queue` returns 409 for one
 that names none, and for a `profile`. Copies work as below.
 
-Such an entry is proposed to another printer only if the printer has the same kind, its `model` or
-`sliced_for` matches every model that the file names, and the file passes its checks: the nozzle and
-the tool, and for a Bambu printer the plate and the loaded filament. Slicer presets are not compared.
-When something cannot be read, the entry is not proposed. For a `target` other than `any`, the
-proposal's `reason` says what does not match. The confirmation request prepares the same bytes, and
-the same plate, as a new job for that printer and checks them again; Start checks the printer's setup
-once more. An entry whose original printer was removed from the configuration waits with a `reason`.
+Such an entry is proposed to another printer only if the file passes that printer's checks and the
+two printers are identical: the same kind and configured model, nozzles, bed, filament, and
+firmware, and the plate type that the file names, as listed in
+[Sliced files on several printers](farm.md#sliced-files-on-several-printers). Anything unknown is
+refused, never assumed, and both printers must be readable. When a printer cannot be reached, the
+entry is not proposed. For a `target` other than `any`, the proposal's `reason` says what is missing
+or differs. The confirmation request compares both printers again, prepares the same bytes, and the
+same plate, as a new job for that printer and checks them; Start checks that printer's setup once
+more. An entry whose original printer was removed from the configuration waits with a `reason`.
 
 ### Several copies
 

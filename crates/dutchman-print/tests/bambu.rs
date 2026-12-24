@@ -2265,6 +2265,11 @@ async fn a_sliced_3mf_for_any_printer_keeps_its_plate() {
     let mut other = copy_config(&second.config).printers.remove(0);
     other.id = "second".into();
     config.printers.push(other);
+    for printer in &mut config.printers {
+        // What a Bambu does not report, and what makes the two identical.
+        printer.build_volume = Some(vec![256.0, 256.0, 256.0]);
+        printer.setup = Some("shelf".into());
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut settings = dutchman_print::ServerConfig::default();
     settings.storage.data_dir = dir.path().into();
@@ -2324,6 +2329,9 @@ async fn a_sliced_3mf_for_any_printer_keeps_its_plate() {
     let asked = post(format!("{path}/confirmations"), ask).await;
     let question = asked["summary"].as_str().unwrap();
     assert!(question.contains("only plate 2"), "{question}");
+    // Adding, matching, proposing, and reviewing send nothing to either printer.
+    assert!(first.fake.commands.lock().await.is_empty());
+    assert!(second.fake.commands.lock().await.is_empty());
     let confirmed = json!({"confirmation":asked["id"]});
     let job = post(format!("{path}/dispatch"), confirmed).await;
     assert_eq!(job["printer"], "second");

@@ -3310,3 +3310,24 @@ async fn a_changed_build_volume_needs_a_new_review() {
         }
     }
 }
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    async fn changes(f: &Fake) -> usize {
+        let machine = f.shared.machine.lock().await;
+        machine
+            .records
+            .iter()
+            .filter(|r| r.method != Method::GET)
+            .count()
+    }
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert_eq!((changes(&a).await, changes(&b).await), (0, 0));
+    offered.dispatch().await;
+    assert_eq!(changes(&a).await, 0);
+    assert!(changes(&b).await > 0);
+}
