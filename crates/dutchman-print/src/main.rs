@@ -1304,7 +1304,7 @@ async fn real_command(
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
-            farm_page: settings.server.farm_page,
+            farm_page: config.server.farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
