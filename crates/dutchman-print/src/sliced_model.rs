@@ -255,7 +255,7 @@ impl<'a> Comparison<'a> {
 /// outside the printer's build volume when one is set. Adds what was found to the estimate.
 /// `bytes` are the whole file that will be sent, or for binary G-code the text it unpacks to;
 /// `plate` is given for a 3MF. A freshly sliced file is only compared with the build volume.
-fn check(
+pub(crate) fn check(
     printer: &Printer,
     bytes: &[u8],
     plate: Option<u32>,
