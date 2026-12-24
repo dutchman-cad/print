@@ -484,6 +484,18 @@ impl Client {
                 printer.job_id = Some(id.into());
             }
         }
+        // File metadata names the last execution of this file, however it ended.
+        if matches!(printer.state, PrinterState::Busy | PrinterState::Error)
+            && history
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status != "in_progress")
+        {
+            if let Some(detail) = &mut printer.detail {
+                detail.push_str("; ");
+                detail.push_str(crate::backend::JOB_ENDED);
+            }
+        }
         self.monitor.check(generation)?;
         Ok(Snapshot {
             printer,
