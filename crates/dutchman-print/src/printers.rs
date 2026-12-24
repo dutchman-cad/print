@@ -2929,6 +2929,38 @@ mod locking_tests {
     }
 
     #[tokio::test]
+    async fn tracked_job_needs_a_matching_live_execution_and_never_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        let live = |printer: &str, job: Option<&str>| -> Printer {
+            serde_json::from_value(serde_json::json!({
+                "id": printer, "name": "Synthetic", "model": "Synthetic",
+                "state": "printing", "controls": [], "job_id": job
+            }))
+            .unwrap()
+        };
+        assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+        {
+            let mut jobs = backend.jobs.lock().await;
+            let target = jobs.get_mut("one").unwrap();
+            target.attempted = true;
+            target.remote = Some("77".into());
+            target.job.state = JobState::Printing;
+            // A save holds this lock; the printer list, which Stop needs, must not wait for it.
+            assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+        }
+        assert_eq!(
+            backend.tracked_job(&live("test", Some("77"))).as_deref(),
+            Some("one")
+        );
+        assert_eq!(backend.tracked_job(&live("test", Some("78"))), None);
+        assert_eq!(backend.tracked_job(&live("test", None)), None);
+        assert_eq!(backend.tracked_job(&live("other", Some("77"))), None);
+        backend.jobs.lock().await.get_mut("one").unwrap().job.state = JobState::Done;
+        assert_eq!(backend.tracked_job(&live("test", Some("77"))), None);
+    }
+
+    #[tokio::test]
     async fn concurrent_attempts_checkpoint_exactly_one_start_boundary() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("jobs.json");

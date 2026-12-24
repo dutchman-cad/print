@@ -80,10 +80,10 @@ test("temperatures appear only when reported", () => {
 
 test("clearing is asked only when a person can act on it", () => {
   const waits = printer({ needs_clearing: true });
-  assert.equal(page.clearingWords(waits), "Needs clearing. Check the bed, then confirm it is clear.");
+  assert.equal(page.clearingWords(waits), "Needs a bed check. Check the bed, then confirm it is clear.");
   assert.equal(
     page.clearingWords({ ...waits, needs_clearing_reason: "Stop was sent." }),
-    "Needs clearing. Stop was sent.",
+    "Needs a bed check. Stop was sent.",
   );
   assert.equal(page.clearingWords({ ...waits, state: "printing" }), "");
   assert.equal(page.clearingWords({ ...waits, controls: [] }), "");
@@ -111,7 +111,9 @@ test("printers that wait for a person come first, the rest keep their order", ()
 
 test("the summary counts an empty farm, one printer, and 64", () => {
   assert.match(page.summary([]), /^No printers are set up\./);
-  assert.equal(page.summary([printer({ needs_clearing: true })]), "1 printer: 1 idle. 1 needs clearing.");
+  assert.equal(page.summary([printer({ needs_clearing: true })]), "1 printer: 1 needs a bed check.");
+  const three = [printer({ needs_clearing: true }), printer({ needs_clearing: true }), printer({ needs_clearing: false })];
+  assert.equal(page.summary(three), "3 printers: 1 idle, 2 need a bed check.");
   const many = Array.from({ length: 64 }, (_, i) =>
     printer({ id: `p${i}`, state: i < 3 ? "printing" : i === 3 ? "surprise" : "idle" }),
   );
@@ -134,7 +136,7 @@ test("queue entries say who waits for what", () => {
   assert.equal(words({}, [printer({ state: "paused" })]), "Waits for Shelf MINI, which is paused.");
   assert.equal(
     words({}, [printer({ needs_clearing: true })]),
-    "Waits for Shelf MINI, which needs clearing.",
+    "Waits for Shelf MINI, which needs a bed check.",
   );
   assert.equal(
     words({}, [printer({ needs_clearing: false })]),
@@ -156,7 +158,7 @@ test("queue entries say who waits for what", () => {
   // A reviewed entry is bound to the printer of its prepared job.
   assert.equal(
     words({ target: "any", prepared: "k" }, [printer({ needs_clearing: true })], { printer: "mini" }),
-    "Waits for Shelf MINI, which needs clearing.",
+    "Waits for Shelf MINI, which needs a bed check.",
   );
   assert.match(words({ attempted: true }, [printer({})]), /^Start may already have been sent to Shelf MINI\./);
 });

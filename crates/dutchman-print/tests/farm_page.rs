@@ -116,9 +116,8 @@ async fn the_off_switch_looks_like_an_unknown_path() {
 
 #[test]
 fn the_config_switch_is_checked() {
-    let config = |server: &str| {
-        Config::from_text(&format!("[backend]\nkind = 'simulated'\n{server}"), None)
-    };
+    let config =
+        |server: &str| Config::from_text(&format!("[backend]\nkind = 'simulated'\n{server}"), None);
     assert!(config("").unwrap().server.farm_page);
     assert!(config("[server]\n").unwrap().server.farm_page);
     let off = config("[server]\nfarm_page = false\n").unwrap();
@@ -214,7 +213,10 @@ async fn the_page_opens_while_saved_files_are_damaged() {
     let app = app(dir.path(), ONE, |_| {});
     assert_eq!(send(&app, request("GET", "/")).await.0, StatusCode::OK);
     let printers = read(&app, "/api/v1/printers").await;
-    assert!(printers[0]["detail"].as_str().unwrap().contains("Stop works"));
+    assert!(printers[0]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("Stop works"));
 }
 
 /// The script may read and nothing else, and it may never build markup from a name.

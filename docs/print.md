@@ -1539,7 +1539,7 @@ While `dutchman-print serve` runs, open its address in a browser to see the whol
 screen, in light and dark.
 
 - **Printers:** name, model, id, state in words, progress, time left, expected finish in local
-  time, file name, preview picture, temperatures, and whether the printer needs clearing. Printers that
+  time, file name, preview picture, temperatures, and whether the bed needs a check. Printers that
   need attention or report an error come first; the others keep the order of the config.
   A preview appears only for jobs this service started, and only when the slicer made one.
 - **Queue:** the first 50 entries in order, each with what it waits for.
@@ -1570,7 +1570,7 @@ one to reach this computer. This check covers the page's own files, not the job 
 
 To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
 
-```toml
+```text
 [server]
 farm_page = false
 ```

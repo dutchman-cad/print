@@ -111,7 +111,7 @@ function needsClearing(printer) {
 function clearingWords(printer) {
   if (!needsClearing(printer)) return "";
   const reason = text(printer.needs_clearing_reason);
-  return `Needs clearing. ${reason || "Check the bed, then confirm it is clear."}`;
+  return `Needs a bed check. ${reason || "Check the bed, then confirm it is clear."}`;
 }
 /** The printer's own words, unless they only repeat the state. */
 function detailWords(printer) {
@@ -132,15 +132,16 @@ function summary(printers) {
   }
   const counts = [];
   for (const [state, words] of STATES) {
-    const count = printers.filter((printer) => printer.state === state).length;
+    // A printer whose bed needs a check cannot start yet, so it is not counted as idle.
+    const count = printers.filter((printer) => printer.state === state && !needsClearing(printer)).length;
     if (count > 0) counts.push(`${count} ${words.toLowerCase()}`);
   }
-  const unknown = printers.filter((printer) => !STATES.has(printer.state)).length;
+  const unknown = printers.filter((printer) => !STATES.has(printer.state) && !needsClearing(printer)).length;
   if (unknown > 0) counts.push(`${unknown} unknown`);
-  const clearing = printers.filter(needsClearing).length;
+  const checks = printers.filter(needsClearing).length;
+  if (checks > 0) counts.push(`${checks} ${checks === 1 ? "needs" : "need"} a bed check`);
   const total = `${printers.length} ${printers.length === 1 ? "printer" : "printers"}`;
-  const beds = clearing === 0 ? "" : ` ${clearing} ${clearing === 1 ? "needs" : "need"} clearing.`;
-  return `${total}: ${counts.join(", ")}.${beds}`;
+  return `${total}: ${counts.join(", ")}.`;
 }
 function refreshDelay(printers) {
   return printers.some((printer) => printer.state === "printing") ? PRINTING_MS : QUIET_MS;
@@ -187,7 +188,7 @@ function waiting(entry, printers, job) {
   }
   if (printer.state === "idle") {
     return needsClearing(printer)
-      ? ["Waits for ", name, ", which needs clearing."]
+      ? ["Waits for ", name, ", which needs a bed check."]
       : ["Waits for a person to confirm the start on ", name, "."];
   }
   return ["Waits for ", name, `. Its state is: ${stateWords(printer.state).toLowerCase()}.`];
@@ -485,14 +486,15 @@ function start(document, window) {
     // One sentence is enough when nothing answers at all.
     const same = (section) => section.problem === printers.problem;
     put(find("queue-notice"), same(queue) ? "" : staleWords(queue.problem, queue.readAt, now));
-    if (queue.readAt) {
+    // Without the printers, what an entry waits for would be a guess.
+    if (queue.readAt && printers.readAt) {
       put(find("queue-summary"), queueSummary(queue.data));
       drawRows(
         find("queue-list"),
         queue.data.slice(0, QUEUE_SHOWN).map((entry) => queueRow(entry, printers.data, jobs.get(lookupId(entry)))),
       );
     } else {
-      put(find("queue-summary"), queue.problem ? "The queue is not known yet." : "Reading the queue.");
+      put(find("queue-summary"), queue.problem || printers.problem ? "The queue is not known yet." : "Reading the queue.");
     }
     put(find("history-notice"), same(history) ? "" : staleWords(history.problem, history.readAt, now));
     if (history.readAt) {
