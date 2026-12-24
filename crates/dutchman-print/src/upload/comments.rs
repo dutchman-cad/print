@@ -66,7 +66,7 @@ impl Label {
                     *self = end.map_or(Self::Before, |end| Self::Name(Some(end)));
                 }
             }
-            Self::Before if byte == b' ' => {}
+            Self::Before if matches!(byte, b' ' | b'\t') => {}
             Self::Before => *self = Self::Name((byte == b'"').then_some(byte)),
             Self::Name(Some(end)) if *end == byte => *self = Self::Over,
             Self::Name(_) | Self::Over => {}

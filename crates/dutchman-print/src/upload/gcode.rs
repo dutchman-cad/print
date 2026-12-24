@@ -203,6 +203,7 @@ mod tests {
             "M486 Aa\nM117 \u{fc}\n",
             // A quoted name ends at its quote, and another command can follow on the line.
             "M486 S0 A\"W\" M117 \u{fc}\n",
+            "M486 S0 A\t\"W\" M117 \u{fc}\n",
             "M486 S0 A\"\u{fc}\" M117 \u{fc}\n",
             "EXCLUDE_OBJECT NAME='\u{fc}'\n",
             "EXCLUDE_OBJECT_START NAME='a' \u{fc}\n",
