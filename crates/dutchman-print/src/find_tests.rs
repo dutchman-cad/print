@@ -2,6 +2,9 @@
 //! or `for_init`, the only functions that ask the real network.
 use super::*;
 
+#[path = "find/identify_tests.rs"]
+mod identify_tests;
+
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
 
 fn labels(name: &str) -> Name {
@@ -258,7 +261,10 @@ fn five_hundred_answers_are_capped_and_said_so() {
     let mut search = Search::default();
     search.take(records, SOURCE);
     assert_eq!(search.found.len(), MAX_FOUND);
-    assert_eq!(search.questions().len(), SERVICES.len() + MAX_FOLLOW_UPS);
+    assert_eq!(
+        search.questions().len(),
+        services().count() + MAX_FOLLOW_UPS
+    );
     let report = report(&search, &Known::default());
     assert!(report.more);
     assert!(report.text().contains("only the first 64 are listed"));

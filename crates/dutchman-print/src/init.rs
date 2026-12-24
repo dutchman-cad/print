@@ -339,7 +339,7 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else {
         None
     };
-    let search = || search_network(flags.add.then(|| path.clone()));
+    let search = |kind: &str| search_network(flags.add.then(|| path.clone()), kind);
     let setup = build_with(&flags, ask, existing.as_ref(), &read_certificate, &search)?;
     match &existing {
         Some(existing) => existing.replace(&path, &setup.text)?,
@@ -370,7 +370,7 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else if setup.read_certificate {
         println!("init only read the printer's certificate; it sent no access code or command.");
     } else if setup.searched {
-        println!("init only asked the network which printers are there; it has not connected to the printer.");
+        println!("{}", search::what_was_sent(setup.kind));
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
     }
@@ -763,8 +763,8 @@ fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, Str
 }
 
 /// The `find` command's search. `adding` is the config that `--add` extends.
-fn search_network(adding: Option<PathBuf>) -> Result<crate::find::Report, String> {
-    wait_for(crate::find::for_init(adding)).ok_or("Cannot start searching the network.")?
+fn search_network(adding: Option<PathBuf>, kind: &str) -> Result<crate::find::Report, String> {
+    wait_for(crate::find::for_init(adding, kind)).ok_or("Cannot start searching the network.")?
 }
 
 #[derive(Default)]
@@ -1102,7 +1102,9 @@ fn build_onto(
     existing: Option<&Existing>,
     read: ReadCertificate<'_>,
 ) -> Result<Setup, String> {
-    build_with(flags, ask, existing, read, &|| search_network(None))
+    build_with(flags, ask, existing, read, &|kind: &str| {
+        search_network(None, kind)
+    })
 }
 
 /// `build_onto` with the network search that an interactive `init` offers.
@@ -1828,7 +1830,8 @@ fn profile_defaults(kind: &str) -> [&'static str; 3] {
         [
             "Original Prusa MINI & MINI+",
             "0.20mm QUALITY @MINI",
-            "Generic PLA @MINI",
+            // PrusaSlicer 2.9.8 has no "Generic PLA @MINI".
+            "Generic PLA",
         ]
     }
 }
@@ -2819,6 +2822,7 @@ mod tests {
         let mut script = Script::new(&[
             "9000", // not a kind: asked again
             "2",
+            "", // no search
             "192.168.1.30",
             "secret-key",
             "", // automatic storage
@@ -2856,6 +2860,7 @@ mod tests {
     fn interactive_prusalink_falls_back_to_a_login() {
         let mut script = Script::new(&[
             "prusalink",
+            "", // no search
             "http://mk4.local",
             "",
             "maker",
@@ -3117,6 +3122,7 @@ mod tests {
     fn interactive_duet_asks_again_for_a_usable_nozzle() {
         let mut script = Script::new(&[
             "duet",
+            "", // no search
             "duet.local",
             "",
             "abc",
@@ -3163,6 +3169,19 @@ mod tests {
     }
 
     /// `Cargo.toml` and `src/lib.rs` stand in for Cura's files: only their existence is checked.
+    /// The defaults are names that PrusaSlicer 2.9.8 sliced an invented cube with.
+    #[test]
+    fn prusaslicer_defaults_are_presets_it_has() {
+        assert_eq!(
+            profile_defaults("prusaslicer"),
+            [
+                "Original Prusa MINI & MINI+",
+                "0.20mm QUALITY @MINI",
+                "Generic PLA"
+            ]
+        );
+    }
+
     #[test]
     fn interactive_cura_asks_again_for_missing_files_and_no_preset_names() {
         let mut script = Script::new(&[

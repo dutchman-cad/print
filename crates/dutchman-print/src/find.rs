@@ -1,6 +1,7 @@
 //! `find`: lists printers that announce themselves with multicast DNS service discovery
-//! (RFC 6762 and RFC 6763). It asks the standard question and reads the answers. It never
-//! connects to a device it finds, and every answer is treated as untrusted.
+//! (RFC 6762 and RFC 6763). It asks the standard question and reads the answers. It connects to
+//! a device it finds only for `--identify` (see `identify`), never signs in to or commands one,
+//! and treats every answer as untrusted.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -10,6 +11,10 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 use crate::config::Config;
+
+mod identify;
+
+use identify::{Probe, WEB, WEB_SERVICE};
 
 /// The multicast DNS group and port every responder listens on (RFC 6762, section 3).
 const MULTICAST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353);
@@ -54,6 +59,11 @@ const SERVICES: [Service; 2] = [
     },
 ];
 
+/// Every service the search asks for.
+fn services() -> impl Iterator<Item = &'static Service> {
+    SERVICES.iter().chain(std::iter::once(&WEB_SERVICE))
+}
+
 impl Service {
     fn name(&self) -> Name {
         [self.label, "_tcp", "local"]
@@ -68,6 +78,10 @@ pub struct Flags {
     /// How long to listen, from 1 to 30 seconds.
     #[arg(long, default_value_t = DEFAULT_SECONDS, value_parser = clap::value_parser!(u64).range(1..=30))]
     pub seconds: u64,
+    /// Also check devices with a web page for PrusaLink and Duet. Sends each one at most two
+    /// plain GET requests, /api/version and /rr_model, without a key; at most 32 in total.
+    #[arg(long)]
+    pub identify: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -124,7 +138,7 @@ impl Report {
 /// Asks the local network once a person has typed `find`.
 pub async fn run(flags: &Flags, config: Option<PathBuf>) -> Result<Report, String> {
     let known = Known::read(config);
-    let search = search(MULTICAST, Duration::from_secs(flags.seconds))
+    let mut search = search(MULTICAST, Duration::from_secs(flags.seconds))
         .await
         .map_err(|err| {
             format!(
@@ -132,27 +146,43 @@ pub async fn run(flags: &Flags, config: Option<PathBuf>) -> Result<Report, Strin
                  or run dutchman-print init with the address on the printer's screen."
             )
         })?;
+    identify::settle(&mut search, &known);
+    if flags.identify {
+        identify::identify(&mut search, &Probe::ALL, &|address| address).await;
+    }
     Ok(report(&search, &known))
 }
 
 /// The search for `init`, once a person has said yes to it. `adding` is the config that the
-/// printer goes into; printers already in it are marked.
-pub(crate) async fn for_init(adding: Option<PathBuf>) -> Result<Report, String> {
+/// printer goes into; printers already in it are marked. A `kind` that only its web page tells
+/// apart is asked for there, and no other kind is.
+pub(crate) async fn for_init(adding: Option<PathBuf>, kind: &str) -> Result<Report, String> {
     let known = adding
         .map(|path| Known::read(Some(path)))
         .unwrap_or_default();
-    let search = search(MULTICAST, Duration::from_secs(DEFAULT_SECONDS))
+    let mut search = search(MULTICAST, Duration::from_secs(DEFAULT_SECONDS))
         .await
         .map_err(|err| format!("Cannot search the local network: {err}."))?;
+    identify::settle(&mut search, &known);
+    if let Some(probe) = Probe::of(kind) {
+        identify::identify(&mut search, &[probe], &|address| address).await;
+    }
     Ok(report(&search, &known))
 }
 
-/// The product name of a printer kind that announces itself, or `None` for other kinds.
+/// The product name of a printer kind that a search can find, or `None` for other kinds.
 pub(crate) fn title(kind: &str) -> Option<&'static str> {
     SERVICES
         .iter()
         .find(|service| service.kind == kind)
         .map(|service| service.title)
+        .or_else(|| Probe::of(kind).map(Probe::title))
+}
+
+/// The address `init` asks a web page for to recognize this kind, or `None` when the
+/// announcement alone names it.
+pub(crate) fn asks_for(kind: &str) -> Option<&'static str> {
+    Probe::of(kind).map(Probe::target)
 }
 
 /// What the config says about printers that are already set up.
@@ -179,6 +209,20 @@ impl Known {
     }
 
     fn id(&self, printer: &Announced) -> Option<String> {
+        self.entry(printer)
+            .map(|printer| crate::terminal_line(&printer.id))
+    }
+
+    /// The kind the config gives this address and port.
+    fn kind(&self, printer: &Announced) -> Option<&'static str> {
+        let kind = self.entry(printer)?.kind.as_deref()?;
+        crate::config::PRINTER_KINDS
+            .iter()
+            .copied()
+            .find(|known| *known == kind)
+    }
+
+    fn entry(&self, printer: &Announced) -> Option<&crate::config::Printer> {
         let (port, target) = printer.service.as_ref()?;
         let target = target
             .iter()
@@ -207,7 +251,6 @@ impl Known {
             .iter()
             .flat_map(|config| &config.printers)
             .find(|printer| printer.url.as_deref().is_some_and(same))
-            .map(|printer| crate::terminal_line(&printer.id))
     }
 }
 
@@ -217,6 +260,7 @@ fn report(search: &Search, known: &Known) -> Report {
     let mut printers: Vec<Found> = search
         .found
         .iter()
+        .filter(|printer| printer.kind != WEB)
         .map(|printer| {
             let address = printer.address();
             let url = address.and_then(|ip| printer.url(ip));
@@ -252,12 +296,17 @@ fn report(search: &Search, known: &Known) -> Report {
 
     let mut notes = Vec::new();
     if printers.is_empty() {
-        notes.push(
+        let kinds = if search.identified.is_some() {
+            "find --identify looks for OctoPrint, Moonraker, PrusaLink and Duet; other kinds are \
+             not supported yet."
+        } else {
+            "find looks for OctoPrint and Moonraker, and with --identify also for PrusaLink and \
+             Duet; other kinds are not supported yet."
+        };
+        notes.push(format!(
             "No printer answered. Guest networks and other subnets hide printers, and some \
-             printers don't announce themselves. find looks for OctoPrint and Moonraker; other \
-             kinds are not supported yet."
-                .to_owned(),
-        );
+             printers don't announce themselves. {kinds}"
+        ));
         notes.push(
             "The address on the printer's screen works too: run dutchman-print init and enter it."
                 .to_owned(),
@@ -288,6 +337,7 @@ fn report(search: &Search, known: &Known) -> Report {
             "More than {MAX_FOUND} printers answered; only the first {MAX_FOUND} are listed."
         ));
     }
+    notes.extend(identify::notes(search, known));
     if known.exists && known.config.is_none() {
         notes.push(
             "The config could not be read, so printers already in it are not marked. Run \
@@ -374,6 +424,10 @@ pub(crate) fn invisible(c: char) -> bool {
 struct Search {
     found: Vec<Announced>,
     more: bool,
+    /// Whether more web pages answered than are kept.
+    more_web: bool,
+    /// What `--identify` did, once it ran.
+    identified: Option<identify::Outcome>,
 }
 
 impl Search {
@@ -420,8 +474,7 @@ impl Search {
     }
 
     fn add(&mut self, service: &[Vec<u8>], instance: Name, source: IpAddr) {
-        let Some(kind) = SERVICES
-            .iter()
+        let Some(kind) = services()
             .find(|known| same(&known.name(), service))
             .map(|known| known.kind)
         else {
@@ -433,8 +486,15 @@ impl Search {
         {
             return;
         }
-        if self.found.len() >= MAX_FOUND {
-            self.more = true;
+        // Counted apart, so web pages cannot push printers out of the list.
+        let web = kind == WEB;
+        let alike = self.found.iter().filter(|p| (p.kind == WEB) == web);
+        if alike.count() >= MAX_FOUND {
+            *(if web {
+                &mut self.more_web
+            } else {
+                &mut self.more
+            }) = true;
             return;
         }
         self.found.push(Announced {
@@ -449,12 +509,11 @@ impl Search {
 
     /// The question for each service, then questions about answers that left something out.
     fn questions(&self) -> Vec<Vec<u8>> {
-        let services = SERVICES
-            .iter()
-            .map(|service| question(&service.name(), TYPE_PTR));
-        let missing = self
-            .found
-            .iter()
+        let services = services().map(|service| question(&service.name(), TYPE_PTR));
+        let kept = |web: bool| self.found.iter().filter(move |p| (p.kind == WEB) == web);
+        // Printers first: the number of these questions is limited.
+        let missing = kept(false)
+            .chain(kept(true))
             .flat_map(|printer| match &printer.service {
                 None => vec![
                     question(&printer.name, TYPE_SRV),

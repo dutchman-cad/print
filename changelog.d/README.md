@@ -27,4 +27,5 @@ changing files. `--date YYYY-MM-DD` sets its date (otherwise today's local date 
 If the version is already in `CHANGELOG.md`, the command prints that section instead of
 including newer fragments. With `--write`, it inserts a new section into `CHANGELOG.md`
 and deletes the included fragments, leaving this README; an existing version is refused.
+A release candidate (`X.Y.Z-rc.N`) also prints notes from the fragments, but refuses `--write`.
 See [Releasing](../docs/print.md#releasing) for draft builds and the hardware testing rule.

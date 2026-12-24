@@ -15,6 +15,8 @@ Not released yet. Tested against simulated printers.
   slicer yet.
 - Review and confirm each machine action, with a bed check before every start.
   Only one Start per printer runs at a time; Stop never waits for it.
+- Watch the whole farm in a browser on a phone, a tablet, or a wide screen: the read-only
+  [farm page](docs/print.md#farm-page) shows printers, progress, the queue, and recent history.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
@@ -25,7 +27,7 @@ Not released yet. Tested against simulated printers.
 2. Write a config for your printer. `init` asks for the printer type, its address, any
    key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, or CuraEngine),
    then writes a private config file. It contacts nothing unless you ask it to look
-   for OctoPrint or Moonraker printers on your network, or to read a Bambu printer's certificate.
+   for printers on your network, or to read a Bambu printer's certificate.
 
    ```sh
    dutchman-print init
@@ -36,7 +38,8 @@ Not released yet. Tested against simulated printers.
    Don't know the address? Answer yes when `init` offers to look for printers, or run
    `dutchman-print find` first: it lists OctoPrint and Moonraker printers that
    [announce themselves](docs/print.md#find-printers-on-your-network), with the `init` command
-   for each. For other printers, use the address on the printer's screen.
+   for each. `find --identify` also looks for PrusaLink and Duet printers (tested with simulated
+   devices only). For other printers, use the address on the printer's screen.
 
 3. Run `dutchman-print config-check` to check the file without contacting anything, then check
    that Print can read the printer:

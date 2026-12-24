@@ -133,6 +133,25 @@ slices, uploads, starts, pauses, resumes, cancels, stops, clears or homes the pr
 and consumes no confirmation or bed-clear acknowledgement. Read protocols may log in
 or subscribe to monitoring.
 
+### Find printers with --identify
+
+`find --identify` is tested with simulated devices only. It sends plain `GET` requests without a
+key and commands nothing. Use a printer that is not in the config yet, idle, on the same network.
+
+- [ ] Run `dutchman-print find`. Pass: it counts at least one other device with a web page. If it
+  counts none, the printer does not announce `_http._tcp` or the network hides it; record which.
+- [ ] MINI: run `dutchman-print find --identify`. Pass: the MINI is listed once, as `prusalink`, with
+  the address on its screen, and its `init` line has `--kind prusalink`.
+- [ ] If the MINI is missing, run `curl -i http://ADDRESS/api/version` without a key and record the
+  status and the `WWW-Authenticate` line, without its nonce. Expected: 401 and
+  `Digest realm="Printer API"`. A different realm or scheme is why it is not listed.
+- [ ] Raspberry Pi with PrusaLink: record the same line. Its realm is not known, so it may be missing.
+- [ ] Duet: run it with no other client connected. Pass: the board is listed once, as `duet`. If it
+  is missing, run `curl -i "http://ADDRESS/rr_model?key=state&flags=d99v"` and record the status:
+  401 means that the board wants a login first.
+- [ ] Repeat while the printer prints. Pass: the same line, and the print is not disturbed.
+- [ ] Record any other device that is listed by mistake.
+
 ## PrusaLink (Prusa MINI+)
 
 The MINI+ is the first printer to check, and every check here must pass before a release.
@@ -283,8 +302,8 @@ read-only checks pass.
 - [ ] Delta reports: start the server and read `curl -s "$API/printers"` every 30 seconds for
   10 minutes while the printer is idle. Pass: it never reads `offline`. Save the reads.
 - [ ] Prepare without starting: `dutchman-print print cube.3mf --printer a1 --json >
-  a1-03-prepare.json`. Pass: a `ready` job with an estimate. If OrcaSlicer exits with status
-  205 about `G92 E0`, follow the fix in the [guide](print.md#slicer) and record it.
+  a1-03-prepare.json`. Pass: a `ready` job with an estimate. If it is refused, see
+  [what OrcaSlicer needs](print.md#what-orcaslicers-command-line-needs) and record it.
 
 ### Monitoring a print started elsewhere
 

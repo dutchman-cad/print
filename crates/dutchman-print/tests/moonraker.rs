@@ -3122,11 +3122,18 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         path: &str,
         body: Value,
     ) -> (u16, Value) {
+        // The service leaves a body that a read does not need unread, and a Mac then drops the
+        // answer when the connection closes.
+        let body = if body.is_null() {
+            Vec::new()
+        } else {
+            body.to_string().into_bytes()
+        };
         raw_request(
             address,
             method,
             path,
-            body.to_string().into_bytes(),
+            body,
             // Each confirmed action needs a token of its own.
             Some(&dutchman_print::new_job_id().unwrap().repeat(2)),
             "application/json",
@@ -3283,7 +3290,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         let response = tokio::time::timeout(Duration::from_secs(40), held)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{phase}: {error}"));
         assert!(response.0 < 500, "{phase}: {response:?}");
         let began = Instant::now();
         loop {
@@ -4053,4 +4060,39 @@ async fn a_job_with_a_lost_start_cannot_be_queued() {
         .unwrap();
     let (_, queue) = send(list).await;
     assert!(!queue.to_string().contains(id), "{queue}");
+}
+
+/// Starts real OrcaSlicer G-code on the mock printer. See scripts/try-real-orcaslicer.sh.
+#[tokio::test]
+#[ignore = "needs files from a real slicer in DUTCHMAN_PRINT_REAL_ORCA_FILES"]
+async fn real_orcaslicer_gcode_starts() {
+    let folder = std::env::var_os("DUTCHMAN_PRINT_REAL_ORCA_FILES").unwrap();
+    let mut tried = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let source = entry.unwrap().path();
+        if source.extension().is_none_or(|e| e != "gcode") {
+            continue;
+        }
+        tried += 1;
+        let f = Fake::new().await;
+        let mut config = f.config();
+        config.printers[0].sliced_for = vec!["Generic Klipper Printer".into()];
+        let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.gcode");
+        std::fs::copy(&source, &path).unwrap();
+        let limits = dutchman_print::ServerConfig::default().storage.zip;
+        let kind = dutchman_print::upload::ModelKind::Gcode;
+        dutchman_print::upload::check_model(kind, &path, &dir.path().join("scratch"), limits)
+            .unwrap();
+        let estimate = b
+            .prepare("one", &path, "test", Options::default())
+            .await
+            .unwrap();
+        cura::start(&b).await;
+        assert_eq!(f.commands().await.len(), 1, "{}", source.display());
+        assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+        eprintln!("{}: {estimate:?}", source.display());
+    }
+    assert!(tried > 0);
 }

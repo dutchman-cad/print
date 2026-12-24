@@ -158,6 +158,9 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
     let mut lines = BufReader::new(child.stderr.take().unwrap());
     let mut warning = String::new();
     lines.read_line(&mut warning).unwrap();
+    let mut page = String::new();
+    lines.read_line(&mut page).unwrap();
+    assert!(page.contains("the farm page is off"), "{page}");
     let mut listening = String::new();
     lines.read_line(&mut listening).unwrap();
     let port: u16 = listening
@@ -279,13 +282,13 @@ fn job_storage_that_cannot_be_written_is_reported() {
     assert_eq!(job_folders(root.path()), 0);
 }
 
-/// A stand-in PrusaSlicer writing only the given G-code comment.
+/// A stand-in PrusaSlicer writing only the given G-code comment, for a model of one part.
 #[cfg(unix)]
 fn sliced(root: &Path, comment: &str) -> PathBuf {
     with_slicer(
         root,
         &format!(
-            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' > \"$out\"\n"
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --info) echo 'size_x = 1'; exit;; --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' '; objects_info = {{\"objects\":[{{}}]}}' > \"$out\"\n"
         ),
     )
 }

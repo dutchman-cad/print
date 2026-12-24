@@ -146,7 +146,9 @@ Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
-to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+`farm_page = false` turns off the [farm page](#farm-page).
+`printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
@@ -200,7 +202,7 @@ name = "Workbench demo"
 model = "Example printer"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 ```
 
 Profile values are names already installed in the slicer, including its system presets
@@ -240,6 +242,15 @@ Prusa and `io.github.softfever.OrcaSlicer`, then `com.orcaslicer.OrcaSlicer`, fo
 Both Orca IDs are public; the newer ID is listed on
 [Flathub](https://github.com/flathub/com.orcaslicer.OrcaSlicer).
 These exports are executable launcher scripts and receive the same slicer arguments.
+
+**A slicer installed as a Flatpak.** Print finds PrusaSlicer or OrcaSlicer without a `path`, or set
+`path` to one of the launchers above. A Flatpak sees only your home folder and removable media, and
+PrusaSlicer's launcher reports success even when slicing failed. So when `flatpak` is on PATH, Print
+starts the same app with `flatpak run` and shares only the job folder and `datadir` with it. If you
+set `path` to a wrapper script of your own, let the script share Print's data folder
+(`--filesystem=<folder>`), or set `--data-dir` to a folder below your home folder: the default is in
+the temporary folder, which a Flatpak does not see.
+
 For other locations, including AppImages, set `slicer.path` to the executable file.
 A missing executable error tells you to set that field. Relative paths use the companion's
 working folder. `datadir` selects the slicer's data folder; otherwise the slicer uses its
@@ -327,7 +338,8 @@ settings files. Orca CLI settings files need inherited values resolved. Dutchman
 catalog, and writes merged settings into the private job folder. Child values override
 parent values. Chains are limited to 32 presets; cycles, missing parents, ambiguous
 parents and merged settings above 1 MiB produce an error. The 64 MiB read limit includes
-inheritance reads. Profile lookup failures ask you to check names, inheritance and
+inheritance reads. Printer model descriptions, which OrcaSlicer keeps in the same folder as the
+printer presets, are not presets and are left out. Profile lookup failures ask you to check names, inheritance and
 `slicer.datadir` without printing profile values or searched local directories.
 
 Backends choose plain text G-code or a 3MF containing `Metadata/plate_1.gcode`.
@@ -335,11 +347,92 @@ PrusaSlicer runs with binary G-code off. Its G-code can be packaged with an inpu
 Orca receives an export filename relative to `--outputdir` and exports a sliced 3MF, from which plain G-code can also be retained. The simulator
 chooses plain G-code. Preparation never starts a print.
 
+### What OrcaSlicer's command line needs
+
+These come from trying OrcaSlicer 2.3.0; its Linux Flatpak calls itself 2.0.0 in the package and
+01.10.01.50 in its help.
+
+- **Extruder reset.** It refuses a printer preset with relative extrusion that has no `G92 E0` in
+  its layer-change G-code, including its own `Bambu Lab A1 0.4 nozzle`. Print adds `G92 E0` to the
+  before-layer-change G-code in the job's copy of such a preset. With relative extrusion the
+  command moves nothing. The installed preset stays as it is.
+- **Its own projects.** It refuses a 3MF project that OrcaSlicer 2.3.0 saved as made by a newer
+  version. When it says so, Print runs it once more with `--allow-newer-file=1`, and the
+  estimate and the Start question say that this was needed. If a newer slicer did save the
+  project, settings that yours does not know may be left out.
+- **Several plates.** It slices every plate of a project, and Print uses the first. The estimate
+  and the Start question say so. For another plate, export it from OrcaSlicer as a sliced file.
+  A project with an empty plate is refused; delete the empty plate.
+- **Position.** It may move the parts: a single part lands in the middle of the bed, wherever it
+  was in the file.
+- **Presets that do not fit together.** It refuses a print preset made for another printer, and
+  Print says so. It does not refuse a filament preset made for another printer, so check that name.
+- **Previews.** It needs a display to draw the plate picture. Without one, as in a service or over
+  SSH, it slices normally and the job has no preview.
+- **Flatpak.** Print shares the job folder with it; see
+  [a slicer installed as a Flatpak](#slicer) for wrapper scripts.
+
+For a real printer, a failed preparation shows only what to do next, because the slicer's own
+output can hold private paths. To see that output, prepare the file with the
+[simulator](#slicer) and `slice = true`.
+
+### Models from SolidCraft
+
+SolidCraft's STL and 3MF exports are always in millimetres, also for a design in inches, and Print
+passes the file on unchanged.
+
+A 3MF export holds one object for each body, where the body stands in the design. A slicer places
+each object on its own, so a body that stands on another one can be moved beside it, set on the
+bed, or printed in the air. When objects in a 3MF start at different heights, the estimate and the
+Start question name the highest one and its distance from the lowest:
+
+> Object "Post" starts 5 mm above the lowest object in this 3MF. The slicer places each object on
+> its own, so it may move them apart, set them on the bed, or print them in the air.
+
+If the bodies belong together, join them, or put them in one component and export the 3MF with
+`objects: "component"`, which keeps them as parts of one object. An STL keeps all bodies in place.
+Print says nothing when it cannot read the heights exactly: when an object is tilted, when the
+project keeps its objects in separate model files, or when the model is over 512 MiB.
+
+This was tried with designs from SolidCraft 0.70.0, OrcaSlicer 2.0.0, and PrusaSlicer 2.9.8, without
+a printer. PrusaSlicer crashed on two 3MF files whose parts touch each other; the same designs as an
+STL worked. To repeat it with SolidCraft, the OrcaSlicer and PrusaSlicer Flatpaks, and Python 3
+installed:
+
+```sh
+scripts/try-real-solidcraft-models.sh /path/to/dutchman-print
+```
+
+It makes twelve small designs, such as a plate with holes, an assembly, a part in inches, parts far
+from the origin or below it, and one that is longer than the bed and must be refused. It slices each as 3MF and STL for a Bambu Lab A1 with OrcaSlicer
+and for a Prusa MINI with PrusaSlicer, and measures the G-code: sizes within 0.5 mm, every part
+there, on the bed, and not in the air. It contacts no printer, keeps everything in a new folder in
+your home folder, and prints the versions it used. Add `orcaslicer` or `prusaslicer`, and then
+model names, for a part of it.
+
 ### STL files
 
 `print`, `check --prepare`, `queue add`, and both upload forms take an `.stl` as well as a
 `.3mf` when a slicer is configured (for the simulator, `backend.slice = true`). Binary and
 text STL both work, including binary files whose header starts with `solid`.
+PrusaSlicer puts an STL in the middle of the bed. It leaves the parts of a 3MF where the file has
+them. PrusaSlicer 2.9.8 leaves out a part that is off the bed, and OrcaSlicer 2.0.0 one that fits on
+no plate; neither says so. So for a 3MF, Print compares the parts of the model with those in the
+sliced file:
+
+- **From a CAD program.** For PrusaSlicer, the model is put in the middle of the bed of the printer
+  preset, and the estimate and the Start question say so. Its parts keep their places next to each
+  other. If a part is missing in the sliced file, the job is refused. The error says how many are
+  missing; for a real printer it says only what to do.
+- **A project that a slicer saved** is not moved. If parts are missing, the estimate and the Start
+  question say how many are not printed. If none is left, the job is refused.
+- Parts that are switched off in the file do not count.
+- If the numbers cannot be compared, the estimate and the Start question say so. With CuraEngine they
+  never are.
+
+For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few seconds
+more for a 3MF. A 3MF without slicer settings, such as a plain export from a slicer, counts as one
+from a CAD program.
 
 An STL holds only triangles, so check two things that a 3MF would carry:
 
@@ -362,7 +455,9 @@ Bambu printers need a sliced 3MF. OrcaSlicer writes that itself, so an STL works
 Packaging G-code from PrusaSlicer or CuraEngine into a 3MF needs an input 3MF; making one from
 an STL is not supported yet.
 
-STL preparation is tested with a fake slicer only, not yet with the real slicers.
+With OrcaSlicer 2.3.0, STL and 3MF files were prepared for a Bambu Lab A1, a P1S, and a Klipper
+printer, without a printer. STL and 3MF files were also prepared with PrusaSlicer 2.9.8. Preparation
+with CuraEngine is tested with a fake slicer only.
 
 ### Build volume
 
@@ -450,7 +545,9 @@ comments. Print refuses:
   the `.gcode` file.
 - A `.bgcode` file that cannot be read in full. The message says why.
 - G-code with characters other than plain ASCII outside a comment, such as an `M117` message with
-  accents, or text that is not UTF-8. The message names the line to correct.
+  accents, or text that is not UTF-8. The message names the line to correct. Object names that a
+  slicer takes from the model's file name may have them: `M486 AWürfel.stl`, or `NAME='Würfel_stl'` in
+  Klipper's `EXCLUDE_OBJECT` commands.
 - A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
   G-code, add the comment line `; nozzle_diameter = 0.4` with the size the file is sliced for,
   then export it again.
@@ -536,7 +633,16 @@ number is refused for every other file and printer.
 For other printers, a sliced 3MF is treated as a project and sliced again. In the queue, an already
 sliced file stays with [the printer it was added for](#print-farm-queue).
 
-This is tested with made-up files and simulated printers, not yet with files from real slicers.
+Files that OrcaSlicer 2.3.0 sliced were started on simulated Bambu and Klipper printers: with one
+plate, with three, with two of three plates sliced, and with accents in a preset name. Files from
+other slicers, and any file on a real printer, are not tested yet.
+
+Text and binary files from PrusaSlicer 2.9.8 were tried with simulated printers: MINI, MK4, and MK4S
+presets, preset and model names with accents, arcs, `M117` messages, and a filament change (`M600`).
+The commands unpacked from each `.bgcode` file were the same as in the text file. Not tried: files
+with thumbnails, because its command line wrote none. Files that OrcaSlicer 2.3.0 sliced were started
+on simulated Bambu and Klipper printers: with one plate, with three, with two of three plates sliced,
+and with accents in a preset name. No file has been tried on a real printer yet.
 
 ### Upload from a slicer
 
@@ -607,22 +713,39 @@ does not begin.
 
 Estimates come from the slicer's own G-code comments: time, filament length in mm, weight
 in g, and layer count when present. Unavailable values remain absent in JSON and display
-as `unavailable` on the command line. A plate PNG or G-code PNG thumbnail is kept for the
-preview route. Only the first and last 256 KiB of G-code are inspected for comments and
-thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
+as `unavailable` on the command line. PrusaSlicer 2.9.8 writes no layer count, so Print counts the
+layer changes in the file; for parts printed one after another, the layers of each are added. Run by
+Print, it makes no thumbnail, so its jobs have none. A plate PNG or a G-code thumbnail is kept for the
+preview route, which always serves PNG. Only the first and last 256 KiB of G-code are inspected for
+the other comments and thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
 5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
 corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
 plate preview path is inspected; malformed G-code thumbnails do not hide later valid
 thumbnails. PNG recognition checks the signature without decoding pixels.
 
+Thumbnails in text and binary G-code may be PNG or QOI, the kind that PrusaSlicer profiles for the
+MINI and other newer Prusa printers write; Print turns QOI into PNG. The usable thumbnail with the
+most pixels is kept, whichever kind it is. A PNG that is cut off or damaged is used only when there
+is nothing better. A 3MF's plate PNG comes before the thumbnails in its G-code. QOI pictures are
+read up to 4,096 pixels a side and about 4 MiB unpacked: 1,000 by 1,000 pixels with transparency.
+JPG thumbnails are not supported yet; in the slicer, choose PNG or QOI for G-code thumbnails. QOI
+has been tested with made-up pictures only, not yet with a real slicer's file.
+
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
-messages show at most 20 lines from each. Timeout and request cancellation kill the child.
+messages show at most 20 lines from each, and 400 characters of a line. For PrusaSlicer's messages
+about a missing or unsuitable preset, a model that does not fit on the bed, or a model it cannot
+read, the error also says what to do. It also says when the slicer crashed: PrusaSlicer 2.9.8 did so
+on 3MF parts that touch each other, and the same parts as one STL worked. A slicer that reports success but writes no G-code is an error
+too. Timeout and request cancellation kill the child.
 Slicer diagnostics may contain local file paths and profile names.
 
 The command lines follow the public [PrusaSlicer profile selection documentation](https://github.com/prusa3d/PrusaSlicer/releases/tag/version_2.8.0-alpha5)
 and [OrcaSlicer CLI documentation](https://github.com/OrcaSlicer/OrcaSlicer/wiki/cli_mode).
 Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
+Print was tried with PrusaSlicer 2.9.8 (the Linux Flatpak). To repeat that with your own copy, run
+`scripts/try-real-prusaslicer.sh <dutchman-print program>` from the source folder. It uses invented
+shapes, its own data folder, and simulated printers.
 
 ### Preset names
 
@@ -656,8 +779,10 @@ folder is reported with the setting to change.
   found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
   not finished; the list says so.
   The bundle section names were checked against the PrusaSlicer 2.9.8 `PrusaResearch.ini`.
-  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote, whether its
-  command line accepts an old name, and which preset it picks when two share a name.
+  Tried with its command line: an old name is refused, so set the new one; a filament that is not
+  enabled is still used if it fits the printer preset; and when one of your filaments has the name of
+  a built-in one, the built-in one is used, so give yours another name.
+  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote.
 - Cura: it uses settings files, not preset names.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
@@ -1002,6 +1127,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 ```sh
 dutchman-print find
 dutchman-print find --seconds 10 --json
+dutchman-print find --identify
 ```
 
 ```text
@@ -1016,18 +1142,41 @@ port, such as a web server in front of it, is not recognized.
 
 **What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
 224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
-an address or port that an answer left out. It never connects to, signs in to, or commands a
-device. `init` runs the same search only when you answer yes to its question; `serve` never
-searches.
+an address or port that an answer left out. Without `--identify` it never connects to a device.
+With or without it, `find` never signs in to or commands one. `init` searches only when you answer
+yes to its question; `serve` never searches.
 
 | Printer | Announced as | Found when |
 |---|---|---|
 | OctoPrint | `_octoprint._tcp` | its bundled Discovery plugin is on |
 | Klipper with Moonraker | `_moonraker._tcp` | `moonraker.conf` has a `[zeroconf]` section |
+| PrusaLink | `_http._tcp` | you add `--identify` |
+| Duet without a single-board computer | `_http._tcp` | you add `--identify`, and it answers without a login |
 
-Finding other kinds is not supported yet: PrusaLink, Duet, Repetier-Server, Snapmaker, Bambu, and
-Elegoo. Read the address on the printer's screen and give it to `init`. If a printer listed as
-`moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`.
+**PrusaLink and Duet.** Routers, TVs, and office printers also announce a web page as `_http._tcp`,
+so that announcement alone is not enough. `find` only says how many such devices answered.
+`find --identify` then sends each of them at most two plain `GET` requests, without a key:
+
+| Request | Recognized by |
+|---|---|
+| `/api/version` | PrusaLink: status 401 with a Digest sign-in challenge whose realm is `Printer API` or names Prusa |
+| `/rr_model?key=state&flags=d99v` | Duet: status 200 with a `state` object that holds a known [status](#duet-reprapfirmware-standalone) |
+
+The second request is sent only when the first got a different answer. Requests go only to private or
+link-local IPv4 addresses, or unique local IPv6 addresses, that the device itself answered from.
+HTTPS pages and printers already in the config are not asked. Redirects are not followed. Each
+request has two seconds, at most 16 KiB of headers and 16 KiB of body are read, at most 8 requests
+run at once, and at most 32 are sent in total. This adds up to about ten seconds to the search. A
+device with an unclear answer is counted but not listed.
+
+`--identify` has been tested with simulated devices only, not yet with a real PrusaLink or Duet
+printer; the [hardware checklist](hardware-checklist.md#find-printers-with---identify) says what to
+check. Your printer's address on its screen always works.
+
+Finding other kinds is not supported yet: Duet with a single-board computer, Repetier-Server,
+Snapmaker, Bambu, and Elegoo. Read the address on the printer's screen and give it to `init`. If a
+printer listed as `moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`. If one listed as `duet`
+has a single-board computer, use `--kind duet-sbc`.
 
 - **Nothing found.** Guest networks and other subnets hide printers, and so can a firewall on this
   computer. The address on the printer's screen works without `find`.
@@ -1041,6 +1190,7 @@ Elegoo. Read the address on the printer's screen and give it to `init`. If a pri
 | Option | Meaning |
 |---|---|
 | `--seconds` | How long to listen, from 1 to 30; 4 by default |
+| `--identify` | Also check devices with a web page for PrusaLink and Duet, as described above |
 | `--json` | Write one JSON document instead of text |
 
 The JSON has `printers`, `more` (whether more than the 64 listed printers answered), and `notes`
@@ -1050,9 +1200,9 @@ is not an error: the exit code is 0.
 
 ### Look for printers during init
 
-On a terminal, when the kind is `octoprint` or `moonraker` and you gave no `--url`, `init` asks
-"Look for printers on this network?". The default is no. After a yes it runs the same four-second
-search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
+On a terminal, when the kind is `octoprint`, `moonraker`, `prusalink`, or `duet` and you gave no
+`--url`, `init` asks "Look for printers on this network?". The default is no. After a yes it runs
+the same four-second search as [`find`](#find-printers-on-your-network) and lists the printers of that kind:
 
 ```text
 OctoPrint printers that answered:
@@ -1062,7 +1212,11 @@ Any device can announce any name. Check the address on the printer's screen befo
 Printer (number) [2]:
 ```
 
-Choosing a printer fills in its address only. `init` shows that address, does not connect to it,
+For `prusalink` and `duet`, a yes also sends each device with a web page the one `GET` request for
+that kind, without a key, as `find --identify` does. `init` says so before it asks. For `octoprint`
+and `moonraker` it connects to nothing.
+
+Choosing a printer fills in its address only. `init` shows that address, does not sign in to it,
 and asks every other question as usual. With `--add`, a printer already in the file is marked with
 its id. When no printer of that kind answers, or the search fails, `init` says so and asks you to
 type the address. Without a terminal, `init` never searches.
@@ -1528,6 +1682,7 @@ Unsupported challenges and action routes return 409 before reading printer statu
 Job states are `ready`, `printing`, `paused`, `done`, `cancelled`, `failed`, and `ended`. Job `progress`
 and `seconds_left` may be null. Estimate fields `seconds`, `filament_mm`, `filament_g`, and
 `layers` are optional and omitted when unavailable. `note` says what was assumed about an STL,
+which objects of a 3MF start above the others,
 or what was not checked about an already sliced file, which also has `sliced: true`. Local preview paths are never returned.
 Not found maps to 404, busy or refused to 409, unavailable/offline to 503, and backend failure
 to 500. Backend error messages must never contain secrets.
@@ -1594,6 +1749,48 @@ the earlier request reconciles to the confirmed cancellation without resending a
 A job cancelled during its upload or before the printer reports it live is cancelled as soon as it can be.
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
+
+## Farm page
+
+While `dutchman-print serve` runs, open its address in a browser to see the whole farm, for example
+`http://127.0.0.1:8730/`. `/farm` shows the same page. It works on a phone, a tablet, and a wide
+screen, in light and dark.
+
+- **Printers:** name, model, id, state in words, progress, time left, expected finish in local
+  time, file name, preview picture, temperatures, and whether the bed needs a check. Printers that
+  need attention or report an error come first; the others keep the order of the config.
+  A preview appears only for jobs this service started, and only when the slicer made one.
+- **Queue:** the first 50 entries in order, each with what it waits for.
+- **History:** the last ten entries.
+
+**The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+
+It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
+while its tab is hidden. Each open page makes the service read its printers that often. When the
+service does not answer, the last picture stays and the page says how old it is.
+
+To open it from another device, let the service listen on your network and set a password:
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
+dutchman-print --config config.toml serve --listen 0.0.0.0:8730 --data-dir private-jobs
+```
+
+Then open `http://ADDRESS:8730/` with this computer's IP address. The browser asks for the user
+name (`dutchman` unless you set `--user`) and the password; the page never contains either. Anyone
+with that password can also control jobs through the API, and plain HTTP does not hide it, so see
+[Server settings and hardening](#server-settings-and-hardening) first.
+
+Without a password, the page works only on this computer. When the service listens beyond it, the page
+stays off, and the service says so when it starts.
+
+To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
+
+```text
+[server]
+farm_page = false
+```
 
 ## Service shutdown
 
@@ -2068,21 +2265,16 @@ The temporary Prusa data folder registers the MINI model and PLA filament in
 presets selected. Set up the required printer and filament in PrusaSlicer before using
 your own data folder.
 
-The installed legacy Orca Flatpak reports 2.0.0 in its package metadata and
-`OrcaSlicer-01.10.01.50` in CLI help. Its bundled `Bambu Lab A1 0.4 nozzle`,
-`0.20mm Standard @BBL A1`, and `Generic PLA @BBL A1` presets fail validation: relative
-extrusion is enabled, but `before_layer_change_gcode` is empty. Orca asks for `G92 E0`
-to reset extrusion at every layer and exits with status 205 before slicing; Dutchman
-reports this slicer failure with exit status 1.
+For OrcaSlicer, `scripts/try-real-orcaslicer.sh` repeats most of the tries behind
+[What OrcaSlicer's command line needs](#what-orcaslicers-command-line-needs). It makes its own
+shapes, presets folder, and data folder, contacts no printer, and gives the Flatpak no network:
 
-To use that installation, save an A1 printer preset with `G92 E0` in its before-layer-change
-G-code, and select the saved preset's name. The manual test can verify this correction by
-setting `DUTCHMAN_PRINT_REAL_SLICER_ORCA_LAYER_RESET=1`; it changes only a temporary copy
-of the bundled machine preset. That corrected copy passed both output checks with
-1,338 seconds, 1,214.72 mm, 3.62 g and 100 layers. A run without that variable still
-exposes the installed preset's validation failure. Dutchman does not change installed
-presets or skip validation. Missing display access prevented Orca thumbnails in this
-check; G-code and sliced 3MF estimates were available.
+```sh
+scripts/try-real-orcaslicer.sh /path/to/dutchman-print all
+```
+
+Use `slice`, `plates`, or `refusals` instead of `all` for one part. Set `ORCA` and `ORCA_PROFILES`
+for an installation that is not a Flatpak.
 
 Set `DUTCHMAN_PRINT_REAL_SLICER_KEEP=1` to retain the temporary model, preset copies,
 resolved settings and output for inspection. Orca's effective settings are exported as
@@ -2127,7 +2319,7 @@ url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 ```
 
 For an MK3S attached to a Raspberry Pi, use the same backend and slicer tables above,
@@ -2408,7 +2600,7 @@ url = "http://mini.local"
 api_key = "REPLACE_WITH_PRUSALINK_API_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
 print_profile = "0.20mm QUALITY @MINI"
-filament_profile = "Generic PLA @MINI"
+filament_profile = "Generic PLA"
 
 [[printers]]
 kind = "bambu"
@@ -2728,7 +2920,7 @@ Controls: `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
 This backend uses the standalone RepRapFirmware HTTP interface (`rr_` requests) of a Duet
 board running without a single-board computer. For an attached SBC running Duet Software
 Framework, use the [SBC variant](#duet-with-sbc-duet-software-framework). Configure the
-address explicitly; there is no discovery. HTTP is the board's own interface; HTTPS is accepted only through a gateway you configure, which must
+address explicitly; [`find --identify`](#find-printers-on-your-network) can look it up. HTTP is the board's own interface; HTTPS is accepted only through a gateway you configure, which must
 present a certificate trusted by the system, for the configured hostname. Redirects and
 certificate exceptions are refused. Keep HTTP on a trusted local network.
 
@@ -3344,13 +3536,23 @@ trying a change without building it; they are test builds, not releases. For exa
 `gh run download <run-id> -R dutchman-cad/print -n dutchman-print-Linux-X64`.
 
 The `Release drafts` workflow builds on pushed `v*` tags and through `workflow_dispatch`.
-The tag must match the workspace version in `Cargo.toml` (for example, `v0.1.0`). A manual
+The tag must exactly match the workspace version in `Cargo.toml` (for example, `v0.1.0`). A manual
 run on a branch only keeps build artifacts; a run on an existing version tag also creates
 a draft. The workflow never creates a tag, publishes a release, or marks one as latest.
 An existing draft or published release for that tag is refused, rather than replaced.
-A tag also needs a completely green CI run on `main` for its commit. Pre-release versions such
-as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
-jobs; no draft is created until every archive has its checksum, its files, and an executable program.
+A tag also needs a completely green CI run on `main` for its commit. If one target fails, rerun
+the failed jobs; no draft is created until every archive has its checksum, its files, and an
+executable program.
+
+A release candidate uses `X.Y.Z-rc.N`, with `N` counting from 1; other pre-release forms are not
+supported yet. Its draft is marked as a pre-release, which a final `X.Y.Z` draft never is.
+
+1. On `main`, set the version in `Cargo.toml` to `0.1.0-rc.1`, and update `Cargo.lock` to match.
+2. When CI is green on that commit, tag it `v0.1.0-rc.1` and push the tag.
+3. For the next candidate or the final `0.1.0`, change the version again and tag the new commit.
+
+The version is changed for each candidate so that the program's `--version`, the archive names,
+the folder inside each archive, and the notes all name the candidate that was tested.
 
 Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
 `RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
@@ -3365,8 +3567,9 @@ names the crate if one has no license expression, no license text, or a license 
 the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
 license, or its exact version with the reason, to the lists at the top of the script.
 
-Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
-`CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
+Print notes with `python3 scripts/changelog.py release X.Y.Z` (or `X.Y.Z-rc.N`). This leaves
+fragments and `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its
+fragments. `--write` refuses a candidate, so its fragments remain for the final release.
 `--date YYYY-MM-DD` overrides the date; draft builds use the tagged commit's date when
 assembling fragments. If a version section already exists, it supplies the notes instead.
 After hardware testing, check the archives, checksums, and notes, then publish manually
@@ -3612,7 +3815,8 @@ status requests or monitoring subscriptions. No confirmation or bed acknowledgem
 and available temperatures). Optional status fields, including `detail` and temperatures,
 are omitted when unavailable. `estimate_present` and `estimate` are null unless preparation
 was requested; estimate fields are `seconds`, `filament_mm`, `filament_g`, `layers` and,
-for an STL or an already sliced file, `note`, when available. An already sliced file also has
+for an STL, an already sliced file, or a 3MF with
+objects at different heights, `note`, when available. An already sliced file also has
 `sliced: true`. Budget and stability failures are reported as values, not command errors.
 Read, file and preparation errors exit unsuccessfully.
 

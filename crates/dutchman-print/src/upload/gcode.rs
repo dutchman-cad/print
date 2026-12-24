@@ -173,6 +173,52 @@ mod tests {
     }
 
     #[test]
+    fn object_names_from_the_slicer_may_hold_utf8_text() {
+        for text in [
+            "M486 AW\u{fc}rfel (1); neu.stl\nG1 X0\n",
+            "M486AW\u{fc}rfel.stl\r\nG1 X0\r\n",
+            "M486 S12 A\"W\u{fc}rfel\"\nG1 X0\n",
+            "M486 S0 A \"\u{fc}\" M117 ok\nG1 X0\n",
+            "M486 A\u{fc}ber \"\u{fc}\".stl\nG1 X0\n",
+            "EXCLUDE_OBJECT_DEFINE NAME='W\u{fc}rfel_stl' CENTER=1,2\nG1 X0\n",
+            "EXCLUDE_OBJECT_START NAME='\u{84dd}'\nG1 X0\nEXCLUDE_OBJECT_END NAME='\u{84dd}'\n",
+        ] {
+            for size in [1, 3, 4096] {
+                let reader = std::io::BufReader::with_capacity(size, text.as_bytes());
+                assert_eq!(check(reader).err().map(|e| e.message), None, "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_object_name_itself_may_hold_other_text() {
+        for text in [
+            "M486 \u{fc}\n",
+            "M486 S A\u{fc}\n",
+            "M486 12A\u{fc}\n",
+            "M4860 A\u{fc}\n",
+            "M117 M486 A\u{fc}\n",
+            "M486 Aa\rM117 \u{fc}\n",
+            "M486 Aa\u{c}M117 \u{fc}\n",
+            "M486 Aa\nM117 \u{fc}\n",
+            // A quoted name ends at its quote, and another command can follow on the line.
+            "M486 S0 A\"W\" M117 \u{fc}\n",
+            "M486 S0 A\t\"W\" M117 \u{fc}\n",
+            "M486 S0 A\"\u{fc}\" M117 \u{fc}\n",
+            "EXCLUDE_OBJECT NAME='\u{fc}'\n",
+            "EXCLUDE_OBJECT_START NAME='a' \u{fc}\n",
+            "EXCLUDE_OBJECT_START NAME=\u{fc}\n",
+        ] {
+            let error = message(text.as_bytes());
+            assert!(error.contains(", outside a comment"), "{text:?}: {error}");
+        }
+        for character in ['\u{85}', '\u{2028}'] {
+            let error = message(&format!("G1 X0\nM486 Aa{character}\n").into_bytes());
+            assert!(error.contains("line break character on line 2"), "{error}");
+        }
+    }
+
+    #[test]
     fn comments_still_refuse_what_is_not_text() {
         for character in ['\u{85}', '\u{9b}', '\u{2028}', '\u{2029}'] {
             let bytes = format!("G1 X0\n; a{character}M112\n");

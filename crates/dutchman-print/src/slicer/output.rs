@@ -8,11 +8,11 @@ use base64::Engine as _;
 
 use super::{OutputKind, Prepared};
 use crate::backend::Estimate;
+use crate::thumbnail::{Best, PNG};
 
 const REGION: u64 = 256 << 10;
 const MAX_GCODE: u64 = 512 << 20;
 const MAX_PNG: u64 = 4 << 20;
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -26,8 +26,8 @@ pub(super) fn finish(
     finish_plate(input, gcode, archive, kind, orca, 1)
 }
 
-/// As `finish`, with the plate to read from an archive. Fresh slicer output is always plate 1.
-fn finish_plate(
+/// As `finish`, with the plate to read from an archive.
+pub(super) fn finish_plate(
     input: &Path,
     gcode: &Path,
     archive: &Path,
@@ -58,6 +58,10 @@ fn finish_plate(
     }
     let regions = comment_regions(gcode)?;
     let mut estimate = parse(&regions);
+    if estimate.layers.is_none() {
+        let gcode = File::open(gcode).map_err(io_error)?;
+        estimate.layers = super::parts::counts(gcode).map_err(io_error)?.layers;
+    }
     if !have_preview {
         if let Some(png) = thumbnail(&regions) {
             have_preview = std::fs::write(&preview, png).is_ok();
@@ -135,8 +139,13 @@ pub(crate) fn sliced_binary(input: &Path, volume: bool) -> Result<Prepared> {
     let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
     let decoded = crate::upload::decode_binary(&bytes)?;
     let size = decoded.text.len() as u64;
-    let regions = regions(std::io::Cursor::new(decoded.text), size)?;
+    let mut text = std::io::Cursor::new(decoded.text);
+    let regions = regions(&mut text, size)?;
     let mut estimate = parse(&regions);
+    if estimate.layers.is_none() {
+        let counts = super::parts::counts_again(text).map_err(io_error)?;
+        estimate.layers = counts.layers;
+    }
     estimate.sliced = true;
     estimate.note = Some(sliced_note(OutputKind::Gcode, volume));
     if let Some(png) = decoded.preview {
@@ -189,7 +198,7 @@ fn io_error(error: std::io::Error) -> String {
 fn zip_error(error: zip::result::ZipError) -> String {
     format!("Cannot read or save slicer 3MF: {error}")
 }
-fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>> {
+pub(super) fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>> {
     let file = File::open(path).map_err(io_error)?;
     if file.metadata().map_err(io_error)?.len() > MAX_GCODE {
         return Err("Slicer 3MF exceeds 512 MiB.".into());
@@ -338,34 +347,41 @@ fn time(text: &str) -> Option<u64> {
     }
     (any && digits.is_empty()).then_some(total)
 }
+/// How the thumbnails that can be used begin and end. JPG ones, `thumbnail_JPG`, are left out.
+const THUMBNAILS: [(&str, &str); 2] = [
+    ("thumbnail begin ", "thumbnail end"),
+    ("thumbnail_QOI begin ", "thumbnail_QOI end"),
+];
+
+/// The largest usable thumbnail in these comments, as PNG.
 fn thumbnail(text: &str) -> Option<Vec<u8>> {
+    let mut best = Best::default();
     let mut encoded = String::new();
-    let mut active = false;
+    // The line that ends the thumbnail being read.
+    let mut ending = None;
     for line in text
         .lines()
         .filter_map(|s| s.trim().strip_prefix(';'))
         .map(str::trim)
     {
-        if line.starts_with("thumbnail begin ") {
+        if let Some((_, end)) = THUMBNAILS.iter().find(|(begin, _)| line.starts_with(begin)) {
             encoded.clear();
-            active = true;
-        } else if line == "thumbnail end" && active {
+            ending = Some(*end);
+        } else if ending == Some(line) {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&encoded) {
-                if bytes.starts_with(PNG) {
-                    return Some(bytes);
-                }
+                best.offer(bytes);
             }
-            active = false;
-        } else if active {
+            ending = None;
+        } else if ending.is_some() {
             if encoded.len().saturating_add(line.len()) > (MAX_PNG as usize * 4 / 3 + 4) {
-                active = false;
+                ending = None;
                 encoded.clear();
             } else {
                 encoded.push_str(line);
             }
         }
     }
-    None
+    best.into_png()
 }
 
 #[doc(hidden)]
@@ -379,6 +395,7 @@ pub fn fuzz_parse(data: &[u8]) {
         let _ = plate_number(text);
     }
     crate::sliced_model::fuzz(data);
+    crate::thumbnail::fuzz(data);
     crate::upload::fuzz_gcode(data);
 }
 

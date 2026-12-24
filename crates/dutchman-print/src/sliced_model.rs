@@ -70,7 +70,7 @@ pub(crate) fn plain(name: &str) -> String {
 }
 
 /// A name between quotes that nothing inside it can close, also as a TOML string.
-fn quoted(name: impl AsRef<str>) -> String {
+pub(crate) fn quoted(name: impl AsRef<str>) -> String {
     serde_json::Value::from(name.as_ref()).to_string()
 }
 

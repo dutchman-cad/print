@@ -40,6 +40,7 @@ mod console_echo;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;
+mod farm_page;
 pub mod find;
 mod gcode_lines;
 mod heaters;
@@ -74,6 +75,7 @@ pub mod slicer;
 pub mod slicer_upload;
 pub mod snapmaker;
 mod status_detail;
+mod thumbnail;
 pub mod upload;
 
 pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};

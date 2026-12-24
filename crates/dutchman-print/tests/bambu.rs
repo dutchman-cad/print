@@ -326,6 +326,7 @@ fn copy_config(config: &Config) -> Config {
         notify: config.notify.clone(),
         slicer_upload: Default::default(),
         printers: config.printers.clone(),
+        server: Default::default(),
     }
 }
 struct Control {
@@ -415,6 +416,7 @@ impl Control {
             slicers: Default::default(),
             notify: None,
             slicer_upload: Default::default(),
+            server: Default::default(),
             printers: vec![dutchman_print::config::Printer {
                 kind: Some("bambu".into()),
                 id: "bambu".into(),
@@ -1308,6 +1310,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
         slicers: Default::default(),
         notify: None,
         slicer_upload: Default::default(),
+        server: Default::default(),
         printers: vec![dutchman_print::config::Printer {
             kind: Some("bambu".into()),
             id: "bambu".into(),
@@ -2414,4 +2417,104 @@ async fn the_chosen_plate_of_a_sliced_3mf_must_fit_the_build_volume() {
     assert!(note.contains("fit this printer's build volume"), "{note}");
     assert!(note.contains("settings. Its material is"), "{note}");
     printers.shutdown().await.unwrap();
+}
+
+/// A real printer's refusal keeps the slicer's output private, but says what to do.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slicer_refusal_says_what_to_do_without_its_output() {
+    let c = Control::new().await;
+    let script = c.dir.path().join("refusing-slicer");
+    let text =
+        "#!/bin/sh\necho '/private/path: no object is fully inside the print volume'; exit 206\n";
+    let written = std::process::Command::new("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$0\" && chmod 700 \"$0\""])
+        .arg(&script)
+        .arg(text)
+        .status()
+        .unwrap();
+    assert!(written.success());
+    let mut config = copy_config(&c.config);
+    config.slicer.as_mut().unwrap().path = Some(script);
+    let printers = Printers::new(config).unwrap();
+    printers.printers().await.unwrap();
+    let error = printers
+        .prepare("big", &c.input, "bambu", Options::default())
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("Cannot slice this job. No part fits completely inside the print volume."),
+        "{error}"
+    );
+    assert!(!error.contains("private/path"), "{error}");
+    printers.shutdown().await.unwrap();
+}
+
+/// Starts every plate of real OrcaSlicer files on the mock printer. See
+/// scripts/try-real-orcaslicer.sh, which makes the files.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs files from a real slicer in DUTCHMAN_PRINT_REAL_ORCA_FILES"]
+async fn real_orcaslicer_files_start_the_right_plate() {
+    let folder = std::env::var_os("DUTCHMAN_PRINT_REAL_ORCA_FILES").unwrap();
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "3mf"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for path in files {
+        let bytes = std::fs::read(&path).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut read = |name: String| {
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut zip.by_name(&name).ok()?, &mut data).unwrap();
+            Some(data)
+        };
+        let mut tried = 0;
+        for plate in 1..=8 {
+            let Some(gcode) = read(format!("Metadata/plate_{plate}.gcode")) else {
+                continue;
+            };
+            tried += 1;
+            let own = read(format!("Metadata/plate_{plate}.gcode.md5")).unwrap();
+            let c = Control::new().await;
+            let mut config = copy_config(&c.config);
+            config.printers[0].sliced_for = vec!["Bambu Lab A1".into(), "Bambu Lab P1S".into()];
+            let data_dir = c.dir.path().join("real");
+            std::fs::create_dir(&data_dir).unwrap();
+            let app = dutchman_print::router(
+                Arc::new(Printers::new(config).unwrap()),
+                dutchman_print::ServerConfig {
+                    storage: dutchman_print::StorageConfig {
+                        data_dir,
+                        min_free: 0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            api_printer(&app).await;
+            let query = format!("name=a.gcode.3mf&plate={plate}");
+            let (status, job) = upload(&app, "model/3mf", &query, bytes.clone()).await;
+            assert_eq!(status, 201, "{} plate {plate}: {job}", path.display());
+            machine(&app, "clear", None).await.unwrap();
+            let started = machine(&app, "start", job["id"].as_str()).await;
+            assert!(
+                started.is_ok(),
+                "{} plate {plate}: {started:?}",
+                path.display()
+            );
+            let commands = c.fake.commands.lock().await.clone();
+            let print = &commands[0]["print"];
+            assert_eq!(print["param"], format!("Metadata/plate_{plate}.gcode"));
+            assert_eq!(print["md5"], checksum(&gcode));
+            let own = String::from_utf8(own).unwrap();
+            assert!(own.trim().eq_ignore_ascii_case(&checksum(&gcode)));
+            eprintln!("{} plate {plate}: {}", path.display(), job["estimate"]);
+        }
+        assert!(tried > 0, "{}", path.display());
+    }
 }

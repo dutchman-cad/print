@@ -908,6 +908,11 @@ impl Drop for Client {
     }
 }
 
+/// Whether this is a `state.status` value that Print knows.
+pub(crate) fn known_status(raw: &str) -> bool {
+    parse_state(Some(raw)).1.is_some()
+}
+
 fn parse_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {
     match raw {
         Some("idle") => (PrinterState::Idle, raw),

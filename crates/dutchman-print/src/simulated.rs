@@ -784,6 +784,10 @@ impl Backend for Simulated {
                 .ok_or(Error::NotFound)
         })
     }
+    fn tracked_job(&self, live: &Printer) -> Option<String> {
+        let id = live.job_id.as_ref()?;
+        self.jobs().ok()?.contains_key(id).then(|| id.clone())
+    }
     fn job<'a>(&'a self, job_id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             self.jobs()?

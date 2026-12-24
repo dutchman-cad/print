@@ -19,15 +19,15 @@ mod meatpack;
 
 use flate2::{Decompress, FlushDecompress, Status};
 
+use crate::thumbnail::Best;
+
 /// How every binary G-code file starts.
 const MAGIC: &[u8] = b"GCDE";
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The most one block may unpack to. Slicers write G-code in blocks of 64 KiB.
 const MAX_BLOCK: usize = 16 << 20;
 /// The most a whole file may unpack to, the same as the most text G-code that is sent.
 const MAX_TEXT: usize = 200 << 20;
 const MAX_BLOCKS: usize = 20_000;
-const MAX_PNG: usize = 4 << 20;
 /// The most printer settings. They are put last in the text, and written out as comments they
 /// stay within the end of a file that the nozzle check reads.
 const MAX_PRINTER: usize = 64 << 10;
@@ -47,7 +47,7 @@ pub(crate) struct Decoded {
     /// The commands and comments, then the metadata as `; name = value` comments, as a text
     /// G-code file carries its settings.
     pub(crate) text: Vec<u8>,
-    /// The largest PNG thumbnail.
+    /// The largest usable thumbnail, as PNG.
     pub(crate) preview: Option<Vec<u8>>,
 }
 
@@ -169,20 +169,15 @@ fn settings(block: &Block) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn thumbnail(block: Block, preview: &mut Option<Vec<u8>>) -> Result<()> {
+fn thumbnail(block: Block, preview: &mut Best) -> Result<()> {
     let format = parameter(block.params, 0)?;
     // PNG, JPEG or QOI, then a width and a height.
     if format > 2 || parameter(block.params, 1)? == 0 || parameter(block.params, 2)? == 0 {
         return Err("it has a thumbnail of a kind that is not supported yet");
     }
-    if format == 0
-        && block.data.len() <= MAX_PNG
-        && block.data.starts_with(PNG)
-        && preview
-            .as_ref()
-            .is_none_or(|old| old.len() < block.data.len())
-    {
-        *preview = Some(block.data);
+    // A JPEG cannot be the preview, which is always PNG.
+    if format != 1 {
+        preview.offer(block.data);
     }
     Ok(())
 }
@@ -212,7 +207,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
         return Err("it has no CRC32 checksums, which is not supported yet");
     }
     let mut text = Vec::new();
-    let mut preview = None;
+    let mut preview = Best::default();
     let [mut printer, mut print, mut slicer] = [None, None, None];
     let mut packing = meatpack::Carried::default();
     let mut commands = false;
@@ -279,7 +274,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded> {
         }
         text.extend_from_slice(&part);
     }
-    Ok(Decoded { text, preview })
+    Ok(Decoded {
+        text,
+        preview: preview.into_png(),
+    })
 }
 
 /// Exercise the whole decoder without files.
