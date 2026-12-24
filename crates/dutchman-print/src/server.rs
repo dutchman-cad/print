@@ -793,12 +793,9 @@ async fn create_job(app: &Shared, request: Request) -> Result<Job, Problem> {
     })?;
     let id = crate::new_job_id().map_err(internal)?;
     let dir = crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?;
-    tokio::fs::create_dir(&dir).await.map_err(internal)?;
     let folder = job_folders::Unfinished::new(app.clone(), &id, &dir);
-    let result = match tokio::fs::write(dir.join(job_folders::MARKER), b"").await {
-        Ok(()) => create_in(app, &id, &dir, request, &folder).await,
-        Err(error) => Err(internal(error)),
-    };
+    folder.make().await.map_err(internal)?;
+    let result = create_in(app, &id, &dir, request, &folder).await;
     if result.is_err() {
         let _ = app.backend.forget(&id).await;
         let removed = dir.clone();
@@ -1564,6 +1561,48 @@ mod coverage_tests {
         let saved = app.saved.lock().await;
         assert!(!saved.contains_key(&"d".repeat(32)));
         assert!(saved.contains_key(&"e".repeat(32)));
+    }
+    /// The sender can go away in the very moment the folder is being made.
+    #[test]
+    fn an_upload_dropped_while_its_folder_is_made_leaves_no_folder() {
+        // One thread for file work, so that the test decides when the folder is made.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let data = tempfile::tempdir().unwrap();
+            let config = toml::from_str(
+                "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Demo'\n",
+            )
+            .unwrap();
+            let clock = Arc::new(crate::simulated::SystemClock::default());
+            let raw = Arc::new(crate::simulated::Simulated::new(config, clock).unwrap());
+            let app = app_with(data.path(), raw);
+            let id = "b".repeat(32);
+            let dir = data.path().join(&id);
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || wait.recv());
+            let folder = job_folders::Unfinished::new(app, &id, &dir);
+            let making = tokio::spawn(async move { folder.make().await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            making.abort();
+            assert!(making.await.unwrap_err().is_cancelled());
+            assert!(!dir.exists());
+            go.send(()).unwrap();
+            busy.await.unwrap().unwrap();
+            // This runs after the folder was made.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            let gone = async {
+                while dir.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), gone)
+                .await
+                .expect("the folder stayed");
+        });
     }
     #[tokio::test]
     async fn binary_gcode_takes_its_run_before_it_is_unpacked() {

@@ -30,6 +30,21 @@ impl Unfinished {
             kept: AtomicBool::new(false),
         })
     }
+    /// Makes the folder. An upload that is dropped meanwhile still removes it: making it goes on
+    /// by itself, and holds a copy until it ends.
+    pub(super) async fn make(self: &Arc<Self>) -> std::io::Result<()> {
+        let folder = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let made = create(&folder.dir);
+            if made.is_err() {
+                // Whatever is there is not this upload's.
+                folder.keep();
+            }
+            made
+        })
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+    }
     /// The job is saved, or its folder was already removed.
     pub(super) fn keep(&self) {
         self.kept.store(true, Ordering::SeqCst);
@@ -52,8 +67,8 @@ impl Drop for Unfinished {
     }
 }
 
-/// A write that was still under way when the upload was dropped can hold the folder for a moment,
-/// above all on Windows. So a folder that stays is tried again, for about ten seconds.
+/// A write that was still under way when the upload was dropped can add to the folder or hold it
+/// for a moment. So a folder that stays is tried again, for about ten seconds.
 async fn remove_when_free(dir: PathBuf) {
     for _ in 0..100 {
         let dir = dir.clone();
@@ -66,6 +81,12 @@ async fn remove_when_free(dir: PathBuf) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+}
+
+/// Makes a job folder and its marker in one step.
+pub(super) fn create(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)?;
+    std::fs::write(dir.join(MARKER), b"").inspect_err(|_| remove(dir))
 }
 
 /// Removes a job folder, its marker last. If something still writes there and the folder stays,
