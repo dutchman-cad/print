@@ -634,7 +634,7 @@ impl Client {
         })?;
         let mut rx = self.state.subscribe();
         self.command(STOP, "Stop", &mainboard, &t).await?;
-        eprintln!("Stop is pending. Waiting for fresh status; do not repeat the command.");
+        log_line!("Stop is pending. Waiting for fresh status; do not repeat the command.");
         let deadline = Instant::now() + OUTCOME;
         loop {
             {
