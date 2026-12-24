@@ -392,7 +392,7 @@ impl Track {
         let places = || {
             Words(rest)
                 .flatten()
-                .any(|(letter, _)| matches!(letter, b'X' | b'Y' | b'Z'))
+                .any(|(letter, _)| matches!(letter, b'X'..=b'Z'))
         };
         match major {
             // Text for a person, or names.
