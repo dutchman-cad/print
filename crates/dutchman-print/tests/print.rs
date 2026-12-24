@@ -618,6 +618,82 @@ async fn authentication_origin_and_security_headers_cover_routes() {
     assert_eq!(accepted(&app, request, 200).await["state"], "idle");
 }
 
+/// Another site can point its name at this computer: the browser then sends that name as Host, and
+/// as the matching Origin of a POST.
+#[tokio::test]
+async fn a_site_that_points_its_name_here_reads_and_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut open = settings(dir.path(), clock.clone());
+    open.public_origin = vec!["https://cad.example.org".into()];
+    let app = router(simulation(clock), open);
+    let asked = |method: &str, path: &str, host: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, host)
+            .header("content-type", "application/json");
+        let request = if method == "POST" {
+            request.header(header::ORIGIN, format!("http://{host}"))
+        } else {
+            request
+        };
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+    let clear = json!({"action": "clear", "printer": "demo"});
+    for host in ["evil.example:8730", "127.0.0.1.evil.example"] {
+        for (method, path) in [
+            ("GET", "/api/v1/printers"),
+            ("GET", "/api/v1/queue"),
+            ("GET", "/api/v1/history"),
+            ("POST", "/api/v1/confirmations"),
+            ("POST", "/api/v1/printers/demo/stop"),
+        ] {
+            let (status, _, body) = send(&app, asked(method, path, host, clear.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {host}");
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address."
+            );
+        }
+    }
+    for host in [
+        "127.0.0.1:8730",
+        "[::1]:8730",
+        "localhost:8730",
+        "cad.example.org",
+    ] {
+        let read = asked("GET", "/api/v1/printers", host, Value::Null);
+        assert_eq!(send(&app, read).await.0, StatusCode::OK, "{host}");
+        let issue = asked("POST", "/api/v1/confirmations", host, clear.clone());
+        assert_eq!(send(&app, issue).await.0, StatusCode::CREATED, "{host}");
+    }
+    // Tools that send no Host keep working.
+    assert_eq!(send(&app, get("/api/v1/printers")).await.0, StatusCode::OK);
+}
+
+/// A browser sends a password only to the address it was typed for, so the name does not matter.
+#[tokio::test]
+async fn a_password_allows_any_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut locked = settings(dir.path(), clock.clone());
+    locked.login = Some(("dutchman".into(), "synthetic".into()));
+    let app = router(simulation(clock), locked);
+    let request = |auth: Option<String>| {
+        let request = Request::get("/api/v1/printers").header(header::HOST, "prints.example.org");
+        let request = match auth {
+            Some(auth) => request.header(header::AUTHORIZATION, auth),
+            None => request,
+        };
+        request.body(Body::empty()).unwrap()
+    };
+    let login = login_header("dutchman", "synthetic");
+    assert_eq!(send(&app, request(Some(login))).await.0, StatusCode::OK);
+    assert_eq!(send(&app, request(None)).await.0, StatusCode::UNAUTHORIZED);
+}
+
 fn login_header(user: &str, password: &str) -> String {
     format!(
         "Basic {}",

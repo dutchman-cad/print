@@ -50,7 +50,7 @@ test("durations are short words", () => {
 
 test("times name the day when it is not today", () => {
   assert.equal(page.clock(at(1), NOW, "en-GB"), "15:05");
-  assert.equal(page.clock(at(12), NOW, "en-GB"), "tomorrow 02:05");
+  assert.equal(page.clock(at(12), NOW, "en-GB"), "tomorrow 2:05");
   assert.equal(page.clock(at(-20), NOW, "en-GB"), "yesterday 18:05");
   assert.match(page.clock(at(72), NOW, "en-GB"), /26 Dec.*14:05/);
   assert.match(page.clock(at(24 * 20), NOW, "en-GB"), /2027.*14:05/);
@@ -149,7 +149,7 @@ test("queue entries say who waits for what", () => {
   assert.equal(words({}, []), "Waits for mini, which is not in the config.");
   assert.equal(
     words({ target: "any", kind: "prusalink" }, [printer({ needs_clearing: true })]),
-    "Waits for any compatible printer of kind prusalink. None is idle with a cleared bed.",
+    "Waits for any compatible PrusaLink printer. None is idle with a cleared bed.",
   );
   assert.equal(
     words({ target: "any" }, [printer({ needs_clearing: false })]),

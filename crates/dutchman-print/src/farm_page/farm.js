@@ -58,6 +58,20 @@ function percent(progress) {
   if (typeof progress !== "number" || !Number.isFinite(progress)) return null;
   return Math.floor(Math.min(1, Math.max(0, progress)) * 100 + 1e-9);
 }
+/** The printer kinds of the config, as people write them. */
+const KINDS = {
+  prusalink: "PrusaLink",
+  octoprint: "OctoPrint",
+  moonraker: "Moonraker",
+  "snapmaker-u1": "Snapmaker U1",
+  "snapmaker-2": "Snapmaker 2.0",
+  "snapmaker-j1": "Snapmaker J1",
+  duet: "Duet",
+  "duet-sbc": "Duet SBC",
+  repetier: "Repetier-Server",
+  bambu: "Bambu Lab",
+  "elegoo-sdcp": "Elegoo",
+};
 function duration(seconds) {
   if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return null;
   if (seconds < 60) return "under 1 min";
@@ -71,7 +85,7 @@ function duration(seconds) {
 function clock(at, now, locale) {
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return null;
-  const time = date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  const time = date.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
   const today = new Date(now);
   const midnight = (day) => new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime();
   // Rounded, because a day with a clock change is not 24 hours long.
@@ -164,8 +178,9 @@ function waiting(entry, printers, job) {
       : ["Start may already have been sent. Check the printers. It is not sent again."];
   }
   if (!wanted) {
+    const kind = text(entry.kind);
+    const maker = kind ? [{ name: KINDS[kind] || kind }, " "] : [];
     const filters = [];
-    if (text(entry.kind)) filters.push(" of kind ", { name: text(entry.kind) });
     if (text(entry.profile)) filters.push(" with profile ", { name: text(entry.profile) });
     const free = printers.some(
       (candidate) =>
@@ -175,7 +190,9 @@ function waiting(entry, printers, job) {
         candidate.controls.includes("start"),
     );
     return [
-      "Waits for any compatible printer",
+      "Waits for any compatible ",
+      ...maker,
+      "printer",
       ...filters,
       free ? ", and for a person to confirm the start." : ". None is idle with a cleared bed.",
     ];

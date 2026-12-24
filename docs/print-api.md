@@ -1021,9 +1021,9 @@ cancel the job because of that refusal, and a fresh confirmed Start or Cancel
 remains available. Concurrent sent or pending Cancels retain their marks.
 
 Origin rejection is 403 with `Use this server's origin or a configured public origin.`
-Without a password, the farm page's own files are refused with 403 when `Host` is a public name
-that is not a configured public origin: `Open the farm page by this computer's IP address or local
-name, or start the service with --public-origin for this address.` This does not apply to the job API.
+Without a password, a `Host` that is not one of the service's own names is refused with 403 and
+`Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address.`
+Requests without `Host`, `GET /healthz`, and uploads with a slicer's key are not checked.
 Authentication rejection is 401 with `Sign in to use Dutchman Print.` Backend not-found
 errors are 404 with `Printer or job not found. Check its id.` Busy errors are 409 with
 `The printer is busy. Wait for its current job to finish.` Unavailable and authentication

@@ -1564,9 +1564,8 @@ name (`dutchman` unless you set `--user`) and the password; the page never conta
 with that password can also control jobs through the API, and plain HTTP does not hide it, so see
 [Server settings and hardening](#server-settings-and-hardening) first.
 
-Without a password, the page opens only by an IP address, a local name such as `farmbox` or
-`farmbox.local`, or a `--public-origin`. Other names get a 403, because a web page elsewhere could use
-one to reach this computer. This check covers the page's own files, not the job API.
+Without a password, the page works only on this computer. When the service listens beyond it, the page
+stays off, and the service says so when it starts.
 
 To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
 
@@ -1976,6 +1975,10 @@ install; see [Damaged private state](#damaged-private-state).
   Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
   or an exact configured public origin. Requests without either header are allowed. Preserve
   Host through a proxy or set `--public-origin`.
+- Without a password, the service answers only when it is addressed by an IP address, `localhost`, the
+  computer's own name (also with `.local`, `.lan`, `.internal`, or `.home.arpa`), or a
+  `--public-origin`. A web site could otherwise point its own name at your computer and use the
+  service through your browser. Other names get a 403. Uploads with a slicer's key are not affected.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
   not enabled. Config credentials and confirmation values never appear in reports or logs.
 - The private data folder uses the shared folder checks: new folders use mode 0700 on Unix; an existing

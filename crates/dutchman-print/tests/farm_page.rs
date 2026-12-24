@@ -184,7 +184,7 @@ async fn a_wrong_host_is_refused_without_a_password() {
     for (host, expected) in [
         ("127.0.0.1:8730", StatusCode::OK),
         ("[::1]:8730", StatusCode::OK),
-        ("farmbox.local:8730", StatusCode::OK),
+        ("localhost:8730", StatusCode::OK),
         ("cad.example.org", StatusCode::OK),
         ("evil.example:8730", StatusCode::FORBIDDEN),
         ("127.0.0.1.evil.example", StatusCode::FORBIDDEN),
@@ -199,7 +199,7 @@ async fn a_wrong_host_is_refused_without_a_password() {
             if expected == StatusCode::FORBIDDEN {
                 assert_eq!(
                     serde_json::from_slice::<Value>(&body).unwrap(),
-                    json!({"error": "Open the farm page by this computer's IP address or local name, or start the service with --public-origin for this address."})
+                    json!({"error": "Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address."})
                 );
             }
         }
@@ -416,6 +416,12 @@ impl Drop for Service {
 }
 /// The status line and body `serve` gives for the page, with this config.
 fn served(server: &str) -> String {
+    let (said, response) = served_on("127.0.0.1:0", None, server);
+    assert_eq!(said, "");
+    response
+}
+/// What the service says before it listens, and its answer to this computer for the page.
+fn served_on(listen: &str, password: Option<&str>, server: &str) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(
@@ -428,29 +434,32 @@ fn served(server: &str) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
     let mut service = Service(
-        Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        command
             .arg("--config")
             .arg(&config)
-            .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
+            .args(["serve", "--listen", listen, "--data-dir"])
             .arg(dir.path().join("data"))
             .env_remove("DUTCHMAN_PRINT_PASSWORD")
             .env_remove("DUTCHMAN_PRINT_PUBLIC_ORIGIN")
+            .envs(password.map(|password| ("DUTCHMAN_PRINT_PASSWORD", password)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let mut line = String::new();
-    std::io::BufReader::new(service.0.stderr.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let address = line
-        .trim()
-        .strip_prefix("dutchman-print: listening on http://")
-        .unwrap();
-    let mut connection = std::net::TcpStream::connect(address).unwrap();
+    let mut said = String::new();
+    let mut lines = std::io::BufReader::new(service.0.stderr.take().unwrap()).lines();
+    let address = loop {
+        let line = lines.next().unwrap().unwrap();
+        match line.strip_prefix("dutchman-print: listening on http://") {
+            Some(address) => break address.replace("0.0.0.0", "127.0.0.1"),
+            None => said.push_str(&line),
+        }
+    };
+    let mut connection = std::net::TcpStream::connect(&address).unwrap();
     connection
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
@@ -461,7 +470,23 @@ fn served(server: &str) -> String {
     .unwrap();
     let mut response = String::new();
     connection.read_to_string(&mut response).unwrap();
-    response
+    (said, response)
+}
+
+#[test]
+fn the_page_stays_off_for_a_whole_network_without_a_password() {
+    const WHY: &str = "the farm page is off, because this service can be reached from other computers without a password. Set DUTCHMAN_PRINT_PASSWORD to turn the page on.";
+    let (said, page) = served_on("0.0.0.0:0", None, "");
+    assert!(said.contains(WHY), "{said}");
+    assert!(page.starts_with("HTTP/1.1 404 Not Found"), "{page}");
+    assert!(!page.contains("Print farm"));
+    // With a password the page is there, behind it.
+    let (said, page) = served_on("0.0.0.0:0", Some("synthetic"), "");
+    assert_eq!(said, "");
+    assert!(page.starts_with("HTTP/1.1 401 Unauthorized"), "{page}");
+    // A page that is turned off needs no reason.
+    let (said, _) = served_on("0.0.0.0:0", None, "[server]\nfarm_page = false\n");
+    assert!(!said.contains("farm page"), "{said}");
 }
 
 #[test]
