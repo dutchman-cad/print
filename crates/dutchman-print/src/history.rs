@@ -327,9 +327,9 @@ impl Totals {
     }
     fn finish(&mut self) {
         crate::history_export::round_filament(self);
-        self.success_rate = (self.ran > 0).then(|| self.done as f64 / self.ran as f64);
+        self.success_rate = (self.ran > 0).then_some(self.done as f64 / self.ran as f64);
         self.average_seconds =
-            (self.timed_jobs > 0).then(|| self.total_seconds as f64 / self.timed_jobs as f64);
+            (self.timed_jobs > 0).then_some(self.total_seconds as f64 / self.timed_jobs as f64);
     }
 }
 

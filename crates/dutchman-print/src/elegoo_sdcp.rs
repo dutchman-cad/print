@@ -164,7 +164,7 @@ fn layers(info: Option<&Value>) -> Option<f64> {
     let info = info?;
     let current = info.get("CurrentLayer")?.as_u64()?;
     let total = info.get("TotalLayer")?.as_u64()?;
-    (total > 0 && current <= total).then(|| current as f64 / total as f64)
+    (total > 0 && current <= total).then_some(current as f64 / total as f64)
 }
 
 /// The resin print substate names from the SDCP V3 `PrintInfo.Status` enumeration.
