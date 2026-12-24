@@ -35,9 +35,10 @@ async fn examine<T: Send + 'static>(
     check: impl FnOnce(&[u8], Option<u32>) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     let mut bytes = crate::safety::file_bytes(file).await?;
-    // Binary G-code is read as the text it unpacks to.
+    // Binary G-code is read as the text it unpacks to. Its turn lasts until the check is done.
+    let mut _turn = None;
     if ModelKind::from_name(file) == Some(ModelKind::Bgcode) {
-        bytes = crate::upload::binary_text(bytes).await?;
+        (bytes, _turn) = crate::upload::binary_text(bytes).await?;
     }
     let (file, chosen) = (file.to_path_buf(), options.plate);
     tokio::task::spawn_blocking(move || check(&bytes, plate(&file, chosen)?))
