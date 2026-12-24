@@ -685,7 +685,7 @@ fn server_lock(data: &Path) -> Result<Lock, String> {
     const SERVICE_LOCK_FILE: &str = "serve.lock";
     let path = data.join(SERVICE_LOCK_FILE);
     Lock::take(path).ok_or_else(|| {
-        "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
+        "Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.".into()
     })
 }
 /// The service's `[notify]` settings. Its position is forgotten while it is not configured.
