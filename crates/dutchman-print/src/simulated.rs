@@ -465,6 +465,9 @@ impl Backend for Simulated {
         })
     }
 
+    fn check_bgcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
+        crate::sliced::check_bgcode(self.config(printer).ok_or(Error::NotFound)?, options)
+    }
     fn check_gcode(&self, printer: &str, options: &Options) -> Result<(), Error> {
         crate::sliced::check_gcode(self.config(printer).ok_or(Error::NotFound)?, options)
     }
@@ -529,14 +532,18 @@ impl Backend for Simulated {
             }
             let sliced = crate::sliced::read(input, profile, &options).await?;
             let estimate = if let Some(mut sliced) = sliced {
-                let bytes = crate::safety::file_bytes(input).await?;
+                let mut bytes = crate::safety::file_bytes(input).await?;
+                if ModelKind::from_name(input) == Some(ModelKind::Bgcode) {
+                    bytes = crate::upload::binary_text(bytes).await?;
+                }
                 let three_mf = ModelKind::from_name(input) == Some(ModelKind::ThreeMf);
-                crate::sliced_model::check(
+                crate::sliced_model::check_file(
                     profile,
                     &bytes,
                     three_mf.then_some(sliced.plate),
                     &mut sliced.estimate,
-                )?;
+                )
+                .await?;
                 sliced.estimate
             } else if self.sliced_only.contains(printer) {
                 return Err(crate::sliced::needs_slicer());
@@ -548,11 +555,16 @@ impl Backend for Simulated {
                 {
                     return Err(Error::Refused(crate::slicer::CURA_NAMES.into()));
                 }
-                slicer
+                let mut fresh = slicer
                     .prepare(input, profile, &options, crate::slicer::OutputKind::Gcode)
                     .await
-                    .map_err(Error::Failed)?
-                    .estimate
+                    .map_err(Error::Failed)?;
+                if profile.build_volume.is_some() {
+                    let bytes = crate::safety::file_bytes(&fresh.path).await?;
+                    crate::sliced_model::check_file(profile, &bytes, None, &mut fresh.estimate)
+                        .await?;
+                }
+                fresh.estimate
             } else {
                 let size = tokio::fs::metadata(input)
                     .await

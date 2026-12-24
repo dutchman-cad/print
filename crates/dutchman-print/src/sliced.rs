@@ -110,6 +110,15 @@ pub(crate) fn check_gcode(printer: &Printer, options: &Options) -> Result<(), Er
     check_presets(options)
 }
 
+/// Whether this printer takes binary G-code, with these options. Only PrusaLink does.
+pub(crate) fn check_bgcode(printer: &Printer, options: &Options) -> Result<(), Error> {
+    if !matches!(printer.kind.as_deref(), None | Some("prusalink")) {
+        return Err(Error::Refused(crate::upload::BINARY_GCODE.into()));
+    }
+    check_no_plate(options)?;
+    check_presets(options)
+}
+
 /// Refuses a model for a printer that has no slicer.
 pub(crate) fn needs_slicer() -> Error {
     Error::Refused("This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.".into())
@@ -132,9 +141,15 @@ pub(crate) async fn read(
     printer: &Printer,
     options: &Options,
 ) -> Result<Option<Prepared>, Error> {
+    let mut binary = false;
     let three_mf = match ModelKind::from_name(input) {
         Some(ModelKind::Gcode) => {
             check_gcode(printer, options)?;
+            false
+        }
+        Some(ModelKind::Bgcode) => {
+            check_bgcode(printer, options)?;
+            binary = true;
             false
         }
         Some(ModelKind::ThreeMf) if bambu(printer) => true,
@@ -150,9 +165,15 @@ pub(crate) async fn read(
         .as_deref()
         .is_some_and(|name| name.to_ascii_lowercase().ends_with(".gcode.3mf"));
     let options = options.clone();
+    let volume = printer.build_volume.is_some();
     tokio::task::spawn_blocking(move || {
+        if binary {
+            return output::sliced_binary(&input, volume)
+                .map(Some)
+                .map_err(Error::Refused);
+        }
         if !three_mf {
-            return output::sliced(&input, OutputKind::Gcode, first_plate(), "")
+            return output::sliced(&input, OutputKind::Gcode, first_plate(), "", volume)
                 .map(Some)
                 .map_err(Error::Refused);
         }
@@ -169,7 +190,7 @@ pub(crate) async fn read(
         }
         check_presets(&options)?;
         let (plate, note) = choose(&plates, options.plate).map_err(Error::Refused)?;
-        output::sliced(&input, OutputKind::ThreeMf, plate, &note)
+        output::sliced(&input, OutputKind::ThreeMf, plate, &note, volume)
             .map(Some)
             .map_err(Error::Refused)
     })

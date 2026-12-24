@@ -314,15 +314,11 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
         } => {
             use tokio::io::AsyncReadExt as _;
             // Any other unknown name is sent as a 3MF, and the server says what is wrong with it.
-            let refused = dutchman_print::upload::refused_name(&file, "");
-            if !refused.is_empty() {
-                return Err(refused.into());
-            }
             let name = job_name(&file);
             // The server checks the contents against the type sent here.
             let model = ModelKind::from_name(&file).unwrap_or(ModelKind::ThreeMf);
             // Refused here as well as by the server, so that nothing is uploaded first.
-            if model == ModelKind::Gcode && profile.is_some() {
+            if matches!(model, ModelKind::Gcode | ModelKind::Bgcode) && profile.is_some() {
                 return Err("This file is already sliced, so a slicer profile does not apply to it. Leave out --profile.".into());
             }
             if plate.is_some() && model != ModelKind::ThreeMf {
@@ -341,7 +337,11 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             if bytes.len() > 200 << 20 {
                 return Err(format!("Choose {} file of at most 200 MiB.", model.a_label()).into());
             }
-            if model == ModelKind::Gcode
+            // A .bgcode file that cannot be read is named here, before anything is sent.
+            if model == ModelKind::Bgcode {
+                dutchman_print::upload::check_bgcode_bytes(&bytes)?;
+            }
+            if matches!(model, ModelKind::Gcode | ModelKind::Bgcode)
                 && target.as_ref().is_some_and(|target| *target != printer)
                 && dutchman_print::upload::names_no_printer(&bytes)
             {

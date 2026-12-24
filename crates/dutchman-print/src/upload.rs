@@ -1,27 +1,33 @@
 //! Bounded 3MF, STL and G-code checks before job preparation.
 
+mod bgcode;
 mod comments;
 mod gcode;
 mod stl;
 
+use crate::backend::Error;
+use axum::body::Bytes;
 use dutchman_serve::upload::{unzip, ZipLimits};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::Path;
 
+pub use bgcode::fuzz_bgcode;
 pub(crate) use gcode::text as text_gcode;
 pub use stl::fuzz_stl;
 
-/// The files Print accepts: models to slice, and text G-code that is already sliced.
+/// The files Print accepts: models to slice, and G-code that is already sliced, as text or binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
     ThreeMf,
     Stl,
     Gcode,
+    Bgcode,
 }
 
 impl ModelKind {
-    const ALL: [Self; 3] = [Self::ThreeMf, Self::Stl, Self::Gcode];
+    const ALL: [Self; 4] = [Self::ThreeMf, Self::Stl, Self::Gcode, Self::Bgcode];
 
     /// The kind a file name claims. The contents are checked separately.
     pub fn from_name(path: &Path) -> Option<Self> {
@@ -42,6 +48,7 @@ impl ModelKind {
             Self::ThreeMf => "3mf",
             Self::Stl => "stl",
             Self::Gcode => "gcode",
+            Self::Bgcode => "bgcode",
         }
     }
     /// The name of the model inside a job folder.
@@ -50,6 +57,7 @@ impl ModelKind {
             Self::ThreeMf => "input.3mf",
             Self::Stl => "input.stl",
             Self::Gcode => "input.gcode",
+            Self::Bgcode => "input.bgcode",
         }
     }
     /// How messages name this kind.
@@ -58,6 +66,7 @@ impl ModelKind {
             Self::ThreeMf => "3MF",
             Self::Stl => "STL",
             Self::Gcode => "G-code",
+            Self::Bgcode => "binary G-code",
         }
     }
     /// The label with its article.
@@ -66,6 +75,7 @@ impl ModelKind {
             Self::ThreeMf => "a 3MF",
             Self::Stl => "an STL",
             Self::Gcode => "a G-code",
+            Self::Bgcode => "a binary G-code",
         }
     }
     pub fn content_type(self) -> &'static str {
@@ -73,21 +83,19 @@ impl ModelKind {
             Self::ThreeMf => "model/3mf",
             Self::Stl => "model/stl",
             Self::Gcode => "text/x.gcode",
+            Self::Bgcode => "application/x-bgcode",
         }
     }
 }
 
-/// Why binary G-code is refused. Its commands are packed in ways Print cannot read yet, so they
-/// cannot be checked.
+/// Why binary G-code is refused for a printer that does not take it, or when its name or content
+/// type says it is text.
 pub const BINARY_GCODE: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
+/// The most bytes of a file that is sent to a printer.
+const MAX_SENT: u64 = 200 << 20;
 
-/// The refusal for a file name that Print does not take: `otherwise`, unless it names binary
-/// G-code, which needs its own way out.
-pub fn refused_name(path: &Path, otherwise: &'static str) -> &'static str {
-    match path.extension() {
-        Some(ending) if ending.eq_ignore_ascii_case("bgcode") => BINARY_GCODE,
-        _ => otherwise,
-    }
+fn unreadable_binary(reason: &str) -> String {
+    format!("Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.")
 }
 
 /// Whether sliced text G-code names no printer model, so that it can only go to the printer it is
@@ -96,7 +104,54 @@ pub fn names_no_printer(gcode: &[u8]) -> bool {
     matches!(crate::sliced_model::name(gcode, None), Ok(None))
 }
 
-const ENDINGS: [&str; 4] = [".gcode.3mf", ".3mf", ".stl", ".gcode"];
+/// Unpacks binary G-code and checks what it holds as text G-code is checked.
+pub(crate) fn decode_binary(bytes: &[u8]) -> Result<bgcode::Decoded, String> {
+    let decoded = bgcode::decode(bytes).map_err(unreadable_binary)?;
+    gcode::check(decoded.text.as_slice()).map_err(|error| {
+        if error.message == BINARY_GCODE {
+            unreadable_binary("its commands hold bytes that are not text")
+        } else {
+            error.message
+        }
+    })?;
+    Ok(decoded)
+}
+
+/// Reads a `.bgcode` file, up to the most that is sent to a printer.
+pub(crate) fn read_binary(path: &Path) -> Result<Vec<u8>, CheckError> {
+    let unreadable = |_| storage("Cannot read the binary G-code file.");
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(unreadable)?
+        .take(MAX_SENT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_SENT {
+        return Err(
+            "A binary G-code file over 200 MiB is not supported yet. Slice a smaller job.".into(),
+        );
+    }
+    Ok(bytes)
+}
+
+/// Whether these `.bgcode` bytes can be read and pass the checks of text G-code.
+pub fn check_bgcode_bytes(bytes: &[u8]) -> Result<(), String> {
+    decode_binary(bytes).map(drop)
+}
+
+/// The text of these `.bgcode` bytes, for the checks that are made again before Start. The bytes
+/// that are sent stay as they are.
+pub(crate) async fn binary_text(bytes: Bytes) -> Result<Bytes, Error> {
+    tokio::task::spawn_blocking(move || {
+        decode_binary(&bytes)
+            .map(|decoded| Bytes::from(decoded.text))
+            .map_err(Error::Refused)
+    })
+    .await
+    .map_err(|_| Error::Failed("Cannot read the sliced file. Prepare it again.".into()))?
+}
+
+const ENDINGS: [&str; 5] = [".gcode.3mf", ".3mf", ".stl", ".gcode", ".bgcode"];
 
 /// Splits a file name before the ending that says what it holds, so that shortening the name
 /// can keep it.
@@ -154,6 +209,9 @@ pub(crate) fn check_model_for_service(
                 error
             }
         }),
+        ModelKind::Bgcode => decode_binary(&read_binary(path)?)
+            .map(drop)
+            .map_err(CheckError::from),
     }
 }
 

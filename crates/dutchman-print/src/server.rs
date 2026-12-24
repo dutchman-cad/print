@@ -818,6 +818,7 @@ async fn create_in(
         }
         "model/stl" => Some(ModelKind::Stl),
         "text/x.gcode" => Some(ModelKind::Gcode),
+        "application/x-bgcode" => Some(ModelKind::Bgcode),
         _ => None,
     };
     // A form names its file later.
@@ -874,10 +875,8 @@ async fn create_in(
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
                 );
                 let named = std::path::Path::new(&name);
-                model = ModelKind::from_name(named).ok_or_else(|| {
-                    let other = "Choose one .3mf, .stl, or text .gcode file.";
-                    bad(crate::upload::refused_name(named, other))
-                })?;
+                model = ModelKind::from_name(named)
+                    .ok_or_else(|| bad("Choose one .3mf, .stl, or text .gcode file."))?;
                 path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
@@ -936,6 +935,7 @@ async fn create_in(
         ModelKind::ThreeMf => Ok(()),
         ModelKind::Stl => app.backend.check_stl(&printer, &options),
         ModelKind::Gcode => app.backend.check_gcode(&printer, &options),
+        ModelKind::Bgcode => app.backend.check_bgcode(&printer, &options),
     }
     .map_err(backend_error)?;
     let checked = path.clone();

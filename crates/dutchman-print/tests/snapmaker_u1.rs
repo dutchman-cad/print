@@ -793,3 +793,33 @@ async fn sliced_gcode_sends_the_bytes_that_were_checked() {
     let f = u1().await;
     sliced::sends_the_checked_bytes(config(&f), "/server/files/metadata").await;
 }
+
+/// A file that Print sliced itself is compared with the build volume as well.
+#[tokio::test]
+async fn a_fresh_slice_outside_the_build_volume_is_refused() {
+    let f = u1().await;
+    for (x, fits) in [(100, true), (400, false)] {
+        let gcode = format!(
+            "; nozzle_diameter = 0.4,0.4,0.6,0.4\nT1\nG28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X{x} E3\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = input(dir.path(), &gcode);
+        let mut config = config(&f);
+        config.printers[0].build_volume = Some(vec![270.0, 270.0, 270.0]);
+        let printers = Printers::new(config).unwrap();
+        let prepared = printers
+            .prepare("one", &path, "test", Options::default())
+            .await;
+        if fits {
+            let note = prepared.unwrap().note.unwrap();
+            assert!(note.starts_with("Its extruding moves fit"), "{note}");
+        } else {
+            let error = prepared.unwrap_err().to_string();
+            assert!(
+                error.starts_with("Line 7 of the G-code extrudes at X 400 mm"),
+                "{error}"
+            );
+            assert!(printers.job("one").await.is_err());
+        }
+    }
+}

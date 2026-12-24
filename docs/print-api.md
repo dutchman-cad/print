@@ -74,10 +74,11 @@ Content-Type: model/3mf
 
 An STL body, binary or text, uses `Content-Type: model/stl` with the same query parameters.
 Text G-code that is already sliced uses `Content-Type: text/x.gcode`, also with the same parameters.
+Binary G-code (`.bgcode`), for PrusaLink printers, uses `Content-Type: application/x-bgcode`.
 Leave out the three profile fields: they are refused with 409.
 
 Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
-ends in `.3mf`, `.stl`, or `.gcode`, and the following text parts. Multipart fields come from the body, not the
+ends in `.3mf`, `.stl`, `.gcode`, or `.bgcode`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
 preserving the `.3mf`, `.stl`, or `.gcode` ending; stored inputs use companion-built paths. An explicit
 `name` remains limited to 256 bytes of plain text.
@@ -112,17 +113,21 @@ bytes, or the contents do not match the declared type. The upload size limit is 
 3MF. See [STL files](print.md#stl-files).
 
 An already sliced file is kept as it is and passes the same checks as a freshly sliced one. Dutchman
-Print takes text G-code for printers that are sent text G-code, and a sliced 3MF, sent as an
-ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other than ASCII only in comments
-(see [Already sliced files](print.md#already-sliced-files)). It returns 400 for binary G-code (by its
-contents, or by a `.bgcode` name in a form), such characters outside a comment, text that is not UTF-8, a file
-without G-code commands, or contents that do not match the declared type. It returns 409 when
-the file does not fit the printer's nozzle or tool, has no nozzle diameter, or comes with profile
-fields. It also returns 409 when the file names a printer model that matches neither the printer's
-`model` nor a name in its `sliced_for` setting, and when a tool command or a line break in it
-cannot be read for certain. A 3MF with two zip entries of one name is refused with 400.
-`estimate.sliced` is then `true`, and `estimate.note` and the summary of the Start
-confirmation say what was not checked, and whether the printer model could be compared. See
+Print takes text G-code for printers that are sent text G-code, binary G-code for PrusaLink printers,
+and a sliced 3MF, sent as an ordinary 3MF, for Bambu printers. Text G-code may hold UTF-8 text other
+than ASCII only in comments (see [Already sliced files](print.md#already-sliced-files)). It returns
+400 for binary G-code that cannot be read or that is named or sent as text, such characters outside
+a comment, text that is not UTF-8, a file without G-code commands, or contents that do not match the
+declared type. It returns 409 when the file does not fit the printer's nozzle or tool, has no nozzle
+diameter, comes with profile fields, or is binary G-code for another kind of printer. It also returns
+409 when the file names a printer model that matches neither the printer's `model` nor a name in its
+`sliced_for` setting, and when a tool command or a line break in it cannot be read for certain. For a
+printer with a `build_volume` setting, it returns 409 for any file that extrudes outside it, also one
+that Dutchman Print sliced; `estimate.note` then says whether the file could be compared (see
+[Build volume](print.md#build-volume)). A 3MF
+with two zip entries of one name is refused with 400. `estimate.sliced` is then `true`, and
+`estimate.note` and the summary of the Start confirmation say what was not checked, and whether the
+printer model could be compared. See
 [Already sliced files](print.md#already-sliced-files).
 
 A sliced 3MF can hold several plates. `plate` chooses one. Without it, a file with one sliced plate
@@ -484,7 +489,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
-| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL and an already sliced file. Show it when the job is reviewed; do not parse its wording |
+| `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, and any file for a printer with a `build_volume` setting. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
 Unavailable estimate fields are omitted. Preview paths are never included in JSON;
@@ -1278,11 +1283,14 @@ does not say so, it adds “Nothing happened at the printer.”
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
 | This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer. | Check `sent` |
+| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| Print could not check this binary G-code (.bgcode) file: {reason}. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
+| A binary G-code file over 200 MiB is not supported yet. Slice a smaller job. | Check `sent` |
 | This file is already sliced, so a slicer profile does not apply to it. Leave out the profile. | Check `sent` |
 | This file is already sliced, so it can only go to the printer it was added for. Choose that printer. | Check `sent` |
 | This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model. | Check `sent` |
+| Line {line} of the G-code extrudes at {axis} {position} mm, but this printer's build volume {starts or ends} at {axis} {limit} mm, so the file was not prepared. Slice it with a profile for this printer. If the printer can print there, correct build_volume or build_volume_origin for printer {id} in the configuration file, restart Print, and add the file again. | Check `sent` |
 | This file is sliced for the printer model {name}, but printer {id} is configured as model {configured}, so it was not prepared. Slice the file for this printer. If they are the same machine, set this line for that printer in the configuration file, restart Print, and add the file again: sliced_for = [{line}] | Check `sent` |
-| This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
 | This printer does not support this action. Choose a supported control. | Check `sent` |

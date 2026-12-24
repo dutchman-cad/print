@@ -454,11 +454,20 @@ async fn both_upload_forms_refuse_a_plate_that_cannot_be_chosen() {
 }
 
 /// A made-up binary G-code file: the file header and nothing else that Print reads.
+#[path = "helpers/bgcode.rs"]
+mod bgcode;
+
+/// A header with no blocks.
 const BGCODE: &[u8] = b"GCDE\x01\0\0\0\x01\0";
+const CUT: &str = "Print could not check this binary G-code (.bgcode) file: a block it must have is missing; it may be cut short. Slice it again, or export text G-code: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 
 #[tokio::test]
-async fn binary_gcode_is_refused_by_name_and_by_content_with_how_to_export_text() {
-    for name in ["part.bgcode", "Part.BGCODE", "part.gcode"] {
+async fn unreadable_binary_gcode_is_refused_by_name_and_by_content() {
+    for (name, message) in [
+        ("part.bgcode", CUT.to_owned()),
+        ("Part.BGCODE", CUT.to_owned()),
+        ("part.gcode", NOT_TEXT.to_owned()),
+    ] {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join(name);
         std::fs::write(&file, BGCODE).unwrap();
@@ -469,14 +478,14 @@ async fn binary_gcode_is_refused_by_name_and_by_content_with_how_to_export_text(
         ] {
             let out = cli(root.path(), CONFIG, &args);
             assert!(!out.status.success(), "{name}");
-            assert!(stderr(&out).contains(NOT_TEXT), "{}", stderr(&out));
+            assert!(stderr(&out).contains(&message), "{}", stderr(&out));
         }
         assert!(no_job_folders(&root.path().join("data")), "{name}");
 
         let server = tempfile::tempdir().unwrap();
         let app = app(server.path(), CONFIG, 1 << 20);
         let error = reply(&app, form(name, "", BGCODE), 400).await;
-        assert_eq!(error, json!({ "error": NOT_TEXT }), "{name}");
+        assert_eq!(error, json!({ "error": message }), "{name}");
         assert!(no_job_folders(server.path()), "{name}");
     }
     let server = tempfile::tempdir().unwrap();
@@ -487,7 +496,68 @@ async fn binary_gcode_is_refused_by_name_and_by_content_with_how_to_export_text(
 }
 
 #[test]
-fn queue_add_refuses_binary_gcode_before_anything_is_sent() {
+fn command_line_prepares_binary_gcode_and_keeps_its_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("Part.BGCode");
+    std::fs::write(&file, bgcode::file(bgcode::COMMANDS)).unwrap();
+    let args = [
+        "print",
+        file.to_str().unwrap(),
+        "--printer",
+        "demo",
+        "--json",
+    ];
+    let out = cli(root.path(), CONFIG, &args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        job["estimate"],
+        json!({"seconds":123,"filament_mm":450.0,"note":NOTE,"sliced":true})
+    );
+}
+
+#[tokio::test]
+async fn both_upload_forms_take_binary_gcode_and_it_can_be_queued() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), CONFIG, 1 << 20);
+    let bytes = bgcode::file(bgcode::COMMANDS);
+    let long = format!("{}.bgcode", "a".repeat(296));
+    let short = format!("{}.bgcode", "a".repeat(196));
+    let mut jobs = Vec::new();
+    for (request, name) in [
+        (
+            raw("application/x-bgcode", "", bytes.clone()),
+            "input.bgcode",
+        ),
+        (form("part.bgcode", "", &bytes), "part.bgcode"),
+        (form(&long, "", &bytes), &short),
+    ] {
+        let job = reply(&app, request, 201).await;
+        assert_eq!(job["name"], name);
+        assert_eq!(job["estimate"]["note"], NOTE);
+        assert_eq!(job["estimate"]["sliced"], true);
+        let folder = root.path().join(job["id"].as_str().unwrap());
+        assert_eq!(std::fs::read(folder.join("input.bgcode")).unwrap(), bytes);
+        jobs.push(job["id"].clone());
+    }
+    for (query, status, message) in [
+        ("&print_profile=Draft", 409, PRESETS),
+        ("&plate=1", 409, PLATE_ONLY),
+    ] {
+        let request = raw("application/x-bgcode", query, bytes.clone());
+        assert_eq!(reply(&app, request, status).await["error"], message);
+    }
+    // Like text G-code, it stays with its printer, and copies are read again.
+    let entry = json!({"job":jobs[0],"target":"any"});
+    let error = post(&app, "/api/v1/queue", entry, 409).await;
+    assert!(error["error"].as_str().unwrap().starts_with(QUEUE));
+    let entry = json!({"job":jobs[0],"target":"demo","copies":2});
+    let entries = post(&app, "/api/v1/queue", entry, 201).await;
+    assert_eq!(entries.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn queue_add_refuses_unreadable_binary_gcode_before_anything_is_sent() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("part.bgcode");
     std::fs::write(&file, BGCODE).unwrap();
@@ -498,5 +568,39 @@ fn queue_add_refuses_binary_gcode_before_anything_is_sent() {
         CONFIG,
         &["queue", "add", file, "--printer", "demo"],
     );
-    assert_eq!(stderr(&out), format!("dutchman-print: {NOT_TEXT}\n"));
+    assert_eq!(stderr(&out), format!("dutchman-print: {CUT}\n"));
+}
+
+#[tokio::test]
+async fn binary_gcode_must_name_this_printer_in_every_block() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path(), CONFIG, 1 << 20);
+    let file = |printer: &str, slicer: &str| {
+        bgcode::container(&[
+            bgcode::metadata(bgcode::PRINTER_METADATA, printer),
+            bgcode::metadata(bgcode::PRINT_METADATA, bgcode::PRINT),
+            bgcode::metadata(bgcode::SLICER_METADATA, slicer),
+            bgcode::gcode(bgcode::COMMANDS, bgcode::HEATSHRINK_12, 2),
+        ])
+    };
+    let other = "printer_model=Other XL\nnozzle_diameter=0.4\n";
+    for bytes in [
+        file(other, bgcode::SLICER),
+        file(bgcode::PRINTER, "printer_model=Other XL\n"),
+    ] {
+        let request = raw("application/x-bgcode", "", bytes);
+        let error = reply(&app, request, 409).await;
+        let error = error["error"].as_str().unwrap();
+        assert!(error.contains("model \"Other XL\""), "{error}");
+        assert!(no_job_folders(root.path()));
+    }
+    // `model` here, and a name in `sliced_for`.
+    for name in ["Example", "Example MK9"] {
+        let printer = format!("printer_model={name}\nnozzle_diameter=0.4\n");
+        let request = raw("application/x-bgcode", "", file(&printer, bgcode::SLICER));
+        let job = reply(&app, request, 201).await;
+        let note = job["estimate"]["note"].as_str().unwrap();
+        let end = format!("\"{name}\", which matches this printer.");
+        assert!(note.ends_with(&end), "{note}");
+    }
 }
