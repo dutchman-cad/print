@@ -11,9 +11,6 @@ const HTML: &str = include_str!("farm_page/farm.html");
 const SCRIPT: &str = include_str!("farm_page/farm.js");
 const STYLE: &str = include_str!("farm_page/farm.css");
 
-/// Only files and answers from this service: nothing inline, nothing from elsewhere, no forms.
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
-
 /// Marks the page's own files, which need a different policy from the API's replies.
 #[derive(Clone)]
 struct OwnFile;
@@ -37,9 +34,12 @@ pub(crate) async fn style() -> Response {
 pub(crate) async fn policy(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     if response.extensions().get::<OwnFile>().is_some() {
+        // Only files and answers from this service: nothing inline, nothing from elsewhere, no forms.
         response.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(POLICY),
+            HeaderValue::from_static(
+                "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+            ),
         );
     }
     response
