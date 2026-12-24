@@ -147,7 +147,8 @@ pub(super) async fn identify(
         .await;
 
     let mut outcome = Outcome {
-        sent: sent.load(Ordering::Relaxed),
+        // A request over the limit was counted but never sent.
+        sent: sent.load(Ordering::Relaxed).min(MAX_REQUESTS),
         unasked: 0,
     };
     for (index, answer) in answers {
