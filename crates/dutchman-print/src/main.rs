@@ -97,6 +97,8 @@ enum Command {
     },
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// List the running server's jobs that are prepared and waiting.
+    Jobs(queue_cli::JobsFlags),
     /// List the preset names installed for each configured slicer. Runs no slicer.
     Profiles {
         /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
@@ -265,8 +267,33 @@ impl Drop for Lock {
 
 use dutchman_print::error_reply::CliError;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// The stack of each thread. Windows gives the main thread only 1 MB, which a command such as
+/// `stop` can use up. The memory is taken only as it is needed.
+const STACK: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let started = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .thread_stack_size(STACK)
+                .enable_all()
+                .build()
+                .map(|runtime| runtime.block_on(whole_command()))
+        });
+    match started.map(std::thread::JoinHandle::join) {
+        Ok(Ok(Ok(code))) => code,
+        // The thread said why before it ended. This is the exit status of a panic.
+        Ok(Err(_)) => ExitCode::from(101),
+        Ok(Ok(Err(err))) | Err(err) => {
+            eprintln!("dutchman-print: Cannot start: {err}. Close other programs, then try again.");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn whole_command() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().collect();
     let json = json_requested(&raw);
     let args = match Args::try_parse_from(&raw) {
@@ -381,6 +408,9 @@ async fn run(args: Args) -> Result<(), CliError> {
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
+    }
+    if let Command::Jobs(flags) = args.command {
+        return queue_cli::jobs(flags).await;
     }
     if let Command::Status {
         server: Some(server),
@@ -579,6 +609,8 @@ async fn run(args: Args) -> Result<(), CliError> {
     } = args.command
     {
         let _server_lock = server_lock(&data_dir)?;
+        let notify = notify_settings(&config, &data_dir);
+        let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -597,6 +629,8 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
+            slicer_upload,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -658,9 +692,21 @@ fn server_lock(data: &Path) -> Result<Lock, String> {
     const SERVICE_LOCK_FILE: &str = "serve.lock";
     let path = data.join(SERVICE_LOCK_FILE);
     Lock::take(path).ok_or_else(|| {
-        "Another server is using this data folder. Stop it first, or use another --data-dir.".into()
+        "Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.".into()
     })
 }
+/// The service's `[notify]` settings. Its position is forgotten while it is not configured.
+fn notify_settings(
+    config: &config::Config,
+    data: &Path,
+) -> Option<dutchman_print::notify::Settings> {
+    let settings = dutchman_print::notify::Settings::from_config(config);
+    if settings.is_none() {
+        dutchman_print::notify::forget(data);
+    }
+    settings
+}
+
 fn state_path(data_dir: &Path, config: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash as _, Hasher as _};
     let config = std::fs::canonicalize(config).map_err(|_| "Cannot locate the config file.")?;
@@ -906,7 +952,7 @@ async fn command(
                 if confirm(&challenge.summary, yes).map_err(dutchman_print::backend::Error::Refused)? {
                     let observed = confirmations.consume(backend, &challenge.id, &intent, None, WallClock.now()).await?;
                     let identity = observed.job_id.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
-                    let name = observed.job_name.as_deref().ok_or(dutchman_print::backend::Error::Unavailable)?;
+                    let name = observed.job_name.as_deref().unwrap_or_default();
                     output(&backend.stop(&printer, identity, name, observed.job_path.as_deref()).await?).map_err(dutchman_print::backend::Error::Failed)?;
                 } else {
                     output(&serde_json::Value::Null).map_err(dutchman_print::backend::Error::Failed)?;
@@ -938,6 +984,7 @@ async fn command(
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
+            | Command::Jobs(_)
             | Command::Printers { .. }
             | Command::Profiles { .. }
             | Command::Serve { .. }
@@ -961,7 +1008,7 @@ async fn prepare_cli(
     options.validate().map_err(Error::Refused)?;
     let settings = dutchman_print::StorageConfig::default();
     let model = ModelKind::from_name(file)
-        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, or text .gcode file.".into()))?;
+        .ok_or_else(|| Error::Refused("Choose a .3mf, .stl, .gcode, or .bgcode file.".into()))?;
     match model {
         ModelKind::ThreeMf => {}
         ModelKind::Stl => backend.check_stl(printer, &options)?,
@@ -1111,6 +1158,8 @@ async fn real_commands(
             return stop_without_state(cmd, config, data).await;
         }
     }
+    let settings = config.clone();
+    let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -1135,7 +1184,7 @@ async fn real_commands(
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), data, &state).await;
+    let result = real_command(cmd, backend.clone(), &settings, data, &state, slicer_upload).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1180,8 +1229,10 @@ use dutchman_print::service::serve_until;
 async fn real_command(
     cmd: Command,
     backend: Arc<dutchman_print::printers::Printers>,
+    config: &config::Config,
     data: &Path,
     state: &Path,
+    slicer_upload: dutchman_print::slicer_upload::Keys,
 ) -> Result<(), CliError> {
     if let Command::Printers { json } = cmd {
         if data.exists() {
@@ -1232,6 +1283,7 @@ async fn real_command(
     } = cmd
     {
         let _server_lock = server_lock(data)?;
+        let notify = notify_settings(config, data);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
             .filter(|v| !v.is_empty())
@@ -1248,6 +1300,8 @@ async fn real_command(
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            notify,
+            slicer_upload,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
@@ -1505,8 +1559,8 @@ mod tests {
         let dir = root.path().join("job");
         for (name, message) in [
             ("input.stl", "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
-            ("input.obj", "Choose a .3mf, .stl, or text .gcode file."),
-            ("input", "Choose a .3mf, .stl, or text .gcode file."),
+            ("input.obj", "Choose a .3mf, .stl, .gcode, or .bgcode file."),
+            ("input", "Choose a .3mf, .stl, .gcode, or .bgcode file."),
             ("missing.3mf", "Cannot read the 3MF file."),
         ] {
             let error = prepare_cli(

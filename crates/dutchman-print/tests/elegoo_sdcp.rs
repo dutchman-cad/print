@@ -982,3 +982,46 @@ async fn resin_stop_connection_refused_is_not_sent_and_leaves_no_history_or_bed_
     );
     assert_eq!(f.controls().await, 0);
 }
+
+#[tokio::test]
+async fn resin_stop_reaches_an_unnamed_job_in_error() {
+    // 9 is the last job's end state, kept while a new print is already active.
+    for substate in [3, 9] {
+        let f = Fake::new(resin(&[1], substate, "task-a", "", 3)).await;
+        f.machine.lock().await.stop_status = Some(resin(&[0], 8, "task-a", "", 0));
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(&f, "resin", dir.path());
+        let (code, body) = challenge(&app, "stop").await;
+        assert_eq!(code, StatusCode::CREATED, "{body}");
+        assert_eq!(body["observed"]["state"], "error");
+        assert!(body["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Stop printing a job whose name is not known on "));
+        let (code, body) = api(
+            &app,
+            "/api/v1/printers/test/stop",
+            json!({"confirmation":body["id"]}),
+            Some(1),
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(f.commands(130).await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn resin_stop_is_refused_when_only_the_last_job_is_remembered() {
+    for (activity, error) in [(2, 0), (3, 0), (4, 0), (0, 3)] {
+        let f = Fake::new(resin(&[activity], 9, "task-a", "part.ctb", error)).await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(&f, "resin", dir.path());
+        let (code, body) = challenge(&app, "stop").await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(
+            body,
+            json!({"error":"No print job is running on this printer. Nothing was sent.","sent":false})
+        );
+        assert_eq!(f.controls().await, 0);
+    }
+}

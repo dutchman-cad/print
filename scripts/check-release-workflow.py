@@ -38,6 +38,10 @@ def check(text: str) -> None:
                 assert "--draft=" not in run
             if "cargo build" in run:
                 assert "--locked" in run.split()
+                # Each target's license texts are written before its archive is packed.
+                assert re.search(r'^ *python3 scripts/license-notices\.py ("\$target")\n'
+                                 r' *python3 scripts/package-release\.py \1 "\$VERSION"$',
+                                 run, re.IGNORECASE | re.MULTILINE), name
             if "uses" in step and "upload-artifact" in step["uses"]:
                 assert step["with"]["overwrite"] == "true"
     assert writes == creates == ["draft-release"]

@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 pub use bgcode::fuzz_bgcode;
 pub(crate) use gcode::text as text_gcode;
@@ -91,6 +92,8 @@ impl ModelKind {
 /// Why binary G-code is refused for a printer that does not take it, or when its name or content
 /// type says it is text.
 pub const BINARY_GCODE: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
+/// Why binary G-code is refused under a name or content type that says it is text.
+const BINARY_NAMED_TEXT: &str = "This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 /// The most bytes of a file that is sent to a printer.
 const MAX_SENT: u64 = 200 << 20;
 
@@ -114,7 +117,7 @@ pub fn names_no_printer(gcode: &[u8]) -> bool {
 pub(crate) fn decode_binary(bytes: &[u8]) -> Result<bgcode::Decoded, String> {
     let decoded = bgcode::decode(bytes).map_err(unreadable_binary)?;
     gcode::check(decoded.text.as_slice()).map_err(|error| {
-        if error.message == BINARY_GCODE {
+        if error.message == BINARY_GCODE || error.message == BINARY_NAMED_TEXT {
             unreadable_binary("its commands hold bytes that are not text")
         } else {
             error.message
@@ -145,12 +148,29 @@ pub fn check_bgcode_bytes(bytes: &[u8]) -> Result<(), String> {
     decode_binary(bytes).map(drop)
 }
 
-/// The text of these `.bgcode` bytes, for the checks that are made again before Start. The bytes
-/// that are sent stay as they are.
-pub(crate) async fn binary_text(bytes: Bytes) -> Result<Bytes, Error> {
+/// A binary file of a few hundred KiB can unpack to 200 MiB, so only this many are unpacked at
+/// once. Whoever holds a turn waits for nothing else, so no turn can be waited for forever.
+static UNPACKS: Semaphore = Semaphore::const_new(2);
+
+/// A turn to unpack. It goes into the thread that unpacks, which runs on when a request is
+/// dropped, and is kept as long as the unpacked text.
+pub(crate) type Turn = Option<SemaphorePermit<'static>>;
+
+pub(crate) async fn unpack_turn(kind: ModelKind) -> Turn {
+    if kind != ModelKind::Bgcode {
+        return None;
+    }
+    // This semaphore is never closed.
+    UNPACKS.acquire().await.ok()
+}
+
+/// The text of these `.bgcode` bytes, for the checks that are made again before Start, and the
+/// turn to drop with it. The bytes that are sent stay as they are.
+pub(crate) async fn binary_text(bytes: Bytes) -> Result<(Bytes, Turn), Error> {
+    let turn = unpack_turn(ModelKind::Bgcode).await;
     tokio::task::spawn_blocking(move || {
         decode_binary(&bytes)
-            .map(|decoded| Bytes::from(decoded.text))
+            .map(|decoded| (Bytes::from(decoded.text), turn))
             .map_err(Error::Refused)
     })
     .await
@@ -468,5 +488,24 @@ mod coverage_tests {
             "Cannot read the 3MF zip entries."
         );
         assert!(!scratch.exists());
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn binary_files_wait_for_a_turn_to_unpack() {
+        let all = UNPACKS.acquire_many(2).await.unwrap();
+        let mut unpack = std::pin::pin!(binary_text(Bytes::from_static(b"GCDE")));
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, &mut unpack).await.is_err());
+        // Other kinds of file do not wait.
+        assert!(unpack_turn(ModelKind::Gcode).await.is_none());
+        drop(all);
+        assert!(unpack.await.is_err());
     }
 }

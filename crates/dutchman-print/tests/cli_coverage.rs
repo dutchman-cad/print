@@ -132,7 +132,7 @@ async fn servers_authenticate_and_release_their_locks_on_termination() {
             .output()
             .unwrap();
         assert!(!second.status.success());
-        assert_eq!(String::from_utf8(second.stderr).unwrap().trim(), "dutchman-print: Another server is using this data folder. Stop it first, or use another --data-dir.");
+        assert_eq!(String::from_utf8(second.stderr).unwrap().trim(), "dutchman-print: Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.");
         assert!(Command::new("kill")
             .args(["-TERM", &child.id().to_string()])
             .status()

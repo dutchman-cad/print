@@ -14,6 +14,7 @@ const GCODE: &str = "; estimated printing time (normal mode) = 1m\n; filament us
 const NOTE: &str = "This file was sliced elsewhere. Print did not choose its settings and has not compared it with this printer's build volume or material. The file names the printer model \"Example MK9\", which matches this printer.";
 const PRESETS: &str = "This file is already sliced, so slicer presets do not apply to it. Leave out the printer, print, and filament profiles, or choose a .3mf or .stl model.";
 const NOT_TEXT: &str = "This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
+const NAMED_TEXT: &str = "This is not text G-code. It is binary G-code (.bgcode). For a PrusaLink printer, name the file .bgcode, or send it as application/x-bgcode. Other printers do not take binary G-code yet: in PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file.";
 const IS_ZIP: &str =
     "This is a zip file, not text G-code. If it is a 3MF, name it .3mf, or send it as model/3mf.";
 const IS_STL: &str = "This is an STL, not G-code. Name it .stl, or send it as model/stl.";
@@ -23,7 +24,7 @@ const NOT_A_3MF: &str =
     "This is text G-code, not a 3MF. Name it .gcode, or send it as text/x.gcode.";
 const NOT_AN_STL: &str =
     "This is text G-code, not an STL. Name it .gcode, or send it as text/x.gcode.";
-const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.";
+const NO_SLICER: &str = "This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a PrusaLink printer, also .bgcode; for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.";
 const PLATE_ONLY: &str = "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.";
 const QUEUE: &str = "This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer.";
 const CONFIG: &str = "[backend]\nkind='simulated'\n[[printers]]\nid='demo'\nname='Demo'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n[[printers]]\nid='twin'\nname='Twin'\nmodel='Example'\nsliced_for=['Example MK9', 'Pr\u{fc}f MK9']\n";
@@ -41,7 +42,7 @@ fn archive() -> Vec<u8> {
 /// Contents that do not match their name: name, bytes, refusal.
 fn wrong() -> Vec<(&'static str, Vec<u8>, &'static str)> {
     vec![
-        ("part.gcode", b"GCDE\x01\0\0\0".to_vec(), NOT_TEXT),
+        ("part.gcode", b"GCDE\x01\0\0\0".to_vec(), NAMED_TEXT),
         ("part.gcode", b"G1 X0\n\0".to_vec(), NOT_TEXT),
         ("part.gcode", archive(), IS_ZIP),
         ("part.gcode", TEXT_STL.into(), IS_STL),
@@ -290,7 +291,7 @@ async fn bad_uploads_name_the_problem_and_leave_no_files() {
         (form("part.gcode", "", &[b'G'; 1025]), 413, big),
         (raw("text/x.gcode", "&print_profile=Draft", GCODE.into()), 409, PRESETS),
         (form("part.gcode", "filament_profile", GCODE.as_bytes()), 409, PRESETS),
-        (raw("text/plain", "", GCODE.into()), 415, "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, or use multipart/form-data."),
+        (raw("text/plain", "", GCODE.into()), 415, "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, binary G-code with Content-Type: application/x-bgcode, or use multipart/form-data."),
     ];
     for (name, bytes, message) in wrong() {
         let content_type = match name {
@@ -466,7 +467,7 @@ async fn unreadable_binary_gcode_is_refused_by_name_and_by_content() {
     for (name, message) in [
         ("part.bgcode", CUT.to_owned()),
         ("Part.BGCODE", CUT.to_owned()),
-        ("part.gcode", NOT_TEXT.to_owned()),
+        ("part.gcode", NAMED_TEXT.to_owned()),
     ] {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join(name);
@@ -491,7 +492,7 @@ async fn unreadable_binary_gcode_is_refused_by_name_and_by_content() {
     let server = tempfile::tempdir().unwrap();
     let app = app(server.path(), CONFIG, 1 << 20);
     let error = reply(&app, raw("text/x.gcode", "", BGCODE.into()), 400).await;
-    assert_eq!(error, json!({ "error": NOT_TEXT }));
+    assert_eq!(error, json!({ "error": NAMED_TEXT }));
     assert!(no_job_folders(server.path()));
 }
 

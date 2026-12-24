@@ -156,6 +156,9 @@ dutchman-print queue add gear.3mf --printer mini --target any --kind prusalink
 dutchman-print queue add bracket.3mf --printer mini --copies 20
 ```
 
+To queue a file the service already has, list the waiting jobs with `dutchman-print jobs`, then use
+`queue add --job JOB_ID`. See [Find and start a waiting job](print.md#find-and-start-a-waiting-job).
+
 - `--target` is a printer id or `any` (the default for a 3MF or STL). A named target limits the
   job to that printer.
 - An [already sliced file](print.md#already-sliced-files) goes only to the printer in `--printer`
@@ -387,7 +390,7 @@ Details: [Controls and bed clearance in the API](print-api.md#controls) and each
   `POST /api/v1/jobs/{id}/cancel` with a confirmation (CLI jobs: `dutchman-print cancel
   JOB_ID`). A ready job cancelled before Start is cleaned up.
 - **Stop a printer.** Stops whatever the printer is running, including work started at
-  its screen or by another program:
+  its screen or by another program, also while it is busy (such as heating) or in error:
 
   ```sh
   dutchman-print --config config.toml stop mini
@@ -545,7 +548,7 @@ Angle brackets stand for names, ids, or numbers.
 | `Queue matching timed out. Read printer status and try proposals again.` | A printer was slow to answer. Run `queue proposals` again. |
 | `Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.` | Read fresh status, look at the printer, then request a new confirmation and confirm again. If it still will not take Stop, use the printer’s own control. See [Stopping](#stopping) and [Stop: read this first](print.md#stop-read-this-first). |
 | `This printer does not support this action. Choose a supported control.` | Check the printer's `controls`. |
-| `Another server is using this data folder. Stop it first, or use another --data-dir.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
+| `Another Dutchman Print service is using this data folder. Stop it first, or use another --data-dir. If you cannot find its window, look for dutchman-print in Task Manager (Windows) or Activity Monitor (macOS), or run pgrep dutchman-print (Linux). Wait until no print is running: without it, Print cannot stop a printer.` | Stop the other server, or give this one its own `--data-dir`. A `serve.lock` file left by a crash blocks nothing; leave it in place. |
 | `Printer host was not found. Check the configured hostname and name resolution.` | Check the hostname in the config and that this computer can resolve it. |
 | `Printer connection was refused. Check its port and enable the printer API.` | Check the configured port and turn on the printer API. |
 | `Printer reply timed out. Check connectivity and the printer API.` | Check power, network access, and the printer API before reading status again. |

@@ -121,7 +121,7 @@ pub(crate) fn check_bgcode(printer: &Printer, options: &Options) -> Result<(), E
 
 /// Refuses a model for a printer that has no slicer.
 pub(crate) fn needs_slicer() -> Error {
-    Error::Refused("This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.".into())
+    Error::Refused("This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a PrusaLink printer, also .bgcode; for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.".into())
 }
 
 /// Adds how to fix it to the refusal of a file without a nozzle comment.
@@ -165,8 +165,13 @@ pub(crate) async fn read(
         .as_deref()
         .is_some_and(|name| name.to_ascii_lowercase().ends_with(".gcode.3mf"));
     let options = options.clone();
+    let turn = match binary {
+        true => crate::upload::unpack_turn(ModelKind::Bgcode).await,
+        false => None,
+    };
     let volume = printer.build_volume.is_some();
     tokio::task::spawn_blocking(move || {
+        let _turn = turn;
         if binary {
             return output::sliced_binary(&input, volume)
                 .map(Some)

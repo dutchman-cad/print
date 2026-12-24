@@ -97,6 +97,80 @@ pub struct Printer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bed_temperature: Option<f64>,
 }
+impl Printer {
+    /// Whether Stop can name a job that may still be running. A printer can be busy or in
+    /// error with a live job, but some keep the last job's identity after it ended.
+    pub(crate) fn has_live_job(&self) -> bool {
+        let ended = || {
+            // Bambu and Elegoo end states, Elegoo activities that are not a print, and a
+            // Duet emergency stop.
+            matches!(
+                self.detail.as_deref().and_then(|d| d.split("; ").next()),
+                Some(
+                    "IDLE"
+                        | "FINISH"
+                        | "FAILED"
+                        | "STOPPED"
+                        | "COMPLETED"
+                        | "FILE_TRANSFERRING"
+                        | "EXPOSURE_TESTING"
+                        | "DEVICES_TESTING"
+                        | "halted"
+                )
+            )
+        };
+        // Moonraker keeps the last execution's id after it ended in error.
+        let over = || {
+            self.detail
+                .as_deref()
+                .is_some_and(|d| d.split("; ").any(|part| part == JOB_ENDED))
+        };
+        self.job_id.is_some()
+            && self.not_a_print().is_none()
+            && match self.state {
+                PrinterState::Printing | PrinterState::Paused | PrinterState::Attention => true,
+                // PrusaLink ERROR stays here: the job may still be held by the printer, and
+                // Stop names it by its id, so it cannot reach another job.
+                PrinterState::Busy | PrinterState::Error => !ended() && !over(),
+                PrinterState::Idle | PrinterState::Offline => false,
+            }
+    }
+    /// What the printer is doing instead, when it reports something Stop cannot act on as a
+    /// print: a Duet that is already cancelling or is not running the file, or an OctoPrint
+    /// file transfer.
+    pub(crate) fn not_a_print(&self) -> Option<Error> {
+        let busy = matches!(self.state, PrinterState::Busy | PrinterState::Error);
+        Some(match self.detail.as_deref()?.split("; ").next()? {
+            "cancelling" => Error::NotSent("The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls.".into()),
+            "simulating" => Error::NotSent("The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls.".into()),
+            "starting" => Error::NotSent("The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls.".into()),
+            "updating" => Error::NotSent("The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status.".into()),
+            "Sending file to SD"
+            | "Starting to send file to SD"
+            | "Transferring file to SD"
+            | "Transferring file to printer"
+                if busy =>
+            {
+                Error::NotSent("The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to.".into())
+            }
+            _ => return None,
+        })
+    }
+    /// Why this printer has no job that Stop could name. Said before anything is sent.
+    pub(crate) fn nothing_to_stop(&self) -> Error {
+        if self.state == PrinterState::Offline {
+            Error::NotSent("The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.".into())
+        } else if let Some(reason) = self.not_a_print() {
+            reason
+        } else if self.state == PrinterState::Idle || self.job_id.is_some() {
+            Error::NotSent("No print job is running on this printer. Nothing was sent.".into())
+        } else {
+            Error::NotSent("This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.".into())
+        }
+    }
+}
+/// Marks a status detail whose job id belongs to an execution that is over.
+pub(crate) const JOB_ENDED: &str = "job ended";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Options {
@@ -324,6 +398,7 @@ pub trait Backend: Send + Sync {
     fn start<'a>(&'a self, job: &'a str) -> Reply<'a, Job>;
     fn cancel<'a>(&'a self, job: &'a str) -> Reply<'a, Job>;
     /// Stop exactly the freshly confirmed live execution, including external jobs.
+    /// `_name` is empty when the printer reports no name; the identity still has to match.
     fn stop<'a>(
         &'a self,
         _printer: &'a str,
@@ -346,6 +421,23 @@ pub trait Backend: Send + Sync {
     /// Stored facts about these jobs, by id, without reading a printer. Unknown ids are left out.
     fn job_summaries<'a>(&'a self, _ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
         Box::pin(async { Ok(HashMap::new()) })
+    }
+    /// Those of these jobs that are prepared and were never started, by id, as stored: no
+    /// printer is read. Others are left out. A back end that keeps more than a job's state, or
+    /// that asks a printer for it, must answer this itself.
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let mut waiting = HashMap::new();
+            for id in ids {
+                match self.job(id).await {
+                    Ok(job) if job.state == JobState::Ready => {
+                        waiting.insert((*id).to_owned(), job);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(waiting)
+        })
     }
     /// Resolve a stored job's printer without reading machine status.
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {

@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 
 use crate::backend::{Error, Estimate};
 use crate::config::Printer;
+use crate::heaters::Heaters;
 
 /// The longest printer model name that is compared, in bytes.
 pub(crate) const NAME: usize = 128;
@@ -91,6 +92,7 @@ struct Comparison<'a> {
     found: Option<String>,
     /// The plate types the file names.
     plates: Vec<String>,
+    heaters: Heaters,
     /// Whether names are compared. Print chose the profile of a file it sliced itself.
     names: bool,
     /// Set for a printer with a build volume.
@@ -109,6 +111,7 @@ impl<'a> Comparison<'a> {
             accepted,
             found: None,
             plates: Vec::new(),
+            heaters: Heaters::default(),
             names: true,
             track: None,
         }
@@ -187,6 +190,7 @@ impl<'a> Comparison<'a> {
         if self.names {
             self.comment(line)?;
         }
+        self.heaters.line(line);
         match &mut self.track {
             Some(track) => track
                 .line(line, number, line.len() >= LINE)
@@ -285,7 +289,7 @@ impl<'a> Comparison<'a> {
 /// outside the printer's build volume when one is set. Adds what was found to the estimate.
 /// `bytes` are the whole file that will be sent, or for binary G-code the text it unpacks to;
 /// `plate` is given for a 3MF. A freshly sliced file is only compared with the build volume.
-fn check(
+pub(crate) fn check(
     printer: &Printer,
     bytes: &[u8],
     plate: Option<u32>,
@@ -305,6 +309,15 @@ fn check(
     }
     if let Some(track) = &comparison.track {
         found.push_str(&track.sentence());
+    }
+    // Only a file sliced elsewhere can be cut short. A sliced 3MF that is cut short is not a
+    // readable zip, so only plain files are looked at.
+    if let Some(sentence) = comparison
+        .heaters
+        .sentence()
+        .filter(|_| comparison.names && plate.is_none())
+    {
+        found.push_str(&sentence);
     }
     let note = estimate.note.get_or_insert_with(String::new);
     note.push_str(if note.is_empty() {
