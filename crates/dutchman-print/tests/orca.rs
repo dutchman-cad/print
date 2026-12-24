@@ -241,7 +241,8 @@ async fn a_printer_preset_of_your_own_keeps_the_built_in_one_it_is_based_on() {
     write(&presets.join("system/Example/machine/one.json"), &built_in);
     let own = serde_json::json!({"name":"Machine","from":"User","inherits":"One 0.4"});
     write(&presets.join("user/default/machine/p.json"), &own);
-    let process = serde_json::json!({"name":"One draft","from":"system","compatible_printers":["One 0.4"]});
+    let process =
+        serde_json::json!({"name":"One draft","from":"system","compatible_printers":["One 0.4"]});
     let file = presets.join("system/Example/process/draft.json");
     write(&file, &process);
     bench.prepare("One draft").await.unwrap();
@@ -261,10 +262,7 @@ async fn a_printer_preset_of_your_own_keeps_the_built_in_one_it_is_based_on() {
     bench.prepare("One draft").await.unwrap();
     let used = std::fs::read(bench.dir.join("dutchman-process.json")).unwrap();
     let used: serde_json::Value = serde_json::from_slice(&used).unwrap();
-    assert_eq!(
-        used["compatible_printers"],
-        serde_json::json!(["One 0.4"])
-    );
+    assert_eq!(used["compatible_printers"], serde_json::json!(["One 0.4"]));
 }
 
 #[tokio::test]
