@@ -192,3 +192,121 @@ async fn a_missing_parent_names_the_preset_that_needs_it() {
     );
     assert!(bench.runs().is_empty());
 }
+
+#[tokio::test]
+async fn a_project_with_its_own_layer_code_still_gets_the_reset() {
+    // The slicer takes the layer G-code from the printer preset only, and refuses one without it.
+    let bench = Bench::new(
+        "grep -q 'G92 E0' dutchman-machine.json || { echo 'Relative extruder addressing requires resetting' >&2; exit 205; }\ncp result.3mf sliced.3mf",
+    );
+    let own = serde_json::json!({"before_layer_change_gcode":"; OWN MARKER\nG92 E0"}).to_string();
+    archive(
+        &bench.dir.join("input.3mf"),
+        &[
+            ("3D/3dmodel.model", "<model/>"),
+            ("Metadata/project_settings.config", &own),
+        ],
+    );
+    archive(
+        &bench.dir.join("result.3mf"),
+        &[("Metadata/plate_1.gcode", "G1 X0\n")],
+    );
+    let folder = bench.dir.join("presets/user/default/machine");
+    let preset = serde_json::json!({"name":"Machine","gcode_flavor":"marlin"});
+    write(&folder.join("p.json"), &preset);
+    bench.prepare("Draft").await.unwrap();
+    let used = std::fs::read(bench.dir.join("dutchman-machine.json")).unwrap();
+    let used: serde_json::Value = serde_json::from_slice(&used).unwrap();
+    assert_eq!(used["before_layer_change_gcode"], "G92 E0");
+    // A preset with G-code of its own keeps it.
+    let preset = serde_json::json!({"name":"Machine","gcode_flavor":"marlin","before_layer_change_gcode":"; next"});
+    write(&folder.join("p.json"), &preset);
+    bench.prepare("Draft").await.unwrap();
+    let used = std::fs::read(bench.dir.join("dutchman-machine.json")).unwrap();
+    let used: serde_json::Value = serde_json::from_slice(&used).unwrap();
+    assert_eq!(used["before_layer_change_gcode"], "; next\nG92 E0");
+}
+
+#[tokio::test]
+async fn a_printer_preset_of_your_own_keeps_the_built_in_one_it_is_based_on() {
+    let bench = Bench::new("cp result.3mf sliced.3mf");
+    archive(
+        &bench.dir.join("result.3mf"),
+        &[("Metadata/plate_1.gcode", "G1 X0\n")],
+    );
+    let presets = bench.dir.join("presets");
+    let common = serde_json::json!({"name":"common","from":"system","instantiation":"false"});
+    write(&presets.join("system/Example/machine/common.json"), &common);
+    let built_in = serde_json::json!({"name":"One 0.4","from":"system","instantiation":"true","inherits":"common"});
+    write(&presets.join("system/Example/machine/one.json"), &built_in);
+    let own = serde_json::json!({"name":"Machine","from":"User","inherits":"One 0.4"});
+    write(&presets.join("user/default/machine/p.json"), &own);
+    let process = serde_json::json!({"name":"One draft","from":"system","compatible_printers":["One 0.4"]});
+    let file = presets.join("system/Example/process/draft.json");
+    write(&file, &process);
+    bench.prepare("One draft").await.unwrap();
+    let used = std::fs::read(bench.dir.join("dutchman-machine.json")).unwrap();
+    let used: serde_json::Value = serde_json::from_slice(&used).unwrap();
+    assert_eq!(used["name"], "Machine");
+    assert_eq!(used["from"], "User");
+    assert_eq!(used["inherits"], "One 0.4");
+    // The print preset already names that printer, so it is used where it is.
+    assert!(bench.runs()[0].contains(&format!(";{} ", file.display())));
+
+    // A print preset for every printer names none, which the slicer would refuse.
+    write(
+        &file,
+        &serde_json::json!({"name":"One draft","from":"system"}),
+    );
+    bench.prepare("One draft").await.unwrap();
+    let used = std::fs::read(bench.dir.join("dutchman-process.json")).unwrap();
+    let used: serde_json::Value = serde_json::from_slice(&used).unwrap();
+    assert_eq!(
+        used["compatible_printers"],
+        serde_json::json!(["One 0.4"])
+    );
+}
+
+#[tokio::test]
+async fn an_empty_plate_does_not_stop_the_others() {
+    let bench = Bench::new("cp result.3mf sliced.3mf");
+    let plate = |number: u32, part: &str| {
+        format!("<plate><metadata key=\"plater_id\" value=\"{number}\"/>{part}</plate>")
+    };
+    let part = |object: u32| {
+        format!("<model_instance><metadata key=\"object_id\" value=\"{object}\"/><metadata key=\"instance_id\" value=\"0\"/></model_instance>")
+    };
+    let plates = [plate(1, ""), plate(2, &part(2)), plate(3, &part(4))].concat();
+    let model = "<model><build><item objectid=\"2\"/><item objectid=\"4\"/></build></model>";
+    archive(
+        &bench.dir.join("input.3mf"),
+        &[
+            ("3D/3dmodel.model", model),
+            ("Metadata/model_settings.config", &plates),
+        ],
+    );
+    let one = "<model><build><item objectid=\"2\"/></build></model>";
+    archive(
+        &bench.dir.join("result.3mf"),
+        &[
+            ("3D/3dmodel.model", one),
+            (
+                "Metadata/slice_info.config",
+                "<plate><object identify_id=\"12\" skipped=\"false\" /></plate>",
+            ),
+            (
+                "Metadata/plate_2.gcode",
+                "; total layer number: 20\nG1 X0\n",
+            ),
+        ],
+    );
+    let prepared = bench.prepare("Draft").await.unwrap();
+    assert!(bench.runs()[0].contains(" --slice=2 "));
+    assert_eq!((prepared.plate, prepared.estimate.layers), (2, Some(20)));
+    let note = prepared.estimate.note.unwrap();
+    assert!(
+        note.starts_with("The project has 2 plates with parts; only plate 2 is printed."),
+        "{note}"
+    );
+    assert!(!note.contains("left out"), "{note}");
+}

@@ -1252,7 +1252,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
 | No matching tracked job. Read status to reconcile the printer. | Nothing was sent |
 | No print job is running on this printer. Nothing was sent. | Nothing was sent |
-| No part fits completely inside the print volume. Choose a smaller model, or a printer profile for a larger printer. In a project with several plates, delete the empty plates. | Check `sent` |
+| No part fits completely inside the print volume. Choose a smaller model, or a printer profile for a larger printer. In a project with several plates, delete the plates whose parts do not fit. | Check `sent` |
 | No printing module is installed, so this machine is not a printer right now. | Check `sent` |
 | Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Nothing was sent |
 | OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | Check `sent` |
@@ -1407,6 +1407,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | This 3MF is a project that is not sliced yet, so it has no plate to choose. Leave out the plate number, or export a sliced .gcode.3mf file from the slicer. | Check `sent` |
 | This confirmation is no longer available. Ask for a new confirmation. | Check `sent` |
 | This entry is already reviewed for another printer. Remove it and queue the original job again. | Check `sent` |
+| This file has no part to print. Add one, or switch one on, and save the file again. | Check `sent` |
 | This file is already sliced and names no printer model, so Print cannot tell whether it fits another printer. Set the target to the printer it was added for, or add the other printer's own file with that printer. | Check `sent` |
 | Print cannot tell whether printers {source} and {target} are identical: the {what} of printer {id} is not known. {fix} Or queue the file for printer {source}. | Check `sent` |
 | Printers {source} and {target} are not identical: their {what} differs. {fix} Or queue the file for printer {source}. | Check `sent` |

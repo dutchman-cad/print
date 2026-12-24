@@ -21,7 +21,7 @@ for tool in python3 timeout; do
 done
 
 work=$(mktemp -d "$HOME/print-orca-try.XXXXXX")
-mkdir -p "$work"/{home,data,tmp,files} "$work"/presets/{system,user/default/{process,filament}}
+mkdir -p "$work"/{home,data,tmp,files} "$work"/presets/{system,user/default/{machine,process,filament}}
 if [[ -n ${ORCA:-} ]]; then
     profiles=${ORCA_PROFILES:?Set ORCA_PROFILES to the folder with the built-in presets.}
     printf '#!/bin/sh\nexec "%s" "$@"\n' "$(realpath "$ORCA")" >"$work/orca"
@@ -36,7 +36,8 @@ else
 fi
 chmod 700 "$work/orca"
 # Only the vendors used here, as OrcaSlicer's own setup installs them.
-for vendor in BBL Custom OrcaFilamentLibrary; do
+for vendor in BBL Custom OrcaFilamentLibrary Prusa; do
+    cp "$profiles/$vendor.json" "$work/presets/system/"
     cp -r "$profiles/$vendor" "$work/presets/system/"
 done
 
@@ -114,11 +115,15 @@ accents = "PLA Weiß 210 °C"
 (own / "filament/own.json").write_text(json.dumps({"name": accents, "inherits": "Generic PLA @System", "from": "User", "filament_settings_id": [accents]}))
 (own / "process/orphan.json").write_text(json.dumps({"name": "Orphan", "inherits": "Gone", "from": "User"}))
 
+(own / "machine/own.json").write_text(json.dumps({"name": "My A1", "inherits": "Bambu Lab A1 0.4 nozzle", "from": "User"}))
+
 a1 = ("Bambu Lab A1", "Bambu Lab A1 0.4 nozzle", "0.20mm Standard @BBL A1", "Generic PLA @BBL A1")
 p1s = ("Bambu Lab P1S", "Bambu Lab P1S 0.4 nozzle", "0.20mm Standard @BBL X1C", "Generic PLA")
 klipper = ("Generic Klipper Printer", "MyKlipper 0.4 nozzle", "0.20mm Standard @MyKlipper", "Generic PLA @System")
 printers = {
     "a1": a1, "p1s": p1s, "klipper": klipper,
+    "own": ("My A1", "My A1") + a1[2:],
+    "mk4s": ("MK4S", "Prusa MK4S 0.4 nozzle", "0.20mm SPEED @MK4S 0.4", "Prusa Generic PLA @MK4S"),
     "accents": klipper[:3] + (accents,),
     "missing": a1[:2] + ("Not There",) + a1[3:],
     "orphan": klipper[:2] + ("Orphan",) + klipper[3:],
@@ -194,12 +199,27 @@ if [[ $part == slice || $part == all ]]; then
         prepare "$printer" plate.stl '"seconds":[1-9].*"layers":10'
     done
     prepare a1 two.3mf '"layers":30'
+    prepare own cube.3mf '"layers":30'
+    prepare mk4s cube.3mf '"layers":30'
     prepare accents cylinder.stl '"layers":30'
 fi
 if [[ $part == plates || $part == all ]]; then
     # Parts too large to share a bed give a project with three plates.
     direct p1s project "$work/large.3mf" --arrange=1
     prepare p1s project/sliced.3mf '"layers":5,.*3 plates with parts; only plate 1.*newer version'
+    python3 - <<'PY'
+"""Adds a last plate without a part to the project."""
+import zipfile
+with zipfile.ZipFile("project/sliced.3mf") as old, zipfile.ZipFile("empty.3mf", "w", zipfile.ZIP_DEFLATED) as new:
+    for name in old.namelist():
+        text = old.read(name)
+        if name == "Metadata/model_settings.config":
+            number = text.count(b"<plate>") + 1
+            start, end = text.rsplit(b"</plate>", 1)
+            text = start + f'</plate><plate><metadata key="plater_id" value="{number}"/></plate>'.encode() + end
+        new.writestr(name, text)
+PY
+    prepare p1s empty.3mf '"layers":5,.*3 plates with parts; only plate 1'
     direct p1s three "$work/project/sliced.3mf" --slice=0 --allow-newer-file=1
     direct p1s second "$work/project/sliced.3mf" --slice=2 --allow-newer-file=1
     direct a1 a1 "$work/cube.3mf" --slice=0
