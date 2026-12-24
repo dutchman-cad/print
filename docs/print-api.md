@@ -1736,7 +1736,8 @@ firmware, and the plate type that the file names, as listed in
 refused, never assumed, and both printers must be readable. When a printer cannot be reached, the
 entry is not proposed. For a `target` other than `any`, the proposal's `reason` says what is missing
 or differs. The confirmation request compares both printers again, prepares the same bytes, and the
-same plate, as a new job for that printer and checks them; Start checks that printer's setup once
+same plate, as a new job for that printer and checks them; the new job has its own preview image,
+and a confirmation for the original job does not start it. Start checks that printer's setup once
 more. An entry whose original printer was removed from the configuration waits with a `reason`.
 
 ### Several copies

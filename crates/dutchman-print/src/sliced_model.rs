@@ -357,6 +357,8 @@ pub(crate) fn plate_types(bytes: &[u8], plate: Option<u32>) -> Result<Vec<String
 /// when it names another.
 pub(crate) fn matches(printer: &Printer, bytes: &[u8], plate: Option<u32>) -> Result<bool, Error> {
     let mut comparison = Comparison::new(printer);
+    // A file that leaves this printer's build volume would be refused at preparation too.
+    comparison.track = crate::build_volume::Track::new(printer).map_err(Error::Refused)?;
     comparison.file(bytes, plate)?;
     Ok(comparison.found.is_some())
 }

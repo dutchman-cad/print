@@ -959,33 +959,7 @@ async fn create_in(
             .await
             .map_err(backend_error)?;
     }
-    let preview = if let Some(source) = estimate.preview {
-        use tokio::io::AsyncReadExt as _;
-        // A backend preview must never invalidate an already prepared job.
-        let target = dir.join("preview.png");
-        let copied = async {
-            let file = tokio::fs::File::open(source).await.ok()?;
-            if file.metadata().await.ok()?.len() > 16 << 20 {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            file.take((16 << 20) + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .ok()?;
-            if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return None;
-            }
-            tokio::fs::write(&target, bytes).await.ok()?;
-            Some(target)
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(2), copied)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
+    let preview = keep_preview(estimate.preview, &dir).await;
 
     let mut saved = app.saved.lock().await;
     if saved.len() >= 5000 {
@@ -1006,6 +980,34 @@ async fn create_in(
     drop(saved);
     checkpoint(app).await?;
     app.backend.job(id).await.map_err(backend_error)
+}
+
+/// Keeps a prepared job's preview image in its folder, or none when it cannot be read.
+async fn keep_preview(source: Option<PathBuf>, dir: &Path) -> Option<PathBuf> {
+    use tokio::io::AsyncReadExt as _;
+    let source = source?;
+    // A backend preview must never invalidate an already prepared job.
+    let target = dir.join("preview.png");
+    let copied = async {
+        let file = tokio::fs::File::open(source).await.ok()?;
+        if file.metadata().await.ok()?.len() > 16 << 20 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take((16 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .ok()?;
+        if bytes.len() > 16 << 20 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return None;
+        }
+        tokio::fs::write(&target, bytes).await.ok()?;
+        Some(target)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), copied)
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn preview(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response, Problem> {

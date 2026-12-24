@@ -469,3 +469,49 @@ async fn both_printers_are_read_again_right_before_the_other_one_prepares() {
     );
     assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
 }
+
+#[tokio::test]
+async fn the_second_printers_copy_has_its_own_review_and_preview() {
+    // Only the PNG signature, which is all that keeping a preview looks at.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (moonraker::Fake::new().await, moonraker::Fake::new().await);
+    let farm = real(dir.path(), vec![("a", a.config()), ("b", b.config())]);
+    let gcode = format!("; thumbnail begin 16x16 12\n; iVBORw0KGgo=\n; thumbnail end\n{GCODE}");
+    let first = farm.upload("a", &gcode).await;
+    let body = json!({"job":first,"target":"b"});
+    let (status, entry) = farm.post("/api/v1/queue", body).await;
+    assert_eq!(status, 201, "{entry}");
+    farm.clear("a").await;
+    farm.clear("b").await;
+    // The person reviews the first printer's job, and does not start it.
+    let ask = json!({"action":"start","printer":"a","job":first});
+    let (status, review) = farm.post("/api/v1/confirmations", ask).await;
+    assert_eq!(status, 201, "{review}");
+
+    let (status, asked) = farm.ask(&entry, "b").await;
+    assert_eq!(status, 201, "{asked}");
+    let path = format!("/api/v1/queue/{}/dispatch", entry["id"].as_str().unwrap());
+    let (status, reply) = farm.post(&path, json!({"confirmation":review["id"]})).await;
+    assert!(status >= 400, "{status} {reply}");
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+
+    let (status, job) = farm.post(&path, json!({"confirmation":asked["id"]})).await;
+    assert_eq!(status, 200, "{job}");
+    assert_eq!(job["printer"], "b");
+    let second = job["id"].as_str().unwrap();
+    assert_ne!(second, first);
+    let (status, _) = farm
+        .send(
+            Method::GET,
+            &format!("/api/v1/jobs/{second}/preview.png"),
+            "application/json",
+            Body::empty(),
+        )
+        .await;
+    assert_eq!(status, 200);
+    // In the new job's own folder, not borrowed from the first one.
+    let kept = dir.path().join(second).join("preview.png");
+    assert_eq!(std::fs::read(kept).unwrap(), PNG);
+    assert!(a.commands().await.is_empty());
+}

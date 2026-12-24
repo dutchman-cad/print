@@ -825,24 +825,28 @@ pub(super) async fn challenge(
             .map_err(internal)?
             .map_err(validation_error)?;
             let _run = app.runs.acquire().await.map_err(internal)?;
-            app.backend
+            let estimate = app
+                .backend
                 .prepare(&new_id, &path, &input.printer, options.clone())
                 .await
                 .map_err(backend_error)?;
-            Ok::<(), Problem>(())
+            Ok::<_, Problem>(keep_preview(estimate.preview, &dir).await)
         }
         .await;
-        if let Err(error) = preparation {
-            let _ = app.backend.forget(&new_id).await;
-            let _ = tokio::fs::remove_dir_all(&dir).await;
-            return Err(error);
-        }
+        let preview = match preparation {
+            Ok(preview) => preview,
+            Err(error) => {
+                let _ = app.backend.forget(&new_id).await;
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                return Err(error);
+            }
+        };
         app.saved.lock().await.insert(
             new_id.clone(),
             Saved {
                 options,
                 created: app.config.clock.now(),
-                preview: None,
+                preview,
                 files: None,
             },
         );

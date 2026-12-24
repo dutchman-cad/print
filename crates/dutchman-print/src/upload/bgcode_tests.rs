@@ -299,3 +299,30 @@ fn decoded_commands_pass_the_checks_of_text_gcode() {
     assert!(binary.starts_with(&expected), "{binary}");
     assert!(message(b"G28\n").starts_with(UNREADABLE));
 }
+
+/// A queued file is offered to another printer only when it stays inside that build volume.
+#[tokio::test]
+async fn another_printer_must_hold_a_sliced_file_in_its_build_volume() {
+    let moves = "G28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X200 E3\nM104 S0\n";
+    let dir = tempfile::tempdir().unwrap();
+    let text = dir.path().join("input.gcode");
+    std::fs::write(&text, format!("{moves}; printer_model = Example MK9\n")).unwrap();
+    let binary = dir.path().join("input.bgcode");
+    std::fs::write(&binary, make::file(moves)).unwrap();
+    for file in [text, binary] {
+        let mut printer = crate::config::Printer {
+            id: "b".into(),
+            model: "Example MK9".into(),
+            ..Default::default()
+        };
+        let options = crate::backend::Options::default();
+        let fits = |printer: &crate::config::Printer| {
+            let (file, options, printer) = (file.clone(), options.clone(), printer.clone());
+            async move { crate::sliced_fit::check(&file, &options, &printer, |_, _| Ok(())).await }
+        };
+        fits(&printer).await.unwrap();
+        printer.build_volume = Some(vec![180.0, 180.0, 180.0]);
+        let error = fits(&printer).await.unwrap_err().to_string();
+        assert!(error.contains("extrudes at X 200 mm"), "{error}");
+    }
+}

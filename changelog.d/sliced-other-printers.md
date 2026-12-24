@@ -5,3 +5,4 @@
   what is missing; set the new `setup` and `plate_type` where a printer cannot report it.
 - Each printer prepares and checks the file again, and starts only with your own confirmation. A
   file that names no printer model stays with its printer.
+- A job that the queue prepares for another printer now has its own preview image.
