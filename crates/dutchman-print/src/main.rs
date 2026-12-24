@@ -501,6 +501,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     } = args.command
     {
         let _server_lock = server_lock(&data_dir)?;
+        let farm_page = config.server.farm_page;
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -522,6 +523,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1028,6 +1030,7 @@ async fn real_commands(
             return stop_without_state(cmd, config, data).await;
         }
     }
+    let farm_page = config.server.farm_page;
     let backend = if matches!(cmd, Command::Serve { .. }) {
         dutchman_print::printers::Printers::new(config)?
     } else {
@@ -1053,7 +1056,7 @@ async fn real_commands(
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), data, &state).await;
+    let result = real_command(cmd, backend.clone(), data, &state, farm_page).await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1100,6 +1103,7 @@ async fn real_command(
     backend: Arc<dutchman_print::printers::Printers>,
     data: &Path,
     state: &Path,
+    farm_page: bool,
 ) -> Result<(), CliError> {
     if let Command::Printers { json } = cmd {
         if data.exists() {
@@ -1172,6 +1176,7 @@ async fn real_command(
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

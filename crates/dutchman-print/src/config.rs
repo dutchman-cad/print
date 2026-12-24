@@ -19,6 +19,21 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    #[serde(default)]
+    pub server: Server,
+}
+
+/// Settings for `serve`.
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Server {
+    /// Show the read-only farm page in a browser.
+    pub farm_page: bool,
+}
+impl Default for Server {
+    fn default() -> Self {
+        Self { farm_page: true }
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -249,6 +264,11 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     let Ok(value) = text.parse::<toml::Table>() else {
         return Ok(());
     };
+    if let Some(server) = value.get("server") {
+        if server.clone().try_into::<Server>().is_err() {
+            return Err("The [server] table takes only farm_page, which is true or false. See docs/print.md.".into());
+        }
+    }
     let Some(printers) = value.get("printers").and_then(toml::Value::as_array) else {
         return Ok(());
     };

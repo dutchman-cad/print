@@ -216,6 +216,7 @@ async fn simulated_backend_slices_when_enabled() {
         slicer: Some(config(&dir, "prusaslicer")),
         slicers: Default::default(),
         printers: vec![printer()],
+        server: Default::default(),
     };
     let backend = dutchman_print::simulated::Simulated::new(
         cfg,
@@ -474,6 +475,7 @@ G1 X0
         slicer: Some(slicer),
         slicers: Default::default(),
         printers: vec![p],
+        server: Default::default(),
     };
     let backend = dutchman_print::simulated::Simulated::new(
         cfg,
@@ -646,6 +648,7 @@ async fn stop_on_another_printer_answers_while_slicing() {
                 slicer: Some(cfg),
                 slicers: Default::default(),
                 printers: vec![printer(), other],
+                server: Default::default(),
             },
             Arc::new(dutchman_print::simulated::SystemClock::default()),
         )
@@ -765,6 +768,7 @@ async fn odd_estimates_do_not_block_prepare_or_stop() {
             slicer: Some(config(&dir, "prusaslicer")),
             slicers: Default::default(),
             printers: vec![printer()],
+            server: Default::default(),
         };
         let backend = dutchman_print::simulated::Simulated::new(cfg, Arc::new(FixedClock)).unwrap();
         let estimate = backend

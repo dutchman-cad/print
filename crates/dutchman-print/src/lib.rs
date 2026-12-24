@@ -37,6 +37,7 @@ pub mod confirmation;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;
+mod farm_page;
 pub mod history;
 mod history_pending;
 pub mod init;

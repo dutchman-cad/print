@@ -271,6 +271,11 @@ pub trait Backend: Send + Sync {
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.job(job).await?.printer) })
     }
+    /// The service's own job behind this live report, for its name and preview. Answers from
+    /// memory without waiting, because Stop needs the printer list too.
+    fn tracked_job(&self, _live: &Printer) -> Option<String> {
+        None
+    }
     fn job<'a>(&'a self, job_id: &'a str) -> Reply<'a, Job>;
     /// Release expired job state as well as its files.
     fn forget<'a>(&'a self, job_id: &'a str) -> Reply<'a, ()>;

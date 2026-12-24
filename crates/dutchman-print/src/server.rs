@@ -58,6 +58,8 @@ pub struct ServerConfig {
     pub clearance_interval: Duration,
     pub clearance_expiry: Duration,
     pub confirmation_ttl: Duration,
+    /// Serve the read-only farm page at `/` and `/farm`.
+    pub farm_page: bool,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -69,6 +71,7 @@ impl Default for ServerConfig {
             clearance_interval: Duration::from_secs(5),
             clearance_expiry: Duration::from_secs(900),
             confirmation_ttl: Duration::from_secs(60),
+            farm_page: true,
         }
     }
 }
@@ -243,6 +246,10 @@ pub fn router_with_shutdown(
     spawn_expiry(&app);
     let router = Router::new()
         .route("/healthz", get(health))
+        .route("/", get(crate::farm_page::page))
+        .route("/farm", get(crate::farm_page::page))
+        .route("/farm.js", get(crate::farm_page::script))
+        .route("/farm.css", get(crate::farm_page::style))
         .route(
             "/api/v1/queue",
             get(queue::list)
@@ -280,6 +287,7 @@ pub fn router_with_shutdown(
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(hardening::security_headers))
+        .layer(middleware::from_fn(crate::farm_page::policy))
         .with_state(app);
     (router, safety)
 }
@@ -368,6 +376,13 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             )
                 .into_response();
         }
+    }
+    // The page needs none of the saved files, so it opens even when they cannot be read.
+    if crate::farm_page::owns(request.uri().path()) {
+        return match crate::farm_page::blocked(request.headers(), &app.config) {
+            Some(response) => response,
+            None => next.run(request).await,
+        };
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -613,8 +628,14 @@ fn printer_reports(
     printers
         .into_iter()
         .map(|printer| {
+            let tracked = app.raw.tracked_job(&printer);
             serde_json::to_value(printer)
-                .map(|report| with_save_health(app, report))
+                .map(|mut report| {
+                    if let (Some(id), Some(object)) = (tracked, report.as_object_mut()) {
+                        object.insert("tracked_job_id".into(), id.into());
+                    }
+                    with_save_health(app, report)
+                })
                 .map_err(internal)
         })
         .collect::<Result<Vec<_>, _>>()
