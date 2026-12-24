@@ -387,6 +387,9 @@ impl Backend for Simulated {
             match crate::safety::read_state(path).await {
                 Ok(bytes) => self.restore_bytes(path, &bytes, true).map_err(Error::Failed),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) if crate::safety::is_slow(&err) => {
+                    Err(Error::Failed(crate::safety::SLOW_READ.into()))
+                }
                 Err(_) => Err(Error::Failed("Cannot read simulated jobs. Check the private data folder and restore a valid backup.".into())),
             }
         })

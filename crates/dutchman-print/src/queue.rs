@@ -117,6 +117,7 @@ pub(super) async fn load(app: &App) -> Result<Vec<Entry>, Problem> {
     match crate::safety::read_state(&app.config.storage.data_dir.join("queue.json")).await {
         Ok(bytes) => parse_queue(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if crate::safety::is_slow(&e) => Err(slow_read()),
         Err(_) => Err(queue_error()),
     }
 }

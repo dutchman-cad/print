@@ -1319,6 +1319,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Proxy reply is too large. Check proxy configuration. | Check `sent` |
 | Proxy requires authentication. Check proxy credentials. | Check `sent` |
 | Queue a prepared, ready service job. | Check `sent` |
+| Reading the saved jobs takes too long. Check the disk with the private data folder. | Check `sent` |
 | Some parts may not fit on the bed of the printer preset, or may be too thin to print. Move the parts closer together, print them separately, or choose a larger printer. | Check `sent` |
 | Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again. | Check `sent` |
 | Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | Check `sent` |
