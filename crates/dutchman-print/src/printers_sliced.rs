@@ -97,6 +97,8 @@ impl Printers {
         } else if let Some(client) = self.duet.get(printer) {
             let snapshot = client.snapshot().await?;
             let info = client.review().await?;
+            // The board and its version, but not `config.g` and the macros.
+            facts.needs_setup = true;
             facts.firmware = client.firmware().await?;
             facts.reported_bed = info.get("volume").cloned();
             (crate::duet::ready(&snapshot).is_ok(), info)
@@ -112,6 +114,8 @@ impl Printers {
             let client = self.client(printer)?;
             client.snapshot().await?;
             let info = self.review_info(client).await?;
+            // Versions, but none of the settings kept on the printer.
+            facts.needs_setup = true;
             facts.firmware = named_values(&[
                 ("firmware version", info.pointer("/version/firmware")),
                 ("PrusaLink version", info.pointer("/version/server")),

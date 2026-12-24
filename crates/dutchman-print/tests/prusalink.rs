@@ -3315,6 +3315,14 @@ async fn a_changed_build_volume_needs_a_new_review() {
 mod twin;
 
 #[tokio::test]
+async fn a_shared_file_waits_until_both_printers_have_a_setup_name() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    for named in [0, 1] {
+        twin::waits_without_setup(twin::pair(a.config(), b.config()), named).await;
+    }
+}
+
+#[tokio::test]
 async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
     async fn changes(f: &Fake) -> usize {
         let machine = f.shared.machine.lock().await;

@@ -78,7 +78,7 @@ pub struct Printer {
     /// The lowest X and Y of the bed, when that is not 0, 0: negative halves for a centered origin.
     pub build_volume_origin: Option<Vec<f64>>,
     /// The person's word that printers with the same name here have the same firmware and settings,
-    /// for printers that cannot report their firmware version.
+    /// for printers that do not report all of them: every kind but Moonraker.
     pub setup: Option<String>,
     /// The build plate on the printer, as sliced files name it, such as `Textured PEI Plate`.
     pub plate_type: Option<String>,

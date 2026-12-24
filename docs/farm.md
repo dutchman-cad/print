@@ -198,15 +198,16 @@ printers and the same. Nothing is guessed: what is missing is named, and the ent
 | Bed | `build_volume` and `build_volume_origin` set for both, or the size both printers report (Klipper, OctoPrint, Duet, Repetier-Server). Reported sizes must agree |
 | Plate type | `plate_type` set for both, such as `plate_type = "Textured PEI Plate"`. If the file names one, it must be the same |
 | Filament | a Bambu reports what is loaded; every other printer needs the same `filament_profile` |
-| Firmware | what the printer reports, below |
+| Firmware and its settings | what the printer reports, and the same `setup` for both on every kind but Moonraker, below |
 
-For the firmware, Print compares the version and the material unit of PrusaLink; the Klipper and
-controller firmware versions, motion limits, extruder sizes, firmware retraction, arcs, and macros
-of Moonraker; and the board and firmware of a Duet. Calibration such as offsets, pressure advance,
-and mesh is not compared, and neither are temperatures.
+For Klipper (Moonraker), Print compares the Klipper and controller firmware versions and every
+setting that Klipper reports, macros included. Only wiring and ports, temperatures, and calibration
+are left out: offsets, meshes, pressure advance, input shaping, and the like. Any other section that
+only one printer has keeps them apart.
 
-OctoPrint, Repetier-Server, and Bambu printers do not report a firmware version that Print reads.
-For these, say it once: add the same line, such as `setup = "shelf-a"`, to the `[[printers]]`
+No other kind reports all of its firmware settings. Print compares what there is, such as the
+version and the material unit of PrusaLink and the board and firmware of a Duet. For the rest, such as
+`config.g`, say it once: add the same line, such as `setup = "shelf-a"`, to the `[[printers]]`
 entry of both printers, only when you know that they have the same firmware with the same
 settings.
 

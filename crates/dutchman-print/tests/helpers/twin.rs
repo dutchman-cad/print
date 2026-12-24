@@ -71,8 +71,9 @@ async fn post(app: &Router, path: &str, body: Value) -> (u16, Value) {
     .await
 }
 
-/// Adds the file for `test`, queues it for any printer, and takes every step up to Dispatch.
-pub async fn offer(config: Config) -> Offered {
+/// Adds the file for `test`, queues it for this target, and says that the bed of `twin` is
+/// clear. Returns the entry and what the queue proposes for it.
+async fn queued(config: Config, target: &str) -> (Router, String, Value, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut settings = dutchman_print::ServerConfig::default();
     settings.storage.data_dir = dir.path().into();
@@ -81,7 +82,7 @@ pub async fn offer(config: Config) -> Offered {
     let path = "/api/v1/jobs?printer=test&name=part.gcode";
     let (status, job) = send(&app, Method::POST, path, "text/x.gcode", GCODE.into()).await;
     assert_eq!(status, 201, "{job}");
-    let body = json!({"job":job["id"],"target":"any"});
+    let body = json!({"job":job["id"],"target":target});
     let (status, entry) = post(&app, "/api/v1/queue", body).await;
     assert_eq!(status, 201, "{entry}");
     let entry = entry["id"].as_str().unwrap().to_owned();
@@ -95,7 +96,25 @@ pub async fn offer(config: Config) -> Offered {
     let (status, proposals) =
         send(&app, Method::GET, path, "application/json", String::new()).await;
     assert_eq!(status, 200, "{proposals}");
-    assert_eq!(proposals[0]["printer"], "twin", "{proposals}");
+    (app, entry, proposals[0].clone(), dir)
+}
+
+/// A kind that does not report all of its settings: the file waits unless both have a `setup`.
+/// Only the first `named` printers keep theirs.
+#[allow(dead_code)] // Not every kind needs it.
+pub async fn waits_without_setup(mut config: Config, named: usize) {
+    for printer in config.printers.iter_mut().skip(named) {
+        printer.setup = None;
+    }
+    let (_app, _, proposal, _dir) = queued(config, "twin").await;
+    let reason = proposal["reason"].as_str().unwrap();
+    assert!(reason.contains("the firmware setup of printer"), "{reason}");
+}
+
+/// Adds the file and takes every step up to Dispatch.
+pub async fn offer(config: Config) -> Offered {
+    let (app, entry, proposal, dir) = queued(config, "any").await;
+    assert_eq!(proposal["printer"], "twin", "{proposal}");
     let path = format!("/api/v1/queue/{entry}/confirmations");
     let (status, asked) = post(&app, &path, json!({"printer":"twin"})).await;
     assert_eq!(status, 201, "{asked}");

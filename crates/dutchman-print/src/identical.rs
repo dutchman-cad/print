@@ -27,7 +27,7 @@ pub(crate) struct Facts {
     pub(crate) filament: Option<String>,
     /// Firmware versions and settings the printer reports, by the name a person knows them by.
     pub(crate) firmware: BTreeMap<String, Value>,
-    /// The printer cannot report its firmware version, so a person's `setup` stands for it.
+    /// The printer does not report all of its firmware settings, so a person's `setup` stands for it.
     pub(crate) needs_setup: bool,
     pub(crate) setup: Option<String>,
     pub(crate) plate_type: Option<String>,

@@ -47,6 +47,7 @@ mod history_export;
 mod history_pending;
 mod identical;
 pub mod init;
+mod klipper_settings;
 pub mod log_file;
 mod log_limit;
 pub mod moonraker;

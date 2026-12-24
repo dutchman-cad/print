@@ -65,6 +65,8 @@ fn real(dir: &Path, printers: Vec<(&str, Config)>) -> Farm {
         // The other kinds report no filament, so it is what the configuration says.
         printer.filament_profile = Some("PLA".into());
         printer.nozzle_type = Some("brass".into());
+        // What a Duet does not report.
+        printer.setup = Some("shelf".into());
         printer.plate_type = Some("Textured PEI Plate".into());
         if printer.model == "Test model" {
             printer.model = "MINI".into();
@@ -448,6 +450,21 @@ async fn another_firmware_or_an_unread_source_is_never_taken_as_identical() {
         reason.contains("their firmware version of mcu differs"),
         "{reason}"
     );
+    assert_eq!(farm.ask(&entry, "b").await.0, 409);
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_klipper_setting_that_changes_the_print_keeps_printers_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (moonraker::Fake::new().await, moonraker::Fake::new().await);
+    b.shared.machine.lock().await.settings["safe_z_home"] =
+        json!({"home_xy_position": [125.0, 105.0]});
+    let farm = real(dir.path(), vec![("a", a.config()), ("b", b.config())]);
+    let entry = farm.add("a", "b").await;
+    farm.clear("b").await;
+    let reason = farm.proposals().await.remove(0);
+    assert!(reason.contains("[safe_z_home]"), "{reason}");
     assert_eq!(farm.ask(&entry, "b").await.0, 409);
     assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
 }
