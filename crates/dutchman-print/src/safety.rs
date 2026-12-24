@@ -1719,7 +1719,6 @@ impl Backend for Safety {
     }
 }
 
-/// A job the backend no longer knows. Its history record already holds the rest.
 /// A restored print's Start time, and when this run first looked for it.
 type Awaiting = (String, std::time::Duration);
 
@@ -1728,6 +1727,7 @@ const UNRESOLVED_DAYS: i64 = 7;
 // An older one still waits this long in each run, as a computer often starts before its network.
 const UNRESOLVED_GRACE: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// A job the backend no longer knows. Its history record already holds the rest.
 fn ended_job(id: &str, state: JobState) -> Job {
     Job {
         id: id.into(),

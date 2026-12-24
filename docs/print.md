@@ -966,7 +966,8 @@ answers, also after more restarts. For a print that finished while its printer c
 read, the end time and duration are those of when Print saw the answer. A single
 `unresolved_after_restart` record is written instead when the printer answers but the job
 cannot be matched, or when the printer still cannot be read seven days after Start (and at
-least ten minutes after the current run first looked). This does not change tracked machine
+least ten minutes after the current run first looked). A Bambu job that was last seen printing
+stays pending until its printer answers, however long that takes. This does not change tracked machine
 state, authorize a control, or retry Start. Known active jobs stay tracked through normal
 service expiry until a terminal outcome is observed.
 
