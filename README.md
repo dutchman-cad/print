@@ -19,9 +19,10 @@ Not released yet. Tested against simulated printers.
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.
-2. Write a config for your printer. `init` asks for the printer type, its address, and any
-   key, password, or access code, then writes a private config file. It contacts nothing,
-   except to read a Bambu printer's certificate when you ask for it.
+2. Write a config for your printer. `init` asks for the printer type, its address, any
+   key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, or CuraEngine),
+   then writes a private config file. It contacts nothing, except to read
+   a Bambu printer's certificate when you ask for it.
 
    ```sh
    dutchman-print init
@@ -91,6 +92,9 @@ listing, moving, removing, proposing, and dispatching jobs, as readable text or 
 reserve their printers until their entries leave the queue. See
 [Print farm queue](docs/print.md#print-farm-queue), or follow the
 [print farm guide](docs/farm.md).
+
+The service can also run a program of yours when a print ends or a printer needs
+attention; see [Notifications](docs/print.md#notifications).
 
 ## Build from source
 

@@ -314,8 +314,9 @@ upload; a missing value is refused. Start uploads a uniquely named file with a C
 `err` and the listed size, deletes failed or uncertain uploads before returning an error, saves
 the attempt, and sends `M32` once. Pause (`M25`), resume (`M24`), and cancel require the live
 file this companion started. Cancel and Stop send `M0`, which cancels only a paused job, so a
-running job is first paused with `M25` and that pause confirmed for up to 10 seconds; an
-unconfirmed pause does not send `M0`. Waits otherwise match Moonraker. Login uses `rr_connect`
+running job (including one in `changingTool` or `resuming`) is first paused with `M25`; an
+unconfirmed pause does not send `M0`. Stop and Cancel must send `M0` within four seconds of
+confirmation, so the wait for the pause ends there. Waits otherwise match Moonraker. Login uses `rr_connect`
 with a session key; an expired session is renewed, but G-code refused with 401 is not resent.
 Standalone firmware does not report how a file ended: a companion cancellation yields
 `cancelled`, a halt `failed`, and other endings `ended`. See
@@ -633,11 +634,13 @@ For example, plain-text `history` output for two unresolved records is:
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
 service checkpoints. History uses it only for a matching cancelled file execution
-started before the receipt. Missing or damaged receipts do not block actions.
+started before the receipt. History reads also reconcile archived `cancelled` entries whose end time falls between the Stop request and successful receipt, before filtering, CSV export or summary counting. This retains one entry even if the service polled before the CLI saved its receipt. Older receipts without a request time continue to match pending jobs only. Missing or damaged receipts do not block actions.
 `ended` means the execution ended with an [unresolved](print.md#words-used-here) outcome.
-`unresolved_after_restart` means an attempted job could not be reconciled during a bounded
-startup read (including a missing expired snapshot), except that a tracked job already
-marked `stopped` keeps that outcome and gets a history record even if its snapshot expired.
+`unresolved_after_restart` means Print lost track of an attempted job around a restart: the
+printer answered but the job could not be matched (including a missing expired snapshot), or
+the printer still could not be read [seven days after Start](print.md#print-history). A job
+that is only out of reach stays pending. A tracked job already marked `stopped` keeps that
+outcome and gets a history record even if its snapshot expired.
 The unresolved outcome does not assert success, alter machine state, or permit retries.
 A refused Stop does not mark a job `stopped`. Each execution, keyed by printer id, job id, and start time, contributes at most one history record;
 repeated reads and restarts do not duplicate it. History begins with jobs prepared after
@@ -727,8 +730,9 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For cancel, Stop, pause, and resume, progress and detail may advance; state, live identity,
-live name, and optional live file path must still match.
+For cancel, Stop, pause, and resume, progress and detail may advance; live identity, live name,
+and optional live file path must still match. The state must match too, except for Stop: the same
+job can still be stopped after it goes from heating to printing, or pauses.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report [`sent: false`](#how-the-service-knows-nothing-was-sent) in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -740,7 +744,12 @@ challenges and reused header values also return 409 with
 `This confirmation is no longer available. Ask for a new confirmation.` Issuance can refuse with
 `This action is not possible now. Read fresh status and check bed clearance.`,
 `This job has no saved review. Prepare and review the job again.`, or `Resolve Bambu alerts before starting: {detail}.`
-(the last message includes the safe alert detail). Obtain a new challenge and confirmation;
+(the last message includes the safe alert detail). A Stop review with no live job to name
+returns 409 with `"sent": false` and one of
+`No print job is running on this printer. Nothing was sent.`,
+`This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.`, or
+`The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.`
+Obtain a new challenge and confirmation;
 never automatically repeat Start after an [uncertain](print.md#words-used-here) result.
 
 The private data folder durably stores challenges and consumed ids until their expiry and
@@ -1004,6 +1013,7 @@ the printer and read fresh status before doing anything else. Do not start the p
 
 | Message or template | What may have reached the printer |
 |---|---|
+| A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls. | The command |
 | Cancel reply was lost. Read fresh status to reconcile the job; the command will not be repeated. | The command |
 | Dispatch was already attempted. Read the tracked job and reconcile its outcome; never retry automatically. | The command |
 | Duet command is not confirmed after waiting. Read fresh status to reconcile the pending outcome; do not repeat the command. | The command |
@@ -1132,6 +1142,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | No matching live job for this command. Read status to reconcile the printer. | Nothing was sent |
 | No matching live job or readiness is unknown. Read fresh status to reconcile the printer. | Nothing was sent |
 | No matching tracked job. Read status to reconcile the printer. | Nothing was sent |
+| No print job is running on this printer. Nothing was sent. | Nothing was sent |
 | No printing module is installed, so this machine is not a printer right now. | Check `sent` |
 | Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again. | Nothing was sent |
 | OctoPrint connection, build volume, nozzle, or server version is missing. Review its configuration. | Check `sent` |
@@ -1250,9 +1261,15 @@ does not say so, it adds “Nothing happened at the printer.”
 | The printer has no active job. Read fresh status before another action. | Nothing was sent |
 | The printer is busy or its readiness is unknown. Check printer status before starting. | Check `sent` |
 | The file has no nozzle diameter, so it cannot be checked. In the slicer's start G-code, add the comment line ; nozzle_diameter = 0.4, with the size the file is sliced for. Then export the file again. | Check `sent` |
+| The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls. | Nothing was sent |
+| The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to. | Nothing was sent |
+| The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls. | Nothing was sent |
 | The printer reports a different mainboard than mainboard_id. Check the configured host. | Check `sent` |
 | The proposed printer changed. Ask for a new queue confirmation. | Check `sent` |
 | The right-aligned-five convention supports at most four filaments and slots 0–3. | Check `sent` |
+| The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls. | Nothing was sent |
+| The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls. | Nothing was sent |
+| The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status. | Nothing was sent |
 | The running job could not be identified. Read fresh status before Stop. | Nothing was sent |
 | The service restarted. Ask for a new confirmation. | Check `sent` |
 | The simulated {action} was not sent. Read fresh status before another action. | Nothing was sent |
@@ -1275,6 +1292,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | This is not text G-code. Binary G-code (.bgcode) is not supported yet, because Print cannot read its commands to check them. In PrusaSlicer, open Preferences, turn off \"Use binary G-code when the printer supports it\", slice again, and export the .gcode file. | Check `sent` |
 | This job has already ended. Read fresh status before another action. | Nothing was sent |
 | This job is already queued. | Check `sent` |
+| This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls. | Nothing was sent |
 | This printer does not support this action. Choose a supported control. | Check `sent` |
 | This printer does not support {action}. Choose a supported control. | Nothing was sent |
 | This sliced 3MF has several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: {plates}. | Check `sent` |
@@ -1295,7 +1313,15 @@ does not say so, it adds “Nothing happened at the printer.”
 | Waiting for fresh Elegoo status. | Check `sent` |
 
 <!-- not-sent-boundaries
+backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
+backend.rs 5dd14acc96d896411b9c1957e90bc40b546f61fde86f28c175bce926d786d8e8
+backend.rs 65f8e20484e326b225479673b188b4ebe494b11e8dd7acc505661d7dd9085716
+backend.rs 6b6b346d257d068b784072bf6c6cb948794c37ccf0b59df01ae59b46a746a47a
+backend.rs 96de41ddb35495fe35803e0911c7181e254dca16aa848a282bc94ddae52c808f
+backend.rs 9f47d2a0c81981e4242441e52a6883a1ce303e90e4f37161e9d05b61ceb48da0
+backend.rs ac666a0cf9a9b4d5fe221806302e1d744b71afc129e9aac2b3521210e1df8b16
+backend.rs c493038b05118257194551abbbca1c8e1b83beb1cb7b8b7e020bc51a6ea0093e
 backend.rs cde62a3e94275795c83759b18fdba9eeecec9fdbcb4774c86c620071aef958cd
 backend.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
 bambu.rs 1628b72b25203162bf31429610b650f6e0a957ba2b3092e0d3e38f1f80c7a71e
@@ -1485,9 +1511,10 @@ printers_duet.rs 81f87023a15a4a8bdbf320c8d6cc99ee0714b24b28558d5ae91a62e570cb882
 printers_duet.rs a6d9cfb5554c8dbcc85f9da6669a6e635f270e6c58ff14fc8ddab3141b90c2ae
 printers_duet.rs aa0286dba53d6166282f5551cb0ae3f7102aa4931f62631eb09129bb86ae2338
 printers_duet.rs b465b7afbd58dbe388e52858a09be06ba6c8f8ad97faf16ce2c2aa70064c6205
-printers_duet.rs c556d32398e31ace35e27cab9ba2aab7bff2e9e853121a7b5dd5f612ad6bd7b7
-printers_duet.rs c968ef7e26f27a5f38919779b6f3f4a6bd240224417508fee833a3ab28375d54
+printers_duet.rs ce0440634a78380e61fcee5efae08db8f10c70532cfb7d1582fefa5dc46f6d01
+printers_duet.rs db2c11bde596e43b936308b14f5dbe6ef865f53371cc7612daeaab75ce003599
 printers_duet.rs eb241deee9be76301093bbad0cf8ecd4004a7948ef9acd5f0b39a733f14d68e8
+printers_duet.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 printers_repetier.rs 0861b726353b66236c60e7a2a6792156a9490e64a67b321c6fdf89c50936b4c0
 printers_repetier.rs 1fcecbd229cf17838dd03689b72a658031920c860ff2322d2992816c232a9816
 printers_repetier.rs 2668b31029c4e0d4dcf1be8c98cd7a153b7292aa48cc368b19e11418859775a0
@@ -1600,11 +1627,29 @@ end-not-sent-boundaries -->
 `POST /api/v1/printers/{id}/stop` stops the freshly challenged live execution, including
 work started from a printer screen or another client. Request a `stop` challenge without
 `job`; show its summary including the live name, identity, state and progress. Stop is
-available in printing, paused and attention, requires no bed acknowledgement, and withdraws
+available in printing, paused, attention, busy and error when `job_id` names a live job. The
+summary says when the job's name is not known. An identity kept from a job that already ended
+is not a live job; on Moonraker, a busy or error state whose history record is no longer
+`in_progress` has `job ended` added to `detail`. A PrusaLink `ERROR` with a job id can still be
+stopped, because the printer may still hold that job.
+
+Stop is also refused, with `"sent": false` and nothing sent, while a Duet is `cancelling`,
+`simulating`, `starting` or `updating`, or OctoPrint is copying a file. The message says which:
+
+- `The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls.`
+- `The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls.`
+- `The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls.`
+- `The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status.`
+- `The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to.`
+
+Stop requires no bed acknowledgement, and withdraws
 clearance even if its result is [uncertain](print.md#words-used-here). Identity or name replacement refuses the
 command; progress changes are allowed. The backend rechecks the identity before sending.
-Success returns fresh Printer JSON and updates a matching tracked job to its confirmed
-outcome. External jobs are not added to the prepared-job list.
+Success returns fresh Printer JSON and, where Print stops a tracked job through that job's own
+Cancel, updates it to its confirmed cancellation. On Duet, OctoPrint and Moonraker while busy
+or in error, Stop does not change the tracked job: a later read of the job records what the
+printer then reports (`ended` on Duet, `failed` on OctoPrint, `cancelled` on Moonraker). Reading
+a job never removes its staged file. External jobs are not added to the prepared-job list.
 
 PrusaLink addresses the live job ID; OctoPrint cancels only the same live origin/file path;
 Moonraker requires the same history execution and filename; Bambu requires the same
