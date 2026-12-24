@@ -417,7 +417,7 @@ async fn only_sliced_files_are_taken_and_refusals_say_what_to_do() {
             "part.gcode",
             b"GCDE\x01",
             400,
-            "Binary G-code (.bgcode) is not supported yet",
+            "For a PrusaLink printer, name the file .bgcode",
         ),
         (
             TWIN_KEY,
@@ -667,7 +667,7 @@ fn the_real_service_answers_refusals_after_the_whole_file_and_never_shows_a_key(
         &form("part.gcode", GCODE.as_bytes()),
     );
     assert!(good.starts_with("HTTP/1.1 201"), "{good}");
-    // Refused by its name, long before the file ends.
+    // Zeros are not binary G-code, and the answer comes after the whole file.
     let large = send(
         TWIN_KEY,
         "POST",
@@ -675,7 +675,10 @@ fn the_real_service_answers_refusals_after_the_whole_file_and_never_shows_a_key(
         &form("part.bgcode", &vec![0; 8 << 20]),
     );
     assert!(large.starts_with("HTTP/1.1 400"), "{large}");
-    assert!(large.contains("Binary G-code (.bgcode)"), "{large}");
+    assert!(
+        large.contains("does not start as binary G-code does"),
+        "{large}"
+    );
     drop(running);
     for text in [wrong, good, large] {
         seen.push_str(&text);
