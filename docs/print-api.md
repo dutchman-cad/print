@@ -1418,8 +1418,8 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
-| Send this request with Content-Type: application/json, or without a body. | **Nothing was sent** |
-| Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | **Nothing was sent** |
+| Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
+| Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
 
 <!-- not-sent-boundaries
