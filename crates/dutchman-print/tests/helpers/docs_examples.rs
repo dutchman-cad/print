@@ -15,22 +15,22 @@ const FRAGMENTS: &[(usize, &str, &str)] = &[
         "Names for already sliced files belong inside a printer entry",
     ),
     (
-        5,
+        6,
         "[[printers]]",
         "Simulation scenarios are appended to the simulated configuration",
     ),
     (
-        7,
+        8,
         "[[printers]]",
         "MK3S entry is appended to the PrusaLink configuration",
     ),
     (
-        10,
+        11,
         "# Map every project filament",
         "Start profile belongs inside a Bambu printer entry",
     ),
     (
-        12,
+        13,
         "[[printers]]",
         "U1 entry is appended to the Moonraker configuration",
     ),
