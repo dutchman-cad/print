@@ -127,14 +127,18 @@ async fn rejects_filename_injection_and_empty_bytes_before_connecting() {
 #[tokio::test]
 async fn slow_progress_succeeds_and_missing_completion_deletes_file() {
     let fake = Fake::new(false, false, 4).await;
+    // Longer than a busy computer pauses, and shorter than the whole upload.
+    let idle = Duration::from_millis(1500);
+    let began = std::time::Instant::now();
     let result = upload_with_idle(
         &fake.config,
         "test.gcode.3mf",
         &vec![1; 16 << 20],
-        Duration::from_millis(500),
-        Duration::from_millis(1000),
+        idle,
+        Duration::from_millis(3000),
     )
     .await;
+    assert!(began.elapsed() > idle, "{:?}", began.elapsed());
     assert!(
         result.is_ok(),
         "{result:?}; received {} bytes",
