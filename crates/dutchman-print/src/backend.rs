@@ -399,6 +399,23 @@ pub trait Backend: Send + Sync {
     fn job_summaries<'a>(&'a self, _ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
         Box::pin(async { Ok(HashMap::new()) })
     }
+    /// Those of these jobs that are prepared and were never started, by id, as stored: no
+    /// printer is read. Others are left out. A back end that keeps more than a job's state, or
+    /// that asks a printer for it, must answer this itself.
+    fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
+        Box::pin(async move {
+            let mut waiting = HashMap::new();
+            for id in ids {
+                match self.job(id).await {
+                    Ok(job) if job.state == JobState::Ready => {
+                        waiting.insert((*id).to_owned(), job);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(waiting)
+        })
+    }
     /// Resolve a stored job's printer without reading machine status.
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.job(job).await?.printer) })

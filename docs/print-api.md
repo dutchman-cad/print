@@ -19,6 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
+| `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
@@ -101,7 +102,8 @@ zip with a regular `3D/*.model` part. Servers bound entry counts and actual expa
 and refuse paths outside the extraction folder. Dutchman Print defaults to 200 MiB of
 uploaded file bytes, 5,000 zip entries, and 2 GiB expanded bytes. Unsupported media types
 return 415 with a message naming the accepted forms. Uploads are streamed to private job
-storage and removed on failure.
+storage and removed on failure, also when the connection is lost. A folder left because the
+service itself was ended mid-upload is removed at its next start.
 
 An STL has no units or print settings. Millimetres are assumed, and the settings come from
 the slicer's presets. The prepared job says so in `estimate.note`, and so does the summary of
@@ -131,6 +133,41 @@ one. `estimate.note`, and so the summary of the Start confirmation, names the pl
 its plate for its queue copies and after a restart. It returns 409 when the file has no such plate,
 or has several and `plate` is missing, listing the plate numbers, and when `plate` comes with anything but an already sliced 3MF
 for a Bambu printer. It returns 400 when `plate` is not a whole number from 1.
+
+## List waiting jobs
+
+`GET /api/v1/jobs` lists the jobs that are prepared and wait for a person: state `ready`, never
+started, and not expired. It is how to find a job when its id was not kept. It takes one optional
+query field, `printer`, a printer ID; other fields are refused with 400, and an unknown printer has
+no jobs. It needs the same sign-in as the other routes. It reads stored jobs only: it contacts no
+printer and saves nothing.
+
+### Waiting job list fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `jobs` | array | At most 100 waiting jobs, newest first; each has the fields below |
+| `more` | boolean | `true` when more jobs wait than are listed |
+
+### Waiting job fields
+
+The [job fields](#job-json-and-states), and:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Job id |
+| `printer` | string | Printer ID the job was prepared for |
+| `name` | string | Display name |
+| `state` | string | Always `ready` here |
+| `estimate` | object | As in [Estimate fields](#estimate-fields) |
+| `detail` | string | Optional; as in a job |
+| `progress` | number or null | As in a job |
+| `seconds_left` | nonnegative integer or null | As in a job |
+| `added_at` | nonnegative integer | When the job was added, Unix seconds |
+| `expires_at` | nonnegative integer | Optional; until when the job is kept, Unix seconds. Absent for a queued job, which stays while its entry does |
+| `queued` | boolean | `true` when a [queue](#print-farm-queue) entry holds the job. Start it through the queue; the job's own start route refuses it |
+
+A job prepared for another printer by a queue confirmation is not listed beside the entry's own job.
 
 ## Printer JSON
 
@@ -1207,6 +1244,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Proxy reply is too large. Check proxy configuration. | Check `sent` |
 | Proxy requires authentication. Check proxy credentials. | Check `sent` |
 | Queue a prepared, ready service job. | Check `sent` |
+| Someone already tried to start or cancel this job, so it cannot be queued. Check the printer. If you need another part, add the file again. | Check `sent` |
 | Repetier-Server documents no pause command and reports no paused state. Pause the job in Repetier-Server. | Check `sent` |
 | Repetier-Server does not report a nozzle diameter. Check the installed nozzle and set nozzle_diameter for this printer before preparing. | Check `sent` |
 | Repetier-Server printer configuration lists no extruders. Review the printer configuration. | Check `sent` |
@@ -1589,6 +1627,7 @@ queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
 queue.rs 3527bc08738778dd67023803311f856b6ae4c8d5418116db89f7f03bc1ce43bd
 queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
 queue.rs 3c6325b981aaddcb47cfb55dd10c54e2d638022741ec6d28c56b77bbf2e7eb93
+queue.rs 8b61ca8e2a33a63c789961f9f7301a4ee484c6f3b6b820eb6c45577ab5c3406e
 queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
 queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
 queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b

@@ -507,6 +507,38 @@ folder is reported with the setting to change.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
 
+## Find and start a waiting job
+
+A file sent to the running service, over the [API](#plugin-api) or with `queue add`, becomes a job.
+`jobs` lists the jobs that are prepared and wait, newest first:
+
+```sh
+dutchman-print jobs
+dutchman-print jobs --printer workbench
+```
+
+```text
+NAME           PRINTER    STATE  EST. TIME  EXPIRES IN  JOB ID
+bracket.gcode  workbench  ready  0h42m10s   0h57m02s    4f0c2a7e91d35b68a0e4c7f1d2b39658
+```
+
+To start a `ready` job, queue it by its id, then dispatch its entry. Dispatch asks you to confirm
+Start, as for every queued job:
+
+```sh
+dutchman-print queue add --job JOB_ID
+dutchman-print queue proposals
+dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear
+```
+
+`queue proposals` prints the dispatch command for you. `--bed-clear` asks you to confirm that you
+checked the bed. A `queued` job is in the queue already: start at `queue proposals`. A job that is
+not queued is removed after an hour.
+
+`jobs` takes `--server`, `--user`, and `DUTCHMAN_PRINT_PASSWORD` like the `queue` commands, and
+`--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
+list jobs that the `print` command prepared: those belong to the command line.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -530,6 +562,7 @@ dutchman-print print bracket.3mf --printer workbench --print-profile Fine --json
 dutchman-print print bracket.3mf --printer workbench --bed-clear --yes --json
 dutchman-print status JOB_ID
 dutchman-print cancel JOB_ID --yes
+dutchman-print jobs
 dutchman-print pause workbench
 dutchman-print resume workbench
 ```
@@ -1008,6 +1041,7 @@ the pending Start from being sent.
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
 | `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
 | `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
 | Logs (standard error, and `serve --log-file`) | Actions, diagnostics and failures | No log file unless you ask for [one](#log-file); an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
@@ -1022,6 +1056,14 @@ Printing progress and an offline printer do not by themselves cause periodic sta
 saves. Finished jobs can add history records. Expiry skips printing, paused and
 queued jobs. Preparing a job or acting on one can also save related state even
 when that state has not changed.
+
+### Unfinished uploads
+
+An upload that is refused or whose connection is lost leaves nothing in the data folder. If the
+service itself is ended in the middle of one, the job's folder stays until the next start. Then
+`serve` removes a folder only when it made it for a job, no saved job, queue entry or other state
+file mentions it, and every state file can be read. Folders made by the command line, or by an
+earlier version, are never removed this way.
 
 ### Private job paths
 
@@ -1287,6 +1329,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 | `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
+| `GET /api/v1/jobs` | Prepared jobs that wait, newest first; optional `printer` |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
 | `GET /api/v1/jobs/{id}` | Current job |
 | `GET /api/v1/jobs/{id}/preview.png` | PNG when the backend supplied one; otherwise 404 |
@@ -3205,6 +3248,10 @@ dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear --yes
 dutchman-print queue remove ENTRY_ID
 dutchman-print queue remove ENTRY_ID --unstarted-copies
 ```
+
+`queue add --job JOB_ID` queues a job the service already has, without sending the file again; see
+[Find and start a waiting job](#find-and-start-a-waiting-job). It takes `--target`, `--profile`,
+`--kind`, and `--copies`, but not a file, `--printer`, or `--plate`.
 
 Queue commands print text. With `--json`, before or after the subcommand, they print the
 server's reply as one JSON document instead; use that in scripts.

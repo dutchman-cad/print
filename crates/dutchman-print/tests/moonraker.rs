@@ -3950,3 +3950,94 @@ async fn stop_confirmed_twice_at_once_sends_one_command() {
     assert!(matches!(refused, Error::NotSent(_)), "{refused:?}");
     assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
 }
+
+#[tokio::test]
+async fn listing_waiting_jobs_contacts_no_printer() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap();
+    let app = dutchman_print::router(std::sync::Arc::new(backend), settings);
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(upload).await.unwrap().status(), 201);
+    // The service's own printer watch may read in between, so one quiet round is enough.
+    let mut quiet = false;
+    for _ in 0..5 {
+        let before = f.shared.machine.lock().await.records.len();
+        let list = axum::http::Request::get("/api/v1/jobs")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(list).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let listing: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listing["jobs"].as_array().unwrap().len(), 1, "{listing}");
+        quiet |= f.shared.machine.lock().await.records.len() == before;
+    }
+    assert!(quiet, "Listing read the printer every time.");
+}
+
+/// The printer may be printing it, so no second copy may come from the queue.
+#[tokio::test]
+async fn a_job_with_a_lost_start_cannot_be_queued() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = std::sync::Arc::new(
+        dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap(),
+    );
+    let app = dutchman_print::router(backend.clone(), settings);
+    let send = |request: axum::http::Request<axum::body::Body>| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (status, value)
+        }
+    };
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    let (status, job) = send(upload).await;
+    assert_eq!(status, 201, "{job}");
+    let id = job["id"].as_str().unwrap();
+    backend.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    let lost = backend.start(id).await.unwrap_err().to_string();
+    assert!(lost.contains("The reply to Start was lost."), "{lost}");
+    for body in [
+        serde_json::json!({"job": id, "target": "test"}),
+        serde_json::json!({"job": id, "target": "test", "copies": 2}),
+    ] {
+        let add = axum::http::Request::post("/api/v1/queue")
+            .header("content-type", "application/json")
+            .header(
+                "Plugin-Confirmation",
+                dutchman_print::new_job_id().unwrap().repeat(2),
+            )
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let (status, reply) = send(add).await;
+        assert_eq!(status, 409, "{reply}");
+    }
+    let list = axum::http::Request::get("/api/v1/queue")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (_, queue) = send(list).await;
+    assert!(!queue.to_string().contains(id), "{queue}");
+}

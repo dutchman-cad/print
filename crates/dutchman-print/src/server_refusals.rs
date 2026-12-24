@@ -64,6 +64,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/history/summary"),
     ("GET", "/api/v1/printers"),
     ("GET", "/api/v1/printers/{id}/check"),
+    ("GET", "/api/v1/jobs"),
     ("POST", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/{id}"),
     ("GET", "/api/v1/jobs/{id}/preview.png"),

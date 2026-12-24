@@ -97,6 +97,8 @@ enum Command {
     },
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// List the running server's jobs that are prepared and waiting.
+    Jobs(queue_cli::JobsFlags),
     /// List the preset names installed for each configured slicer. Runs no slicer.
     Profiles {
         /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
@@ -406,6 +408,9 @@ async fn run(args: Args) -> Result<(), CliError> {
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
+    }
+    if let Command::Jobs(flags) = args.command {
+        return queue_cli::jobs(flags).await;
     }
     if let Command::Status {
         server: Some(server),
@@ -977,6 +982,7 @@ async fn command(
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
+            | Command::Jobs(_)
             | Command::Printers { .. }
             | Command::Profiles { .. }
             | Command::Serve { .. }
