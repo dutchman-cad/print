@@ -256,8 +256,33 @@ impl Drop for Lock {
 
 use dutchman_print::error_reply::CliError;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// The stack of each thread. Windows gives the main thread only 1 MB, which a command such as
+/// `stop` can use up. The memory is taken only as it is needed.
+const STACK: usize = 8 * 1024 * 1024;
+
+fn main() -> ExitCode {
+    let started = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .thread_stack_size(STACK)
+                .enable_all()
+                .build()
+                .map(|runtime| runtime.block_on(whole_command()))
+        });
+    match started.map(std::thread::JoinHandle::join) {
+        Ok(Ok(Ok(code))) => code,
+        // The thread said why before it ended. This is the exit status of a panic.
+        Ok(Err(_)) => ExitCode::from(101),
+        Ok(Ok(Err(err))) | Err(err) => {
+            eprintln!("dutchman-print: Cannot start: {err}. Close other programs, then try again.");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn whole_command() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().collect();
     let json = json_requested(&raw);
     let args = match Args::try_parse_from(&raw) {
