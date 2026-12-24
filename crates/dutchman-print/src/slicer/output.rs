@@ -8,11 +8,11 @@ use base64::Engine as _;
 
 use super::{OutputKind, Prepared};
 use crate::backend::Estimate;
+use crate::thumbnail::{Best, PNG};
 
 const REGION: u64 = 256 << 10;
 const MAX_GCODE: u64 = 512 << 20;
 const MAX_PNG: u64 = 4 << 20;
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -338,34 +338,41 @@ fn time(text: &str) -> Option<u64> {
     }
     (any && digits.is_empty()).then_some(total)
 }
+/// How the thumbnails that can be used begin and end. JPG ones, `thumbnail_JPG`, are left out.
+const THUMBNAILS: [(&str, &str); 2] = [
+    ("thumbnail begin ", "thumbnail end"),
+    ("thumbnail_QOI begin ", "thumbnail_QOI end"),
+];
+
+/// The largest usable thumbnail in these comments, as PNG.
 fn thumbnail(text: &str) -> Option<Vec<u8>> {
+    let mut best = Best::default();
     let mut encoded = String::new();
-    let mut active = false;
+    // The line that ends the thumbnail being read.
+    let mut ending = None;
     for line in text
         .lines()
         .filter_map(|s| s.trim().strip_prefix(';'))
         .map(str::trim)
     {
-        if line.starts_with("thumbnail begin ") {
+        if let Some((_, end)) = THUMBNAILS.iter().find(|(begin, _)| line.starts_with(begin)) {
             encoded.clear();
-            active = true;
-        } else if line == "thumbnail end" && active {
+            ending = Some(*end);
+        } else if ending == Some(line) {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&encoded) {
-                if bytes.starts_with(PNG) {
-                    return Some(bytes);
-                }
+                best.offer(bytes);
             }
-            active = false;
-        } else if active {
+            ending = None;
+        } else if ending.is_some() {
             if encoded.len().saturating_add(line.len()) > (MAX_PNG as usize * 4 / 3 + 4) {
-                active = false;
+                ending = None;
                 encoded.clear();
             } else {
                 encoded.push_str(line);
             }
         }
     }
-    None
+    best.into_png()
 }
 
 #[doc(hidden)]
@@ -379,6 +386,7 @@ pub fn fuzz_parse(data: &[u8]) {
         let _ = plate_number(text);
     }
     crate::sliced_model::fuzz(data);
+    crate::thumbnail::fuzz(data);
     crate::upload::fuzz_gcode(data);
 }
 

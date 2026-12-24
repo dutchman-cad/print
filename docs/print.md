@@ -146,7 +146,9 @@ Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
-to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+`farm_page = false` turns off the [farm page](#farm-page).
+`printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
@@ -607,13 +609,21 @@ does not begin.
 
 Estimates come from the slicer's own G-code comments: time, filament length in mm, weight
 in g, and layer count when present. Unavailable values remain absent in JSON and display
-as `unavailable` on the command line. A plate PNG or G-code PNG thumbnail is kept for the
-preview route. Only the first and last 256 KiB of G-code are inspected for comments and
-thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
+as `unavailable` on the command line. A plate PNG or a G-code thumbnail is kept for the
+preview route, which always serves PNG. Only the first and last 256 KiB of G-code are inspected
+for comments and thumbnails. G-code and 3MF files are limited to 512 MiB, previews to 4 MiB, and 3MFs to
 5,000 entries. Large thumbnails outside those comment regions are omitted. Missing,
 corrupt, oversized, or unreadable previews do not fail preparation. Only the fixed
 plate preview path is inspected; malformed G-code thumbnails do not hide later valid
 thumbnails. PNG recognition checks the signature without decoding pixels.
+
+Thumbnails in text and binary G-code may be PNG or QOI, the kind that PrusaSlicer profiles for the
+MINI and other newer Prusa printers write; Print turns QOI into PNG. The usable thumbnail with the
+most pixels is kept, whichever kind it is. A PNG that is cut off or damaged is used only when there
+is nothing better. A 3MF's plate PNG comes before the thumbnails in its G-code. QOI pictures are
+read up to 4,096 pixels a side and about 4 MiB unpacked: 1,000 by 1,000 pixels with transparency.
+JPG thumbnails are not supported yet; in the slicer, choose PNG or QOI for G-code thumbnails. QOI
+has been tested with made-up pictures only, not yet with a real slicer's file.
 
 The child runs in the private job folder, with arguments passed directly rather than
 through a shell. Both output streams are drained, retaining only their last 8 KiB; failure
@@ -1624,6 +1634,48 @@ A job cancelled during its upload or before the printer reports it live is cance
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
+## Farm page
+
+While `dutchman-print serve` runs, open its address in a browser to see the whole farm, for example
+`http://127.0.0.1:8730/`. `/farm` shows the same page. It works on a phone, a tablet, and a wide
+screen, in light and dark.
+
+- **Printers:** name, model, id, state in words, progress, time left, expected finish in local
+  time, file name, preview picture, temperatures, and whether the bed needs a check. Printers that
+  need attention or report an error come first; the others keep the order of the config.
+  A preview appears only for jobs this service started, and only when the slicer made one.
+- **Queue:** the first 50 entries in order, each with what it waits for.
+- **History:** the last ten entries.
+
+**The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+
+It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
+while its tab is hidden. Each open page makes the service read its printers that often. When the
+service does not answer, the last picture stays and the page says how old it is.
+
+To open it from another device, let the service listen on your network and set a password:
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
+dutchman-print --config config.toml serve --listen 0.0.0.0:8730 --data-dir private-jobs
+```
+
+Then open `http://ADDRESS:8730/` with this computer's IP address. The browser asks for the user
+name (`dutchman` unless you set `--user`) and the password; the page never contains either. Anyone
+with that password can also control jobs through the API, and plain HTTP does not hide it, so see
+[Server settings and hardening](#server-settings-and-hardening) first.
+
+Without a password, the page works only on this computer. When the service listens beyond it, the page
+stays off, and the service says so when it starts.
+
+To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
+
+```text
+[server]
+farm_page = false
+```
+
 ## Service shutdown
 
 You can stop the service cleanly from the moment it prints the address it listens on.
@@ -2021,10 +2073,17 @@ install; see [Damaged private state](#damaged-private-state).
 - Set a password unless everyone who can reach the service may read job names and control
   jobs. Listening beyond loopback without a password prints a warning. Use an HTTPS reverse
   proxy when basic authentication crosses an untrusted network; keep the companion port private.
-- Every POST and DELETE checks `Sec-Fetch-Site` and `Origin`, in addition to login.
-  Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
-  or an exact configured public origin. Requests without either header are allowed. Preserve
-  Host through a proxy or set `--public-origin`.
+- Every POST and DELETE checks `Sec-Fetch-Site`, `Origin`, and `Referer`, in addition to login.
+  Machine actions also require confirmation. Cross-site requests are refused. Origin and Referer must match Host including its port,
+  or an exact configured public origin. Requests without these headers, as programs send them, are allowed. Preserve
+  Host through a proxy or set `--public-origin`. A proxy that replaces Host must send an IP address.
+- Except for uploads, a POST or DELETE with a body must be `application/json`, so a plain web form is
+  refused with 415.
+- Without a password, the service answers only when it is addressed by an IP address, `localhost`, the
+  computer's own name (also with `.local`, `.lan`, `.internal`, or `.home.arpa`), or a
+  `--public-origin`. When it listens beyond this computer, any `NAME.local` works. For another name,
+  such as one from your router or VPN, set a password or `--public-origin`; the IP address always works. A web site could otherwise point its own name at your computer and use the
+  service through your browser. Other names get a 403. Uploads with a slicer's key are not affected.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
   not enabled. Config credentials and confirmation values never appear in reports or logs.
 - The private data folder uses the shared folder checks: new folders use mode 0700 on Unix; an existing
