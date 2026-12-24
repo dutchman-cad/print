@@ -1,0 +1,14 @@
+# Written by dutchman-print service-file. Holds no keys or passwords.
+[Unit]
+Description=Dutchman Print
+
+[Service]
+ExecStart="/opt/print/dutchman-print" "--config" "/home/maker/.config/dutchman-print/config.toml" "--data-dir" "/home/maker/print data" "serve" "--listen" "127.0.0.1:8730" "--log-file" "/home/maker/print logs/print.log"
+Restart=on-failure
+RestartSec=10s
+# Print needs up to six seconds to shut down cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=default.target

@@ -1,5 +1,6 @@
 //! The asynchronous seam implemented by print backends.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -96,6 +97,80 @@ pub struct Printer {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bed_temperature: Option<f64>,
 }
+impl Printer {
+    /// Whether Stop can name a job that may still be running. A printer can be busy or in
+    /// error with a live job, but some keep the last job's identity after it ended.
+    pub(crate) fn has_live_job(&self) -> bool {
+        let ended = || {
+            // Bambu and Elegoo end states, Elegoo activities that are not a print, and a
+            // Duet emergency stop.
+            matches!(
+                self.detail.as_deref().and_then(|d| d.split("; ").next()),
+                Some(
+                    "IDLE"
+                        | "FINISH"
+                        | "FAILED"
+                        | "STOPPED"
+                        | "COMPLETED"
+                        | "FILE_TRANSFERRING"
+                        | "EXPOSURE_TESTING"
+                        | "DEVICES_TESTING"
+                        | "halted"
+                )
+            )
+        };
+        // Moonraker keeps the last execution's id after it ended in error.
+        let over = || {
+            self.detail
+                .as_deref()
+                .is_some_and(|d| d.split("; ").any(|part| part == JOB_ENDED))
+        };
+        self.job_id.is_some()
+            && self.not_a_print().is_none()
+            && match self.state {
+                PrinterState::Printing | PrinterState::Paused | PrinterState::Attention => true,
+                // PrusaLink ERROR stays here: the job may still be held by the printer, and
+                // Stop names it by its id, so it cannot reach another job.
+                PrinterState::Busy | PrinterState::Error => !ended() && !over(),
+                PrinterState::Idle | PrinterState::Offline => false,
+            }
+    }
+    /// What the printer is doing instead, when it reports something Stop cannot act on as a
+    /// print: a Duet that is already cancelling or is not running the file, or an OctoPrint
+    /// file transfer.
+    pub(crate) fn not_a_print(&self) -> Option<Error> {
+        let busy = matches!(self.state, PrinterState::Busy | PrinterState::Error);
+        Some(match self.detail.as_deref()?.split("; ").next()? {
+            "cancelling" => Error::NotSent("The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls.".into()),
+            "simulating" => Error::NotSent("The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls.".into()),
+            "starting" => Error::NotSent("The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls.".into()),
+            "updating" => Error::NotSent("The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status.".into()),
+            "Sending file to SD"
+            | "Starting to send file to SD"
+            | "Transferring file to SD"
+            | "Transferring file to printer"
+                if busy =>
+            {
+                Error::NotSent("The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to.".into())
+            }
+            _ => return None,
+        })
+    }
+    /// Why this printer has no job that Stop could name. Said before anything is sent.
+    pub(crate) fn nothing_to_stop(&self) -> Error {
+        if self.state == PrinterState::Offline {
+            Error::NotSent("The printer is offline, so Print cannot read whether a job is running. Nothing was sent; stop it with the printer's own controls.".into())
+        } else if let Some(reason) = self.not_a_print() {
+            reason
+        } else if self.state == PrinterState::Idle || self.job_id.is_some() {
+            Error::NotSent("No print job is running on this printer. Nothing was sent.".into())
+        } else {
+            Error::NotSent("This printer does not say which job is running, if any. Nothing was sent; if it is printing, stop it with its own controls.".into())
+        }
+    }
+}
+/// Marks a status detail whose job id belongs to an execution that is over.
+pub(crate) const JOB_ENDED: &str = "job ended";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Options {
@@ -103,6 +178,9 @@ pub struct Options {
     pub print_profile: Option<String>,
     pub filament_profile: Option<String>,
     pub name: Option<String>,
+    /// The plate of an already sliced 3MF to print, from 1. Needed when the file has several sliced plates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate: Option<u32>,
 }
 
 /// Validates a preset name before it can reach an external slicer.
@@ -145,6 +223,12 @@ pub struct Estimate {
     pub filament_g: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layers: Option<u64>,
+    /// What was assumed about the file or not checked, for the person reviewing the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The file was already sliced when Print got it, so it belongs to the job's printer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sliced: bool,
     // Local paths stay in the companion; the API serves the preview separately.
     #[serde(skip)]
     pub preview: Option<PathBuf>,
@@ -163,13 +247,43 @@ pub struct Job {
     pub seconds_left: Option<u64>,
 }
 
+/// What a stored job says about itself, without its live state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobSummary {
+    pub printer: String,
+    pub name: String,
+    /// Estimated print time.
+    pub seconds: Option<u64>,
+    pub ready: bool,
+}
+
 /// Stable report order for backends supporting every machine action.
 pub const ALL_CONTROLS: &[&str] = &["start", "pause", "resume", "cancel", "stop", "clear"];
+
+pub(crate) fn stl_needs_slicing() -> Error {
+    Error::Refused("STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file.".into())
+}
+
+impl From<&Job> for JobSummary {
+    fn from(job: &Job) -> Self {
+        Self {
+            printer: job.printer.clone(),
+            name: job.name.clone(),
+            seconds: job.estimate.seconds,
+            ready: job.state == JobState::Ready,
+        }
+    }
+}
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
+        None
+    }
+    /// Identity of a slicer setup that has no preset names, such as Cura's files. The queue
+    /// matches two printers only when both this and their preset names agree.
+    fn queue_setup(&self, _printer: &str) -> Option<String> {
         None
     }
     fn printer_kind(&self, _printer: &str) -> &str {
@@ -238,6 +352,19 @@ pub trait Backend: Send + Sync {
                 .ok_or(Error::NotFound)
         })
     }
+    /// Whether an STL can be prepared for this printer. An STL carries no print settings, so
+    /// it needs a slicer and presets for everything a 3MF project could supply.
+    fn check_stl(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
+        Err(stl_needs_slicing())
+    }
+    /// Whether text G-code that is already sliced can be prepared for this printer. Slicer
+    /// presets cannot apply to it.
+    fn check_gcode(&self, _printer: &str, _options: &Options) -> Result<(), Error> {
+        Err(Error::Refused(
+            "Files that are already sliced are not supported yet for this printer. Choose a .3mf file."
+                .into(),
+        ))
+    }
     fn prepare<'a>(
         &'a self,
         job_id: &'a str,
@@ -248,6 +375,7 @@ pub trait Backend: Send + Sync {
     fn start<'a>(&'a self, job: &'a str) -> Reply<'a, Job>;
     fn cancel<'a>(&'a self, job: &'a str) -> Reply<'a, Job>;
     /// Stop exactly the freshly confirmed live execution, including external jobs.
+    /// `_name` is empty when the printer reports no name; the identity still has to match.
     fn stop<'a>(
         &'a self,
         _printer: &'a str,
@@ -267,11 +395,34 @@ pub trait Backend: Send + Sync {
     fn history_file<'a>(&'a self, _job: &'a str) -> Reply<'a, Option<(String, u64)>> {
         Box::pin(async { Ok(None) })
     }
+    /// Stored facts about these jobs, by id, without reading a printer. Unknown ids are left out.
+    fn job_summaries<'a>(&'a self, _ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
+        Box::pin(async { Ok(HashMap::new()) })
+    }
     /// Resolve a stored job's printer without reading machine status.
     fn job_printer<'a>(&'a self, job: &'a str) -> Reply<'a, String> {
         Box::pin(async move { Ok(self.job(job).await?.printer) })
     }
     fn job<'a>(&'a self, job_id: &'a str) -> Reply<'a, Job>;
+    /// Add one ready job per id that prints the source job's prepared file, without reading a
+    /// printer or slicing again. The jobs share that file. Adds a job for every id or for none.
+    fn copy_job<'a>(&'a self, _job: &'a str, _ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async {
+            Err(Error::Refused(
+                "Several copies are not supported yet for this printer. Queue one copy at a time."
+                    .into(),
+            ))
+        })
+    }
+    /// Undo `copy_job` for jobs that nobody could start yet, without waiting for a printer.
+    fn drop_copies<'a>(&'a self, ids: &'a [String]) -> Reply<'a, ()> {
+        Box::pin(async move {
+            for id in ids {
+                self.forget(id).await?;
+            }
+            Ok(())
+        })
+    }
     /// Release expired job state as well as its files.
     fn forget<'a>(&'a self, job_id: &'a str) -> Reply<'a, ()>;
 }

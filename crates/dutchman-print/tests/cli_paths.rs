@@ -30,11 +30,29 @@ fn a_data_folder_that_is_a_file_is_refused_and_left_alone() {
         for args in [["printers"], ["history"]] {
             refused(
                 run(root.path(), &cfg, &args),
-                "Cannot use the private data folder.",
+                "Cannot use the private data folder. Choose a folder with --data-dir, not a file or a link.",
             );
         }
         assert_eq!(std::fs::read(root.path().join("data")).unwrap(), b"keep");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_folder_others_can_write_to_is_refused_with_the_way_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o775)).unwrap();
+    refused(
+        run(root.path(), &cfg, &["history"]),
+        "Cannot use the private data folder. It must belong to you, and nobody else may write to it. Correct that, for example with chmod go-w, or choose another folder with --data-dir.",
+    );
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = run(root.path(), &cfg, &["history"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
 #[test]
@@ -534,7 +552,7 @@ fn exit_code_one_for_storage_errors_across_commands() {
             let message = if backend == "printers" && args.first() == Some(&"stop") {
                 "Printer or job not found. Check its id."
             } else {
-                "Cannot use the private data folder."
+                "Cannot use the private data folder. Choose a folder with --data-dir, not a file or a link."
             };
             refused(run(root.path(), &cfg, args), message);
         }

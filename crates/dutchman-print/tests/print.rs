@@ -985,7 +985,7 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
             let message = if control {
                 "Cannot read the multipart upload."
             } else {
-                "Choose one .3mf file."
+                "Choose one .3mf, .stl, or text .gcode file."
             };
             assert_eq!(reply, json!({"error":message}));
         }
@@ -2430,7 +2430,7 @@ async fn farm_queue_cli_round_trip_uses_the_server_and_human_confirmation() {
         let url = url.to_string();
         tokio::task::spawn_blocking(move || {
             Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-                .args(["queue", "--server", &url])
+                .args(["queue", "--json", "--server", &url])
                 .args(args)
                 .env_remove("DUTCHMAN_PRINT_PASSWORD")
                 .stdin(Stdio::null())
@@ -3329,7 +3329,7 @@ fn cli_preparation_refuses_missing_wrong_and_oversized_inputs() {
     let input = dir.path().join("part.3mf");
     let wrong = dir.path().join("part.stl");
     for (file, message) in [
-        (&wrong, "Choose a .3mf file."),
+        (&wrong, "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
         (&input, "Cannot read the 3MF file."),
     ] {
         let out = cli(
@@ -4721,6 +4721,8 @@ async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_proc
             200,
         )
         .await;
+        // Reading the history waits for the write of the cleared bed.
+        accepted(&app, get("/api/v1/history"), 200).await;
         let history = dir.path().join("history.jsonl");
         let backup = dir.path().join("history.backup");
         std::fs::rename(&history, &backup).unwrap();
@@ -5385,7 +5387,8 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         .unwrap();
     let during: Vec<_> = settled_names(dir.path())
         .into_iter()
-        .filter(|name| !before.contains(name))
+        // A background save can add its own file meanwhile; a job is a folder.
+        .filter(|name| !before.contains(name) && dir.path().join(name).is_dir())
         .collect();
     assert_eq!(during.len(), 1);
     let abandoned = during[0].to_str().unwrap();
@@ -5414,7 +5417,14 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         StatusCode::NOT_FOUND
     );
     let after = settled_names(dir.path());
-    assert_eq!(after, before);
+    assert!(before.is_subset(&after), "{after:?}");
+    for added in after.difference(&before) {
+        // Only the service's own state files may be new.
+        assert!(
+            added.to_str().unwrap().ends_with(".json") && dir.path().join(added).is_file(),
+            "{added:?}"
+        );
+    }
     assert_eq!(
         accepted(
             &app,
@@ -6305,6 +6315,7 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
                 &config,
                 &[
                     "queue",
+                    "--json",
                     "--server",
                     &server,
                     "dispatch",
@@ -6709,6 +6720,7 @@ async fn binary_queue_controls_match_api_delivery_errors() {
                 tokio::task::spawn_blocking(move || {
                     let mut args = vec![
                         "queue",
+                        "--json",
                         "--server",
                         &server,
                         "dispatch",

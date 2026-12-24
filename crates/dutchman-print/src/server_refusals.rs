@@ -515,6 +515,7 @@ async fn every_documented_delivery_error_route_preserves_false() {
                     reason: None,
                     prepared: Some("b".repeat(32)),
                     attempted: false,
+                    copy: None,
                 }]
             })
             .unwrap(),

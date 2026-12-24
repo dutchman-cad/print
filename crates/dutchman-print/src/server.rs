@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::backend::{Backend, Error, Job, Options};
 use crate::confirmation::{Confirmations, Intent};
 use crate::simulated::{Clock, WallClock};
+use crate::upload::ModelKind;
 
 /// Upload, storage, expiry, and preparation limits.
 #[derive(Clone, Debug)]
@@ -58,6 +59,8 @@ pub struct ServerConfig {
     pub clearance_interval: Duration,
     pub clearance_expiry: Duration,
     pub confirmation_ttl: Duration,
+    /// Runs a program when a print ends; nothing runs without it.
+    pub notify: Option<crate::notify::Settings>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -69,6 +72,7 @@ impl Default for ServerConfig {
             clearance_interval: Duration::from_secs(5),
             clearance_expiry: Duration::from_secs(900),
             confirmation_ttl: Duration::from_secs(60),
+            notify: None,
         }
     }
 }
@@ -78,6 +82,14 @@ struct Saved {
     options: Options,
     created: Duration,
     preview: Option<PathBuf>,
+    /// The job whose folder holds this copy's files. A job without it has its own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<String>,
+}
+impl Saved {
+    fn folder<'a>(&'a self, id: &'a str) -> &'a str {
+        self.files.as_deref().unwrap_or(id)
+    }
 }
 struct App {
     backend: Arc<crate::safety::Safety>,
@@ -222,6 +234,18 @@ pub fn router_with_shutdown(
             ),
     );
     safety.monitor();
+    let announces = config.notify.is_some();
+    if let Some(settings) = config.notify.clone() {
+        let interval = config
+            .clearance_interval
+            .clamp(Duration::from_secs(2), Duration::from_secs(30));
+        crate::notify::start(
+            settings,
+            config.storage.data_dir.clone(),
+            &backend,
+            interval,
+        );
+    }
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
@@ -241,16 +265,22 @@ pub fn router_with_shutdown(
         queue: Mutex::new(Vec::new()),
     });
     spawn_expiry(&app);
+    if announces {
+        spawn_initialize(&app);
+    }
     let router = Router::new()
         .route("/healthz", get(health))
         .route(
             "/api/v1/queue",
-            get(queue::list)
+            get(queue::list_request)
                 .post(queue::add)
                 .layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/api/v1/queue/proposals", get(queue::proposals))
-        .route("/api/v1/queue/{id}", axum::routing::delete(queue::remove))
+        .route("/api/v1/queue/proposals", get(queue::proposals_request))
+        .route(
+            "/api/v1/queue/{id}",
+            axum::routing::delete(queue::remove_request),
+        )
         .route(
             "/api/v1/queue/{id}/move",
             post(queue::move_entry).layer(DefaultBodyLimit::max(4096)),
@@ -438,8 +468,9 @@ async fn initialize(app: &App) -> Result<(), Problem> {
             Ok(bytes) => {
                 let saved: HashMap<String, Saved> =
                     serde_json::from_slice(&bytes).map_err(|_| saved_state_error())?;
-                for id in saved.keys() {
+                for (id, job) in &saved {
                     crate::validate_job_id(id).map_err(internal)?;
+                    crate::validate_job_id(job.folder(id)).map_err(internal)?;
                 }
                 *app.saved.lock().await = saved;
             }
@@ -451,6 +482,20 @@ async fn initialize(app: &App) -> Result<(), Problem> {
         *initialized = true;
     }
     Ok(())
+}
+/// Saved jobs normally load with the first request. Announcing a print that ended while the
+/// service was down cannot wait for one.
+fn spawn_initialize(app: &Shared) {
+    let weak = Arc::downgrade(app);
+    tokio::spawn(async move {
+        while let Some(app) = weak.upgrade() {
+            if initialize(&app).await.is_ok() {
+                break;
+            }
+            drop(app);
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
 }
 fn spawn_expiry(app: &Shared) {
     // Expiry shares queue membership locking, so queued inputs cannot be deleted
@@ -499,6 +544,10 @@ async fn save_state(app: &App) -> Result<(), Problem> {
         .save(&app.config.storage.data_dir.join("safety.json"))
         .await
         .map_err(internal)?;
+    write_saved(app).await
+}
+/// The caller holds the `actions` lock.
+async fn write_saved(app: &App) -> Result<(), Problem> {
     let saved = app.saved.lock().await;
     let bytes = serde_json::to_vec(&*saved).map_err(internal)?;
     crate::safety::write_state(&app.config.storage.data_dir.join("saved.json"), &bytes)
@@ -583,10 +632,22 @@ async fn expire(app: &App) -> Result<(), Problem> {
         app.expiry_dirty
             .store(true, std::sync::atomic::Ordering::SeqCst);
         app.backend.forget(&id).await.map_err(backend_error)?;
-        let _ = tokio::fs::remove_dir_all(
-            crate::job_dir(&app.config.storage.data_dir, &id).map_err(internal)?,
-        )
-        .await;
+        // Copies share one folder: the last job that uses it takes it along. The held queue
+        // lock keeps new copies from being added meanwhile.
+        let unused = {
+            let saved = app.saved.lock().await;
+            let folder = saved.get(&id).map_or(id.as_str(), |job| job.folder(&id));
+            let shared = saved
+                .iter()
+                .any(|(other, job)| *other != id && job.folder(other) == folder);
+            (!shared).then(|| folder.to_owned())
+        };
+        if let Some(folder) = unused {
+            let _ = tokio::fs::remove_dir_all(
+                crate::job_dir(&app.config.storage.data_dir, &folder).map_err(internal)?,
+            )
+            .await;
+        }
         app.saved.lock().await.remove(&id);
     }
     Ok(())
@@ -699,10 +760,14 @@ async fn create(State(app): State<Shared>, request: Request) -> Result<impl Into
     }
     result.map(|job| (StatusCode::CREATED, Json(job)))
 }
-fn too_big() -> Problem {
+fn too_big(model: ModelKind) -> Problem {
     (
         StatusCode::PAYLOAD_TOO_LARGE,
-        "The upload is too big. Choose a smaller 3MF file.".into(),
+        format!(
+            "The upload is too big. Choose a smaller {} file.",
+            model.label()
+        )
+        .into(),
     )
 }
 
@@ -713,7 +778,7 @@ fn job_field(
 ) -> Result<(), Problem> {
     if !matches!(
         key.as_str(),
-        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name"
+        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate"
     ) || fields.contains_key(&key)
     {
         return Err(bad("Use each documented job field once."));
@@ -757,18 +822,12 @@ fn upload_error(error: &axum::extract::multipart::MultipartError, message: &str)
 fn upload_name(original: &str) -> String {
     let name = upload::safe_name(original);
     let original = original.trim();
-    let ending = original
-        .len()
-        .checked_sub(4)
-        .and_then(|at| original.split_at_checked(at))
-        .filter(|(_, ending)| ending.eq_ignore_ascii_case(".3mf"));
-    match ending {
-        Some((stem, ending)) if original.chars().count() > 196 => {
-            let stem: String = upload::safe_name(stem).chars().take(196).collect();
-            format!("{stem}{ending}")
-        }
-        _ => name,
+    let (stem, ending) = crate::upload::split_ending(original);
+    if ending.is_empty() || original.chars().count() <= 196 {
+        return name;
     }
+    let stem: String = upload::safe_name(stem).chars().take(196).collect();
+    format!("{stem}{ending}")
 }
 
 async fn create_in(
@@ -777,7 +836,6 @@ async fn create_in(
     dir: &std::path::Path,
     request: Request,
 ) -> Result<Job, Problem> {
-    let path = dir.join("input.3mf");
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -786,13 +844,20 @@ async fn create_in(
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    let raw = matches!(
-        content_type.as_str(),
-        "model/3mf" | "application/vnd.ms-package.3dmanufacturing-3dmodel+xml"
-    );
+    let raw = match content_type.as_str() {
+        "model/3mf" | "application/vnd.ms-package.3dmanufacturing-3dmodel+xml" => {
+            Some(ModelKind::ThreeMf)
+        }
+        "model/stl" => Some(ModelKind::Stl),
+        "text/x.gcode" => Some(ModelKind::Gcode),
+        _ => None,
+    };
+    // A form names its file later.
+    let mut model = raw.unwrap_or(ModelKind::ThreeMf);
+    let mut path = dir.join(model.file_name());
     let mut fields = HashMap::new();
     let mut filename = None;
-    if raw {
+    if raw.is_some() {
         let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
             .map_err(|_| bad("Cannot read the job query fields."))?;
         for (key, value) in query {
@@ -807,18 +872,18 @@ async fn create_in(
             if let Ok(chunk) = frame.into_data() {
                 total = total.saturating_add(chunk.len() as u64);
                 if total > app.config.storage.max_upload {
-                    return Err(too_big());
+                    return Err(too_big(model));
                 }
                 file.write_all(&chunk).await.map_err(internal)?;
             }
         }
         file.flush().await.map_err(internal)?;
-        filename = Some("input.3mf".to_owned());
+        filename = Some(model.file_name().to_owned());
     } else {
         if content_type != "multipart/form-data" {
             return Err((
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Send a 3MF body with Content-Type: model/3mf, or use multipart/form-data.".into(),
+                "Send a 3MF body with Content-Type: model/3mf, an STL body with Content-Type: model/stl, sliced G-code with Content-Type: text/x.gcode, or use multipart/form-data.".into(),
             ));
         }
         let mut form = Multipart::from_request(request, &())
@@ -840,12 +905,12 @@ async fn create_in(
                         .file_name()
                         .ok_or_else(|| bad("Choose one .3mf file."))?,
                 );
-                if !std::path::Path::new(&name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("3mf"))
-                {
-                    return Err(bad("Choose one .3mf file."));
-                }
+                let named = std::path::Path::new(&name);
+                model = ModelKind::from_name(named).ok_or_else(|| {
+                    let other = "Choose one .3mf, .stl, or text .gcode file.";
+                    bad(crate::upload::refused_name(named, other))
+                })?;
+                path = dir.join(model.file_name());
                 filename = Some(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
                 while let Some(chunk) = field
@@ -855,7 +920,7 @@ async fn create_in(
                 {
                     total = total.saturating_add(chunk.len() as u64);
                     if total > app.config.storage.max_upload {
-                        return Err(too_big());
+                        return Err(too_big(model));
                     }
                     file.write_all(&chunk).await.map_err(internal)?;
                 }
@@ -888,21 +953,32 @@ async fn create_in(
     let printer = fields
         .remove("printer")
         .ok_or_else(|| bad("Choose a printer."))?;
-    let checked = path.clone();
-    let scratch = dir.join("check");
-    let limits = app.config.storage.zip;
-    tokio::task::spawn_blocking(move || {
-        crate::upload::check_3mf_for_service(&checked, &scratch, limits)
-    })
-    .await
-    .map_err(internal)?
-    .map_err(validation_error)?;
     let options = Options {
         name: Some(name),
         printer_profile: fields.remove("printer_profile"),
         print_profile: fields.remove("print_profile"),
         filament_profile: fields.remove("filament_profile"),
+        plate: fields
+            .remove("plate")
+            .map(|value| crate::sliced::plate_field(&value))
+            .transpose()
+            .map_err(bad)?,
     };
+    match model {
+        ModelKind::ThreeMf => Ok(()),
+        ModelKind::Stl => app.backend.check_stl(&printer, &options),
+        ModelKind::Gcode => app.backend.check_gcode(&printer, &options),
+    }
+    .map_err(backend_error)?;
+    let checked = path.clone();
+    let scratch = dir.join("check");
+    let limits = app.config.storage.zip;
+    tokio::task::spawn_blocking(move || {
+        crate::upload::check_model_for_service(model, &checked, &scratch, limits)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(validation_error)?;
     let _run = app.runs.acquire().await.map_err(internal)?;
     let estimate = app
         .backend
@@ -956,6 +1032,7 @@ async fn create_in(
             created: app.config.clock.now(),
             preview,
             options,
+            files: None,
         },
     );
     drop(saved);
@@ -965,11 +1042,12 @@ async fn create_in(
 
 async fn preview(State(app): State<Shared>, Path(id): Path<String>) -> Result<Response, Problem> {
     let saved = app.saved.lock().await;
-    saved
+    let folder = saved
         .get(&id)
-        .and_then(|saved| saved.preview.as_ref())
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "This job has no preview.".into()))?;
-    let path = crate::job_dir(&app.config.storage.data_dir, &id)
+        .filter(|saved| saved.preview.is_some())
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "This job has no preview.".into()))?
+        .folder(&id);
+    let path = crate::job_dir(&app.config.storage.data_dir, folder)
         .map_err(bad)?
         .join("preview.png");
     let metadata = tokio::fs::metadata(&path).await.map_err(internal)?;
@@ -1178,16 +1256,14 @@ async fn stop(
         .job_id
         .as_deref()
         .ok_or_else(|| bad("Read a live job before stopping."))?;
-    let name = observed
-        .job_name
-        .as_deref()
-        .ok_or_else(|| bad("Read a live job before stopping."))?;
+    let name = observed.job_name.as_deref().unwrap_or_default();
     if unreadable {
         // Save nothing: that would replace the files someone has to repair.
         let stopped = app
             .stateless
             .stop(&id, identity, name, observed.job_path.as_deref())
             .await;
+        crate::log_stop(&id, stopped.is_ok()).await;
         return Ok(Json(stopped.map_err(backend_error)?));
     }
     let result = app
@@ -1195,6 +1271,7 @@ async fn stop(
         .stop(&id, identity, name, observed.job_path.as_deref())
         .await;
     let saved = action_checkpoint(&app, "stop").await;
+    crate::log_stop(&id, result.is_ok()).await;
     let printer = result.map_err(backend_error)?;
     saved.map_err(|_| sent_action_save_error("stop"))?;
     Ok(Json(printer))
@@ -1347,6 +1424,7 @@ mod coverage_tests {
                     options: Options::default(),
                     created: Duration::ZERO,
                     preview: None,
+                    files: None,
                 },
             );
         }
@@ -1432,6 +1510,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: app.config.clock.now(),
                 preview: None,
+                files: None,
             },
         );
         if action_name == "cancel" {
@@ -1650,6 +1729,7 @@ mod coverage_tests {
                 options: Options::default(),
                 created: Duration::ZERO,
                 preview: None,
+                files: None,
             },
         );
         let guard = app.expiring.lock().await;
@@ -1671,6 +1751,7 @@ mod coverage_tests {
                     options: Options::default(),
                     created: Duration::ZERO,
                     preview: None,
+                    files: None,
                 },
             );
         }

@@ -1,11 +1,20 @@
 //! `init`: writes a commented config for one printer, or with `--add` appends one printer to a
-//! config. It never contacts a printer, the network, or a slicer; it only writes the file after
-//! the config loader accepts it.
+//! config. It never runs a slicer, and contacts nothing unless asked to read a Bambu printer's
+//! certificate. It only writes the file after the config loader accepts it.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::bambu::Fingerprint;
+use crate::private_write::Pending;
+use crate::slicer::profiles::Kind as PresetKind;
+
+mod presets;
+
 const MAX_ANSWER: u64 = 4096;
+
+/// The step CuraEngine users miss, worded as in the refusal `printers::CURA_NOZZLE`.
+const CURA_NOZZLE_STEP: &str = "Add the comment line ; nozzle_diameter = 0.4, with the size in machine_nozzle_size, to machine_start_gcode in the Cura files.";
 
 /// Answers for `init`. Each one left out is asked on a terminal.
 #[derive(clap::Args, Default)]
@@ -37,9 +46,20 @@ pub struct Flags {
     /// Bambu LAN access code.
     #[arg(long)]
     pub access_code: Option<String>,
+    /// Read the API key, password, or access code from standard input, so that it is not
+    /// visible in the process list or your shell history.
+    #[arg(long)]
+    pub secret_stdin: bool,
     /// Bambu certificate fingerprint, 64 hexadecimal digits.
     #[arg(long)]
     pub cert_sha256: Option<String>,
+    /// Read the Bambu certificate from the printer now. Contacts the printer, but sends no
+    /// access code. Asks before trusting it; without a terminal, needs --accept-certificate.
+    #[arg(long)]
+    pub read_certificate: bool,
+    /// Trust the certificate that --read-certificate reads only if it has this fingerprint.
+    #[arg(long, value_name = "SHA256")]
+    pub accept_certificate: Option<String>,
     /// Bambu CA file, used instead of a fingerprint.
     #[arg(long)]
     pub ca_file: Option<PathBuf>,
@@ -55,9 +75,16 @@ pub struct Flags {
     /// Repetier-Server printer slug, from the server's printer settings.
     #[arg(long)]
     pub slug: Option<String>,
-    /// Slicer: prusaslicer or orcaslicer.
+    /// Slicer: prusaslicer, orcaslicer, or cura (not for PrusaLink or Bambu).
     #[arg(long)]
     pub slicer: Option<String>,
+    /// CuraEngine printer definition JSON file, with --slicer cura.
+    #[arg(long, value_name = "FILE")]
+    pub definition: Option<PathBuf>,
+    /// CuraEngine settings JSON file, with --slicer cura. Repeat it; later files override
+    /// earlier ones.
+    #[arg(long, value_name = "FILE")]
+    pub settings: Vec<PathBuf>,
     /// Slicer printer preset name.
     #[arg(long)]
     pub printer_profile: Option<String>,
@@ -244,7 +271,7 @@ impl Ask for Terminal {
     }
 
     fn secret(&mut self, prompt: &str) -> Result<String, String> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(quiet) = EchoOff::new() {
             let answer = self.line(prompt);
             drop(quiet);
@@ -258,52 +285,10 @@ impl Ask for Terminal {
     }
 }
 
-/// Hides typed characters until dropped, and restores them if Ctrl-C ends the program first.
+#[cfg(windows)]
+use crate::console_echo::EchoOff;
 #[cfg(unix)]
-struct EchoOff(rustix::termios::Termios);
-
-#[cfg(unix)]
-fn restore(saved: &rustix::termios::Termios) {
-    let _ = rustix::termios::tcsetattr(
-        std::io::stdin(),
-        rustix::termios::OptionalActions::Now,
-        saved,
-    );
-}
-
-#[cfg(unix)]
-impl EchoOff {
-    fn new() -> Option<Self> {
-        use rustix::termios::{tcgetattr, tcsetattr, LocalModes, OptionalActions};
-        let stdin = std::io::stdin();
-        let saved = tcgetattr(&stdin).ok()?;
-        let mut quiet = saved.clone();
-        quiet.local_modes.remove(LocalModes::ECHO);
-        quiet.local_modes.insert(LocalModes::ECHONL);
-        // Listening for Ctrl-C replaces its default action for the rest of the run, so the
-        // listener stays until exit; restoring the saved settings again is harmless.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let saved = saved.clone();
-            runtime.spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    restore(&saved);
-                    eprintln!();
-                    eprintln!("Stopped. No file was written.");
-                    std::process::exit(130);
-                }
-            });
-        }
-        tcsetattr(&stdin, OptionalActions::Now, &quiet).ok()?;
-        Some(Self(saved))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for EchoOff {
-    fn drop(&mut self) {
-        restore(&self.0);
-    }
-}
+use crate::terminal_echo::EchoOff;
 
 fn finish_answer(answer: &str) -> Result<String, String> {
     if answer.is_empty() {
@@ -316,7 +301,7 @@ fn finish_answer(answer: &str) -> Result<String, String> {
 }
 
 /// Runs `init`: asks on a terminal, otherwise takes flags only, then writes the file.
-pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
+pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     use std::io::IsTerminal as _;
     let path = match flags.output.clone().or(config) {
         Some(path) => path,
@@ -336,22 +321,25 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     } else {
         None
     };
+    let interactive = std::io::stdin().is_terminal();
+    if flags.secret_stdin {
+        if interactive {
+            return Err("Pipe the secret into --secret-stdin, or leave the flag out and init asks for it without showing it. Nothing was written.".into());
+        }
+        secret_from(&mut flags, std::io::stdin().lock())?;
+    }
     let mut terminal = Terminal::new();
-    let ask: Option<&mut dyn Ask> = if std::io::stdin().is_terminal() {
+    let ask: Option<&mut dyn Ask> = if interactive {
         Some(&mut terminal)
     } else {
         None
     };
-    let setup = build_onto(&flags, ask, existing.as_ref())?;
+    let setup = build_onto(&flags, ask, existing.as_ref(), &read_certificate)?;
     match &existing {
         Some(existing) => existing.replace(&path, &setup.text)?,
         None => write(&path, &setup.text, flags.force)?,
     }
-    let config = if crate::config::default_path().ok().as_deref() == Some(path.as_path()) {
-        String::new()
-    } else {
-        format!(" --config {}", shell_path(&path))
-    };
+    let config = config_argument(&path);
     if existing.is_some() {
         println!(
             "Added {} ({}) to {}.",
@@ -359,6 +347,9 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
             setup.kind,
             path.display()
         );
+        if let Some(table) = &setup.added_slicer {
+            println!("Also added [slicers.{table}], which only this printer uses.");
+        }
         println!("If serve is running, restart it so it reads the new printer.");
     } else {
         println!(
@@ -370,8 +361,15 @@ pub fn run(flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
     }
     if setup.kind == "simulated" {
         println!("The simulated printer contacts nothing.");
+    } else if setup.read_certificate {
+        println!("init only read the printer's certificate; it sent no access code or command.");
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
+    }
+    if setup.uses_cura {
+        println!(
+            "Before the first job: CuraEngine does not write its nozzle size. {CURA_NOZZLE_STEP}"
+        );
     }
     if setup.needs_trust {
         println!(
@@ -431,18 +429,19 @@ impl Existing {
             )
         };
         let staged = staged_path(&self.target);
-        let result = write_new(&staged, text).and_then(|()| {
+        // Dropping `pending` removes the staged file, only if this run created it.
+        let result = Pending::create(&staged, text).and_then(|pending| {
             #[cfg(unix)]
-            std::fs::set_permissions(&staged, std::fs::metadata(&self.target)?.permissions())?;
+            std::fs::set_permissions(
+                pending.path(),
+                std::fs::metadata(&self.target)?.permissions(),
+            )?;
             if read_bounded(&self.target)? != self.text.as_bytes() {
                 return Ok(false);
             }
-            std::fs::rename(&staged, &self.target)?;
+            pending.rename(&self.target)?;
             Ok(true)
         });
-        if !matches!(result, Ok(true)) {
-            let _ = std::fs::remove_file(&staged);
-        }
         match result {
             Ok(true) => Ok(()),
             Ok(false) => Err(changed()),
@@ -507,21 +506,113 @@ impl Existing {
             .any(|s| s.kind == kind)
     }
 
-    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand.
+    /// The name for a new `[slicers.<name>]` table, or why the file cannot take one. The other
+    /// printers must keep the slicer they have, by the loader's own choice.
+    fn new_table(&self, slicer: &str) -> Result<String, String> {
+        let title = slicer_title(slicer);
+        if let Some(table) = &self.config.slicer {
+            let other = &table.kind;
+            if slicer == "cura" {
+                let needs = if other == "cura" {
+                    "This printer needs its own Cura files".to_owned()
+                } else {
+                    format!("This printer needs {title}")
+                };
+                return Err(format!(
+                    "{needs}, but the file has one [slicer] table for {other}, which cannot stand beside a second slicer. Rename [slicer] to [slicers.{other}], and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again; it adds the new table. Nothing was written."
+                ));
+            }
+            return Err(format!(
+                "This printer needs {title}, but the file's one [slicer] table is for {other}. To keep both, rename [slicer] to [slicers.{other}], add [slicers.{slicer}] with kind = \"{slicer}\", and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again. Nothing was written."
+            ));
+        }
+        let mut name = slicer.to_owned();
+        for n in 2..=self.config.slicers.len() + 1 {
+            if !self.config.slicers.contains_key(&name) {
+                break;
+            }
+            name = format!("{slicer}-{n}");
+        }
+        // Not validated: Cura's files are not known yet, and the finished text is checked whole.
+        let probe = append(
+            &self.text,
+            &format!("[slicers.{name}]\nkind = \"{slicer}\"\n"),
+        );
+        let Ok(probe) = toml::from_str::<crate::config::Config>(&probe) else {
+            return Err(format!(
+                "A [slicers.{name}] table cannot be added to this file. Write each slicer as its own [slicers.<name>] table, then run init --add again. Nothing was written."
+            ));
+        };
+        let changed: Vec<&str> = self
+            .config
+            .printers
+            .iter()
+            .filter(|p| !crate::config::sliceless(p))
+            .filter(|p| slicer_name(&self.config, p) != slicer_name(&probe, p))
+            .map(|p| p.id.as_str())
+            .collect();
+        if !changed.is_empty() {
+            let current = self.config.slicers.keys().next();
+            let current = quote(current.map_or("<name>", String::as_str));
+            return Err(crate::config::private_diagnostic(
+                &self.text,
+                format!(
+                    "This printer needs its own slicer table, but these printers use the file's one slicer without naming it: {}. Add slicer = {current} to each of them, then run init --add again. Nothing was written.",
+                    changed.join(", ")
+                ),
+            ));
+        }
+        Ok(name)
+    }
+
+    /// The tables that already slice with exactly these Cura files; none is the shorthand.
+    fn cura_tables(&self, files: &crate::slicer::Config) -> Vec<Option<&String>> {
+        let full = |path: &PathBuf| std::path::absolute(path).ok();
+        self.config
+            .slicer
+            .iter()
+            .map(|table| (None, table))
+            .chain(self.config.slicers.iter().map(|(name, t)| (Some(name), t)))
+            .filter(|(_, table)| {
+                table.kind == "cura"
+                    && table.definition.as_ref().and_then(full) == files.definition
+                    && table
+                        .settings
+                        .iter()
+                        .map(full)
+                        .eq(files.settings.iter().cloned().map(Some))
+            })
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// The engine path every Cura table here sets, so a new one starts the same program.
+    fn cura_path(&self) -> Option<PathBuf> {
+        let mut paths = self
+            .config
+            .slicers
+            .values()
+            .filter(|table| table.kind == "cura")
+            .map(|table| table.path.as_ref());
+        let first = paths.next()??;
+        paths.all(|path| path == Some(first)).then(|| first.clone())
+    }
+
+    /// The `slicer` name the new printer needs, or none with the `[slicer]` shorthand. A name
+    /// the file does not have yet is a table to add.
     fn slicer_table(
         &self,
         slicer: &str,
         session: &mut Session<'_>,
     ) -> Result<Option<String>, String> {
         let title = slicer_title(slicer);
-        if let Some(table) = &self.config.slicer {
-            if table.kind == slicer {
-                return Ok(None);
-            }
-            let other = &table.kind;
-            return Err(format!(
-                "This printer needs {title}, but the file's one [slicer] table is for {other}. To keep both, rename [slicer] to [slicers.{other}], add [slicers.{slicer}] with kind = \"{slicer}\", and set slicer = \"{other}\" on each printer that uses {other} and is not PrusaLink or Bambu. Then run init --add again. Nothing was written."
-            ));
+        if self
+            .config
+            .slicer
+            .as_ref()
+            .is_some_and(|t| t.kind == slicer)
+        {
+            return Ok(None);
         }
         let names: Vec<&String> = self
             .config
@@ -531,19 +622,16 @@ impl Existing {
             .map(|(name, _)| name)
             .collect();
         match names.as_slice() {
-            [] => {
-                let table = if self.config.slicers.is_empty() {
-                    "[slicer]".to_owned()
-                } else {
-                    format!("[slicers.{slicer}]")
-                };
-                Err(format!(
-                    "This printer needs {title}, and the file has no table for it. Add {table} with kind = \"{slicer}\", then run init --add again. Nothing was written."
-                ))
-            }
+            [] if self.config.slicer.is_none() && self.config.slicers.is_empty() => Err(format!(
+                "This printer needs {title}, and the file has no table for it. Add [slicer] with kind = \"{slicer}\", then run init --add again. Nothing was written."
+            )),
+            [] => self.new_table(slicer).map(Some),
             [name] => Ok(Some((*name).clone())),
             _ => {
                 let Some(ask) = session.ask.as_deref_mut() else {
+                    if slicer == "cura" {
+                        return Err("The file has more than one CuraEngine table. Give --definition and --settings for the files this printer uses, or run init --add on a terminal. Nothing was written.".into());
+                    }
                     return Err(format!(
                         "The file has more than one {title} table, and choosing one with a flag is not supported yet. Run init --add on a terminal. Nothing was written."
                     ));
@@ -562,6 +650,18 @@ impl Existing {
             }
         }
     }
+}
+
+/// Which `[slicers.<name>]` table the loader picks for this printer.
+fn slicer_name<'a>(
+    config: &'a crate::config::Config,
+    printer: &crate::config::Printer,
+) -> Option<&'a String> {
+    let chosen = config.slicer_for(printer).ok()?;
+    let mut tables = config.slicers.iter();
+    tables
+        .find(|(_, table)| std::ptr::eq(*table, chosen))
+        .map(|(name, _)| name)
 }
 
 fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -588,6 +688,15 @@ fn append(original: &str, block: &str) -> String {
     text
 }
 
+/// ` --config FILE` for the commands shown, or nothing for the default file.
+pub(crate) fn config_argument(path: &Path) -> String {
+    if crate::config::default_path().ok().as_deref() == Some(path) {
+        String::new()
+    } else {
+        format!(" --config {}", shell_path(path))
+    }
+}
+
 fn shell_path(path: &Path) -> String {
     let text = path.display().to_string();
     if text
@@ -608,6 +717,26 @@ pub struct Setup {
     pub name: String,
     /// A Bambu printer written without cert_sha256 or ca_file.
     pub needs_trust: bool,
+    /// The certificate was read from the printer, accepted or not.
+    pub read_certificate: bool,
+    /// The printer slices with CuraEngine, which needs its nozzle comment.
+    pub uses_cura: bool,
+    /// The `[slicers.<name>]` table that `--add` wrote for this printer.
+    pub added_slicer: Option<String>,
+}
+
+/// Reads a Bambu printer's certificate; tests replace it.
+type ReadCertificate<'a> = &'a dyn Fn(&crate::config::Printer) -> Result<Fingerprint, String>;
+
+/// The `fingerprint` command's read, from code that is not async.
+fn read_certificate(printer: &crate::config::Printer) -> Result<Fingerprint, String> {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    // Blocking here is allowed only on this kind of runtime, which `main` starts.
+    let runtime = Handle::try_current()
+        .ok()
+        .filter(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)
+        .ok_or("Cannot start reading the certificate.")?;
+    tokio::task::block_in_place(|| runtime.block_on(crate::bambu::fingerprint(printer)))
 }
 
 #[derive(Default)]
@@ -622,13 +751,17 @@ struct Answers {
     access_code: Option<String>,
     cert_sha256: Option<String>,
     ca_file: Option<String>,
+    /// The certificate was read from the printer, accepted or not.
+    read_certificate: bool,
     profile: Option<String>,
     nozzle_diameter: Option<f64>,
     storage: Option<String>,
     slug: Option<String>,
     slicer: Option<&'static str>,
-    /// The existing file's slicer table that `--add` names in the printer.
+    /// The slicer table that `--add` names in the printer, already in the file or to add.
     slicer_table: Option<String>,
+    /// Cura's files, checked and absolute, when a slicer table is to be written for them.
+    cura: Option<crate::slicer::Config>,
     profiles: Option<[String; 3]>,
     id: String,
     name: String,
@@ -715,6 +848,21 @@ impl Session<'_> {
         }
     }
 
+    /// A yes or no question; an empty answer is no.
+    fn yes(&mut self, prompt: &str) -> Result<bool, String> {
+        let Some(ask) = self.ask.as_deref_mut() else {
+            return Ok(false);
+        };
+        loop {
+            let answer = ask.line(&format!("{prompt} (yes or no) [no]: "))?;
+            match answer.to_ascii_lowercase().as_str() {
+                "y" | "yes" => return Ok(true),
+                "" | "n" | "no" => return Ok(false),
+                _ => ask.say("Type yes or no.")?,
+            }
+        }
+    }
+
     /// A numbered choice; answers are a number or one of the names.
     fn choose(
         &mut self,
@@ -758,6 +906,39 @@ fn kind_by_name(name: &str) -> Result<&'static Kind, String> {
     })
 }
 
+/// Whether init sets up a slicer for this kind and the loader lets that be CuraEngine.
+fn takes_cura(kind: &Kind) -> bool {
+    kind.slicing != Slicing::None && crate::config::required_slicer(Some(kind.name)).is_none()
+}
+
+/// Refuses flags that belong to another slicer than the chosen one.
+fn check_slicer_flags(flags: &Flags, slicer: &str) -> Result<(), String> {
+    if slicer != "cura" {
+        let flag = if flags.definition.is_some() {
+            "definition"
+        } else if !flags.settings.is_empty() {
+            "settings"
+        } else {
+            return Ok(());
+        };
+        return Err(format!(
+            "--{flag} is for CuraEngine only. Add --slicer cura, or leave it out for {}.",
+            slicer_title(slicer)
+        ));
+    }
+    let presets = [
+        ("printer-profile", &flags.printer_profile),
+        ("print-profile", &flags.print_profile),
+        ("filament-profile", &flags.filament_profile),
+    ];
+    match presets.iter().find(|(_, given)| given.is_some()) {
+        Some((flag, _)) => Err(format!(
+            "CuraEngine takes no preset names. Leave out --{flag}, and give its files with --definition and --settings. For preset names, set --slicer to prusaslicer or orcaslicer."
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Refuses flags that the chosen kind would not use, so a script finds its mistake.
 fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
     let name = kind.name;
@@ -774,6 +955,24 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
         });
     }
     let slices = kind.slicing != Slicing::None;
+    if let Some(slicer) = flags.slicer.as_deref().map(str::to_ascii_lowercase) {
+        if !slices {
+            return Err(format!(
+                "--slicer does not apply to {name} printers, because init sets up no slicer for them."
+            ));
+        }
+        match crate::config::required_slicer(Some(name)) {
+            Some(fixed) if slicer != fixed => {
+                return Err(format!(
+                    "{name} printers need {fixed}. Leave out --slicer or set it to {fixed}."
+                ))
+            }
+            _ if matches!(slicer.as_str(), "prusaslicer" | "orcaslicer" | "cura") => {
+                check_slicer_flags(flags, &slicer)?;
+            }
+            _ => {}
+        }
+    }
     let unused = [
         (
             "port",
@@ -802,6 +1001,14 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
             "cert-sha256",
             flags.cert_sha256.is_some() && name != "bambu",
         ),
+        (
+            "read-certificate",
+            flags.read_certificate && name != "bambu",
+        ),
+        (
+            "accept-certificate",
+            flags.accept_certificate.is_some() && name != "bambu",
+        ),
         ("ca-file", flags.ca_file.is_some() && name != "bambu"),
         ("profile", flags.profile.is_some() && name != "elegoo-sdcp"),
         (
@@ -810,7 +1017,11 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
                 && !matches!(name, "prusalink" | "duet" | "duet-sbc" | "repetier"),
         ),
         ("slug", flags.slug.is_some() && name != "repetier"),
-        ("slicer", flags.slicer.is_some() && !slices),
+        (
+            "definition",
+            flags.definition.is_some() && !takes_cura(kind),
+        ),
+        ("settings", !flags.settings.is_empty() && !takes_cura(kind)),
         (
             "printer-profile",
             flags.printer_profile.is_some() && !slices,
@@ -830,12 +1041,26 @@ fn check_flags(flags: &Flags, kind: &Kind) -> Result<(), String> {
     if flags.cert_sha256.is_some() && flags.ca_file.is_some() {
         return Err("Use either --cert-sha256 or --ca-file, not both.".into());
     }
+    if flags.read_certificate && (flags.cert_sha256.is_some() || flags.ca_file.is_some()) {
+        return Err(
+            "Use only one of --read-certificate, --cert-sha256, and --ca-file. Nothing was written."
+                .into(),
+        );
+    }
+    if let Some(accepted) = &flags.accept_certificate {
+        if !flags.read_certificate {
+            return Err("Use --accept-certificate together with --read-certificate. To trust a fingerprint without contacting the printer, use --cert-sha256. Nothing was written.".into());
+        }
+        if accepted.len() != 64 || !accepted.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Set --accept-certificate to the certificate's 64 hexadecimal SHA-256 digits. Nothing was written.".into());
+        }
+    }
     Ok(())
 }
 
 /// Gathers answers from flags and, when `ask` is given, questions; returns checked config text.
 pub fn build(flags: &Flags, ask: Option<&mut dyn Ask>) -> Result<Setup, String> {
-    build_onto(flags, ask, None)
+    build_onto(flags, ask, None, &read_certificate)
 }
 
 /// `build`, or with `existing` the same file with one printer appended.
@@ -843,6 +1068,7 @@ fn build_onto(
     flags: &Flags,
     ask: Option<&mut dyn Ask>,
     existing: Option<&Existing>,
+    read: ReadCertificate<'_>,
 ) -> Result<Setup, String> {
     let mut session = Session { ask };
     let kind = match &flags.kind {
@@ -908,10 +1134,15 @@ fn build_onto(
         Address::None => {}
     }
     secrets(flags, kind, &mut session, &mut answers)?;
+    let accepted = if kind.name == "bambu" {
+        certificate(flags, &mut session, &mut answers, existing.is_some(), read)?
+    } else {
+        None
+    };
     let needs_trust =
         kind.name == "bambu" && answers.cert_sha256.is_none() && answers.ca_file.is_none();
     if needs_trust && existing.is_some() {
-        return Err("Adding a Bambu printer without --cert-sha256 or --ca-file is not supported yet, because other commands could not load the file. Write it to its own file with init --output FILE, read its fingerprint with fingerprint, then run init --add with --cert-sha256. Nothing was written.".into());
+        return Err("Adding a Bambu printer without a trusted certificate is not supported yet, because other commands could not load the file. Run init --add --read-certificate to read it from the printer, or give --cert-sha256 or --ca-file. Nothing was written.".into());
     }
     if kind.name == "repetier" {
         answers.slug = Some(session.required(
@@ -985,9 +1216,17 @@ fn build_onto(
     if kind.slicing != Slicing::None {
         slicing(flags, kind, &mut session, &mut answers, existing)?;
     }
+    let added_slicer = answers
+        .slicer_table
+        .clone()
+        .filter(|name| existing.is_some_and(|e| !e.config.slicers.contains_key(name)));
     let text = match existing {
         Some(existing) => {
             let mut block = Text(String::new());
+            if let (Some(name), Some(slicer)) = (&added_slicer, answers.slicer) {
+                slicer_section(&mut block, &format!("[slicers.{name}]"), slicer, &answers);
+                block.line("");
+            }
             printer_table(&mut block, kind, &answers);
             let text = append(&existing.text, &block.0);
             if text.parse::<toml::Table>().is_err() {
@@ -1000,13 +1239,163 @@ fn build_onto(
     let enrollment = needs_trust.then_some(answers.id.as_str());
     crate::config::Config::from_text(&text, enrollment)
         .map_err(|err| format!("{err} No file was written."))?;
+    if let Some(printer) = &accepted {
+        // Answering the other questions takes time, so check that the same printer still answers.
+        let now = read(printer).map_err(|err| unread(&err, existing.is_some()))?;
+        if Some(&now.cert_sha256) != answers.cert_sha256.as_ref() {
+            return Err(format!(
+                "The certificate changed after it was accepted; its SHA-256 is now {}. Nothing was written. Check that the address belongs to this printer only, then run init again.",
+                now.cert_sha256
+            ));
+        }
+    }
     Ok(Setup {
         text,
         kind: kind.name,
         id: answers.id,
         name: answers.name,
         needs_trust,
+        read_certificate: answers.read_certificate,
+        uses_cura: answers.slicer == Some("cura"),
+        added_slicer,
     })
+}
+
+/// What to do when the certificate could not be read.
+fn unread(err: &str, adding: bool) -> String {
+    let next = if adding {
+        "Then run init --add --read-certificate again."
+    } else {
+        "Then run init --read-certificate again. Or run init without it, and read the certificate later with dutchman-print fingerprint <id>."
+    };
+    format!(
+        "{err} Nothing was written. Check that the printer is on, in LAN mode, and on this network, and that its address and port are right. {next}"
+    )
+}
+
+/// Settles a Bambu printer's trust. Contacts the printer only with --read-certificate or after a
+/// yes, and then returns what to read again before writing, if the certificate was accepted.
+fn certificate(
+    flags: &Flags,
+    session: &mut Session<'_>,
+    answers: &mut Answers,
+    adding: bool,
+    read: ReadCertificate<'_>,
+) -> Result<Option<crate::config::Printer>, String> {
+    if answers.ca_file.is_some() {
+        return Ok(None);
+    }
+    if !flags.read_certificate {
+        answers.cert_sha256 = session.optional(
+            flags.cert_sha256.as_ref(),
+            "Certificate SHA-256 fingerprint, if you already checked it (leave empty if not)",
+        )?;
+        if answers.cert_sha256.is_some() || session.ask.is_none() {
+            return Ok(None);
+        }
+        session.say("init can read the certificate from the printer now. That contacts the printer, but sends no access code. Or read it later with fingerprint.")?;
+        if !session.yes("Read the certificate now?")? {
+            return Ok(None);
+        }
+    }
+    let printer = crate::config::Printer {
+        kind: Some("bambu".into()),
+        host: answers.host.clone(),
+        port: answers.port,
+        serial: answers.serial.clone(),
+        access_code: answers.access_code.clone(),
+        ..Default::default()
+    };
+    crate::bambu::validate_enrollment(&printer, true)
+        .map_err(|err| format!("{err} Nothing was written."))?;
+    let seen = read(&printer).map_err(|err| unread(&err, adding))?;
+    answers.read_certificate = true;
+    let report = format!(
+        "{}\nAccepting it trusts whatever answered at the address you gave, so compare it first. If you accept it here, init writes cert_sha256 for you.",
+        seen.text()
+    );
+    match &flags.accept_certificate {
+        Some(accepted) if accepted.eq_ignore_ascii_case(&seen.cert_sha256) => {
+            session.say(&report)?;
+        }
+        Some(_) => {
+            return Err(format!(
+                "The printer's certificate does not match --accept-certificate. Nothing was written. It has:\n{report}"
+            ))
+        }
+        None if session.ask.is_none() => {
+            return Err(format!(
+                "Without a terminal, --read-certificate also needs --accept-certificate. Nothing was written. The printer's certificate has:\n{report}\nThen run the same command again with --accept-certificate and that SHA-256."
+            ))
+        }
+        None => {
+            session.say(&report)?;
+            if !session.yes("Trust this certificate?")? {
+                if adding {
+                    return Err("The certificate was not accepted. Nothing was written. Compare it, then run init --add --read-certificate again.".into());
+                }
+                session.say("Not accepted. The file will leave out cert_sha256 until you add it.")?;
+                return Ok(None);
+            }
+        }
+    }
+    answers.cert_sha256 = Some(seen.cert_sha256);
+    Ok(Some(printer))
+}
+
+/// Fills in the one secret this printer kind uses. Messages never repeat what was read.
+fn secret_from(flags: &mut Flags, input: impl std::io::Read) -> Result<(), String> {
+    let kind = kind_by_name(
+        &flags
+            .kind
+            .as_deref()
+            .ok_or_else(|| missing("kind"))?
+            .to_ascii_lowercase(),
+    )?;
+    let (secret, flag) = match kind.name {
+        "prusalink" if flags.username.is_some() => (&mut flags.password, "password"),
+        "prusalink" | "octoprint" | "moonraker" | "snapmaker-u1" | "repetier" => {
+            (&mut flags.api_key, "api-key")
+        }
+        "duet" | "duet-sbc" => (&mut flags.password, "password"),
+        "bambu" => (&mut flags.access_code, "access-code"),
+        name => {
+            return Err(format!(
+                "A {name} printer needs no key, password, or access code. Leave out --secret-stdin. Nothing was written."
+            ))
+        }
+    };
+    if secret.is_some() {
+        return Err(format!(
+            "Use either --{flag} or --secret-stdin, not both. Nothing was written."
+        ));
+    }
+    let mut bytes = Vec::new();
+    // Two more bytes for a line ending.
+    input
+        .take(MAX_ANSWER + 3)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read the secret from standard input. Nothing was written.")?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| "The secret on standard input is not plain text. Nothing was written.")?;
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.is_empty() {
+        return Err(
+            "Standard input held no secret. Pipe it into init --secret-stdin. Nothing was written."
+                .into(),
+        );
+    }
+    if line.len() as u64 > MAX_ANSWER {
+        return Err(format!(
+            "The secret on standard input is longer than {MAX_ANSWER} bytes. Nothing was written."
+        ));
+    }
+    if line.contains(['\n', '\r']) {
+        return Err("Standard input held more than one line. Pipe only the secret into init --secret-stdin. Nothing was written.".into());
+    }
+    *secret = Some(line.to_owned());
+    Ok(())
 }
 
 fn secrets(
@@ -1099,12 +1488,6 @@ fn secrets(
                 ),
                 None => None,
             };
-            if answers.ca_file.is_none() {
-                answers.cert_sha256 = session.optional(
-                    flags.cert_sha256.as_ref(),
-                    "Certificate SHA-256 fingerprint (leave empty to read it later with fingerprint)",
-                )?;
-            }
         }
         _ => {}
     }
@@ -1144,24 +1527,14 @@ fn slicing(
 ) -> Result<(), String> {
     // With a file to add to, offer the slicer it already has.
     let usual = match existing {
-        Some(e) if e.has_slicer("orcaslicer") && !e.has_slicer("prusaslicer") => "orcaslicer",
+        Some(e) if e.has_slicer("prusaslicer") => "prusaslicer",
+        Some(e) if e.has_slicer("orcaslicer") => "orcaslicer",
+        Some(e) if e.has_slicer("cura") && takes_cura(kind) => "cura",
         _ => "prusaslicer",
     };
-    let fixed = match kind.slicing {
-        Slicing::Prusa => Some("prusaslicer"),
-        Slicing::Orca => Some("orcaslicer"),
-        _ => None,
-    };
+    let fixed = crate::config::required_slicer(Some(kind.name));
     let slicer = match (fixed, flags.slicer.as_deref().map(str::to_ascii_lowercase)) {
-        (_, Some(s)) if !matches!(s.as_str(), "prusaslicer" | "orcaslicer") => {
-            return Err("Set --slicer to prusaslicer or orcaslicer.".into())
-        }
-        (Some(fixed), Some(s)) if s != fixed => {
-            return Err(format!(
-                "{} printers need {fixed}. Leave out --slicer or set it to {fixed}.",
-                kind.name
-            ))
-        }
+        // `check_flags` refused any other --slicer.
         (Some(fixed), _) => {
             session.say(&format!(
                 "This printer slices with {}.",
@@ -1169,20 +1542,30 @@ fn slicing(
             ))?;
             fixed
         }
-        (None, Some(s)) if s == "orcaslicer" => "orcaslicer",
-        (None, Some(_)) => "prusaslicer",
+        (None, Some(s)) => match s.as_str() {
+            "prusaslicer" => "prusaslicer",
+            "orcaslicer" => "orcaslicer",
+            "cura" => "cura",
+            _ => return Err("Set --slicer to prusaslicer, orcaslicer, or cura.".into()),
+        },
         (None, None) if session.ask.is_none() => usual,
         (None, None) => {
             session.say("  1. prusaslicer  PrusaSlicer")?;
             session.say("  2. orcaslicer   OrcaSlicer")?;
+            session.say("  3. cura         CuraEngine")?;
+            let names = ["prusaslicer", "orcaslicer", "cura"];
             session.choose(
                 "Installed slicer (number or name)",
-                &["prusaslicer", "orcaslicer"],
-                Some(usize::from(usual == "orcaslicer")),
+                &names,
+                names.iter().position(|name| *name == usual),
             )?
         }
     };
+    check_slicer_flags(flags, slicer)?;
     answers.slicer = Some(slicer);
+    if slicer == "cura" {
+        return cura(flags, session, answers, existing);
+    }
     if let Some(existing) = existing {
         answers.slicer_table = existing.slicer_table(slicer, session)?;
     }
@@ -1192,35 +1575,167 @@ fn slicing(
         slicer_title(slicer),
         profile_place(slicer)
     ))?;
+    // The installed names come from the slicer table this printer will use.
+    let table = answers.slicer_table.as_deref();
+    let config = existing
+        .and_then(|e| match table {
+            Some(name) => e.config.slicers.get(name),
+            None => e.config.slicer.as_ref(),
+        })
+        .cloned()
+        .unwrap_or(crate::slicer::Config {
+            kind: slicer.into(),
+            path: None,
+            datadir: None,
+            definition: None,
+            settings: Vec::new(),
+            timeout_seconds: 600,
+        });
+    let mut presets = presets::Presets::new(table.unwrap_or("slicer"), &config);
+    let mut preset = |given: Option<&String>, flag, kind, prompt, default| {
+        if let (None, Some(ask)) = (given, session.ask.as_deref_mut()) {
+            if let Some(name) = presets.pick(ask, kind, prompt, default)? {
+                return Ok(name);
+            }
+        }
+        session.required(given, flag, prompt, Some(default))
+    };
     let [printer, print, filament] = defaults;
-    answers.profiles = Some([
-        session.required(
+    let profiles = [
+        preset(
             flags.printer_profile.as_ref(),
             "printer-profile",
+            PresetKind::Printer,
             "Printer preset",
-            Some(printer),
+            printer,
         )?,
-        session.required(
+        preset(
             flags.print_profile.as_ref(),
             "print-profile",
+            PresetKind::Print,
             "Print preset",
-            Some(print),
+            print,
         )?,
-        session.required(
+        preset(
             flags.filament_profile.as_ref(),
             "filament-profile",
+            PresetKind::Filament,
             "Filament preset",
-            Some(filament),
+            filament,
         )?,
-    ]);
+    ];
+    answers.profiles = Some(profiles);
+    Ok(())
+}
+
+/// Settles which Cura files slice for this printer: a table the file has, or a new one.
+fn cura(
+    flags: &Flags,
+    session: &mut Session<'_>,
+    answers: &mut Answers,
+    existing: Option<&Existing>,
+) -> Result<(), String> {
+    let Some(existing) = existing else {
+        answers.cura = Some(cura_files(flags, session)?);
+        return Ok(());
+    };
+    let given = flags.definition.is_some() || !flags.settings.is_empty();
+    if !existing.has_slicer("cura") {
+        // Refuse before asking for files that could not be written.
+        existing.new_table("cura")?;
+    } else if !given
+        && !session.yes("Does this printer need other Cura files than the ones in the file?")?
+    {
+        answers.slicer_table = existing.slicer_table("cura", session)?;
+        return Ok(());
+    }
+    let mut files = cura_files(flags, session)?;
+    answers.slicer_table = match existing.cura_tables(&files).as_slice() {
+        [] => {
+            files.path = existing.cura_path();
+            answers.cura = Some(files);
+            Some(existing.new_table("cura")?)
+        }
+        [table] => table.cloned(),
+        // The same files with different engines or time limits.
+        _ => existing.slicer_table("cura", session)?,
+    };
+    Ok(())
+}
+
+/// Cura's definition and settings files, in order, each accepted by the loader.
+fn cura_files(flags: &Flags, session: &mut Session<'_>) -> Result<crate::slicer::Config, String> {
+    let mut files = crate::slicer::Config {
+        kind: "cura".into(),
+        path: None,
+        datadir: None,
+        definition: None,
+        settings: Vec::new(),
+        timeout_seconds: 600,
+    };
+    if let Some(path) = &flags.definition {
+        add_cura_file(&mut files, path, false).map_err(|err| format!("--definition: {err}"))?;
+    } else {
+        session.say("CuraEngine reads JSON files instead of preset names: one printer definition, then any settings files.")?;
+        loop {
+            let answer = session.required(
+                None,
+                "definition",
+                "Definition file, such as /path/to/printer.def.json",
+                None,
+            )?;
+            match add_cura_file(&mut files, Path::new(&answer), false) {
+                Ok(()) => break,
+                Err(err) => session.say(&err)?,
+            }
+        }
+    }
+    for path in &flags.settings {
+        add_cura_file(&mut files, path, true).map_err(|err| format!("--settings: {err}"))?;
+    }
+    if flags.settings.is_empty() && session.ask.is_some() {
+        session.say("Give the settings files one at a time. Later files override earlier ones.")?;
+        while let Some(answer) =
+            session.optional(None, "Next settings file (leave empty when done)")?
+        {
+            if let Err(err) = add_cura_file(&mut files, Path::new(&answer), true) {
+                session.say(&err)?;
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Adds one absolute path, because `serve` may start in another folder, or leaves `files` as
+/// they were when the loader refuses it.
+fn add_cura_file(
+    files: &mut crate::slicer::Config,
+    path: &Path,
+    settings: bool,
+) -> Result<(), String> {
+    let shown = crate::terminal_line(&path.display().to_string());
+    let full = std::path::absolute(path)
+        .map_err(|_| format!("Cannot use \"{shown}\" as a file path. Give an existing file."))?;
+    if full.to_str().is_none() {
+        return Err("The path of a Cura file must be valid UTF-8 text.".into());
+    }
+    let mut with = files.clone();
+    if settings {
+        with.settings.push(full);
+    } else {
+        with.definition = Some(full);
+    }
+    with.validate()
+        .map_err(|err| format!("Cannot use {shown}. {err}"))?;
+    *files = with;
     Ok(())
 }
 
 fn slicer_title(kind: &str) -> &'static str {
-    if kind == "orcaslicer" {
-        "OrcaSlicer"
-    } else {
-        "PrusaSlicer"
+    match kind {
+        "orcaslicer" => "OrcaSlicer",
+        "cura" => "CuraEngine",
+        _ => "PrusaSlicer",
     }
 }
 
@@ -1329,38 +1844,90 @@ fn render(kind: &Kind, a: &Answers) -> String {
         t.string("kind", "printers");
     }
     if let Some(slicer) = a.slicer {
-        let title = slicer_title(slicer);
-        let program = if slicer == "orcaslicer" {
-            "orca-slicer"
-        } else {
-            "prusa-slicer"
-        };
         t.line("");
-        t.comment(&format!(
-            "The slicer that prepares jobs. Install {title} separately and set up\n\
-             your printer in it first."
-        ));
-        t.line("[slicer]");
-        t.string("kind", slicer);
-        t.comment(
-            "Print looks for the slicer on PATH and in the usual install folders. Set path\n\
-             to the executable when it is somewhere else, such as an AppImage.",
-        );
-        t.line(&format!(
-            "# path = {}",
-            quote(&format!("/path/to/{program}"))
-        ));
-        t.comment("Set datadir only to use a slicer data folder other than its usual one.");
-        t.line(&format!(
-            "# datadir = {}",
-            quote(&format!("/path/to/{title}"))
-        ));
-        t.comment("Longest time one slice may take, in seconds (1 to 86400).");
-        t.line("timeout_seconds = 600");
+        slicer_section(&mut t, "[slicer]", slicer, a);
     }
     t.line("");
     printer_table(&mut t, kind, a);
     t.0
+}
+
+/// One slicer table under `header`: `[slicer]`, or `[slicers.<name>]` with `--add`.
+fn slicer_section(t: &mut Text, header: &str, slicer: &str, a: &Answers) {
+    if let Some(files) = &a.cura {
+        cura_section(t, header, files);
+        return;
+    }
+    let title = slicer_title(slicer);
+    let program = if slicer == "orcaslicer" {
+        "orca-slicer"
+    } else {
+        "prusa-slicer"
+    };
+    t.comment(&format!(
+        "The slicer that prepares jobs. Install {title} separately and set up\n\
+         your printer in it first."
+    ));
+    t.line(header);
+    t.string("kind", slicer);
+    t.comment(
+        "Print looks for the slicer on PATH and in the usual install folders. Set path\n\
+         to the executable when it is somewhere else, such as an AppImage.",
+    );
+    t.line(&format!(
+        "# path = {}",
+        quote(&format!("/path/to/{program}"))
+    ));
+    t.comment("Set datadir only to use a slicer data folder other than its usual one.");
+    t.line(&format!(
+        "# datadir = {}",
+        quote(&format!("/path/to/{title}"))
+    ));
+    timeout_line(t);
+}
+
+fn timeout_line(t: &mut Text) {
+    t.comment("Longest time one slice may take, in seconds (1 to 86400).");
+    t.line("timeout_seconds = 600");
+}
+
+fn cura_section(t: &mut Text, header: &str, files: &crate::slicer::Config) {
+    // `add_cura_file` accepts only text paths.
+    let text = |path: &PathBuf| path.to_string_lossy().into_owned();
+    t.comment("The slicer that prepares jobs. Install CuraEngine separately.");
+    t.line(header);
+    t.string("kind", "cura");
+    t.comment(
+        "Print looks for CuraEngine on PATH, not inside the Cura app. Set path to the\n\
+         executable when it is somewhere else.",
+    );
+    t.maybe(
+        "path",
+        files.path.as_ref().map(text).as_ref(),
+        "/path/to/CuraEngine",
+    );
+    t.comment(
+        "The printer definition, then settings files in order: later files override earlier\n\
+         ones. Any definitions these files inherit must be installed too.",
+    );
+    t.maybe(
+        "definition",
+        files.definition.as_ref().map(text).as_ref(),
+        "/path/to/printer.def.json",
+    );
+    if files.settings.is_empty() {
+        t.line("settings = []");
+    } else {
+        t.line("settings = [");
+        for path in &files.settings {
+            t.line(&format!("  {},", quote(&text(path))));
+        }
+        t.line("]");
+    }
+    t.comment(&format!(
+        "Required: CuraEngine does not write its nozzle size, and jobs are refused without it.\n{CURA_NOZZLE_STEP}"
+    ));
+    timeout_line(t);
 }
 
 fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
@@ -1391,6 +1958,9 @@ fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
         t.string("printer_profile", printer);
         t.string("print_profile", print);
         t.string("filament_profile", filament);
+    }
+    if a.slicer == Some("cura") {
+        t.comment("No preset names: CuraEngine uses the files in its slicer table.");
     }
 }
 
@@ -1592,13 +2162,9 @@ pub fn write(path: &Path, text: &str, force: bool) -> Result<(), String> {
     if std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(format!("{shown} is a folder. Choose a file with --output."));
     }
-    let staged = staged_path(path);
-    let result = write_new(&staged, text).and_then(|()| std::fs::rename(&staged, path));
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&staged);
-        return Err(format!("Cannot write {shown}: {err}"));
-    }
-    Ok(())
+    Pending::create(&staged_path(path), text)
+        .and_then(|pending| pending.rename(path))
+        .map_err(|err| format!("Cannot write {shown}: {err}"))
 }
 
 fn staged_path(path: &Path) -> PathBuf {
@@ -1608,19 +2174,7 @@ fn staged_path(path: &Path) -> PathBuf {
 }
 
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
-    if written.is_err() {
-        drop(file);
-        let _ = std::fs::remove_file(path);
-    }
-    written
+    Pending::create(path, text).map(Pending::keep)
 }
 
 #[cfg(test)]
@@ -1637,7 +2191,14 @@ mod tests {
         runtime.block_on(async {
             let mut terminal = Terminal::new();
             assert_eq!(terminal.secret("Secret: ").unwrap(), "synthetic-answer");
-            assert_eq!(case, "answer");
+            // The signals that end the program never get this far.
+            assert!(
+                matches!(
+                    case.as_str(),
+                    "answer" | "stop" | "continued" | "ctrl-z-without-job-control"
+                ),
+                "{case}"
+            );
         });
     }
 
@@ -1657,6 +2218,123 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Answers every question of any kind. Hidden answers are marked, so that a secret asked
+    /// any other way shows in the file.
+    struct Marked {
+        /// Leave the first hidden question empty, to reach the other way in, where one exists.
+        skip_first: bool,
+        hidden: usize,
+    }
+
+    impl Ask for Marked {
+        fn say(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn line(&mut self, prompt: &str) -> Result<String, String> {
+            let answer = if prompt.ends_with("]: ") || prompt.contains("leave empty") {
+                ""
+            } else if prompt.starts_with("Printer address") {
+                "http://127.0.0.1:9"
+            } else if prompt.starts_with("Printer IP address") {
+                "127.0.0.1"
+            } else if prompt.starts_with("Installed nozzle") {
+                "0.4"
+            } else if prompt.starts_with("Elegoo printer") {
+                "1"
+            } else {
+                "shown"
+            };
+            Ok(answer.into())
+        }
+
+        fn secret(&mut self, _: &str) -> Result<String, String> {
+            self.hidden += 1;
+            assert!(self.hidden < 10, "a hidden question keeps repeating");
+            if self.skip_first && self.hidden == 1 {
+                return Ok(String::new());
+            }
+            Ok("hidden-answer".into())
+        }
+    }
+
+    #[test]
+    fn every_kind_asks_each_key_password_and_code_without_showing_it() {
+        const SECRETS: [&str; 5] = ["key", "password", "code", "token", "secret"];
+        for kind in &KINDS {
+            let mut asked = std::collections::BTreeSet::new();
+            for skip_first in [false, true] {
+                let flags = Flags {
+                    kind: Some(kind.name.into()),
+                    ..Flags::default()
+                };
+                let mut ask = Marked {
+                    skip_first,
+                    hidden: 0,
+                };
+                let setup = build(&flags, Some(&mut ask)).unwrap();
+                let file: toml::Table = setup.text.parse().unwrap();
+                let printers = file.get("printers").and_then(|p| p.as_array()).unwrap();
+                for (key, value) in printers[0].as_table().unwrap() {
+                    if SECRETS.iter().any(|word| key.contains(word)) {
+                        // An example value stands in when nothing was typed.
+                        assert_eq!(
+                            value.as_str(),
+                            Some("hidden-answer"),
+                            "{}: {key}",
+                            kind.name
+                        );
+                        asked.insert(key.clone());
+                    }
+                }
+            }
+            // Every secret flag the kind takes must also be a hidden question.
+            let given = Some("synthetic".to_owned());
+            for (key, flags) in [
+                (
+                    "api_key",
+                    Flags {
+                        api_key: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+                (
+                    "password",
+                    Flags {
+                        password: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+                (
+                    "access_code",
+                    Flags {
+                        access_code: given.clone(),
+                        ..Flags::default()
+                    },
+                ),
+            ] {
+                assert_eq!(
+                    check_flags(&flags, kind).is_ok(),
+                    asked.contains(key),
+                    "{}: {key}",
+                    kind.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_keeps_a_staged_file_this_run_did_not_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_new(&path, "old").unwrap();
+        let staged = staged_path(&path);
+        std::fs::write(&staged, "someone else's").unwrap();
+        assert!(write(&path, "new", true).is_err());
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "someone else's");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
     }
 
     #[test]
@@ -1767,7 +2445,7 @@ mod tests {
                         .count(),
                     1
                 );
-                assert!(stderr.contains("First secret: Second secret: "));
+                assert!(stderr.contains("including secrets.\nFirst secret: Second secret: "));
             }
         }
     }
@@ -1937,7 +2615,7 @@ mod tests {
                 None,
             )
             .unwrap_err(),
-            "Set --slicer to prusaslicer or orcaslicer."
+            "Set --slicer to prusaslicer, orcaslicer, or cura."
         );
     }
 
@@ -1984,7 +2662,7 @@ mod tests {
     }
 
     #[test]
-    fn write_refusals_preserve_existing_files_and_clean_staging() {
+    fn write_refusals_preserve_existing_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "original").unwrap();
@@ -2020,7 +2698,8 @@ mod tests {
         assert!(write(&path, "replacement", true)
             .unwrap_err()
             .starts_with(&format!("Cannot write {}:", path.display())));
-        assert!(!staged.exists());
+        // This run did not create that file, so it is left alone.
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), "stale");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
     }
 
@@ -2150,7 +2829,8 @@ mod tests {
             "192.168.1.40",
             "01S00A000000000",
             "12345678",
-            "",
+            "", // no fingerprint yet
+            "", // read it later
             "Bench A1",
             "a1",
             "Bambu Lab A1",
@@ -2165,6 +2845,195 @@ mod tests {
         assert!(crate::config::Config::from_text(&setup.text, None).is_err());
         let config = crate::config::Config::from_text(&setup.text, Some("a1")).unwrap();
         assert!(!config.printers[0].lan_control);
+    }
+
+    #[test]
+    fn a_piped_secret_goes_to_the_field_its_kind_uses() {
+        for (kind, username, field) in [
+            ("prusalink", None, "api_key"),
+            ("PrusaLink", Some("workshop"), "password"),
+            ("octoprint", None, "api_key"),
+            ("moonraker", None, "api_key"),
+            ("snapmaker-u1", None, "api_key"),
+            ("repetier", None, "api_key"),
+            ("duet", None, "password"),
+            ("duet-sbc", None, "password"),
+            ("bambu", None, "access_code"),
+        ] {
+            for ending in ["", "\n", "\r\n"] {
+                let mut flags = Flags {
+                    kind: Some(kind.into()),
+                    username: username.map(String::from),
+                    ..Flags::default()
+                };
+                let input = format!("synthetic secret{ending}");
+                secret_from(&mut flags, input.as_bytes()).unwrap();
+                let found: Vec<_> = [
+                    ("api_key", &flags.api_key),
+                    ("password", &flags.password),
+                    ("access_code", &flags.access_code),
+                ]
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, value.clone()?)))
+                .collect();
+                assert_eq!(found, [(field, "synthetic secret".to_owned())], "{kind}");
+                let error = secret_from(&mut flags, input.as_bytes()).unwrap_err();
+                assert!(error.contains("not both"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_piped_secret_is_refused_without_repeating_it() {
+        let longest = "x".repeat(MAX_ANSWER as usize);
+        let bambu = |bytes: &[u8]| {
+            let mut flags = Flags {
+                kind: Some("bambu".into()),
+                ..Flags::default()
+            };
+            secret_from(&mut flags, bytes).map(|()| flags.access_code.unwrap())
+        };
+        assert_eq!(
+            bambu(format!("{longest}\r\n").as_bytes()),
+            Ok(longest.clone())
+        );
+        for (bytes, message) in [
+            (b"".to_vec(), "held no secret"),
+            (b"\n".to_vec(), "held no secret"),
+            (b"synthetic\nother\n".to_vec(), "more than one line"),
+            (b"synthetic\xff".to_vec(), "not plain text"),
+            (format!("{longest}x").into_bytes(), "longer than"),
+        ] {
+            let error = bambu(&bytes).unwrap_err();
+            assert!(error.contains(message), "{error}");
+            assert!(error.contains("Nothing was written."), "{error}");
+            assert!(!error.contains("synthetic") && !error.contains("xxx"));
+        }
+        for kind in [None, Some("simulated"), Some("elegoo-sdcp")] {
+            let mut flags = Flags {
+                kind: kind.map(String::from),
+                ..Flags::default()
+            };
+            assert!(secret_from(&mut flags, b"synthetic".as_slice()).is_err());
+        }
+    }
+
+    fn synthetic_certificate(digit: &str) -> Fingerprint {
+        Fingerprint {
+            cert_sha256: digit.repeat(64),
+            subject: "CN=TEST\u{1b}[2JSERIAL".into(),
+            issuer: "CN=Synthetic CA".into(),
+            not_before: "synthetic start".into(),
+            not_after: "synthetic end".into(),
+            instruction: "Compare this fingerprint.",
+        }
+    }
+
+    fn bambu_flags() -> Flags {
+        Flags {
+            kind: Some("bambu".into()),
+            host: Some("127.0.0.1".into()),
+            serial: Some("TESTSERIAL".into()),
+            access_code: Some("synthetic-code".into()),
+            ..Flags::default()
+        }
+    }
+
+    #[test]
+    fn a_yes_reads_the_certificate_and_only_a_second_yes_trusts_it() {
+        // No fingerprint yet, read now, then the trust answer; the rest use defaults.
+        for (trust, accepted) in [("yes", true), ("Y", true), ("no", false), ("", false)] {
+            let reads = std::cell::Cell::new(0);
+            let read = |printer: &crate::config::Printer| {
+                assert_eq!(printer.host.as_deref(), Some("127.0.0.1"));
+                reads.set(reads.get() + 1);
+                Ok(synthetic_certificate("a"))
+            };
+            let mut script = Script::new(&["", "maybe", "yes", trust, "", "a1", "", "", "", ""]);
+            let setup = build_onto(&bambu_flags(), Some(&mut script), None, &read).unwrap();
+            assert!(script.answers.is_empty());
+            assert!(setup.read_certificate);
+            assert_eq!(setup.needs_trust, !accepted);
+            assert_eq!(reads.get(), if accepted { 2 } else { 1 });
+            let config = crate::config::Config::from_text(&setup.text, Some("a1")).unwrap();
+            let expected = accepted.then(|| "a".repeat(64));
+            assert_eq!(config.printers[0].cert_sha256, expected);
+            for shown in [
+                "Type yes or no.",
+                &"a".repeat(64),
+                "CN=Synthetic CA",
+                "synthetic start",
+                "synthetic end",
+                "Compare this fingerprint.",
+                "trusts whatever answered",
+            ] {
+                assert!(script.shown.contains(shown), "{shown}: {}", script.shown);
+            }
+            assert!(!script.shown.contains('\u{1b}'), "{}", script.shown);
+            assert!(!script.shown.contains("synthetic-code"));
+        }
+    }
+
+    #[test]
+    fn a_certificate_that_changes_while_answering_is_refused() {
+        let reads = std::cell::Cell::new(0);
+        let read = |_: &crate::config::Printer| {
+            reads.set(reads.get() + 1);
+            Ok(synthetic_certificate(if reads.get() == 1 {
+                "a"
+            } else {
+                "b"
+            }))
+        };
+        let flags = Flags {
+            read_certificate: true,
+            ..bambu_flags()
+        };
+        let mut script = Script::new(&["yes", "", "", "", "", "", ""]);
+        let error = build_onto(&flags, Some(&mut script), None, &read)
+            .err()
+            .unwrap();
+        assert!(error.contains("certificate changed"), "{error}");
+        assert!(error.contains(&"b".repeat(64)), "{error}");
+    }
+
+    #[test]
+    fn adding_stops_when_the_certificate_is_declined_or_left_for_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        write_new(
+            &path,
+            "[backend]\nkind = \"printers\"\n[slicer]\nkind = \"orcaslicer\"\n",
+        )
+        .unwrap();
+        let existing = Existing::read(&path).unwrap();
+        for (answers, reads, message) in [
+            (["", "yes", "no"].as_slice(), 1, "was not accepted"),
+            (["", "no"].as_slice(), 0, "init --add --read-certificate"),
+        ] {
+            let seen = std::cell::Cell::new(0);
+            let read = |_: &crate::config::Printer| {
+                seen.set(seen.get() + 1);
+                Ok(synthetic_certificate("a"))
+            };
+            let mut script = Script::new(answers);
+            let error = build_onto(&bambu_flags(), Some(&mut script), Some(&existing), &read)
+                .err()
+                .unwrap();
+            assert!(error.contains(message), "{error}");
+            assert!(error.contains("Nothing was written."), "{error}");
+            assert_eq!(seen.get(), reads);
+        }
+    }
+
+    #[test]
+    fn reading_a_certificate_without_a_runtime_is_an_error() {
+        let flags = Flags {
+            read_certificate: true,
+            ..bambu_flags()
+        };
+        let error = build(&flags, None).err().unwrap();
+        assert!(error.contains("Nothing was written."), "{error}");
     }
 
     #[test]
@@ -2191,6 +3060,105 @@ mod tests {
         assert_eq!(printer.password, None);
         assert_eq!(config.slicer.unwrap().kind, "orcaslicer");
         assert!(setup.text.contains("# password = "));
+    }
+
+    #[test]
+    fn printer_types_agree_with_the_loader_on_slicers() {
+        for kind in &KINDS {
+            let printer = crate::config::Printer {
+                kind: Some(kind.name.into()),
+                ..Default::default()
+            };
+            let none = kind.name == "simulated" || crate::config::sliceless(&printer);
+            let expected = match crate::config::required_slicer(Some(kind.name)) {
+                _ if none => Slicing::None,
+                Some("prusaslicer") => Slicing::Prusa,
+                Some(_) => Slicing::Orca,
+                None => Slicing::Either,
+            };
+            assert!(kind.slicing == expected, "{}", kind.name);
+        }
+    }
+
+    #[test]
+    fn the_nozzle_step_matches_the_refusal() {
+        assert!(crate::printers::CURA_NOZZLE.contains(CURA_NOZZLE_STEP));
+    }
+
+    /// `Cargo.toml` and `src/lib.rs` stand in for Cura's files: only their existence is checked.
+    #[test]
+    fn interactive_cura_asks_again_for_missing_files_and_no_preset_names() {
+        let mut script = Script::new(&[
+            "moonraker",
+            "http://klipper.local",
+            "", // API key
+            "", // name
+            "", // id
+            "", // model
+            "cura",
+            "gone.json",
+            "Cargo.toml",
+            "src/lib.rs",
+            "gone.json",
+            "Cargo.toml",
+            "",
+        ]);
+        let setup = build(&Flags::default(), Some(&mut script)).unwrap();
+        assert!(script.answers.is_empty());
+        assert!(setup.uses_cura);
+        assert_eq!(script.shown.matches("Cannot use gone.json.").count(), 2);
+        assert!(!script.shown.contains("Printer preset"), "{}", script.shown);
+        let config = crate::config::Config::from_text(&setup.text, None).unwrap();
+        let slicer = config.slicer.unwrap();
+        let full = |path: &str| std::path::absolute(path).unwrap();
+        assert_eq!(slicer.definition, Some(full("Cargo.toml")));
+        assert_eq!(slicer.settings, [full("src/lib.rs"), full("Cargo.toml")]);
+    }
+
+    #[test]
+    fn interactive_add_shares_the_files_or_asks_for_others() {
+        let text = "[backend]\nkind = \"printers\"\n[slicers.files]\nkind = \"cura\"\ndefinition = \"Cargo.toml\"\n";
+        let existing = Existing {
+            target: PathBuf::new(),
+            text: text.into(),
+            config: crate::config::Config::from_text(text, None).unwrap(),
+        };
+        let flags = Flags {
+            kind: Some("moonraker".into()),
+            url: Some("http://127.0.0.1:1".into()),
+            api_key: Some("synthetic".into()),
+            ..Flags::default()
+        };
+        // Name, id, model, then the slicer the file has.
+        for (answers, table, added) in [
+            (&["", "", "", "", ""][..], "files", None),
+            (&["", "", "", "3", "no"][..], "files", None),
+            // The same file, typed again.
+            (
+                &["", "", "", "", "yes", "Cargo.toml", ""][..],
+                "files",
+                None,
+            ),
+            (
+                &["", "", "", "", "yes", "src/lib.rs", ""][..],
+                "cura",
+                Some("cura"),
+            ),
+        ] {
+            let mut script = Script::new(answers);
+            let setup = build_onto(
+                &flags,
+                Some(&mut script),
+                Some(&existing),
+                &read_certificate,
+            )
+            .unwrap();
+            assert!(script.answers.is_empty());
+            assert!(setup.text.starts_with(text));
+            assert_eq!(setup.added_slicer.as_deref(), added);
+            let config = crate::config::Config::from_text(&setup.text, None).unwrap();
+            assert_eq!(config.printers[0].slicer.as_deref(), Some(table));
+        }
     }
 
     #[test]

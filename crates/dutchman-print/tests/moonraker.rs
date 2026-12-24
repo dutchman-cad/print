@@ -3213,6 +3213,11 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
             std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let (child, address) = launch(&config, &data).await;
+        // A review allows one second for loading the saved jobs, which a busy computer can miss
+        // right after the start. This read waits until they are loaded.
+        let (code, job) =
+            request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+        assert_eq!(code, 200, "{phase}: {job}");
         assert_eq!(action(address, "clear", JOB).await.0, 204);
         if phase != "start" {
             assert_eq!(action(address, "start", JOB).await.0, 200);
@@ -3764,4 +3769,184 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
                 .unwrap();
         }
     }
+}
+
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(f.config(), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_ignores_the_cura_files_of_its_printer() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = cura::configure(sliced::named(f.config()), dir.path());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+    let path = dir.path().join("input.gcode");
+    std::fs::write(&path, sliced::GCODE).unwrap();
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    std::fs::write(dir.path().join("quality.json"), r#"{"changed":true}"#).unwrap();
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
+#[tokio::test]
+async fn sliced_gcode_changed_after_review_never_starts() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = sliced::named(f.config());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+    let path = dir.path().join("input.gcode");
+    std::fs::write(&path, sliced::GCODE).unwrap();
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    std::fs::write(&path, sliced::GCODE.replace("X0", "X9")).unwrap();
+    b.clear("test").await.unwrap();
+    let error = b.start("one").await.unwrap_err().to_string();
+    assert!(error.contains("changed"), "{error}");
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/server/files/metadata").await;
+}
+
+#[tokio::test]
+async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
+    let f = Fake::new().await;
+    sliced::setup_change_refuses_start(f.config()).await;
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_or_in_error() {
+    for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]
+    {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "printing".into();
+            m.history_state = "in_progress".into();
+            m.webhook = webhook.into();
+            m.active = active;
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        let ready = async {
+            // The printer becomes ready again only after it has taken the cancel.
+            while f.commands().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            f.shared.machine.lock().await.webhook = "ready".into();
+        };
+        tokio::join!(
+            controls::confirmed_stop_while(&app, "test", reported),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(60), ready)
+                    .await
+                    .unwrap();
+            }
+        );
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    }
+}
+
+#[tokio::test]
+async fn stop_after_a_print_ended_in_error_says_no_job_is_running() {
+    for ended in ["error", "klippy_shutdown"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "error".into();
+            m.history_state = ended.into();
+        }
+        let live = b.printer("test").await.unwrap();
+        assert_eq!(live.state, PrinterState::Error);
+        let error = b
+            .stop("test", "E123", "external.gcode", live.job_path.as_deref())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m == "No print job is running on this printer. Nothing was sent."),
+            "{ended}: {error}"
+        );
+        assert!(f.commands().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_an_error_state_whose_history_is_still_in_progress() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "error".into();
+        m.history_state = "in_progress".into();
+    }
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "error").await;
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn stop_confirmed_twice_at_once_sends_one_command() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+    }
+    let live = b.printer("test").await.unwrap();
+    let stop = || {
+        b.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        )
+    };
+    let (first, second) = tokio::join!(stop(), stop());
+    // The later one waits, then finds that the job it was confirmed for is gone.
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    let refused = first.err().or(second.err()).unwrap();
+    assert!(matches!(refused, Error::NotSent(_)), "{refused:?}");
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
 }

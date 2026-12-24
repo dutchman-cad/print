@@ -195,7 +195,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.profiles_changed(&target.job.printer, target).await? {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self
@@ -346,7 +346,7 @@ impl Printers {
             check_nozzle(&bytes, &info)?;
             if hash(&bytes) != target.digest
                 || info != target.info
-                || self.profiles(printer)? != target.profiles
+                || self.profiles_changed(printer, &target).await?
             {
                 return Err(refuse(
                     "Prepared file or printer changed. Prepare and review again.",

@@ -7,25 +7,30 @@ const FRAGMENTS: &[(usize, &str, &str)] = &[
     (
         3,
         "[slicer]",
-        "Cura table replaces the slicer in a complete configuration",
+        "Cura example names definition and settings files that must exist",
     ),
     (
         4,
+        "model = ",
+        "Names for already sliced files belong inside a printer entry",
+    ),
+    (
+        5,
         "[[printers]]",
         "Simulation scenarios are appended to the simulated configuration",
     ),
     (
-        6,
+        7,
         "[[printers]]",
         "MK3S entry is appended to the PrusaLink configuration",
     ),
     (
-        9,
+        10,
         "# Map every project filament",
         "Start profile belongs inside a Bambu printer entry",
     ),
     (
-        11,
+        12,
         "[[printers]]",
         "U1 entry is appended to the Moonraker configuration",
     ),
@@ -123,7 +128,11 @@ fn command_examples(markdown: &str) -> Vec<(usize, String)> {
 }
 
 fn check_command(source: &str, line: usize, command: &str) -> bool {
-    let command = command.trim();
+    // The shell takes `< file` away before the program sees its arguments.
+    let command = match command.trim().rsplit_once(" < ") {
+        Some((command, file)) if !file.contains([' ', '"', '\'']) => command,
+        _ => command.trim(),
+    };
     if !command.starts_with("dutchman-print ") {
         return false; // Binary names, paths and commands belonging to other programs.
     }

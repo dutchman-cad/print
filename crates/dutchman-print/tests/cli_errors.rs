@@ -37,7 +37,7 @@ fn json_command_failure_matrix() {
             let mut args = row.to_vec();
             // An invalid URL refuses queue operations without contacting a host.
             if args.first() == Some(&"queue") {
-                args.splice(1..1, ["--server", "invalid"]);
+                args.splice(1..1, ["--server", "invalid", "--json"]);
             }
             if bad_arguments {
                 args.push("--invalid-option");
@@ -365,7 +365,13 @@ async fn documented_uncertain_cli_error_and_escaped_size_cap() {
         let root = tempfile::tempdir().unwrap();
         let cfg = simulated(root.path(), PRINTER);
         let mut command = cli(root.path(), &cfg);
-        command.args(["queue", "--server", &format!("http://{address}"), "list"]);
+        command.args([
+            "queue",
+            "--json",
+            "--server",
+            &format!("http://{address}"),
+            "list",
+        ]);
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(60),
             tokio::task::spawn_blocking(move || command.output().unwrap()),

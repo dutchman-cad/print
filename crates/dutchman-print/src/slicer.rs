@@ -1,8 +1,10 @@
 //! External slicer commands. Presets belong to the installed slicer.
 
+pub(crate) mod cura;
 #[doc(hidden)]
 pub mod output;
 pub mod profiles;
+mod vendor;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -13,15 +15,19 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::backend::{Estimate, Options};
+use crate::upload::ModelKind;
+
+/// Refused wherever a preset name meets Cura: at load, for a job, and before slicing.
+pub(crate) const CURA_NAMES: &str = "Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.";
 
 // process_group(0) makes the child's PID its group ID. Keep this independent
 // of Child::id(), which becomes None after wait reaps a wrapper that exited.
 #[cfg(unix)]
-struct SlicerGroup(Option<rustix::process::Pid>);
+pub(crate) struct SlicerGroup(Option<rustix::process::Pid>);
 
 #[cfg(unix)]
 impl SlicerGroup {
-    fn new(child: &tokio::process::Child) -> Self {
+    pub(crate) fn new(child: &tokio::process::Child) -> Self {
         Self(child.id().filter(|id| *id > 1).and_then(|id| {
             i32::try_from(id)
                 .ok()
@@ -29,7 +35,12 @@ impl SlicerGroup {
         }))
     }
 
-    fn kill(&mut self) {
+    /// Leaves the group alone: its leader finished, so its ID may be used again.
+    pub(crate) fn release(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn kill(&mut self) {
         if let Some(pid) = self.0.take() {
             let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
         }
@@ -94,6 +105,30 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Refuses an STL when a setting only a 3MF project could supply has no preset. Cura
+    /// takes every setting from its definition and settings files, which are always set.
+    pub(crate) fn check_stl(
+        &self,
+        printer: &crate::config::Printer,
+        options: &Options,
+    ) -> Result<(), String> {
+        if self.kind == "cura" {
+            return Ok(());
+        }
+        let missing: Vec<_> = ["printer_profile", "print_profile", "filament_profile"]
+            .into_iter()
+            .zip(profiles(printer, options))
+            .filter_map(|(name, profile)| profile.is_none().then_some(name))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "An STL has no print settings, and this printer has no {}. Set it in the configuration or for this job, or choose a .3mf file.",
+            missing.join(", ")
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +140,8 @@ pub enum OutputKind {
 pub struct Prepared {
     pub path: PathBuf,
     pub estimate: Estimate,
+    /// The plate of a 3MF that was read, which is the plate to start.
+    pub plate: u32,
 }
 
 pub struct Slicer {
@@ -117,6 +154,18 @@ impl Slicer {
         config.validate()?;
         let executable = executable(&config)?;
         Ok(Self { config, executable })
+    }
+
+    /// What tells this setup apart when it has no preset names.
+    pub(crate) fn setup(&self) -> Option<String> {
+        cura::setup(&self.config)
+    }
+    pub(crate) fn check_stl(
+        &self,
+        printer: &crate::config::Printer,
+        options: &Options,
+    ) -> Result<(), String> {
+        self.config.check_stl(printer, options)
     }
 
     /// Runs in the input's private job folder. The caller chooses the printer's file kind.
@@ -138,9 +187,22 @@ impl Slicer {
         {
             crate::backend::validate_profile_name(name)?;
         }
-        let input =
-            std::fs::canonicalize(input).map_err(|e| format!("Cannot locate the 3MF: {e}"))?;
-        let folder = input.parent().ok_or("Choose a 3MF in a job folder.")?;
+        let model = ModelKind::from_name(input).unwrap_or(ModelKind::ThreeMf);
+        if model == ModelKind::Stl {
+            self.check_stl(printer, options)?;
+            // Only Orca writes the sliced 3MF itself. The others need the input's 3MF parts.
+            if kind == OutputKind::ThreeMf && self.config.kind != "orcaslicer" {
+                return Err(format!(
+                    "Making a sliced 3MF from an STL is not supported yet with {}. Choose a .3mf file or use orcaslicer.",
+                    self.config.kind
+                ));
+            }
+        }
+        let input = std::fs::canonicalize(input)
+            .map_err(|e| format!("Cannot locate the {}: {e}", model.label()))?;
+        let folder = input
+            .parent()
+            .ok_or_else(|| format!("Choose {} in a job folder.", model.a_label()))?;
         let gcode = folder.join("sliced.gcode");
         let archive = folder.join("sliced.3mf");
         if input.file_name().is_some_and(|name| {
@@ -167,20 +229,7 @@ impl Slicer {
         if let Some(datadir) = &self.config.datadir {
             command.arg(flag_value("--datadir", absolute(datadir)?));
         }
-        let profiles = [
-            options
-                .printer_profile
-                .as_ref()
-                .or(printer.printer_profile.as_ref()),
-            options
-                .print_profile
-                .as_ref()
-                .or(printer.print_profile.as_ref()),
-            options
-                .filament_profile
-                .as_ref()
-                .or(printer.filament_profile.as_ref()),
-        ];
+        let profiles = profiles(printer, options);
         if self.config.kind == "prusaslicer" {
             command
                 .args(["--export-gcode", "--no-binary-gcode"])
@@ -195,7 +244,7 @@ impl Slicer {
             }
         } else if self.config.kind == "cura" {
             if profiles.iter().any(|profile| profile.is_some()) {
-                return Err("Cura profile names are not supported yet. Remove printer, print and filament profile names and use slicer.definition and slicer.settings.".into());
+                return Err(CURA_NAMES.into());
             }
             command.arg("slice");
             for path in self.config.definition.iter().chain(&self.config.settings) {
@@ -292,7 +341,7 @@ impl Slicer {
         };
         #[cfg(unix)]
         {
-            group.0 = None;
+            group.release();
         }
         if !status.success() {
             return Err(format!(
@@ -302,10 +351,37 @@ impl Slicer {
             ));
         }
         let orca = self.config.kind == "orcaslicer";
-        tokio::task::spawn_blocking(move || output::finish(&input, &gcode, &archive, kind, orca))
-            .await
-            .map_err(|_| "Cannot read slicer output.".to_string())?
+        let mut prepared = tokio::task::spawn_blocking(move || {
+            output::finish(&input, &gcode, &archive, kind, orca)
+        })
+        .await
+        .map_err(|_| "Cannot read slicer output.".to_string())??;
+        if model == ModelKind::Stl {
+            prepared.estimate.note = Some("STL files have no units or print settings: millimetres are assumed, and all settings come from the slicer presets.".into());
+        }
+        Ok(prepared)
     }
+}
+
+/// The printer, print and filament presets of one job: its own choice, else the printer's.
+fn profiles<'a>(
+    printer: &'a crate::config::Printer,
+    options: &'a Options,
+) -> [Option<&'a String>; 3] {
+    [
+        options
+            .printer_profile
+            .as_ref()
+            .or(printer.printer_profile.as_ref()),
+        options
+            .print_profile
+            .as_ref()
+            .or(printer.print_profile.as_ref()),
+        options
+            .filament_profile
+            .as_ref()
+            .or(printer.filament_profile.as_ref()),
+    ]
 }
 
 async fn tail(mut reader: impl AsyncRead + Unpin, result: &mut Vec<u8>) -> Result<(), String> {

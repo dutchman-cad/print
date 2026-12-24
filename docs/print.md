@@ -5,7 +5,8 @@ and queue field tables.
 Running several printers? Start with the [print farm guide](farm.md).
 
 Dutchman Print is a local print companion for SolidCraft and a standalone command line.
-A backend prepares 3MF files, estimates jobs, and controls printers. The included
+A backend prepares 3MF and STL files, takes [files that are already sliced](#already-sliced-files),
+estimates jobs, and controls printers. The included
 `simulated` backend is a demo: it contacts no printers and can optionally run a local slicer.
 The `printers` backend supports individually configured local PrusaLink, OctoPrint, Moonraker (Klipper),
 Snapmaker U1, Duet (standalone or with Duet Software Framework), Repetier-Server, and Bambu printers, and monitors Elegoo printers
@@ -43,8 +44,14 @@ Background reconnects do not extend the status read deadline.
 Run `dutchman-print --config config.toml stop <printer>` to review and confirm
 stopping the live job, including work started at the printer or by another program.
 `--yes` approves the same fresh confirmation without a prompt. Stop needs no bed
-acknowledgement. It is available for printing, paused or attention states where the
-printer's `controls` includes `stop`.
+acknowledgement. It is available for a live job in the printing, paused, attention, busy or
+error state where the printer's `controls` includes `stop`. The printer has to report which
+job it is. If it does not report the job's name, the question says the name is not known.
+With no live job, Stop is refused and nothing is sent. An offline printer cannot be read, so
+use its own controls. Your confirmation still counts if the same job goes from busy to printing
+in the meantime. If another job is running by then, nothing is sent, and you confirm again.
+While a Duet is cancelling, simulating, starting or updating, or OctoPrint is copying a file,
+there is no print for Stop to act on: the refusal says so, and you use the printer's own controls.
 
 | Printer kind | What Stop does; detailed checks |
 |---|---|
@@ -62,6 +69,10 @@ printer's `controls` includes `stop`.
 | Bambu and Elegoo resin, sender wins before expiry | If sending begins before the deadline but no reply establishes delivery, reports uncertain and sends the command only once. |
 | [Simulated](#simulated-scenarios) | Ends the simulated live job without contacting a printer. |
 
+A Duet is also paused first during a tool change or a resume. If it does not report paused in
+time, as while heating, the message says that the pause was sent and may still take effect:
+confirm Stop again once it shows paused, or use the printer's own control.
+
 Requesting and using a Stop or Cancel confirmation each allow four seconds to read live identity.
 A timeout sends nothing.
 After confirmation, Stop, Cancel of a running job, Pause and Resume each have four seconds to begin sending.
@@ -73,6 +84,10 @@ After sending, Print waits up to 25 seconds for the printer to report that the j
 Stop takes priority over pending commands, uploads and saves.
 Damaged history or unavailable private storage does not block it.
 While Stop is pending, that printer cannot Start or accept a bed acknowledgement.
+
+Pressing Stop again while one is pending sends no second command to a job that has already ended.
+Each confirmation works once. If the first outcome was uncertain and the job is still live, a new
+confirmed Stop is sent again.
 
 | Result | What it means | What to do next |
 |---|---|---|
@@ -206,6 +221,10 @@ without a kind can use the only configured slicer, or select one explicitly.
 and printers using it omit `slicer`. Without `slice = true`, the simulator keeps its
 size-based estimates.
 
+Set `slicer = "none"` on a printer that only prints [already sliced files](#already-sliced-files).
+It then needs no slicer and no preset names, and refuses files that still need slicing. A table
+named `[slicers.none]` keeps its ordinary meaning.
+
 An explicit `path` takes precedence and disables executable discovery. Otherwise Dutchman
 searches each `PATH` directory in order: `prusa-slicer-console`, `prusa-slicer`, then
 `PrusaSlicer` for Prusa; `orca-slicer`, then `OrcaSlicer` for Orca (`.exe` on Windows).
@@ -227,7 +246,8 @@ normal platform folder. Timeout defaults to 600 seconds; set 1–86400 seconds.
 When the time runs out, or you press Ctrl-C while `print` is slicing, Linux and macOS also
 end the programs a wrapper script started. Windows ends only the program in `slicer.path`.
 
-For CuraEngine, configure the public command line directly (or a local wrapper):
+For CuraEngine, [`init` writes the config](#set-up-curaengine-during-init), or configure the
+public command line directly (or a local wrapper):
 
 ```toml
 [slicer]
@@ -236,17 +256,56 @@ path = "/path/to/CuraEngine"
 definition = "/path/to/printer.def.json"
 settings = ["/path/to/material.json", "/path/to/quality.json"]
 timeout_seconds = 600
+
+[[printers]]
+kind = "octoprint"
+id = "workbench"
+name = "Workbench printer"
+model = "Your commissioned printer model"
+url = "https://octoprint.example/printing"
+api_key = "REPLACE_WITH_YOUR_OCTOPRINT_USER_OR_APPLICATION_KEY"
+# No printer_profile, print_profile, or filament_profile: Cura uses the files above.
 ```
 
 Cura runs `slice -j <definition> -j <settings> ... -o <output> -l <input>`
 in the private job folder. Files are loaded in order; later settings override earlier
 ones. Paths resolve from Dutchman's working folder and must name existing files.
-At most 32 settings files are accepted. Do not set `datadir` or printer/print/filament
-profile names for Cura. Install any inherited definitions required by your files.
+At most 32 settings files are accepted. Do not set `datadir` for Cura. Install any inherited
+definitions required by your files.
+
+A printer whose slicer is Cura takes no `printer_profile`, `print_profile`, or
+`filament_profile`; the config is refused if one is set, and so is a job that names one. Every
+other slicer needs all three on a real printer. For printers that need different Cura files, add
+one `[slicers.<name>]` table for each set and choose it with `slicer`.
+
+On a real printer, a prepared job is bound to the `path`, `definition`, and ordered `settings`
+paths, and to the content of the definition and settings files. Definitions they inherit and the
+extruder definitions they name count too, when found next to the file naming them or in a
+`CURA_ENGINE_SEARCH_PATH` folder. If any of these changes, Start is refused: prepare and review
+the job again. Together these files may be at most 64 MiB. A change to the engine or wrapper
+program itself, or to other files a wrapper reads, is not noticed; prepare again after such a
+change. The queue offers a job to another printer only when both use the same `path`,
+`definition`, and `settings` paths in the same order.
+
+Preparation for a real printer needs the nozzle diameter in the sliced G-code, and CuraEngine
+does not write it. Add this line to `machine_start_gcode` in your Cura files, with the same size as
+their `machine_nozzle_size`:
+
+```gcode
+; nozzle_diameter = 0.4
+```
+
+Without it, preparation is refused. Dutchman compares the line with the printer's nozzle; it
+cannot tell whether the line agrees with `machine_nozzle_size`, so change both together. Keep a
+separate definition or settings file for each nozzle size. The Snapmaker U1 also needs the G-code
+to select its tool, for example `T0`. As with the other slicers, the printer's model, build volume, and
+G-code flavor are not compared with the G-code: set `machine_gcode_flavor` and the machine size in
+the Cura files for the printer, and check them before the first print.
+
 Without `path`, Dutchman searches for `CuraEngine` on PATH. It does not look inside the Cura
 app on macOS; set `path` to use that engine.
-The engine or wrapper must accept the submitted 3MF model through `-l`; engine
-builds that cannot load 3MF need a wrapper that converts it before invoking the engine.
+The engine or wrapper must accept the submitted 3MF or STL model through `-l`; engine
+builds that cannot load 3MF need an STL, or a wrapper that converts the 3MF first.
 PrusaLink and Bambu retain their required slicer kinds.
 Cura `;TIME:` supplies seconds and `;Filament used:` supplies metres, converted
 to mm; `;FLAVOR:` identifies the dialect and supplies no estimate. Missing or invalid
@@ -271,9 +330,121 @@ inheritance reads. Profile lookup failures ask you to check names, inheritance a
 `slicer.datadir` without printing profile values or searched local directories.
 
 Backends choose plain text G-code or a 3MF containing `Metadata/plate_1.gcode`.
-PrusaSlicer runs with binary G-code off. Its G-code can be packaged with the input 3MF;
+PrusaSlicer runs with binary G-code off. Its G-code can be packaged with an input 3MF, but not with an STL;
 Orca receives an export filename relative to `--outputdir` and exports a sliced 3MF, from which plain G-code can also be retained. The simulator
 chooses plain G-code. Preparation never starts a print.
+
+### STL files
+
+`print`, `check --prepare`, `queue add`, and both upload forms take an `.stl` as well as a
+`.3mf` when a slicer is configured (for the simulator, `backend.slice = true`). Binary and
+text STL both work, including binary files whose header starts with `solid`.
+
+An STL holds only triangles, so check two things that a 3MF would carry:
+
+- **Units.** An STL has none. Print assumes millimetres and never scales, moves, or turns the
+  model. A part exported in inches comes out 25.4 times too small; export it in millimetres.
+- **Settings.** All of them come from presets. PrusaSlicer and OrcaSlicer need
+  `printer_profile`, `print_profile`, and `filament_profile`, set for the printer or for the
+  job. If one is missing, Print names it and refuses before slicing. CuraEngine uses its
+  `definition` and `settings` files.
+
+The estimate and the start question repeat this, so whoever approves the job sees it.
+
+Before slicing, Print reads the whole file once. It refuses an STL that has no triangles, a
+triangle count that does not match the file length, a coordinate that is not a finite number,
+text it cannot read, or a text line over 1,024 bytes. The contents must match the name: an STL
+named `.3mf`, or a zip named `.stl`, is refused with the name to use. The upload size limit is
+the same as for 3MF.
+
+Bambu printers need a sliced 3MF. OrcaSlicer writes that itself, so an STL works there.
+Packaging G-code from PrusaSlicer or CuraEngine into a 3MF needs an input 3MF; making one from
+an STL is not supported yet.
+
+STL preparation is tested with a fake slicer only, not yet with the real slicers.
+
+### Already sliced files
+
+`print`, `check --prepare`, `queue add`, and both upload forms also take a file that a slicer has
+already sliced. Print keeps it as it is and runs no slicer. Which file to use depends on the printer:
+
+| Printer kind | File |
+|---|---|
+| PrusaLink, OctoPrint, Moonraker, Snapmaker U1, Duet, Repetier-Server | Text `.gcode` |
+| Bambu | A sliced `.gcode.3mf` or `.3mf` |
+| Elegoo SDCP, Snapmaker 2.0, J1, Artisan | None; Print only monitors these |
+
+```sh
+dutchman-print print bracket.gcode --printer workbench
+```
+
+No slicer has to be installed. Set `slicer = "none"` for a printer that never needs one.
+
+The file passes the same checks as one that Print sliced itself, including the nozzle, the tool on
+a Snapmaker U1, and every check before a Bambu Start. Time and filament come from the file's own
+comments. Print refuses:
+
+- Binary G-code (`.bgcode`), which is not supported yet. PrusaSlicer exports it by default for
+  many Prusa printers, including the MINI. Print cannot read the commands inside, so it cannot
+  check them. In PrusaSlicer, open Preferences, turn off "Use binary G-code when the printer
+  supports it", slice again, and export the `.gcode` file.
+- G-code with characters other than plain ASCII outside a comment, such as an `M117` message with
+  accents, or text that is not UTF-8. The message names the line to correct.
+- A file without a nozzle diameter for a printer that takes text G-code. In the slicer's start
+  G-code, add the comment line `; nozzle_diameter = 0.4` with the size the file is sliced for,
+  then export it again.
+- Printer, print, or filament profiles given with the file. Presets do not apply to it.
+- A file whose contents do not match its name, or that is over the upload limit or 512 MiB.
+- A 3MF with two zip entries of the same name, also when they differ only in upper and lower case
+  or in how the path is written.
+- A tool command that cannot be read where Print checks tools (a Snapmaker U1 and a Bambu), such
+  as `T` with no number. A line number such as `N12` before it is fine.
+- A lone carriage return or other unusual line break inside a line. Use normal line endings.
+
+Comments may hold other UTF-8 text, such as `PLA Weiß` or `210 °C` in a preset name. A comment
+runs from a `;` to the end of its line. A `;` inside quotes or parentheses, or after a `\`, does
+not count, because not every printer reads it as a comment. The same rule applies to files that
+Print slices. The printer gets the file's bytes unchanged.
+
+**Printer model.** A file that names a printer model must be for this printer. Print reads the
+name from the slicer's `printer_model` or `TARGET_MACHINE.NAME` comment, and for a sliced 3MF
+also from the project's `printer_model` setting. Every name it finds must match `model` or a name
+in `sliced_for`; case and spaces do not count. Slicers often use a short or a different name, for
+example `MINI`, or `MINIIS` with the input shaper profile, in a file for a printer you named
+`Original Prusa MINI+`. If they are the same machine, say so:
+
+```toml
+model = "Original Prusa MINI+"
+sliced_for = ["MINI", "MINIIS"]
+```
+
+A file for another model is refused, and the message gives both names and the line to set. After
+changing `model` or `sliced_for`, restart Print; a sliced job prepared before the change is not
+started, so add the file again. A file that names no model is accepted, and the estimate and the
+Start question say that it could not be compared. Files that Print slices itself are not compared.
+
+**Print does not compare the file with the printer's build volume or material.** The estimate and
+the Start question say so. For a Bambu printer, the material is compared with the loaded
+filament, but only before Start.
+
+**Plates.** For a Bambu printer, `--plate N` on `print`, `check --prepare`, and `queue add`, or the
+`plate` field of an upload, chooses the plate of a sliced 3MF:
+
+```sh
+dutchman-print print set.gcode.3mf --printer workbench --plate 2
+```
+
+Without it, a file with one sliced plate prints that plate, whatever its number. A file with several
+sliced plates is refused until you choose one; the refusal lists its plates. The estimate and the
+Start question name the plate. The job keeps it for its queue copies and after a restart. A plate
+number is refused for every other file and printer.
+
+For other printers, a sliced 3MF is treated as a project and sliced again. In the queue, an already
+sliced file stays with [the printer it was added for](#print-farm-queue).
+
+This is tested with made-up files and simulated printers, not yet with files from real slicers.
+
+### Estimates and previews
 
 Estimates come from the slicer's own G-code comments: time, filament length in mm, weight
 in g, and layer count when present. Unavailable values remain absent in JSON and display
@@ -297,7 +468,7 @@ Use a PrusaSlicer release with those profile-selection flags (2.8 or newer).
 ### Preset names
 
 `dutchman-print profiles` lists the printer, print and filament preset names of each
-configured slicer, marks the printers whose config uses each name, and shows configured names
+configured slicer, marks each as your own or built in, marks the printers whose config uses each name, and shows configured names
 it did not find. It runs no slicer, contacts no printer and prints no preset settings.
 `--slicer NAME` lists one `[slicers.<name>]` table (`slicer` for the `[slicer]` shorthand),
 `--kind printer|print|filament` lists one kind, and `--json` returns the same list.
@@ -307,10 +478,25 @@ folder is reported with the setting to change.
 - OrcaSlicer: user and system presets, with the same lookup limits as above. Base presets that
   only other presets inherit from are left out unless your config names one. A name that more
   than one preset has is marked, because preparation cannot choose between them.
-- PrusaSlicer: user presets only, named after the `.ini` files in the data folder's
-  `printer`, `print` and `filament` subfolders. System presets are not listed yet, so a
-  configured name that is not a user preset may still be a system preset. Symbolic links are
-  skipped, and each folder may hold at most 20,000 entries.
+- PrusaSlicer: your own presets, named after the `.ini` files in the data folder's `printer`,
+  `print` and `filament` subfolders, and the built-in presets of the vendor bundles (`.ini`
+  files) in its `vendor` subfolder. From a bundle only the `[printer:NAME]`, `[print:NAME]`
+  and `[filament:NAME]` section names and their `renamed_from` lines are read; `*name*` templates
+  are left out. Old names are not listed. A configured old name is shown as not checked, with
+  the new name to set. Built-in
+  filaments that `PrusaSlicer.ini` does not list under `[filaments]` are marked not enabled.
+  Printer and print presets are all listed, enabled or not, and no compatibility between
+  presets is checked. Presets inside PrusaSlicer's program folder but not installed in the
+  data folder are not listed. A name that more than one preset has is marked, also when one
+  is yours and one is built in: preparation can give PrusaSlicer only the name.
+  Symbolic links are skipped. A bundle over 32 MiB, bundles over 128 MiB together, or more
+  than 20,000 built-in names are skipped with a line saying so, and each folder may hold at
+  most 20,000 entries. While a bundle is missing or skipped, a configured name that was not
+  found is shown as possibly built in. An empty `vendor` folder means PrusaSlicer's setup was
+  not finished; the list says so.
+  The bundle section names were checked against the PrusaSlicer 2.9.8 `PrusaResearch.ini`.
+  Not checked: `[filaments]` in a `PrusaSlicer.ini` that PrusaSlicer itself wrote, whether its
+  command line accepts an old name, and which preset it picks when two share a name.
 - Cura: it uses settings files, not preset names.
 
 The exit status is 1 if a slicer's presets could not be listed; the list says why.
@@ -325,6 +511,7 @@ Control refusals explain the next step. Unsupported controls direct you to the p
 or vendor software; read fresh status and confirm again when the running job changes.
 
 ```sh
+dutchman-print find
 dutchman-print init
 dutchman-print --config config.toml config-check
 dutchman-print --config config.toml printers
@@ -343,16 +530,21 @@ dutchman-print resume workbench
 `dutchman printers …` runs `dutchman-print printers …`; `dutchman print …` runs
 `dutchman-print print …`. Other companion commands use `dutchman-print` directly.
 
+`find` lists printers that announce themselves on your network, with the `init` command for
+each; see [Find printers on your network](#find-printers-on-your-network).
+
 `init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
 more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
-and, for printers Print slices for, the slicer (PrusaSlicer or OrcaSlicer) and its printer,
-print, and filament preset names. Keys, passwords, and access codes are hidden as you type
-on Linux and macOS; on Windows they show. Every answer also has a flag, for scripts:
+and, for printers Print slices for, the slicer (PrusaSlicer, OrcaSlicer, or
+[CuraEngine](#set-up-curaengine-during-init)) and its printer, print, and filament preset
+names; CuraEngine takes files instead of names. Keys, passwords, and access codes are hidden
+as you type. If your terminal cannot hide them, `init` says so before it asks. Every answer also
+has a flag, for scripts:
 
 ```sh
-dutchman-print init --kind prusalink --url http://192.168.1.30 --api-key KEY --name "Workbench MINI"
-dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-code CODE --output bambu.toml
+dutchman-print init --kind prusalink --url http://192.168.1.30 --secret-stdin --name "Workbench MINI" < key.txt
+dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-stdin --output bambu.toml < code.txt
 ```
 
 | Flag | Answer |
@@ -363,36 +555,77 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --access-co
 | `--api-key` | PrusaLink, OctoPrint, Repetier-Server, and Moonraker or Snapmaker U1 (optional there) |
 | `--username`, `--password` | PrusaLink login instead of an API key; `--password` is also the optional Duet machine password, for either Duet kind |
 | `--serial`, `--access-code` | Bambu serial number and LAN access code |
+| `--secret-stdin` | Read the API key, password, or access code from standard input instead of a flag: one line, at most 4,096 bytes. With `--username` it is the PrusaLink password |
 | `--cert-sha256` or `--ca-file` | Bambu trust; leave both out to read the fingerprint later |
+| `--read-certificate` | Bambu only: read the certificate from the printer now and ask whether to trust it (see [Read a Bambu certificate](#read-a-bambu-certificate-during-init)) |
+| `--accept-certificate SHA256` | With `--read-certificate`: trust the certificate only if it has this fingerprint; required without a terminal |
 | `--profile` | Elegoo `centauri` or `resin` |
 | `--nozzle-diameter` | PrusaLink fallback, Duet (either kind), or Repetier-Server installed nozzle, in millimetres |
 | `--storage` | PrusaLink storage path name, such as `local` or `usb`; omit for automatic selection |
 | `--slug` | Repetier-Server printer slug, from the server's printer settings |
-| `--slicer` | `prusaslicer` (default) or `orcaslicer`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--slicer` | `prusaslicer` (default), `orcaslicer`, or `cura`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--definition FILE` | CuraEngine only: the printer definition JSON file; required without a terminal |
+| `--settings FILE` | CuraEngine only: a settings JSON file; repeat it for more, in order |
 | `--printer-profile`, `--print-profile`, `--filament-profile` | Preset names; they default to the MINI or A1 examples on this page |
 | `--name`, `--id`, `--model` | Defaults come from the kind; the id defaults to the name in lower case with hyphens |
 | `--output FILE` | File to write; otherwise `--config`, `DUTCHMAN_PRINT_CONFIG`, or the platform path above |
 | `--force` | Replace an existing file |
 | `--add` | Add a printer to an existing file; not with `--force` |
 
-CuraEngine configuration is written by hand using the CuraEngine example above;
-`init` generates only PrusaSlicer and OrcaSlicer configurations. Replace the example preset
-names with names installed in the selected slicer before slicing.
+Replace the example preset names with names installed in the selected slicer before slicing.
+
+On a terminal, `init` lists the installed PrusaSlicer or OrcaSlicer presets at each preset
+question. They are the names [`profiles`](#preset-names) lists, read the same way:
+
+- Answer with a number from the list or with a name. An empty answer takes the name in brackets.
+- Your own presets come first, then the filaments enabled in PrusaSlicer. When there are more
+  than 20 names, only your own and the enabled ones are listed, if they number 20 or fewer, or
+  else only your own. Otherwise none are listed and `init` asks for part of the name.
+- Type part of a name to search all of them. With several words, the name must contain each one,
+  in any order and in upper or lower case. Each search starts from the whole list, so add words
+  to narrow it. To use exactly what you typed instead, type it again.
+- `(own)` and `(not enabled)` are shown only where the listed names differ in that.
+- `init` does not check which presets go together: a listed print or filament preset may not
+  fit the printer preset you chose. Names often say which printer they are for, such as `@MINI`.
+- An old PrusaSlicer name (`renamed_from` in a vendor bundle) offers the new name.
+- A name that is not in the list can still be used. `init` says either that it is not among the
+  installed presets, or, when not every preset could be read, that it could not be checked.
+  With more than 20 names, type it a second time to use it.
+- A name that more than one preset has is marked, because preparation cannot choose between
+  them.
+- A preset whose name has control characters or starts with a hyphen cannot be used. Rename it
+  in the slicer first.
+- Without a data folder, or when it cannot be read or has no presets to list, `init` says why
+  and asks you to type the name. With `--add` it reads the `datadir` of the slicer table the
+  printer will use.
 
 Without a terminal, `init` never asks: a missing required answer is an error naming its
 flag, and answers with defaults use them. A flag the chosen kind does not use is refused.
-Flags can end up in your shell history; on a shared computer, answer the questions instead.
+Everyone on the computer can see a running command's flags, and flags can end up in your shell
+history. Give a key, password, or access code with `--secret-stdin`, or answer the questions
+instead; the file or program it comes from should be readable by you only.
+`--secret-stdin` takes no value, and a mistake next to a secret flag is reported without
+repeating your arguments.
+
+Stopping `init` with Ctrl-C (on Linux and macOS also by closing the terminal or with `kill`)
+puts typing back to normal, removes a half-written file, and says whether the file was written.
+Pausing a hidden question with Ctrl-Z and continuing with `fg` keeps your typing hidden.
 
 `init` creates the file's folder if needed and refuses to replace an existing file unless
 given `--force`. On Unix the file is created with mode 0600. Before writing, the text is
 checked with the same loader every other command uses; a refused answer shows the loader's
 message and writes nothing. Credentials go only into the file, never into the output.
-`init` never contacts the printer, the network, or the slicer, and does not check that the
-slicer or the preset names exist. Its last lines name the next commands: `printers` to read
+`init` contacts nothing, with one exception: it reads a Bambu printer's certificate when you
+give `--read-certificate` or answer yes to that question. It never runs the slicer, does not
+check that the slicer exists, and never refuses a preset name for not being installed; without a
+terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
 the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
-`--cert-sha256` or `--ca-file`, the file loads only for `fingerprint` until you add one, and
+a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
 written as monitoring only, without a slicer.
+
+`service-file` prints a file that keeps `serve` running in the background; see
+[Background service file](#background-service-file).
 
 `config-check` loads the config as every command does, without contacting a printer or starting
 a program. It shows which file was used and why, whether others can access it (Unix), what Print
@@ -407,9 +640,9 @@ data folder, or Bambu `ca_file`. Preset names are not checked. `--json` gives th
 the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no server is needed.
 
 JSON output has exactly one document on stdout, including failures. This applies to
-`printers`, `profiles`, `history` (including `--summary`), `check`, and `fingerprint` with `--json`,
-and always to `print`, `status`, `cancel`, `stop`, `pause`, `resume`, and every `queue`
-subcommand. Successful responses retain their command-specific fields. Failures return
+`printers`, `profiles`, `find`, `history` (including `--summary`), `check`, `fingerprint`, and every
+`queue` subcommand with `--json`, and always to `print`, `status`, `cancel`, `stop`, `pause`, and
+`resume`. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
 value is `false`; diagnostics, usage, progress, and confirmation hints go to stderr.
 Backend `NotSent` failures add `"sent":false`, matching the HTTP API: nothing was sent
@@ -452,11 +685,13 @@ establishes that nothing was sent. An omitted field does not establish delivery;
 read fresh status to reconcile an uncertain outcome, and never automatically repeat Start.
 
 Declining an interactive confirmation returns JSON `null` and status 0 without acting;
-`print` returns the prepared job instead. If saving fails after the command acted, stdout
+`print` returns the prepared job instead, and `queue dispatch` without `--json` says that nothing
+was started. If saving fails after the command acted, stdout
 has the command's result, stderr has the error, and the exit status is 1.
 Help and version requests print plain text and exit 0, even alongside `--json`.
 
-`print` accepts a single `.3mf`, `--printer ID`, and optional `--printer-profile`,
+`print` accepts a single `.3mf`, [`.stl`](#stl-files), or
+[already sliced file](#already-sliced-files), `--printer ID`, and optional `--printer-profile`,
 `--print-profile`, and `--filament-profile` names. It checks the file and prepares a job,
 shows the estimate, then asks two separate questions on a terminal: acknowledge the checked,
 clear bed, then start the named job. Each challenge summary shows the current printer state;
@@ -472,12 +707,109 @@ Scripts must pass `print ... --bed-clear --yes` after checking the bed.
 `clear <printer> [--yes]` only prints what would be acknowledged and explains that clearance
 is kept only by a running server; it cannot authorize a later CLI run.
 
-Without `backend.slice = true`, the simulator estimates from the compressed 3MF size in bytes: seconds = 60 + size / 1024,
+Without `backend.slice = true`, the simulator refuses STL files, reads time and
+filament from already sliced files without checking their nozzle, and otherwise estimates from the compressed 3MF size in bytes: seconds = 60 + size / 1024,
 filament mm = size / 10, filament g = size / 1000, and layers = 1 + size / 4096.
 Integer divisions round down. These are demonstration values, not slicing results.
 Profile names affect slicing only when it is enabled. Started jobs progress with elapsed
 time, pause freezes progress, resume continues, and cancel ends the job.
 Simulated controls are `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`.
+
+### Set up CuraEngine during init
+
+`init` offers CuraEngine for OctoPrint, Moonraker, Snapmaker U1, Duet (either kind), and
+Repetier-Server printers. It asks for one definition file, then for settings files one at a
+time until you leave the answer empty. Later settings files override earlier ones.
+
+```sh
+dutchman-print init --kind moonraker --url http://klipper.local:7125 --slicer cura --definition printer.def.json --settings material.json --settings quality.json
+```
+
+- Each file must exist. The config gets absolute paths, because `serve` may start in another
+  folder. The files themselves are not read, so their contents are not checked.
+- There are no preset names; `--printer-profile`, `--print-profile`, and `--filament-profile`
+  are refused with CuraEngine.
+- One step is left to you, because CuraEngine does not write its nozzle size: Add the comment
+  line `; nozzle_diameter = 0.4`, with the size in `machine_nozzle_size`, to
+  `machine_start_gcode` in the Cura files. Without it, every job for a real printer is refused.
+- Set `path` in the written file when `CuraEngine` is not on PATH.
+
+### Read a Bambu certificate during init
+
+Print talks to a Bambu printer only after you trust its certificate. On a terminal, `init` asks
+for a fingerprint you already checked, then whether to read the certificate from the printer
+now or later. `--read-certificate` skips both questions and reads it.
+
+1. `init` opens a TLS connection to the printer and reads the certificate, with the same time
+   limit as the `fingerprint` command. It sends no access code, login, or command.
+2. It shows the SHA-256 fingerprint, subject, issuer, and validity dates. Accepting them trusts
+   whatever answered at that address, so compare the fingerprint independently first (see
+   [Bambu Lab LAN control](#bambu-lab-lan-control-experimental)).
+3. Only a yes writes `cert_sha256`. After a no, `init` writes the file without it and names the
+   `fingerprint` command; `init --add` writes nothing.
+4. Just before writing, `init` reads the certificate once more. If it changed, nothing is written.
+
+If the printer cannot be reached, nothing is written and the message says what to check. Ctrl-C
+also writes nothing.
+
+A script gives the fingerprint it expects. Without `--accept-certificate`, or when it does not
+match, nothing is written and the message shows the printer's fingerprint:
+
+```sh
+dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-stdin --read-certificate --accept-certificate SHA256 < code.txt
+```
+
+### Find printers on your network
+
+`find` listens for four seconds and lists the printers that announce themselves:
+
+```sh
+dutchman-print find
+dutchman-print find --seconds 10 --json
+```
+
+```text
+Workbench: octoprint at 192.168.1.30
+  dutchman-print init --kind octoprint --url http://192.168.1.30:5000
+```
+
+Run the line under a printer to write its config; `init` then asks for the key. The line has
+`init --add` when the config file already exists. A printer whose address and port are already in
+the config is marked with its id and gets no line. A printer that is configured through another
+port, such as a web server in front of it, is not recognized.
+
+**What it sends.** Only the standard multicast DNS question (RFC 6762 and RFC 6763), to
+224.0.0.251 port 5353 on the local network. It repeats the question while it listens and asks for
+an address or port that an answer left out. It never connects to, signs in to, or commands a
+device. `find` is the only command that does this; `init` and `serve` never search.
+
+| Printer | Announced as | Found when |
+|---|---|---|
+| OctoPrint | `_octoprint._tcp` | its bundled Discovery plugin is on |
+| Klipper with Moonraker | `_moonraker._tcp` | `moonraker.conf` has a `[zeroconf]` section |
+
+Finding other kinds is not supported yet: PrusaLink, Duet, Repetier-Server, Snapmaker, Bambu, and
+Elegoo. Read the address on the printer's screen and give it to `init`. If a printer listed as
+`moonraker` is a Snapmaker U1, use `--kind snapmaker-u1`.
+
+- **Nothing found.** Guest networks and other subnets hide printers, and so can a firewall on this
+  computer. The address on the printer's screen works without `find`.
+- **Several networks.** `find` asks over IPv4 on the network your computer uses by default. Asking
+  on every network interface is not supported yet; a VPN can also take the question elsewhere.
+- **IPv6.** An IPv6 address in an answer is used when there is no IPv4 address. Link-local
+  addresses (`fe80::`) are listed without an `init` line, because a config cannot hold them yet.
+- **Trust.** Any device on the network can announce any name and address. Compare the address with
+  the printer's screen before you give Print its key.
+
+| Option | Meaning |
+|---|---|
+| `--seconds` | How long to listen, from 1 to 30; 4 by default |
+| `--json` | Write one JSON document instead of text |
+
+The JSON has `printers`, `more` (whether more than the 64 listed printers answered), and `notes`
+(the advice shown under the list). Each printer has `name`, `kind`, `address`, `url`, `configured`
+(its id in the config), and `init` (the command); the last four can be `null`. Finding nothing
+is not an error: the exit code is 0.
 
 ### Add another printer
 
@@ -494,16 +826,26 @@ and the file keeps its mode. A default name or id that is taken gets a number. W
 has `[slicers.<name>]` tables, the new printer names the one it uses. The whole result is
 checked with the loader before it replaces the file. Restart `serve` afterwards.
 
+When the printer needs a slicer that none of those tables has, or Cura files other than theirs,
+`--add` also writes a new `[slicers.<name>]` table and sets `slicer = "<name>"` on that printer
+only. A file without any slicer gets a table for CuraEngine this way, but not yet for
+PrusaSlicer or OrcaSlicer. A second Cura table takes over `path` when the file's Cura tables all
+set the same one. If the file already has a table with the same Cura files, the printer uses it;
+without a terminal and without `--definition`, it uses the file's one Cura table.
+
 `--add` writes nothing and says what to do next when:
 
 - the file does not exist or does not load, or it changed while `init` was running;
 - the name or id is already used, or the file already has 64 printers;
 - the printer is simulated and the file holds real printers, or the reverse;
-- the file has no table for the printer's slicer. A file with one `[slicer]` table for another
-  slicer needs `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not
-  rewrite your file;
-- a Bambu printer has neither `--cert-sha256` nor `--ca-file` (not supported yet). Write it to
-  its own file with `init --output`, run `fingerprint` there, then add it with `--cert-sha256`;
+- the file has no slicer at all and the printer needs PrusaSlicer or OrcaSlicer;
+- the printer needs a second slicer and the file has one `[slicer]` table. Use
+  `[slicers.<name>]` tables instead (see [Slicer](#slicer)); `--add` does not rewrite your file;
+- a new slicer table would leave another printer without a clear choice, because it uses the
+  file's one slicer without naming it. The message lists those printers and the line to add;
+- a Bambu printer has no trusted certificate (not supported yet). Use `--read-certificate`,
+  `--cert-sha256`, or `--ca-file`;
+- a certificate read with `--read-certificate` is not accepted, or the printer cannot be reached;
 - the file lists printers as `printers = [...]`, or it has two tables for the same slicer and
   there is no terminal to ask which one to use.
 
@@ -582,6 +924,7 @@ the pending Start from being sent.
 | `safety.json` | Review, clearance and machine-action checkpoints; expiry | None from status polling alone |
 | `confirmations.json` | Consuming or invalidating confirmations | None without confirmation use |
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
+| `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
@@ -590,17 +933,17 @@ the pending Start from being sent.
 | `simulation-*.safety.json`, `simulation-*.printers.safety.json` | CLI safety checkpoints | During CLI commands, no background timer |
 | `simulation-*.history-pending.json`, `simulation-*.printers.history-pending.json` | CLI pending audit changes and migration | During CLI history reconciliation and actions |
 | `simulation-*.lock`, `simulation-*.printers.lock` | CLI opens/creates the matching exclusive state lock | No periodic content writes |
-| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
-| `*/input.3mf`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
+| `jobs.new`, `saved.new`, `queue.new`, `safety.new`, `confirmations.new`, `history.new`, `history-pending.new`, `history-pending.damaged.new`, `notify.new`, `stop-*.new`, `simulation-*.new` | Atomic replacement scratch files; replace the final extension with `.new`, then rename over the destination | Same trigger as that state save; no independent timer |
+| `*/input.3mf`, `*/input.stl`, or `*/input.gcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
-| Logs (standard error) | Actions, diagnostics and failures | No service-owned log file; an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
+| Logs (standard error, and `serve --log-file`) | Actions, diagnostics and failures | No log file unless you ask for [one](#log-file); an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
 
 The table includes CLI files and temporary files that may disappear before a directory listing.
 `*` denotes a generated name or archive entry; external slicers may also create their own
 scratch files inside the job folder. Explicit CLI output destinations (such as `init`
 configuration and `check --out` reports) are user-selected paths, not automatic
-data-folder state. Logs go to standard error, not a data-folder file.
+data-folder state. Logs go to standard error, and to a file only with `serve --log-file`.
 
 Printing progress and an offline printer do not by themselves cause periodic state
 saves. Finished jobs can add history records. Expiry skips printing, paused and
@@ -788,11 +1131,18 @@ and UTC RFC 3339 times. Start
 is the companion's Start-attempt time; end is when it observes the terminal result.
 Duration is elapsed wall-clock seconds, including pauses, and is absent without a start.
 History is polled while the server runs, also on requests and CLI commands. CLI simulation
-results are archived before expired snapshots are removed. A restart preserves history;
-if an attempted job cannot be reconciled during startup's bounded read, a single
-`unresolved_after_restart` record states that uncertainty. This does not change tracked
-machine state, authorize a control, or retry Start. Known active jobs stay tracked through
-normal service expiry until a terminal outcome is observed.
+results are archived before expired snapshots are removed. A restart preserves history.
+
+A print that was started before a restart stays pending while its printer cannot be read:
+switched off, out of reach, or not signed in yet. It gets its real outcome once the printer
+answers, also after more restarts. For a print that finished while its printer could not be
+read, the end time and duration are those of when Print saw the answer. A single
+`unresolved_after_restart` record is written instead when the printer answers but the job
+cannot be matched, or when the printer still cannot be read seven days after Start (and at
+least ten minutes after the current run first looked). A Bambu job that was last seen printing
+stays pending until its printer answers, however long that takes. This does not change tracked machine
+state, authorize a control, or retry Start. Known active jobs stay tracked through normal
+service expiry until a terminal outcome is observed.
 
 Records contain metadata only: no file contents, credentials, confirmation values, backend
 addresses, or local directory paths. Input labels are basenames, limited to 256 bytes;
@@ -840,6 +1190,8 @@ up to six seconds to exit and configure any service manager to wait at least ten
 before forcibly killing it.
 CLI commands also close their connections after saving state.
 
+`serve --log-file PATH` also keeps the service's messages in a file; see [Log file](#log-file).
+
 The standalone [job API version 1 specification](print-api.md) describes the protocol for
 clients and other servers. Errors are JSON objects with an `error` string and a 4xx or 5xx status. Basic authentication protects all routes
 except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
@@ -849,7 +1201,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 | `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
-| `POST /api/v1/jobs` | Raw 3MF or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
+| `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart prepare; 201 with `{id, printer, name, state: "ready", estimate, progress, seconds_left}` |
 | `GET /api/v1/jobs/{id}` | Current job |
 | `GET /api/v1/jobs/{id}/preview.png` | PNG when the backend supplied one; otherwise 404 |
 | `POST /api/v1/jobs/{id}/start` | Start a ready job |
@@ -861,14 +1213,17 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set.
 `POST /api/v1/jobs` accepts a raw 3MF body with `Content-Type: model/3mf` (or
 `application/vnd.ms-package.3dmanufacturing-3dmodel+xml`), with `printer`, optional `name`,
 and profile names as query parameters. Without `name`, raw uploads use `input.3mf`.
+A raw STL body uses `Content-Type: model/stl` and the default name `input.stl`.
+An [already sliced](#already-sliced-files) text G-code body uses `Content-Type: text/x.gcode` and
+the default name `input.gcode`.
 SolidCraft’s host sends this form. Multipart uploads remain available for curl and scripts.
 
-The multipart form takes exactly one `file` with a `.3mf` name and a `printer` ID. Optional fields
+The multipart form takes exactly one `file` with a `.3mf`, `.stl`, or `.gcode` name and a `printer` ID. Optional fields
 are `printer_profile`, `print_profile`, `filament_profile`, and `name`. Each text field is
 nonempty plain UTF-8, at most 256 bytes. Duplicate or unknown fields are refused. Without
 `name`, a sanitized uploaded filename is used as metadata. Long names are shortened
-while preserving the `.3mf` ending; the stored input uses a companion-built path.
-An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. The
+while preserving the `.3mf`, `.stl`, or `.gcode` ending; the stored input uses a companion-built path.
+An explicit `name` still has the 256-byte text-field limit. A 3MF must be a zip with a `3D/*.model` part. [STL files](#stl-files) and [sliced G-code](#already-sliced-files) have their own checks. The
 companion checks paths, entry counts, and actual expanded sizes before calling the backend.
 An interrupted upload or unreadable multipart body returns HTTP 400; a local storage
 failure returns HTTP 500. The simulator supplies previews only when slicing produces one.
@@ -886,7 +1241,8 @@ Unsupported challenges and action routes return 409 before reading printer statu
 
 Job states are `ready`, `printing`, `paused`, `done`, `cancelled`, `failed`, and `ended`. Job `progress`
 and `seconds_left` may be null. Estimate fields `seconds`, `filament_mm`, `filament_g`, and
-`layers` are optional and omitted when unavailable. Local preview paths are never returned.
+`layers` are optional and omitted when unavailable. `note` says what was assumed about an STL,
+or what was not checked about an already sliced file, which also has `sliced: true`. Local preview paths are never returned.
 Not found maps to 404, busy or refused to 409, unavailable/offline to 503, and backend failure
 to 500. Backend error messages must never contain secrets.
 
@@ -925,8 +1281,8 @@ challenge ids return 403. A challenge must be unused, unexpired, and match the a
 printer, job, and reviewed input digest. For Start and Clear, current state, vendor
 detail, job identity, whole percent progress, and bed clearance must still match the
 observation. The tracked job state must still match for job actions.
-For Cancel, Stop, pause, and resume, progress and detail may change; the printer state,
-live job identity, name, and optional file path must still match.
+For Cancel, Stop, pause, and resume, progress and detail may change; the live job identity, name,
+and optional file path must still match. The printer state must match too, except for Stop.
 Expired, consumed, and pre-restart confirmations for Start, Cancel, Stop, pause, resume,
 and queue dispatch report `sent: false` in API and command line JSON errors: nothing
 was sent to the printer. Request and review a new confirmation.
@@ -964,6 +1320,7 @@ Start. A Start already sent can still have reached the printer; the next start o
 reads the printer to settle it and never sends it again. Saved jobs stay available. Pending
 history writes have only the time remaining within those six seconds; a history
 problem never blocks shutdown. Check history after restarting if a write could not finish.
+With `--log-file`, the last messages then get up to a quarter of a second to reach the file.
 
 On Windows, Ctrl-C, Ctrl-Break, console window close, logoff, and system shutdown
 request the same graceful shutdown. Each listener registers independently; an unavailable
@@ -977,10 +1334,9 @@ never assume a Stop succeeded or resend an uncertain Start.
 
 When installing `serve` under a service manager or container runtime, give it at least
 **ten seconds** after the graceful stop signal before a forced kill. Keep any longer
-existing timeout. The repository does not ship service units, container definitions, or
-Windows service wrappers. Start from the examples in
-[Run the service in the background](#run-the-service-in-the-background), or apply these
-settings to your own deployment:
+existing timeout. [`service-file`](#background-service-file) writes a systemd, launchd, or Windows
+task file with these settings. The repository does not ship container definitions or Windows
+service wrappers; apply these settings to your own deployment:
 
 | Deployment | Stop settings |
 |---|---|
@@ -995,8 +1351,10 @@ six-second shutdown and can interrupt a confirmed Stop or Cancel already in flig
 
 ## Run the service in the background
 
-These examples start `serve` when you log in, or at boot on Linux. They are starting points:
-they have not been tested on every system. Change the paths to match yours before using them.
+The quickest way is [`service-file`](#background-service-file): it writes the file for your system
+with your own paths and shows the commands to use it. The examples after it do the same by
+hand. They start `serve` when you log in, or at boot on Linux. They are starting points: they
+have not been tested on every system. Change the paths to match yours before using them.
 
 Before you install one:
 
@@ -1028,6 +1386,115 @@ To check that the service is up, on any system:
 ```sh
 dutchman-print status --server http://127.0.0.1:8730
 ```
+
+### Background service file
+
+`dutchman-print service-file` prints a ready file that starts `serve` when you sign in and
+starts it again after a failure. Give it the same options and environment you use for `serve`:
+
+```sh
+dutchman-print --data-dir ~/print-data service-file --output dutchman-print.service
+```
+
+| Flag | Meaning |
+|---|---|
+| `--for` | `systemd` (Linux), `launchd` (macOS), or `windows-task`; defaults to this system |
+| `--listen ADDRESS` | Address for `serve`; defaults to `DUTCHMAN_PRINT_LISTEN`, then `127.0.0.1:8730` |
+| `--log-file PATH` | Keep the service's messages in this file; see [Log file](#log-file) |
+| `--output FILE` | File to write; otherwise standard output |
+| `--force` | Replace an existing file |
+
+The file has the full paths of the program, config, and data folder, and the listen address,
+found the way `serve` finds them. Write the file again after moving any of them. Use full
+paths inside the config too, because a service does not start in your folder. Choose
+`--data-dir`: the default is in the temporary folder, which the system can empty.
+
+Print only writes the file. The commands to install, start, read logs, and remove the service
+go to standard error, for you to run. None of them needs an administrator command:
+
+| System | Install and start | Logs or state | Stop and remove |
+|---|---|---|---|
+| systemd | Copy to `~/.config/systemd/user/`, `systemctl --user daemon-reload`, `systemctl --user enable --now dutchman-print.service` | `journalctl --user -u dutchman-print.service -f` | `systemctl --user disable --now dutchman-print.service`, then delete the file |
+| launchd | Copy to `~/Library/LaunchAgents/`, `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dutchman-print.plist` | `tail -f ~/Library/Logs/dutchman-print.log` | `launchctl bootout gui/$(id -u)/dutchman-print`, then delete the file |
+| Windows task | `schtasks /Create /TN dutchman-print /XML "dutchman-print.xml"`, `schtasks /Run /TN dutchman-print` | Print's window; `schtasks /Query /TN dutchman-print /V /FO LIST` | Ctrl-C in Print's window, then `schtasks /Delete /TN dutchman-print` |
+
+With `--log-file`, the file gets that option with the full path, and the commands show how to
+read it:
+
+- systemd: `tail -F PATH`. The journal has the same messages.
+- launchd: `tail -F PATH`. The plist then has no `StandardOutPath` or `StandardErrorPath`, so
+  each message is stored once and the size stays limited; launchd's own file never stops
+  growing. If Print refuses its options, nothing is stored: run the command in a terminal.
+- Windows task: `Get-Content -LiteralPath 'PATH' -Encoding UTF8 -Tail 100` in PowerShell.
+  Without `--log-file`, messages are lost when Print's window closes.
+
+On Linux the service stops when you sign out unless you run `loginctl enable-linger`, which
+some systems restrict. On Windows, Print runs in a window: stop it with Ctrl-C there and wait
+for it to close. Closing the window or signing out also asks it to stop cleanly,
+but Windows may end it sooner; see [service shutdown](#service-shutdown).
+
+`service-file` refuses to replace an existing file unless given `--force`, as `init` does. A
+path with a control character, or one that is not plain text, is refused and nothing is
+written. systemd does not accept a program path with a quote or backslash. For a Windows task,
+a path containing `$(` or more than one `%` is not supported yet, because Windows would replace
+part of it.
+
+#### Service password
+
+The file never holds a key or password. Printer credentials stay in the private config.
+If you use `DUTCHMAN_PRINT_PASSWORD`, give it to the service yourself:
+
+- systemd: put `DUTCHMAN_PRINT_PASSWORD=...` in a file only you can read (`chmod 600`). Run
+  `systemctl --user edit dutchman-print.service` and add `[Service]` and
+  `EnvironmentFile=/full/path/to/that/file`. Then restart the service.
+- launchd: write a script only you can read that sets and exports the variable, then uses
+  `exec` to run the command from `ProgramArguments`. Replace the entries in
+  `ProgramArguments` with `/bin/sh` and the script's full path.
+- Windows: add `DUTCHMAN_PRINT_PASSWORD` to your user environment variables in Windows
+  settings, then sign out and in.
+
+Other variables set in your terminal do not reach the service either. For
+`DUTCHMAN_PRINT_USER` and `DUTCHMAN_PRINT_PUBLIC_ORIGIN`, add `--user` or `--public-origin`
+after `serve` in the file; `service-file` reminds you when one is set.
+
+### Log file
+
+`serve` writes its messages to its window. To keep them, name a file:
+
+```sh
+dutchman-print --data-dir ~/print-data serve --log-file ~/print-data/print.log
+```
+
+Each message still goes to the window, and to the file as one line that starts with the time
+in UTC.
+
+- **Private values.** Keys, passwords, access codes, serial numbers, and printer addresses from
+  the config, and the service password, become `[redacted]`. Values shorter than four
+  characters are hidden only as whole words. Printer ids and job ids stay.
+- **Who can read it.** Only your account on Linux and macOS (mode `0600`). On Windows the file
+  has the same access rules as its folder, so choose a folder only you can read.
+- **Size.** At 5 MB the file is renamed to `PATH.1`, replacing the older one, and a new file
+  starts. There are never more than these two. A restart adds to the same file.
+- **Problems with the file.** A full disk, a removed folder, or a slow drive never delays Stop,
+  Cancel, or a save, and never ends the service. Print leaves out what it cannot save, says so
+  once in its window, and writes how many messages were not saved when the file works again.
+- **Stop.** `action=stop` means the printer confirmed it. `action=stop-not-confirmed` means it
+  did not: look at the printer.
+- **Refused paths.** `serve` ends before it contacts a printer if the path is a folder, a link,
+  or Print's config. In the data folder the name must end in `.log`, and subfolders are
+  refused, because Print keeps its own files there. `PATH.1` must not be a folder or a link.
+
+If the config cannot be used, the file only says so: run `dutchman-print config-check` for the
+reason.
+
+#### What to attach to a bug report
+
+1. The log file, and `PATH.1` if the problem is older. Read them first and remove anything you
+   do not want to share, such as printer ids.
+2. The Print version (`--version`) and the output of `dutchman-print config-check`.
+3. What you did, what the printer did, and the time, with your time zone.
+
+Never attach the config file or the data folder: they hold keys, job names, and your models.
 
 ### Linux: systemd user unit
 
@@ -1071,7 +1538,7 @@ For a password, put `DUTCHMAN_PRINT_PASSWORD=...` in `serve.env` and run `chmod 
 
 ### macOS: launchd agent
 
-Save this as `~/Library/LaunchAgents/local.dutchman-print.plist`. Replace `YOU` with your
+Save this as `~/Library/LaunchAgents/dutchman-print.plist`. Replace `YOU` with your
 account name; launchd does not expand `~`.
 
 ```xml
@@ -1079,7 +1546,7 @@ account name; launchd does not expand `~`.
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>local.dutchman-print</string>
+  <key>Label</key><string>dutchman-print</string>
   <key>ProgramArguments</key>
   <array>
     <string>/Users/YOU/bin/dutchman-print</string>
@@ -1101,16 +1568,26 @@ account name; launchd does not expand `~`.
 
 ```sh
 mkdir -m 700 ~/Library/"Application Support"/dutchman-print/data
-chmod 600 ~/Library/LaunchAgents/local.dutchman-print.plist
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.dutchman-print.plist
+chmod 600 ~/Library/LaunchAgents/dutchman-print.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dutchman-print.plist
 ```
 
-The agent starts when you log in. `launchctl bootout gui/$(id -u)/local.dutchman-print` stops it.
+The agent starts when you log in. `launchctl bootout gui/$(id -u)/dutchman-print` stops it.
 launchd starts it again after a crash or an error, and keeps trying: if it does not come up, read
 the log file, which grows until you delete it.
 
-For a password, add an `EnvironmentVariables` dictionary containing `DUTCHMAN_PRINT_PASSWORD` to
-the plist, and keep the plist at `chmod 600`.
+For a password, do not put it in the plist. Write a script only you can read (`chmod 600`):
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='your password'
+exec "$HOME/bin/dutchman-print" \
+  --config "$HOME/Library/Application Support/dutchman-print/config.toml" \
+  serve --listen 127.0.0.1:8730 \
+  --data-dir "$HOME/Library/Application Support/dutchman-print/data"
+```
+
+In the plist, replace the entries in `ProgramArguments` with `<string>/bin/sh</string>` and a
+`<string>` holding the script's full path. Then load the agent again.
 
 ### Windows: Task Scheduler
 
@@ -1126,8 +1603,8 @@ $arguments = "--config `"$config`" serve --listen 127.0.0.1:8730 --data-dir `"$d
 $action = New-ScheduledTaskAction -Execute $exe -Argument $arguments
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName "Dutchman Print" -Action $action -Trigger $trigger -Settings $settings
-Start-ScheduledTask -TaskName "Dutchman Print"
+Register-ScheduledTask -TaskName "dutchman-print" -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName "dutchman-print"
 ```
 
 The time limit of zero matters: by default Task Scheduler ends a task after three days.
@@ -1147,11 +1624,11 @@ These commands also stop the service. They leave your config file and data folde
 
 - Linux: `systemctl --user disable --now dutchman-print`, then delete
   `~/.config/systemd/user/dutchman-print.service`.
-- macOS: `launchctl bootout gui/$(id -u)/local.dutchman-print`, then delete
-  `~/Library/LaunchAgents/local.dutchman-print.plist`. If you only run the command, the service
+- macOS: `launchctl bootout gui/$(id -u)/dutchman-print`, then delete
+  `~/Library/LaunchAgents/dutchman-print.plist`. If you only run the command, the service
   starts again at your next login.
 - Windows: press Ctrl-C in the service's window and wait for it to close, then run
-  `Unregister-ScheduledTask -TaskName "Dutchman Print"` in PowerShell.
+  `Unregister-ScheduledTask -TaskName "dutchman-print"` in PowerShell.
 
 ## Move, back up or remove an install
 
@@ -1247,7 +1724,8 @@ install; see [Damaged private state](#damaged-private-state).
 
 Backend authors implement the asynchronous `backend::Backend` trait in
 [`crates/dutchman-print/src/backend.rs`](../crates/dutchman-print/src/backend.rs). Slicing belongs inside `prepare`, which receives the
-job ID, private 3MF path, printer ID, and profile names. Typed errors distinguish not found,
+job ID, private 3MF, STL, or G-code path, printer ID, and profile names. `check_stl` and `check_gcode`
+refuse STL files and sliced G-code unless a backend accepts them. Typed errors distinguish not found,
 busy, refused with a message, unavailable/offline, and failed. The simulated implementation
 accepts a clock so lifecycle tests can advance time without sleeping.
 
@@ -1349,6 +1827,7 @@ kind = "prusalink"
 id = "mini"
 name = "Workbench MINI"
 model = "Original Prusa MINI & MINI+"
+sliced_for = ["MINI", "MINIIS"] # the names that sliced files give this machine
 url = "http://printer.local"
 api_key = "REPLACE_WITH_YOUR_PRINTER_KEY"
 printer_profile = "Original Prusa MINI & MINI+"
@@ -1383,7 +1862,7 @@ upload; free space never resolves an ambiguous choice. No storage name is assume
 
 `init` accepts `--storage` and `--nozzle-diameter` and asks optional questions for both.
 For a Pi, for example: `dutchman-print init --kind prusalink --url http://prusalink.local
---username workshop --password PASSWORD --nozzle-diameter 0.4 --storage local` (on one line).
+--username workshop --nozzle-diameter 0.4 --storage local --secret-stdin < password.txt` (on one line).
 Select the installed MK3S presets rather than accepting the MINI preset defaults.
 
 Use either `api_key` (`X-Api-Key`) or both `username` and `password` (HTTP Digest), never
@@ -1668,7 +2147,9 @@ checks the exact certificate and its TLS handshake signature. A replacement cert
 requires an explicit new trust decision. Monitoring always verifies configured trust.
 No vendor CA is bundled: this avoids assuming permission to redistribute a CA from community sources.
 
-To read a certificate before enrolling its pin, run
+To set up a printer in one go, use `init --read-certificate`
+([how it works](#read-a-bambu-certificate-during-init)). To read the certificate of a printer
+already in the config before enrolling its pin, run
 `dutchman-print --config config.toml fingerprint bambu [--json]` (omit the brackets).
 It connects once to that printer's configured TLS port, sends no MQTT login or access
 code, and prints SHA-256, subject, issuer, and validity dates. Compare the fingerprint
@@ -2040,9 +2521,10 @@ status and never causes a second Start. See the [G-code reference](https://docs.
 Pause sends `M25` and resume `M24`, only for the live file this companion started. Cancel
 and printer Stop use `M0`, which cancels only a paused job: a running job is first paused
 with `M25`, so the machine's `pause.g` runs before `cancel.g` (or `stop.g`). Each command is
-sent once. Start and cancel wait up to 25 seconds for matching status, pause and resume up
-to 10 seconds, and the pause before a cancel up to 10 seconds; if that pause is not
-confirmed, `M0` is [not sent](#words-used-here). Pending is announced on stderr; expiry leaves an unconfirmed
+sent once. Start and cancel wait up to 25 seconds for matching status, and pause and resume up
+to 10 seconds. `M0` must go out within four seconds of confirming Stop or Cancel, so the wait
+for that pause ends there; if the pause is not confirmed, `M0` is [not sent](#words-used-here),
+and the pause may still take effect. Pending is announced on stderr; expiry leaves an unconfirmed
 outcome to reconcile from fresh status.
 
 Standalone firmware does not report whether a file completed or was cancelled. A tracked
@@ -2574,10 +3056,18 @@ A tag also needs a completely green CI run on `main` for its commit. Pre-release
 as `v0.1.0-rc.1` are not supported yet: use `X.Y.Z`. If one target fails, rerun the failed
 jobs; no draft is created until every archive has its checksum, its files, and an executable program.
 
-Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, and the version's
-changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
+Archives contain `dutchman-print`, `README.md`, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`,
+`RUST-LIBRARY-NOTICES.html`, and the version's changelog section as `CHANGELOG.md`, with an adjacent SHA-256 checksum. Linux x86_64 and
 ARM64, macOS ARM64 and x86_64, and Windows x86_64 are built with `--locked`, using the
 same runners and targets as Dutchman. The same changelog section supplies the draft notes.
+
+`THIRD-PARTY-NOTICES.txt` lists the Rust crates in that target's program, with each one's version,
+license, repository, and license and notice texts. `scripts/license-notices.py <target>` writes it
+from `Cargo.lock` and the crates' own folders before the archive is packed. It also copies the
+Rust standard library's notices from the toolchain into `RUST-LIBRARY-NOTICES.html`. The build stops and
+names the crate if one has no license expression, no license text, or a license that is not on
+the script's allowed list. GPL, LGPL and AGPL are never allowed. After reviewing a crate, add its
+license, or its exact version with the reason, to the lists at the top of the script.
 
 Print notes with `python3 scripts/changelog.py release X.Y.Z`. This leaves fragments and
 `CHANGELOG.md` untouched; `--write` explicitly records the section and deletes its fragments.
@@ -2621,21 +3111,51 @@ Start the server with the farm's config, then use another terminal:
 
 ```sh
 dutchman-print queue add bracket.3mf --printer workbench --target any
+dutchman-print queue add bracket.3mf --printer workbench --copies 20
 dutchman-print queue list
 dutchman-print queue proposals
 dutchman-print queue move ENTRY_ID 0
 dutchman-print queue dispatch ENTRY_ID --printer workbench --bed-clear --yes
 dutchman-print queue remove ENTRY_ID
+dutchman-print queue remove ENTRY_ID --unstarted-copies
 ```
+
+Queue commands print text. With `--json`, before or after the subcommand, they print the
+server's reply as one JSON document instead; use that in scripts.
+
+- `list` shows each entry's position (the number `move` takes), part, target, state, estimated
+  time, and id, then the number of entries and their total time. The state is `waiting`,
+  `needs a bed check on` a printer, or `may have been started, check the printer`. A last refusal
+  is shown below the entry. Long part names are cut to the terminal's width, and in a narrow
+  window an entry takes two lines. Nothing is cut when the output goes to a file or a pipe.
+- `proposals` shows which part would go to which printer, with the exact `queue dispatch`
+  command. If a printer only needs its bed checked, the command includes `--bed-clear`.
+- `add`, `move`, `remove`, and `dispatch` say in one line what happened. A failed or
+  [uncertain](#words-used-here) dispatch prints its full message on stderr and exits with 1.
+
+`list` contacts no printer, so a bed check comes from the last status read; `proposals` reads
+every printer first. Control characters in names are shown as spaces.
 
 `add` uploads through the existing preparation route using `--printer`'s presets;
 The queued job is named after the file (`bracket.3mf`), so its Start question says which
-part it is. `--target` is a printer id or `any` (the default). Optional `--profile` and `--kind`
+part it is. `--target` is a printer id or `any` (the default for a model). An
+[already sliced file](#already-sliced-files) can only go to `--printer`, which is then the default:
+nothing compares it with another printer, so any other target, `any`, and `--profile` are refused.
+Optional `--profile` and `--kind`
 filters narrow matching. Printers must share the preparation printer's kind and
 resolved printer, print, and filament presets; absent presets must also match.
+Printers using Cura must share the same [Cura files](#slicer) instead.
 A different printer gets a separate preparation and tracked job before Start review,
 so its own tooling and readiness checks still apply. Review physical compatibility
 of printers sharing presets before confirming.
+
+`--copies` queues the part 1 to 100 times (default 1) from one upload and one slicing run.
+Each copy is its own entry with its own tracked job, so each needs its own Start review and
+bed check, is started at most once, and gets its own history record. Either all copies are
+added or none, also after a failed save or a restart. `list` numbers them (`copy.label` in JSON), for
+example `bracket.3mf, 3 of 20`; the numbers stay when other copies leave the queue. The copies
+share their files, which are deleted when no queued or tracked job needs them. A copy that goes
+to a different printer is prepared for that printer first, as described above.
 
 Proposals walk entries in FIFO order and configured printers in order. They skip
 busy, offline, uncleared, incompatible, and monitoring-only printers, and propose each
@@ -2648,6 +3168,8 @@ so the printer gets no proposals until then:
 read the tracked job, check the printer, and then run `queue remove`. Matching fails closed if an attempted entry's bound printer cannot be resolved.
 Positions for `move` are zero-based.
 `remove` removes queue membership, retaining prepared and tracked job records.
+With `--unstarted-copies` it removes every copy queued together with that entry, except those
+that may have been started. Any of the copies can name the group.
 `list` and `proposals` send GET requests; `remove` sends DELETE. These CLI requests
 send no body.
 
@@ -2663,7 +3185,7 @@ After challenge preparation, an entry stays bound to that printer;
 to change it before any attempt, remove the entry and queue its original job again.
 
 Successful dispatch removes the entry and returns the tracked job. A refusal leaves
-it queued with a reason, visible in queue list JSON. Requesting proposals clears a previous refusal when that entry has a compatible ready printer
+it queued with a reason, visible in `queue list`. Requesting proposals clears a previous refusal when that entry has a compatible ready printer
 available in FIFO order. Old reasons never prevent matching. A confirmed dispatch
 also clears the old reason before attempting Start; a new refusal replaces it.
 An explicit backend refusal before sending reports
@@ -2695,6 +3217,76 @@ PrusaLink Digest challenges, Duet session-login replies, and SDCP reply/ack
 envelopes. Repetier API-key reply validation is covered by its existing target. See
 `fuzz/README.md` for individual targets, coverage limits and crash artifacts.
 
+## Notifications
+
+`dutchman-print serve` can run a program of yours when a print ends or a printer needs
+attention. This is off unless the config has a `[notify]` table. This example works offline:
+it adds one line to a file for each event. Replace `/home/you` with your own home folder; do not
+use a folder that other people can write to, such as `/tmp`.
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench demo"
+model = "Example printer"
+fail_after_seconds = 5
+
+[notify]
+command = ["/usr/bin/tee", "-a", "/home/you/print-events.jsonl"]
+events = ["done", "failed", "stopped", "attention"]
+timeout_seconds = 10
+```
+
+Start the service with this config, then prepare and start a job through the API or the
+SolidCraft plugin. It fails after five seconds, and a line like this is in the file within
+about ten more:
+
+```json
+{"event":"failed","printer_id":"workbench","printer_name":"Workbench demo","job_name":"bracket.3mf","outcome":"failed","time":"2026-12-23T10:00:00.5Z"}
+```
+
+| Setting | Meaning |
+|---|---|
+| `command` | Required. The program's full path, then its arguments; at most 32 items. Batch files are not supported yet. |
+| `events` | Which events run it; all four when left out. |
+| `timeout_seconds` | How long it may run, 1 to 300; 10 when left out. |
+
+| Event | `outcome` | When |
+|---|---|---|
+| `done` | `done` | The print finished. |
+| `failed` | `failed` | The print failed. |
+| `stopped` | `stopped` or `cancelled` | The print was ended by Stop or Cancel. A job cancelled before Start gives no event. |
+| `attention` | `attention` or `error` | The printer began to report that state. |
+| `attention` | `ended` | The print ended, but Print cannot tell how. Look at the printer. |
+| `attention` | `unresolved_after_restart` | Print lost track of this print around a restart. Look at the printer. |
+
+The program gets the event as one line of JSON on standard input. `job_name` is null when
+unknown, and `time` is UTC. The event has no addresses, keys, serial numbers, or file paths.
+Print starts the program directly, not through a shell. Names appear only in that JSON,
+never in arguments or environment variables. The program does not get the service's own
+`DUTCHMAN_PRINT_` environment variables, and its output is discarded.
+
+Each ended print is announced once, from [print history](#print-history). A print recorded
+while the service was down is announced when it starts again, and prints from before
+notifications were turned on are not. If the service stops while the program is running, the
+program is ended and that event is not sent again. Jobs run from the command line are
+announced by a service that uses the same data folder and has that printer in its config.
+Print looks for changes at the `--clearance-interval-seconds` interval, 5 seconds by default.
+With `attention` in `events` it also reads every printer's status that often.
+
+`attention` runs the program once when the state begins, not on every status read. A printer
+already in that state when Print first sees it gives no event. A failed print can give both
+`failed` and `attention` when the printer also reports an error.
+
+Notifications never delay a print, Stop, Cancel, or shutdown. One program runs at a time for
+each printer and up to 16 events wait; after that the oldest are dropped. A missing program,
+an error exit, or a program that runs too long gives a log line and is not tried again. A
+program that runs too long is ended, on Linux and macOS with the programs it started.
+A damaged `notify.json` is logged, and announcements start again from that moment.
+
 ## Read-only checklist command
 
 The `check` command is read-only. Run `dutchman-print check <printer>` for one configured printer. It reads status twice,
@@ -2706,7 +3298,7 @@ This runs the automated read-only steps of the hardware checklist; manual checks
 The companion's HTTP API returns the same report from
 [`GET /api/v1/printers/{id}/check`](print-api.md#read-only-checklist), without `--prepare`.
 
-Add `--prepare model.3mf` to validate and prepare locally with configured slicer profiles.
+Add `--prepare model.3mf` (or an [`.stl`](#stl-files) or [already sliced file](#already-sliced-files)) to validate and prepare locally with configured slicer profiles.
 It reports the estimate and whether any estimate metric is present, then removes the
 CLI input folder. Unsupported preparation returns an error. No upload, start, pause,
 resume, cancel, stop, clear or home is requested. Read protocols may require login,
@@ -2717,8 +3309,9 @@ status requests or monitoring subscriptions. No confirmation or bed acknowledgem
 `within_budget` and `status` (the normalized printer report, including state, detail
 and available temperatures). Optional status fields, including `detail` and temperatures,
 are omitted when unavailable. `estimate_present` and `estimate` are null unless preparation
-was requested; estimate fields are `seconds`, `filament_mm`, `filament_g` and `layers`
-when available. Budget and stability failures are reported as values, not command errors.
+was requested; estimate fields are `seconds`, `filament_mm`, `filament_g`, `layers` and,
+for an STL or an already sliced file, `note`, when available. An already sliced file also has
+`sliced: true`. Budget and stability failures are reported as values, not command errors.
 Read, file and preparation errors exit unsuccessfully.
 
 `--out <dir>` saves each individual normalized status read as `<printer>-1.json` and
@@ -2831,8 +3424,9 @@ and displayed status messages use the same 64 KiB budget as JSON errors, reservi
 characters become spaces, except newlines in multiline messages. Short plain messages
 are unchanged. Validation
 performed after argument parsing also returns 1. Commands that do not load a
-config (`init` and `queue`) cannot fail because the global config file is missing.
-Not every class applies to every command: for example, `init` contacts no printer.
+config (`init`, `find`, `queue`, and `service-file`) cannot fail because the global config file is missing.
+Not every class applies to every command: for example, `init` contacts no
+printer unless you ask it to read a Bambu certificate.
 
 Success means the requested command completed, rather than that a physical print
 finished. Listing can succeed with offline printers in its report. Declining an

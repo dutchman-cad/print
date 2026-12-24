@@ -238,6 +238,11 @@ fn resin(status: &Value) -> (PrinterState, String) {
         .and_then(Value::as_i64)
         .unwrap_or(0);
     if error != 0 {
+        // A retained end state does not describe a print that is active again.
+        let label = match code {
+            0 | 8 | 9 if activities.contains(&1) => "PRINTING",
+            _ => label,
+        };
         return (
             PrinterState::Error,
             format!("{label}; Error {error}: {}", resin_error(error)),
@@ -619,11 +624,8 @@ impl Client {
         let live = self.printer(&t);
         if !self.live(&t)
             || live.job_id.as_deref() != Some(identity)
-            || live.job_name.as_deref() != Some(name)
-            || !matches!(
-                live.state,
-                PrinterState::Printing | PrinterState::Paused | PrinterState::Attention
-            )
+            || live.job_name.as_deref().unwrap_or_default() != name
+            || !live.has_live_job()
         {
             return Err(Error::NotSent(
                 "The live job changed. Confirm Stop again.".into(),

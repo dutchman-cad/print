@@ -93,7 +93,10 @@ impl Printers {
                 (action, live.status.as_deref()),
                 ("pause", Some("processing"))
                     | ("resume", Some("paused"))
-                    | ("cancel", Some("processing" | "paused" | "pausing"))
+                    | (
+                        "cancel",
+                        Some("processing" | "paused" | "pausing" | "resuming" | "changingTool")
+                    )
             )
         {
             return Err(not_sent("No matching live job or readiness is unknown. Read fresh status to reconcile the printer."));
@@ -113,7 +116,7 @@ impl Printers {
         self.record_cancel(target).await?;
         // M0 cancels only a paused file job, so a running job is paused first.
         if live.status.as_deref() != Some("paused") {
-            if live.status.as_deref() == Some("processing") {
+            if live.status.as_deref() != Some("pausing") {
                 self.duet_send(target, &client, "M25").await?;
             }
             self.publish(target).await?;
@@ -199,7 +202,7 @@ impl Printers {
         if target.attempted || target.job.state != JobState::Ready {
             return Err(refuse("Start was already attempted. Check printer status to see whether the job started; do not repeat Start."));
         }
-        if self.profiles(&target.job.printer)? != target.profiles {
+        if self.profiles_changed(&target.job.printer, target).await? {
             return Err(refuse("Printer model, tooling, material, or plate profiles changed. Prepare and review again."));
         }
         let client = self
@@ -276,19 +279,24 @@ impl Printers {
         use std::time::Duration;
         use tokio::time::{sleep, timeout_at, Instant};
         let fresh = client.snapshot().await.map_err(before_send)?;
+        let changed = || Error::NotSent("The live job changed. Confirm Stop again.".into());
         if fresh.file.as_deref() != Some(identity)
-            || fresh.printer.job_name.as_deref() != Some(name)
-            || !matches!(
-                fresh.status.as_deref(),
-                Some("processing" | "paused" | "pausing")
-            )
+            || fresh.printer.job_name.as_deref().unwrap_or_default() != name
         {
-            return Err(Error::NotSent(
-                "The live job changed. Confirm Stop again.".into(),
-            ));
+            return Err(changed());
         }
+        if let Some(reason) = fresh.printer.not_a_print() {
+            return Err(reason);
+        }
+        if !matches!(
+            fresh.status.as_deref(),
+            Some("processing" | "paused" | "pausing" | "busy" | "resuming" | "changingTool")
+        ) {
+            return Err(changed());
+        }
+        let pause = !matches!(fresh.status.as_deref(), Some("paused" | "pausing"));
         if fresh.status.as_deref() != Some("paused") {
-            if fresh.status.as_deref() == Some("processing") {
+            if pause {
                 client.gcode("M25").await?;
             }
             log_line!("Pause before Stop is pending. Waiting for fresh status; do not repeat the command.");
@@ -305,7 +313,11 @@ impl Printers {
                     }
                 }
                 if Instant::now() >= deadline {
-                    return Err(refuse("Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action."));
+                    return Err(refuse(if pause {
+                        crate::stop_deadline::PAUSE_SENT
+                    } else {
+                        "Pause before Stop is not confirmed. Stop was not sent; read fresh status before another action."
+                    }));
                 }
                 sleep(
                     Duration::from_millis(250)
@@ -317,6 +329,9 @@ impl Printers {
         client.gcode("M0").await.map_err(|error| {
             if fresh.status.as_deref() != Some("paused") {
                 match error {
+                    Error::NotSent(_) if pause => {
+                        Error::Refused(crate::stop_deadline::PAUSE_SENT.into())
+                    }
                     Error::NotSent(message) => Error::Refused(message),
                     other => other,
                 }

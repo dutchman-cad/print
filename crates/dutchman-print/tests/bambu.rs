@@ -323,6 +323,7 @@ fn copy_config(config: &Config) -> Config {
         },
         slicer: config.slicer.clone(),
         slicers: config.slicers.clone(),
+        notify: config.notify.clone(),
         printers: config.printers.clone(),
     }
 }
@@ -411,11 +412,13 @@ impl Control {
                 .unwrap(),
             ),
             slicers: Default::default(),
+            notify: None,
             printers: vec![dutchman_print::config::Printer {
                 kind: Some("bambu".into()),
                 id: "bambu".into(),
                 name: "Test printer".into(),
                 model: "Synthetic".into(),
+                sliced_for: vec!["Example A9".into()],
                 host: Some("127.0.0.1".into()),
                 port: Some(fake.port),
                 ftps_port: ftps.config.ftps_port,
@@ -1301,6 +1304,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
             timeout_seconds: 600,
         }),
         slicers: Default::default(),
+        notify: None,
         printers: vec![dutchman_print::config::Printer {
             kind: Some("bambu".into()),
             id: "bambu".into(),
@@ -1813,4 +1817,465 @@ async fn mqtt_unacknowledged_controls_are_uncertain_and_never_republished() {
         c.backend.shutdown().await.unwrap();
     };
     tokio::join!(case("stop"), case("pause"), case("resume"));
+}
+
+/// A sliced 3MF as a slicer window exports it, with G-code for these plates.
+fn sliced_3mf(plates: &[u32], nozzle: &str, filament: &str) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let gcode = format!("; printer_model = Example A9\n; total estimated time: 2m 3s\n; nozzle_diameter = {nozzle}\nG1 X0\n");
+    let mut entries = vec![
+        ("3D/3dmodel.model".to_owned(), "<model/>".to_owned()),
+        (
+            "Metadata/project_settings.config".into(),
+            json!({ "filament_type": [filament] }).to_string(),
+        ),
+    ];
+    for plate in plates {
+        entries.push((format!("Metadata/plate_{plate}.gcode"), gcode.clone()));
+    }
+    for (name, text) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+async fn upload(
+    app: &axum::Router,
+    content_type: &str,
+    query: &str,
+    bytes: Vec<u8>,
+) -> (u16, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/api/v1/jobs?printer=bambu&{query}"))
+                .header("Content-Type", content_type)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sliced_3mf_starts_and_stops_as_it_was_sliced() {
+    let c = Control::new().await;
+    // The slicer would fail now, so the job can only come from the uploaded file.
+    let started = c.dir.path().join("started");
+    std::fs::remove_file(&started).unwrap();
+    let bytes = sliced_3mf(&[1, 2], "0.4", "PLA");
+    let query = "name=part.gcode.3mf&plate=1";
+    let (status, job) = upload(&c.app, "model/3mf", query, bytes).await;
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(job["estimate"]["sliced"], true);
+    assert_eq!(job["estimate"]["seconds"], 123);
+    let note = job["estimate"]["note"].as_str().unwrap();
+    for part in [
+        "was sliced elsewhere",
+        "with this printer's build volume",
+        "material is compared with the loaded filament only before Start",
+        "names the printer model \"Example A9\", which matches this printer",
+        "2 sliced plates; only plate 1",
+    ] {
+        assert!(note.contains(part), "{note}");
+    }
+    let id = job["id"].as_str().unwrap();
+    let refusal = c.machine("start", Some(id)).await.unwrap_err();
+    assert!(refusal.contains("confirm it is clear"), "{refusal}");
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.clear().await.unwrap();
+    let job = c.machine("start", Some(id)).await.unwrap();
+    assert_eq!(job["state"], "printing");
+    let job = c.machine("cancel", Some(id)).await.unwrap();
+    assert_eq!(job["state"], "cancelled");
+    let commands = c.fake.commands.lock().await.clone();
+    assert_eq!(commands[0]["print"]["command"], "project_file");
+    assert_eq!(commands[1]["print"]["command"], "stop");
+    assert_eq!(commands.len(), 2);
+    assert!(!started.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sliced_3mf_passes_the_same_checks_as_a_fresh_one_before_start() {
+    let c = Control::new().await;
+    c.clear().await.unwrap();
+    for (nozzle, filament, message) in [
+        ("0.8", "PLA", "Sliced nozzle diameter 0.8 mm differs"),
+        ("0.4", "PETG", "PETG"),
+    ] {
+        let bytes = sliced_3mf(&[1], nozzle, filament);
+        let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf", bytes).await;
+        assert_eq!(status, 201, "{job}");
+        let error = c.machine("start", job["id"].as_str()).await.unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+    let gcode = b"; nozzle_diameter = 0.4\nG1 X0\n".to_vec();
+    for (content_type, query, bytes, message) in [
+        (
+            "text/x.gcode",
+            "name=a.gcode",
+            gcode,
+            "Bambu printers need a sliced 3MF",
+        ),
+        (
+            "model/3mf",
+            "name=a.gcode.3mf",
+            sliced_3mf(&[], "0.4", "PLA"),
+            "has no sliced plate.",
+        ),
+        (
+            "model/3mf",
+            "name=a.gcode.3mf",
+            sliced_3mf(&[2, 3], "0.4", "PLA"),
+            "several sliced plates, and Print does not guess which to print. Choose one with --plate or the plate field: 2, 3.",
+        ),
+        (
+            "model/3mf",
+            "name=a.gcode.3mf",
+            sliced_3mf(&[1, 2], "0.4", "PLA"),
+            "Choose one with --plate or the plate field: 1, 2.",
+        ),
+        (
+            "model/3mf",
+            "plate=2",
+            sliced_3mf(&[1], "0.4", "PLA"),
+            "has no sliced plate 2. Its sliced plates are: 1.",
+        ),
+        (
+            "model/3mf",
+            "plate=1",
+            sliced_3mf(&[], "0.4", "PLA"),
+            "is not sliced yet",
+        ),
+        (
+            "model/3mf",
+            "print_profile=Draft",
+            sliced_3mf(&[1], "0.4", "PLA"),
+            "slicer presets do not apply",
+        ),
+    ] {
+        let (status, reply) = upload(&c.app, content_type, query, bytes).await;
+        assert_eq!(status, 409, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains(message),
+            "{reply}"
+        );
+    }
+    assert!(c.fake.commands.lock().await.is_empty());
+    assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// The G-code of a plate that differs from every other plate: its time and nozzle.
+fn plate_gcode(plate: u32, nozzle: &str, tool: u32) -> String {
+    format!(
+        "; total estimated time: {plate}m 0s\n; nozzle_diameter = {nozzle}\nT{tool}\nG1 X{plate}\n"
+    )
+}
+
+/// A sliced 3MF with its own G-code and preview image for each plate.
+fn plates_3mf(plates: &[(u32, &str, u32)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut entries = vec![
+        ("3D/3dmodel.model".to_owned(), b"<model/>".to_vec()),
+        (
+            "Metadata/project_settings.config".into(),
+            json!({ "filament_type": ["PLA"] }).to_string().into_bytes(),
+        ),
+    ];
+    for (plate, nozzle, tool) in plates {
+        entries.push((
+            format!("Metadata/plate_{plate}.gcode"),
+            plate_gcode(*plate, nozzle, *tool).into_bytes(),
+        ));
+        entries.push((
+            format!("Metadata/plate_{plate}.png"),
+            [PNG, plate.to_string().as_bytes()].concat(),
+        ));
+    }
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn checksum(bytes: &[u8]) -> String {
+    use md5::{Digest as _, Md5};
+    Md5::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The start command names this plate and carries the checksum of its G-code.
+fn assert_started_plate(command: &serde_json::Value, plate: u32, gcode: &str) {
+    assert_eq!(
+        command["print"]["param"],
+        format!("Metadata/plate_{plate}.gcode")
+    );
+    assert_eq!(command["print"]["md5"], checksum(gcode.as_bytes()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_plate_is_read_and_started() {
+    let c = Control::new().await;
+    // Only plate 2 fits the nozzle and uses a filament the file lists.
+    let bytes = plates_3mf(&[(1, "0.8", 1), (2, "0.4", 0), (3, "0.8", 0)]);
+    let length = bytes.len();
+    let (status, reply) = upload(&c.app, "model/3mf", "name=a.3mf&plate=1", bytes.clone()).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply["error"]
+        .as_str()
+        .unwrap()
+        .contains("Plate tool selection exceeds"));
+    let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf&plate=2", bytes).await;
+    assert_eq!(status, 201, "{job}");
+    assert_eq!(job["estimate"]["seconds"], 120);
+    let note = job["estimate"]["note"].as_str().unwrap();
+    assert!(
+        note.contains("3 sliced plates; only plate 2 is printed."),
+        "{note}"
+    );
+    let id = job["id"].as_str().unwrap();
+    let response = c
+        .app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/jobs/{id}/preview.png"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let preview = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(&preview[..], [PNG, b"2"].concat());
+    c.clear().await.unwrap();
+    let started = c.machine("start", Some(id)).await.unwrap();
+    assert_eq!(started["state"], "printing");
+    let commands = c.fake.commands.lock().await.clone();
+    assert_eq!(commands.len(), 1);
+    assert_started_plate(&commands[0], 2, &plate_gcode(2, "0.4", 0));
+    // The whole file is sent as it was.
+    assert_eq!(c.ftps.received.load(Ordering::SeqCst), length);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_plate_is_used_whatever_its_number() {
+    let c = Control::new().await;
+    let bytes = plates_3mf(&[(3, "0.4", 0)]);
+    let (status, job) = upload(&c.app, "model/3mf", "name=a.gcode.3mf", bytes).await;
+    assert_eq!(status, 201, "{job}");
+    let note = job["estimate"]["note"].as_str().unwrap();
+    assert!(note.contains("one sliced plate, plate 3"), "{note}");
+    c.clear().await.unwrap();
+    c.machine("start", job["id"].as_str()).await.unwrap();
+    let commands = c.fake.commands.lock().await.clone();
+    assert_started_plate(&commands[0], 3, &plate_gcode(3, "0.4", 0));
+    // The multipart form takes the plate too.
+    let mut body =
+        b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.3mf\"\r\n\r\n"
+            .to_vec();
+    body.extend(plates_3mf(&[(1, "0.4", 0), (2, "0.4", 0)]));
+    body.extend(b"\r\n--b\r\nContent-Disposition: form-data; name=\"printer\"\r\n\r\nbambu");
+    body.extend(b"\r\n--b\r\nContent-Disposition: form-data; name=\"plate\"\r\n\r\n2\r\n--b--\r\n");
+    let response = c
+        .app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/jobs")
+                .header("Content-Type", "multipart/form-data; boundary=b")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let job: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let note = job["estimate"]["note"].as_str().unwrap();
+    assert!(note.contains("only plate 2 is printed."), "{note}");
+}
+
+/// A new service on the saved jobs, once the fake printer reports that it is idle again.
+async fn restarted(c: &Control, saved: &std::path::Path) -> Printers {
+    let printers = Printers::new(copy_config(&c.config)).unwrap();
+    printers.restore(saved).await.unwrap();
+    printers.printers().await.unwrap();
+    c.fake
+        .reports
+        .send(json!({"print":{"gcode_state":"IDLE","print_error":0}}))
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while printers.printer("bambu").await.unwrap().state != PrinterState::Idle {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    printers
+}
+
+/// The plate stays with a job and its copies in the saved state. A job saved by an earlier
+/// version has no plate and means plate 1. A plate that the file lacks is never started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_plate_survives_copies_and_restarts() {
+    let c = Control::new().await;
+    let bytes = plates_3mf(&[(1, "0.4", 0), (2, "0.4", 0)]);
+    let (status, two) = upload(&c.app, "model/3mf", "name=a.3mf&plate=2", bytes.clone()).await;
+    assert_eq!(status, 201, "{two}");
+    let (status, one) = upload(&c.app, "model/3mf", "name=a.3mf&plate=1", bytes).await;
+    assert_eq!(status, 201, "{one}");
+    let (two, one) = (two["id"].as_str().unwrap(), one["id"].as_str().unwrap());
+    let copy = dutchman_print::new_job_id().unwrap();
+    c.backend
+        .copy_job(two, std::slice::from_ref(&copy))
+        .await
+        .unwrap();
+    let path = c.dir.path().join("saved.json");
+    c.backend.save(&path).await.unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved[copy.as_str()]["plate"], 2);
+    // Plate 1 is left out, as in jobs saved by earlier versions, and still starts plate 1 below.
+    assert!(saved[one].is_object() && saved[one].get("plate").is_none());
+    saved[two]["plate"] = json!(3);
+    std::fs::write(&path, saved.to_string()).unwrap();
+    c.backend.shutdown().await.unwrap();
+
+    for (id, plate) in [(copy.as_str(), 2), (one, 1)] {
+        let restarted = restarted(&c, &path).await;
+        let count = c.fake.commands.lock().await.len();
+        restarted.start(id).await.unwrap();
+        let commands = c.fake.commands.lock().await.clone();
+        assert_eq!(commands.len(), count + 1);
+        assert_started_plate(&commands[count], plate, &plate_gcode(plate, "0.4", 0));
+        restarted.shutdown().await.unwrap();
+    }
+    let restarted = restarted(&c, &path).await;
+    let count = c.fake.commands.lock().await.len();
+    let received = c.ftps.received.swap(0, Ordering::SeqCst);
+    assert!(received > 0);
+    assert!(restarted.start(two).await.is_err());
+    assert_eq!(c.fake.commands.lock().await.len(), count);
+    assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+    restarted.shutdown().await.unwrap();
+}
+
+/// The FTPS connection is opened only for the upload, after the stored file was read and
+/// checked. Rewriting the file then changes neither what is sent nor what is started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sliced_3mf_is_sent_as_it_was_checked() {
+    let mut c = Control::new().await;
+    // Comments with accents reach the printer as they were.
+    let gcode = "; nozzle_diameter = 0.4\n; filament = Wei\u{df} 210 \u{b0}C\nG1 X0\n";
+    let archive = |gcode: &str| {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in [
+            ("3D/3dmodel.model", "<model/>"),
+            (
+                "Metadata/project_settings.config",
+                "{\"filament_type\":[\"PLA\"]}",
+            ),
+            ("Metadata/plate_2.gcode", gcode),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let bytes = archive(gcode);
+    let changed = archive(&gcode.replace("X0", "X9"));
+    let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf", bytes.clone()).await;
+    assert_eq!(status, 201, "{job}");
+    let id = job["id"].as_str().unwrap();
+    let saved = c.dir.path().join("saved.json");
+    c.backend.save(&saved).await.unwrap();
+    let jobs: serde_json::Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    let file = std::path::PathBuf::from(jobs[id]["path"].as_str().unwrap());
+    c.backend.shutdown().await.unwrap();
+
+    let printer = c.ftps.config.ftps_port.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    c.config.printers[0].ftps_port = Some(listener.local_addr().unwrap().port());
+    let swapped = file.clone();
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        std::fs::write(swapped, changed).unwrap();
+        let mut server = tokio::net::TcpStream::connect(("127.0.0.1", printer))
+            .await
+            .unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+    });
+    let restarted = restarted(&c, &saved).await;
+    restarted.start(id).await.unwrap();
+    assert_ne!(
+        std::fs::read(&file).unwrap(),
+        bytes,
+        "The file was not rewritten"
+    );
+    assert_eq!(*c.ftps.contents.lock().unwrap(), bytes);
+    let commands = c.fake.commands.lock().await.clone();
+    assert_eq!(commands.len(), 1);
+    assert_started_plate(&commands[0], 2, gcode);
+    restarted.shutdown().await.unwrap();
+}
+
+/// A sliced job saved for one model is not started once the model or `sliced_for` differs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sliced_3mf_is_refused_when_the_printer_setup_changed_after_review() {
+    let mut c = Control::new().await;
+    let bytes = sliced_3mf(&[1], "0.4", "PLA");
+    let (status, job) = upload(&c.app, "model/3mf", "name=a.3mf", bytes).await;
+    assert_eq!(status, 201, "{job}");
+    let saved = c.dir.path().join("saved.json");
+    c.backend.save(&saved).await.unwrap();
+    c.backend.shutdown().await.unwrap();
+    c.config.printers[0].sliced_for.push("Another".into());
+    let restarted = restarted(&c, &saved).await;
+    let error = restarted
+        .start(job["id"].as_str().unwrap())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("profiles changed"), "{error}");
+    assert!(c.fake.commands.lock().await.is_empty());
+    assert_eq!(c.ftps.received.load(Ordering::SeqCst), 0);
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_reaches_a_job_with_a_serious_alert_but_not_a_finished_one() {
+    let c = Control::new().await;
+    let report = |state| json!({"print":{"gcode_state":state,"subtask_name":"External cube","gcode_start_time":123,"hms":[{"attr":256,"code":1}]}});
+    c.report(report("FINISH")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    let refusal = c.machine("stop", None).await.unwrap_err();
+    assert!(
+        refusal.contains("No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(c.fake.commands.lock().await.is_empty());
+    c.report(report("RUNNING")).await;
+    assert_eq!(c.status().await.state, PrinterState::Error);
+    c.machine("stop", None).await.unwrap();
+    let commands = c.fake.commands.lock().await;
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["print"]["command"], "stop");
 }
