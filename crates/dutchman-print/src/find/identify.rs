@@ -182,10 +182,7 @@ async fn ask(
     sent: &AtomicUsize,
 ) -> Answer {
     for probe in probes {
-        let allowed = sent.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |sent| {
-            (sent < MAX_REQUESTS).then_some(sent + 1)
-        });
-        if allowed.is_err() {
+        if sent.fetch_add(1, Ordering::Relaxed) >= MAX_REQUESTS {
             return Answer::Unasked;
         }
         match tokio::time::timeout(LIMIT, exchange(address, connect, *probe)).await {
