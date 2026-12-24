@@ -799,9 +799,10 @@ pub(super) async fn challenge(
         // Matching may be seconds old, so both printers are compared again before preparing.
         let compared = entry.file_model.is_some().then(|| source.printer.clone());
         let preparation = async {
-            tokio::fs::create_dir(&dir).await.map_err(internal)?;
-            tokio::fs::write(dir.join(super::job_folders::MARKER), b"")
+            let made = dir.clone();
+            tokio::task::spawn_blocking(move || super::job_folders::create(&made))
                 .await
+                .map_err(internal)?
                 .map_err(internal)?;
             let source = crate::job_dir(&app.config.storage.data_dir, &files).map_err(internal)?;
             let model = crate::upload::ModelKind::stored(&source);
