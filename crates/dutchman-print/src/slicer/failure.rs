@@ -36,8 +36,8 @@ const PRUSA: &[(&[&str], &str)] = &[
     ),
 ];
 
-/// For a model of several parts that is wider than the bed.
-pub(super) const LEFT_OUT: &str = "The parts do not all fit on the bed of the printer preset where the model has them. Move them closer together, print them separately, or choose a larger printer.";
+/// For a model of several parts that is wider than the bed, or with a part too thin for a layer.
+pub(super) const LEFT_OUT: &str = "They may not fit on the bed of the printer preset, or be too thin to print. Move the parts closer together, print them separately, or choose a larger printer.";
 const CRASHED: &str = "The slicer crashed. Open the model in the slicer to see what it says, or export it again as one STL.";
 /// PrusaSlicer 2.9.8 crashed after it wrote this about two parts that touch.
 const CRASHED_TOUCHING: &str = "The slicer crashed on parts that touch or overlap. Join them in the CAD program, or export them as one STL.";
@@ -49,10 +49,22 @@ fn crashed(status: std::process::ExitStatus) -> bool {
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     #[cfg(not(unix))]
     let signal: Option<i32> = None;
-    // Illegal instruction, abort, bus error (Linux, then macOS), arithmetic, and memory faults.
     signal
         .or_else(|| status.code()?.checked_sub(128))
-        .is_some_and(|signal| [4, 6, 7, 10, 8, 11].contains(&signal))
+        .is_some_and(fault)
+        || status.code().is_some_and(windows_fault)
+}
+
+/// Illegal instruction, abort, bus error (Linux, then macOS), arithmetic, and memory faults.
+fn fault(signal: i32) -> bool {
+    [4, 6, 7, 10, 8, 11].contains(&signal)
+}
+
+/// Windows ends a program that failed with an error status of the system, such as 0xC0000005 for a
+/// memory fault. The one for Ctrl-C or a closed window is not a fault.
+fn windows_fault(code: i32) -> bool {
+    let code = u32::from_ne_bytes(code.to_ne_bytes());
+    (0xC000_0000..0xD000_0000).contains(&code) && code != 0xC000_013A
 }
 
 fn advice(kind: &str, out: &str, err: &str) -> Option<&'static str> {
@@ -170,6 +182,17 @@ mod tests {
         for (kind, out) in [("cura", &bed[..]), ("prusaslicer", b"something else")] {
             let message = no_output(kind, out, b"");
             assert!(message.contains("Check the model and the slicer's profiles."));
+        }
+    }
+
+    #[test]
+    fn windows_faults_are_told_from_ordinary_codes() {
+        // A memory fault, a stack overflow, and heap damage.
+        for code in [-1_073_741_819, -1_073_741_571, -1_073_740_940] {
+            assert!(windows_fault(code), "{code}");
+        }
+        for code in [0, 1, 139, -1, -100, -1_073_741_510] {
+            assert!(!windows_fault(code), "{code}");
         }
     }
 

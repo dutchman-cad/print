@@ -2,6 +2,10 @@
 use std::io::Write as _;
 use std::path::Path;
 
+fn mode_is(name: &str) -> bool {
+    std::fs::read_to_string("mode").is_ok_and(|mode| mode == name)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(text) = std::env::var("DUTCHMAN_FAKE_TERMINAL_DIAGNOSTIC") {
         eprintln!("{text}");
@@ -11,7 +15,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Print's question before slicing: which parts the model has, and how large the bed is.
     if args.iter().any(|arg| arg == "--info") {
         std::fs::write("asked.json", serde_json::to_vec(&args)?)?;
-        print!("{}", std::fs::read_to_string("info").unwrap_or_default());
+        let one = || "[input.3mf]\nsize_x = 20.000000\n".to_owned();
+        print!(
+            "{}",
+            std::fs::read_to_string("info").unwrap_or_else(|_| one())
+        );
+        if mode_is("info-fails") {
+            std::process::exit(7);
+        }
         let save = args.iter().find_map(|arg| arg.strip_prefix("--save="));
         if let (Some(path), Ok(settings)) = (save, std::fs::read("settings")) {
             std::fs::write(path, settings)?;
@@ -79,7 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             writeln!(file, "G1 X0")?;
             return Ok(());
         }
-        writeln!(file, "; estimated printing time (normal mode) = 2m 3s\n; filament used [mm] = 450\n; filament used [g] = 1.5\n; total layers count = 12\n; nozzle_diameter = 0.4")?;
+        writeln!(file, "; estimated printing time (normal mode) = 2m 3s\n; filament used [mm] = 450\n; filament used [g] = 1.5\n; total layers count = 12\n; nozzle_diameter = 0.4\n; objects_info = {{\"objects\":[{{\"name\":\"input\"}}]}}")?;
         writeln!(
             file,
             "; thumbnail begin 1x1 0\n; {}\n; thumbnail end\nG1 X0",
@@ -100,7 +111,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if mode == "hardened" {
             gcode.extend_from_slice(b"\n; nozzle_type = hardened_steel\n");
         }
+        // The parts of the model, and those on the plates, as OrcaSlicer 2.0.0 writes them.
+        let build = std::fs::read_to_string("build")
+            .unwrap_or_else(|_| "<item objectid=\"2\" printable=\"1\"/>".into());
+        let plates = std::fs::read_to_string("plates").unwrap_or_else(|_| {
+            "<plate><object identify_id=\"8\" name=\"Box\" skipped=\"false\" /></plate>".into()
+        });
         for (name, bytes) in [
+            ("3D/3dmodel.model", build.as_bytes()),
+            ("Metadata/slice_info.config", plates.as_bytes()),
             ("Metadata/plate_1.gcode", gcode.as_slice()),
             ("Metadata/plate_1.png", png.as_slice()),
             ("Metadata/project_settings.config", filaments),

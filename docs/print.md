@@ -392,16 +392,17 @@ If the bodies belong together, join them, or put them in one component and expor
 Print says nothing when it cannot read the heights exactly: when an object is tilted, when the
 project keeps its objects in separate model files, or when the model is over 512 MiB.
 
-This has been tested with a fake slicer and small files in the shape that SolidCraft 0.70.0 writes.
-**Files from SolidCraft itself have not been sliced through Print yet.** To try them, with
-SolidCraft, the OrcaSlicer and PrusaSlicer Flatpaks, and Python 3 installed:
+This was tried with designs from SolidCraft 0.70.0, OrcaSlicer 2.0.0, and PrusaSlicer 2.9.8, without
+a printer. PrusaSlicer crashed on two 3MF files whose parts touch each other; the same designs as an
+STL worked. To repeat it with SolidCraft, the OrcaSlicer and PrusaSlicer Flatpaks, and Python 3
+installed:
 
 ```sh
 scripts/try-real-solidcraft-models.sh /path/to/dutchman-print
 ```
 
-It makes eleven small designs, such as a plate with holes, an assembly, a part in inches, and parts
-far from the origin or below it. It slices each as 3MF and STL for a Bambu Lab A1 with OrcaSlicer
+It makes twelve small designs, such as a plate with holes, an assembly, a part in inches, parts far
+from the origin or below it, and one that is longer than the bed and must be refused. It slices each as 3MF and STL for a Bambu Lab A1 with OrcaSlicer
 and for a Prusa MINI with PrusaSlicer, and measures the G-code: sizes within 0.5 mm, every part
 there, on the bed, and not in the air. It contacts no printer, keeps everything in a new folder in
 your home folder, and prints the versions it used. Add `orcaslicer` or `prusaslicer`, and then
@@ -413,17 +414,22 @@ model names, for a part of it.
 `.3mf` when a slicer is configured (for the simulator, `backend.slice = true`). Binary and
 text STL both work, including binary files whose header starts with `solid`.
 PrusaSlicer puts an STL in the middle of the bed. It leaves the parts of a 3MF where the file has
-them, and it leaves out a part that is off the bed without saying so. So with PrusaSlicer:
+them. PrusaSlicer 2.9.8 leaves out a part that is off the bed, and OrcaSlicer 2.0.0 one that fits on
+no plate; neither says so. So for a 3MF, Print compares the parts of the model with those in the
+sliced file:
 
-- A 3MF from a CAD program is put in the middle of the bed of the printer preset. Its parts keep
-  their places next to each other. If PrusaSlicer still leaves a part out, the job is refused, with
-  the number of missing parts.
-- A project that a slicer saved is not moved. If parts are off the bed there, the estimate and the
-  Start question say how many are not printed.
+- **From a CAD program.** For PrusaSlicer, the model is put in the middle of the bed of the printer
+  preset, and the estimate and the Start question say so. Its parts keep their places next to each
+  other. If a part is missing in the sliced file, the job is refused. The error says how many are
+  missing; for a real printer it says only what to do.
+- **A project that a slicer saved** is not moved. If parts are missing, the estimate and the Start
+  question say how many are not printed. If none is left, the job is refused.
+- Parts that are switched off in the file do not count.
+- If the numbers cannot be compared, the estimate and the Start question say so.
 
-For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few
-seconds more for a 3MF. The check needs the list of parts that PrusaSlicer 2.9.8 writes into its G-code;
-without that list, nothing is compared.
+For this, Print first asks PrusaSlicer for the bed and the number of parts, which takes a few seconds
+more for a 3MF. A 3MF without slicer settings, such as a plain export from a slicer, counts as one
+from a CAD program.
 
 An STL holds only triangles, so check two things that a 3MF would carry:
 

@@ -668,13 +668,16 @@ async fn a_cad_model_is_centered_and_never_loses_a_part_silently() {
             .await;
         if printed == 2 {
             let prepared = result.unwrap();
-            assert_eq!(prepared.estimate.note, None);
+            assert_eq!(
+                prepared.estimate.note.as_deref(),
+                Some("The model was put in the middle of the bed.")
+            );
             // PrusaSlicer writes no layer count, so its layer changes are counted.
             assert_eq!(prepared.estimate.layers, Some(2));
         } else {
             let error = result.err().unwrap();
             let expected = format!(
-                "PrusaSlicer left out {} of 2 parts. The parts do not all fit on the bed",
+                "PrusaSlicer left out {} of 2 parts. They may not fit on the bed",
                 2 - printed
             );
             assert!(error.starts_with(&expected), "{error}");
@@ -709,6 +712,68 @@ async fn a_slicer_project_keeps_its_places_and_names_parts_off_the_bed() {
             "PrusaSlicer left out 1 of 2 parts, because they are not on the bed in this project. Only the others are printed.",
         );
         assert_eq!(prepared.estimate.note.as_deref(), note);
+    }
+}
+
+/// If PrusaSlicer does not say how many parts there are, a CAD model is not sliced at all.
+#[tokio::test]
+async fn no_answer_about_the_parts_is_refused_or_noted() {
+    for project in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, project, 2);
+        std::fs::write(dir.join("mode"), "info-fails").unwrap();
+        let result = Slicer::new(config(&dir, "prusaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::Gcode)
+            .await;
+        if project {
+            assert_eq!(
+                result.unwrap().estimate.note.as_deref(),
+                Some("Print could not check that every part of the model is in the sliced file.")
+            );
+        } else {
+            let error = result.err().unwrap();
+            assert!(error.starts_with("Slicer failed (exit"), "{error}");
+            assert!(!dir.join("sliced.gcode").exists());
+        }
+    }
+}
+
+/// OrcaSlicer 2.0.0 leaves out a part that fits on no plate and reports success.
+#[tokio::test]
+async fn orca_never_loses_a_part_silently() {
+    const ITEMS: &str =
+        "<item objectid=\"2\" printable=\"1\"/><item objectid=\"4\" printable=\"1\"/>";
+    const OFF: &str =
+        "<item objectid=\"2\" printable=\"1\"/><item objectid=\"4\" printable=\"0\"/>";
+    for (build, project, lost) in [
+        (ITEMS, false, true),
+        (ITEMS, true, true),
+        (OFF, false, false),
+        (OFF, true, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let input = two_parts(&dir, project, 2);
+        expected(&dir, "orcaslicer");
+        // One part is on a plate.
+        std::fs::write(dir.join("build"), build).unwrap();
+        let result = Slicer::new(config(&dir, "orcaslicer"))
+            .unwrap()
+            .prepare(&input, &printer(), &options(), OutputKind::ThreeMf)
+            .await;
+        if lost && !project {
+            let error = result.err().unwrap();
+            assert!(
+                error.starts_with("OrcaSlicer left out 1 of 2 parts. "),
+                "{error}"
+            );
+        } else {
+            let note = result.unwrap().estimate.note.unwrap_or_default();
+            let lost = lost.then_some("OrcaSlicer left out 1 of 2 parts, because they are not on the bed in this project. Only the others are printed.");
+            assert_eq!(note, lost.unwrap_or_default());
+        }
     }
 }
 

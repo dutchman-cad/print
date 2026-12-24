@@ -18,6 +18,8 @@ TOLERANCE = 0.5
 # The first layer of both print profiles is 0.2 mm. A part whose first wall is higher is in the air.
 FIRST_LAYER = 0.35
 BEDS = {"orcaslicer": (256, 256), "prusaslicer": (180, 180)}
+# What Print says when a part does not fit.
+TOO_WIDE = ("left out 1 of 2 parts", "does not fit on the bed", "No part fits completely")
 RAISED = "above the lowest object in this 3MF"
 
 
@@ -56,6 +58,8 @@ MODELS = {
     "far": ("far", [box("Far", (20, 15, 10), (5000, -3000, 0))], [(20, 15, 10)]),
     "below": ("below", [box("Below", (20, 15, 10), (0, 0, -30))], [(20, 15, 10)]),
     "above": ("above", [box("Above", (20, 15, 10), (0, 0, 40))], [(20, 15, 10)]),
+    # One part is longer than any bed, and must never be left out without a word.
+    "wide": ("wide", [box("One", (20, 20, 5), (0, 40, 0)), box("Long", (400, 10, 2))], None),
     # A file name cannot hold a slash; the body's name does.
     "names": ('Halter "Größe" (A&B)', [box('Halter "Größe" 1/2', (20, 15, 10))], [(20, 15, 10)]),
 }
@@ -263,7 +267,12 @@ def try_file(program, slicer, path, wanted, capture):
     try:
         estimate = json.loads(run.stdout)["estimate"] or {}
     except (ValueError, KeyError, TypeError):
+        if wanted is None and any(text in run.stderr for text in TOO_WIDE):
+            return {**row, "result": "pass", "problems": []}
         return {**row, "result": "refused", "problems": [run.stderr.strip()[:900]]}
+    if wanted is None:
+        return {**row, "result": "FAIL", "problems": ["a part that fits on no bed was not refused"],
+                "estimate": estimate}
     gcode, preview = sliced_text(capture)
     found = problems(gcode, wanted, BEDS[slicer])
     result = verdict(found, estimate.get("note"))
@@ -294,7 +303,7 @@ def main(program, solidcraft, slicers, chosen):
         for path in paths:
             size, objects = file_size(path)
             print(f"      {path.name}: {' x '.join(f'{v:.2f}' for v in size)} mm, objects: {objects}")
-            if len(wanted) == 1 and not same(size, wanted[0]):
+            if wanted and len(wanted) == 1 and not same(size, wanted[0]):
                 rows.append({"slicer": "SolidCraft", "file": path.name, "result": "FAIL",
                              "problems": [f"the exported file is {size} mm, not {wanted[0]} mm"]})
                 show(rows[-1])

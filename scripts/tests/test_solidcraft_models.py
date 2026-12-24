@@ -140,7 +140,9 @@ if path.stem == "below":
     sys.exit("the slicer refused it")
 wanted = next(w for f, _, w in m.MODELS.values() if f == path.stem)
 job = pathlib.Path(os.environ["TMPDIR"], "job"); job.mkdir(exist_ok=True)
-boxes = [(20 + 70 * i, 20, 40 if path.stem == "above" else 0, *size) for i, size in enumerate(wanted)]
+if path.name == "wide.3mf":
+    sys.exit("PrusaSlicer left out 1 of 2 parts. Move them.")
+boxes = [(20 + 70 * i, 20, 40 if path.stem == "above" else 0, *size) for i, size in enumerate(wanted or [(20, 20, 5)])]
 (job / "boxes").write_text(repr(boxes))
 subprocess.run([config["slicers"][slicer]["path"], "boxes", slicer], cwd=job, check=True)
 print(json.dumps({"estimate": {"seconds": 9, "filament_mm": 9.0, "layers": 9}}))
@@ -166,7 +168,7 @@ class WholeScript(unittest.TestCase):
                    "PYTHONDONTWRITEBYTECODE": "1"}
             script = [str(SCRIPTS / "try-real-solidcraft-models.sh"), str(home / "dutchman-print")]
             run = subprocess.run([*script, "prusaslicer"], env=env, capture_output=True, text=True, timeout=120)
-            self.assertIn("pass: 18, told: 0, refused: 2, FAIL: 2", run.stdout, run.stdout + run.stderr)
+            self.assertIn("pass: 19, told: 0, refused: 2, FAIL: 3", run.stdout, run.stdout + run.stderr)
             self.assertIn("a part starts in the air, at 40.20 mm", run.stdout)
             self.assertIn("the slicer refused it", run.stdout)
             self.assertEqual(run.returncode, 1)
