@@ -611,6 +611,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let _server_lock = server_lock(&data_dir)?;
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
+        let farm_page = config.server.farm_page;
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -622,15 +623,18 @@ async fn run(args: Args) -> Result<(), CliError> {
         if login.is_none() && !listen.ip().is_loopback() {
             say(&format!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password"));
         }
+        let farm_page = farm_page_allowed(farm_page, login.is_some(), listen);
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1294,14 +1298,17 @@ async fn real_command(
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
+        let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let mut settings = ServerConfig {
             login,
             public_origin,
+            on_network: !listen.ip().is_loopback(),
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
             notify,
             slicer_upload,
+            farm_page,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
@@ -1331,6 +1338,15 @@ async fn real_command(
     jobs_saved?;
     safety_saved?;
     result
+}
+
+/// The page shows every job name, so it never opens to a whole network without a password.
+fn farm_page_allowed(wanted: bool, login: bool, listen: std::net::SocketAddr) -> bool {
+    let open = !login && !listen.ip().is_loopback();
+    if wanted && open {
+        say("dutchman-print: the farm page is off, because this service can be reached from other computers without a password. Set DUTCHMAN_PRINT_PASSWORD to turn the page on.");
+    }
+    wanted && !open
 }
 
 #[cfg(test)]

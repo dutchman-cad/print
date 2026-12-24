@@ -146,7 +146,9 @@ Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
-to false. `printers` and `slicers` default to empty collections; `slicer` is optional.
+to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+`farm_page = false` turns off the [farm page](#farm-page).
+`printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
 `resume_commissioned`, `offline`, and `bed_sensor` default to false;
@@ -1603,6 +1605,48 @@ A job cancelled during its upload or before the printer reports it live is cance
 Start attempts are durably recorded before sending Start. Late status results cannot
 replace a newer cancellation or restore a forgotten job.
 
+## Farm page
+
+While `dutchman-print serve` runs, open its address in a browser to see the whole farm, for example
+`http://127.0.0.1:8730/`. `/farm` shows the same page. It works on a phone, a tablet, and a wide
+screen, in light and dark.
+
+- **Printers:** name, model, id, state in words, progress, time left, expected finish in local
+  time, file name, preview picture, temperatures, and whether the bed needs a check. Printers that
+  need attention or report an error come first; the others keep the order of the config.
+  A preview appears only for jobs this service started, and only when the slicer made one.
+- **Queue:** the first 50 entries in order, each with what it waits for.
+- **History:** the last ten entries.
+
+**The page only shows; it cannot start, stop, pause, or clear anything.** To stop a print, use Stop on
+the printer, in SolidCraft, or run `dutchman-print stop PRINTER`.
+
+It reads every 5 seconds while a printer prints and every 30 seconds otherwise, and not at all
+while its tab is hidden. Each open page makes the service read its printers that often. When the
+service does not answer, the last picture stays and the page says how old it is.
+
+To open it from another device, let the service listen on your network and set a password:
+
+```sh
+export DUTCHMAN_PRINT_PASSWORD='choose-a-password'
+dutchman-print --config config.toml serve --listen 0.0.0.0:8730 --data-dir private-jobs
+```
+
+Then open `http://ADDRESS:8730/` with this computer's IP address. The browser asks for the user
+name (`dutchman` unless you set `--user`) and the password; the page never contains either. Anyone
+with that password can also control jobs through the API, and plain HTTP does not hide it, so see
+[Server settings and hardening](#server-settings-and-hardening) first.
+
+Without a password, the page works only on this computer. When the service listens beyond it, the page
+stays off, and the service says so when it starts.
+
+To turn the page off, add this to the config and restart the service. Its addresses then answer 404:
+
+```text
+[server]
+farm_page = false
+```
+
 ## Service shutdown
 
 You can stop the service cleanly from the moment it prints the address it listens on.
@@ -2000,10 +2044,17 @@ install; see [Damaged private state](#damaged-private-state).
 - Set a password unless everyone who can reach the service may read job names and control
   jobs. Listening beyond loopback without a password prints a warning. Use an HTTPS reverse
   proxy when basic authentication crosses an untrusted network; keep the companion port private.
-- Every POST and DELETE checks `Sec-Fetch-Site` and `Origin`, in addition to login.
-  Machine actions also require confirmation. Cross-site requests are refused. Origin must match Host including its port,
-  or an exact configured public origin. Requests without either header are allowed. Preserve
-  Host through a proxy or set `--public-origin`.
+- Every POST and DELETE checks `Sec-Fetch-Site`, `Origin`, and `Referer`, in addition to login.
+  Machine actions also require confirmation. Cross-site requests are refused. Origin and Referer must match Host including its port,
+  or an exact configured public origin. Requests without these headers, as programs send them, are allowed. Preserve
+  Host through a proxy or set `--public-origin`. A proxy that replaces Host must send an IP address.
+- Except for uploads, a POST or DELETE with a body must be `application/json`, so a plain web form is
+  refused with 415.
+- Without a password, the service answers only when it is addressed by an IP address, `localhost`, the
+  computer's own name (also with `.local`, `.lan`, `.internal`, or `.home.arpa`), or a
+  `--public-origin`. When it listens beyond this computer, any `NAME.local` works. For another name,
+  such as one from your router or VPN, set a password or `--public-origin`; the IP address always works. A web site could otherwise point its own name at your computer and use the
+  service through your browser. Other names get a 403. Uploads with a slicer's key are not affected.
 - Responses use the shared security headers and `Cache-Control: no-store`. Cross-origin reads are
   not enabled. Config credentials and confirmation values never appear in reports or logs.
 - The private data folder uses the shared folder checks: new folders use mode 0700 on Unix; an existing

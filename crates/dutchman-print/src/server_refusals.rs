@@ -60,6 +60,10 @@ impl Backend for Spy {
 }
 const ROUTES: &[(&str, &str)] = &[
     ("GET", "/healthz"),
+    ("GET", "/"),
+    ("GET", "/farm"),
+    ("GET", "/farm.js"),
+    ("GET", "/farm.css"),
     ("GET", "/api/v1/history"),
     ("GET", "/api/v1/history/summary"),
     ("GET", "/api/v1/printers"),
