@@ -42,6 +42,10 @@ impl Rate {
         !quiet(config, now) && self.sent.len() < config.per_hour as usize
     }
 }
+pub(super) fn local_now() -> time::OffsetDateTime {
+    let now = time::OffsetDateTime::now_utc();
+    now.to_offset(time::UtcOffset::local_offset_at(now).unwrap_or(time::UtcOffset::UTC))
+}
 pub(super) async fn wait(config: &Config, root: &Path) -> bool {
     let path = root.join(format!("{}.rate", config.state_file()));
     let mut rate = io::read(&path, 4096, false)
@@ -52,9 +56,7 @@ pub(super) async fn wait(config: &Config, root: &Path) -> bool {
         .unwrap_or_default();
     loop {
         // Asked again each time, so that a clock change in the night is followed.
-        let now = time::OffsetDateTime::now_utc();
-        let now =
-            now.to_offset(time::UtcOffset::local_offset_at(now).unwrap_or(time::UtcOffset::UTC));
+        let now = local_now();
         if rate.allowed(config, now) {
             rate.sent.push(now.unix_timestamp());
             let Ok(bytes) = serde_json::to_vec(&rate) else {

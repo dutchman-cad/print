@@ -538,7 +538,7 @@ fn queue_empty_state_can_be_restored_with_unknown_fields() {
 async fn quiet_hours_collect_without_consuming_pending_events() {
     let _io = TEST_IO.lock().await;
     let root = tempfile::tempdir().unwrap();
-    let now = time::OffsetDateTime::now_utc();
+    let now = policy::local_now();
     let start = u16::from(now.hour()) * 60 + u16::from(now.minute());
     let end = (start + 2) % 1440;
     let mut settings = settings();
