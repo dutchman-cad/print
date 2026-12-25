@@ -835,6 +835,9 @@ list jobs that the `print` command prepared: those belong to the command line.
 
 ## Commands
 
+- `care` provides `list`, `add`, `done`, `remove`, `log`, and `suggest` for advisory
+  [printer care](#printer-care); every subcommand accepts `--json`.
+
 Use `--help` on the executable or any subcommand to see its commands and options.
 The `help` command also shows help, for example `dutchman-print help queue add`.
 Use `--version` on the executable to print its version.
@@ -1382,6 +1385,9 @@ the pending Start from being sent.
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
 | `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
+| `care.json`, `care.new` | Care tasks, running totals and completion log; atomic private replacement | On care mutations or newly observed print history |
+| `care.lock` | Exclusive care access shared by service and CLI | No periodic content writes |
+| `care.damaged-*.json` | Unique recovery copy of damaged or oversized care data | On detecting damage; no machine action |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
 | `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
@@ -3985,3 +3991,67 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Printer care
+
+Care reminders are local metadata, shared by the CLI and the running service in the
+same `--data-dir`. They never contact a printer, refuse a print, or start anything.
+Use your printer's manual for actual care procedures and safe handling.
+
+```sh
+dutchman-print care add --printer workbench --name "Clean the nozzle" --hours 200
+dutchman-print care add --printer workbench --name "Inspect belts" --days 30
+dutchman-print care add --printer workbench --name "Inspect filament path" --grams 5000
+dutchman-print care list --due
+dutchman-print care done TASK_ID --note "Inspected and cleaned cold"
+dutchman-print care log --printer workbench
+dutchman-print care remove TASK_ID
+dutchman-print care suggest --printer workbench
+```
+
+Every care command accepts `--json` before or after its subcommand. `list` includes
+all tasks unless `--due` is supplied. `add` requires at least one of `--hours`,
+`--days`, or `--grams`; any interval reaching its limit makes the task due, including
+exactly at the limit. Hours and grams accept positive numbers (up to 1,000,000 hours
+and 1,000,000,000 grams); days are whole numbers from 1 to 365,000. Names allow
+1–256 bytes, notes up to 1,024 bytes, with no control characters. `add` also accepts
+`--note`. There is no new configuration key.
+
+A new task begins counting at creation. `done` resets only that task and records its
+note and completion in the care log. Without `--note`, its existing note is kept.
+Days mean elapsed 24-hour periods, independent of local time zones and daylight saving.
+A backward clock adds no elapsed time and cannot move a completion backward; verify
+the clock if a reminder seems late. `suggest` shows ready commands for general habits,
+not any maker's instructions, and adds nothing.
+
+Known print hours count recorded durations of done, stopped, cancelled, and failed
+jobs. Unresolved outcomes remain separate: “plus up to … h that Print lost track of.”
+That number uses a recorded duration or, when missing, the job's estimated duration;
+it is an indication, not a guaranteed upper bound on actual machine use. Missing
+estimates cannot establish hours and are counted separately as jobs with no usable
+duration estimate. Cancelling an unstarted ready file adds no usage. Filament is estimated grams from done jobs only;
+partial jobs and missing estimates are counted as jobs with unknown filament use.
+Filament totals round to millionths of a gram. Implausible durations over 366 days
+and per-job filament estimates over 1,000,000 grams are treated as unknown.
+Only work observed in Print's history is counted; outside or unrecorded printing
+is not supported yet. Care metadata is not a calibrated machine-hours meter.
+
+`printers --json` adds `care_due`, an array of due task names; text output adds one
+care line for each printer with due tasks. Ready job estimates and Start reviews get
+one advisory note (the first eight names, with guidance to read the full list).
+Completing care clears the reminder on the next report or review. No machine safety
+check or print behavior changes.
+
+Private `care.json` keeps running totals per printer and execution checkpoints,
+so normal history rotation at 10,000 records and service restarts keep counting
+without counting an execution twice. CLI and service writers share a separate lock.
+The store allows 1,000 tasks, 256 printer totals, 10,000 completion log entries
+(newest retained), and 8 MiB. Unknown saved fields are ignored. Totals before this
+feature was installed are limited to the history still available. A damaged or
+oversized store is renamed to a unique `care.damaged-*.json` file, a warning is
+logged and returned by `care list`, and a fresh store can accept tasks. Recreate
+tasks after reviewing the copy; older totals cannot be recovered from a rotated
+journal. An unwritable store reports a warning; Stop, Cancel, and history continue.
+If care storage remains unwritable through history rotation, totals for records
+that leave history cannot be recovered. Fix storage promptly and inspect the printer
+rather than relying on overdue calculations during that gap.

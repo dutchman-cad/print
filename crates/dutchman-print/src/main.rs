@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Manage advisory printer care without contacting a printer.
+    Care(care_cli::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -388,7 +390,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "check" | "config-check" | "find" | "history" | "printers" | "profiles"
-                | "fingerprint" | "queue",
+                | "fingerprint" | "queue" | "care",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -472,6 +474,10 @@ async fn run(args: Args) -> Result<(), CliError> {
         dutchman_print::log_file::start(log, &data_dir, &path, config.as_ref().ok())?;
     }
     let config = config?;
+    if let Command::Care(flags) = args.command {
+        dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
+        return care_cli::run(flags, &data_dir, &config).await;
+    }
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -593,9 +599,16 @@ async fn run(args: Args) -> Result<(), CliError> {
         shutdown_backend(&safety).await;
         let reports = reports.map_err(|e| e.to_string())?;
         if json {
-            output(&reports)?;
+            output(
+                &dutchman_print::care::printer_values(&data_dir, &reports)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            )?;
         } else {
-            print!("{}", dutchman_print::text_report(&reports));
+            print!(
+                "{}",
+                dutchman_print::care::printer_text(&data_dir, &reports).await
+            );
         }
         return Ok(());
     }
@@ -927,7 +940,8 @@ async fn command(
             }
             Command::Status { job, json, .. } => {
                 let job = job.ok_or_else(|| dutchman_print::backend::Error::Refused("Choose a job or use --server.".into()))?;
-                let mut report = serde_json::to_value(backend.job(&job).await?).map_err(|_| dutchman_print::backend::Error::Failed("Cannot format job status.".into()))?;
+                let job = dutchman_print::care::job_report(data, backend.job(&job).await?).await;
+                let mut report = serde_json::to_value(job).map_err(|_| dutchman_print::backend::Error::Failed("Cannot format job status.".into()))?;
                 health.annotate(&mut report);
                 if !json {
                     if let Some(state) = report.get("state").and_then(serde_json::Value::as_str) {
@@ -986,7 +1000,8 @@ async fn command(
                 dutchman_print::log_action("resume", &job);
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Init(_)
+            Command::Care(_)
+            | Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
@@ -1271,9 +1286,16 @@ async fn real_command(
             safety.save(&safety_path).await?;
         }
         if json {
-            output(&reports)?;
+            output(
+                &dutchman_print::care::printer_values(data, &reports)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            )?;
         } else {
-            print!("{}", dutchman_print::text_report(&reports));
+            print!(
+                "{}",
+                dutchman_print::care::printer_text(data, &reports).await
+            );
         }
         return Ok(());
     }
@@ -1820,3 +1842,5 @@ mod docs_examples;
 
 #[cfg(test)]
 mod shutdown_real_stop;
+
+mod care_cli;

@@ -8,6 +8,7 @@ establish whether anything was sent; see [Errors](print-api.md#errors).
 
 | Report | Field tables |
 |---|---|
+| Printer care | [Care tasks, usage, and completion JSON](print-api.md#printer-care) |
 | Printer | [Printer JSON](print-api.md#printer-json) |
 | Job and estimate | [Job JSON and states](print-api.md#job-json-and-states) |
 | History records and summary | [Print history](print-api.md#print-history) |

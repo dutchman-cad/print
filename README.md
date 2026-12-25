@@ -21,6 +21,9 @@ Not released yet. Tested against simulated printers.
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
 
+- Track advisory [printer care](docs/farm.md#printer-care) by print hours, elapsed days,
+  or estimated filament grams, with per-printer reminders and a completion log.
+
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.

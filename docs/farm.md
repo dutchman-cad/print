@@ -571,3 +571,29 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## Printer care
+
+Use `care add --printer P --name "Inspect belts" --days 30` to keep advisory
+reminders for one printer. Hours (`--hours`) and estimated filament grams (`--grams`)
+can be combined with days; the first interval reached makes a task due. New tasks
+begin counting when added. Run `care list --due`, perform care safely according to
+that printer's manual, then `care done ID --note "Checked cold"`. `care log --printer P`
+shows completed care, and `care remove ID` removes an unwanted reminder. Every care
+command supports `--json`. `care suggest --printer P` only prints ready commands
+for general habits; it is not a maker's instruction and adds no tasks.
+
+Printer JSON includes `care_due`; `printers` shows a care line and a ready job's
+review includes one reminder. Care never refuses, changes, starts, or retries a
+print. Stop and Cancel remain available while care storage is busy or broken.
+Known hours come from done, stopped, cancelled, and failed history records;
+unresolved hours and unknown filament use remain separate. Filament counts only
+estimated grams of done jobs. The private store preserves running totals across
+history rotation and restart, with a separate lock for CLI and service writers.
+It shares the service's `--data-dir`, not the config file's folder.
+
+A damaged store is put aside with a warning; the service and history continue.
+Review the `care.damaged-*.json` copy and recreate tasks. Older rotated history and
+records lost during a prolonged storage failure cannot be recovered. Read
+[Printer care](print.md#printer-care) for intervals, limits, clocks, and counting
+uncertainty, and the [API reference](print-api.md#printer-care) for routes.

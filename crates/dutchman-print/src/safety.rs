@@ -432,6 +432,9 @@ impl Safety {
             expiry: std::time::Duration::from_secs(900),
         }
     }
+    pub(crate) fn care_root(&self) -> Option<&Path> {
+        self.history_root.as_deref()
+    }
     pub fn with_history(mut self, root: std::path::PathBuf) -> Self {
         self.history_root = Some(root);
         self
@@ -1292,7 +1295,7 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
-            let estimate = self.inner.prepare(id, path, printer, options).await?;
+            let mut estimate = self.inner.prepare(id, path, printer, options).await?;
             let record = if self.history_root.is_some() {
                 let record = async {
                     let name = crate::history::label(&self.inner.job(id).await?.name);
@@ -1355,6 +1358,9 @@ impl Backend for Safety {
                     drop(records);
                     crate::history::log_error();
                 }
+            }
+            if let Some(root) = &self.history_root {
+                crate::care::review(root, printer, &mut estimate).await;
             }
             Ok(estimate)
         })

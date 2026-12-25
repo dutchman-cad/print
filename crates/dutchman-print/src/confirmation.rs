@@ -362,6 +362,13 @@ impl Confirmations {
             }
             _ => false,
         };
+        // Advisory care reads belong only to Start's review, never Stop or Cancel.
+        let mut job = job;
+        if intent.action == "start" {
+            if let (Some(root), Some(job)) = (safety.care_root(), job.as_mut()) {
+                crate::care::review(root, &job.printer, &mut job.estimate).await;
+            }
+        }
         // Only Start prints the model, so only its question states what was assumed about it.
         let note = job
             .as_ref()

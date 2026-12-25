@@ -315,6 +315,17 @@ pub fn router_with_shutdown(
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
         .route("/api/v1/printers/{id}/check", get(checklist))
+        .route(
+            "/api/v1/care",
+            get(care_routes::list).post(care_routes::add),
+        )
+        .route(
+            "/api/v1/care/{id}",
+            axum::routing::delete(care_routes::remove),
+        )
+        .route("/api/v1/care/{id}/done", post(care_routes::done))
+        .route("/api/v1/care/log", get(care_routes::log))
+        .route("/api/v1/care/suggest", get(care_routes::suggest))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -735,32 +746,33 @@ async fn health(State(app): State<Shared>) -> Json<serde_json::Value> {
         serde_json::json!({"service": "dutchman-print", "api": 1}),
     ))
 }
-fn printer_reports(
+async fn printer_reports(
     app: &App,
     printers: Vec<crate::backend::Printer>,
 ) -> Result<Json<Vec<serde_json::Value>>, Problem> {
-    printers
-        .into_iter()
-        .map(|printer| {
-            let tracked = app.raw.tracked_job(&printer);
-            serde_json::to_value(printer)
-                .map(|mut report| {
-                    if let (Some(id), Some(object)) = (tracked, report.as_object_mut()) {
-                        object.insert("tracked_job_id".into(), id.into());
-                    }
-                    with_save_health(app, report)
-                })
-                .map_err(internal)
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Json)
+    let reports = crate::care::printer_values(&app.config.storage.data_dir, &printers)
+        .await
+        .map_err(backend_error)?;
+    Ok(Json(
+        printers
+            .into_iter()
+            .zip(reports)
+            .map(|(printer, mut report)| {
+                let tracked = app.raw.tracked_job(&printer);
+                if let (Some(id), Some(object)) = (tracked, report.as_object_mut()) {
+                    object.insert("tracked_job_id".into(), id.into());
+                }
+                with_save_health(app, report)
+            })
+            .collect(),
+    ))
 }
 async fn printers(
     State(app): State<Shared>,
     Extension(Unreadable(unreadable)): Extension<Unreadable>,
 ) -> Result<impl IntoResponse, Problem> {
     let Some((_, problem)) = unreadable else {
-        return printer_reports(&app, app.backend.printers().await.map_err(backend_error)?);
+        return printer_reports(&app, app.backend.printers().await.map_err(backend_error)?).await;
     };
     let mut printers = app.stateless.printers().await.map_err(backend_error)?;
     for printer in &mut printers {
@@ -775,7 +787,7 @@ async fn printers(
             format!("{problem} Until then only Stop works.")
         });
     }
-    printer_reports(&app, printers)
+    printer_reports(&app, printers).await
 }
 /// Reads the backend directly, like the command line: no safety state, locks, or actions.
 async fn checklist(
@@ -796,7 +808,10 @@ async fn checklist(
     })
 }
 async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Job>, Problem> {
-    Ok(Json(app.backend.job(&id).await.map_err(backend_error)?))
+    let job = app.backend.job(&id).await.map_err(backend_error)?;
+    Ok(Json(
+        crate::care::job_report(&app.config.storage.data_dir, job).await,
+    ))
 }
 async fn create(State(app): State<Shared>, request: Request) -> Result<impl IntoResponse, Problem> {
     let job = create_job(&app, request).await?;
@@ -1131,7 +1146,8 @@ async fn create_in(
     drop(saved);
     folder.keep();
     checkpoint(app).await?;
-    app.backend.job(id).await.map_err(backend_error)
+    let job = app.backend.job(id).await.map_err(backend_error)?;
+    Ok(crate::care::job_report(&app.config.storage.data_dir, job).await)
 }
 
 /// Keeps a prepared job's preview image in its folder, or none when it cannot be read.
@@ -1810,6 +1826,7 @@ mod coverage_tests {
         let health_report = health(State(app.clone())).await.0;
         assert!(health_report["last_save_failed_at"].is_u64());
         let reports = printer_reports(&app, raw.printers().await.unwrap())
+            .await
             .unwrap()
             .0;
         assert!(!reports.is_empty());
@@ -2207,3 +2224,6 @@ async fn error_reply_bounds_and_delivery_markers() {
         }
     }
 }
+
+#[path = "care_routes.rs"]
+mod care_routes;
