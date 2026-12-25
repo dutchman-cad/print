@@ -3920,7 +3920,8 @@ original age. Until a first picture succeeds, those reads return 503 and ask you
 **Always check the age: a cached picture may be old.** The standalone command makes its own
 single fetch; it does not share the service's cache. Pictures are not saved by the service,
 and camera handlers are cancelled during shutdown. Slow cameras do not hold printer locks
-or delay status, Start, Stop, or Cancel.
+or delay status, Start, Stop, or Cancel. A picture
+older than 30 seconds is never shown as if it were current: the request is refused.
 
 Find the camera's **snapshot/still image URL**, rather than a web page containing a player.
 These examples are from memory and each **needs a real try** with your installation; none

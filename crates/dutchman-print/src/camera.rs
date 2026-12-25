@@ -14,6 +14,8 @@ use tokio::time::Instant;
 mod framing;
 const LIMIT: usize = 8 << 20;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// An older picture could show a bed that has changed since, so it is not handed out.
+const OLDEST: Duration = Duration::from_secs(30);
 const CONFIG_ERROR: &str = "Set camera_url to an http or https picture URL without credentials or a fragment, camera_rotate to 0, 90, 180, or 270, and both camera_user and camera_password for Basic authentication.";
 const UNAVAILABLE: &str = "Camera picture is unavailable. Check the camera address, credentials, and connection, then try again.";
 
@@ -111,6 +113,13 @@ struct Camera {
     cache: Mutex<Cache>,
 }
 impl Camera {
+    /// The last picture, unless it is too old to stand for what the camera sees now.
+    fn recent(cache: &Cache) -> Option<Picture> {
+        cache
+            .picture
+            .clone()
+            .filter(|picture| picture.captured.elapsed() <= OLDEST)
+    }
     fn cache(&self) -> MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -150,7 +159,7 @@ impl Cameras {
                     .attempted
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
             {
-                return cache.picture.clone().ok_or((
+                return Camera::recent(&cache).ok_or((
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Camera picture is not ready. Try again in one second.",
                 ));
@@ -173,10 +182,7 @@ impl Cameras {
                 cache.picture = Some(picture.clone());
                 Ok(picture)
             }
-            _ => cache
-                .picture
-                .clone()
-                .ok_or((StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE)),
+            _ => Camera::recent(&cache).ok_or((StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE)),
         }
     }
 }
@@ -352,5 +358,27 @@ pub(crate) async fn route(
     tokio::select! {
         picture = cameras.picture(&id) => picture.into_response(),
         () = stopped => (StatusCode::SERVICE_UNAVAILABLE, "Camera read stopped because the service is shutting down.").into_response(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn an_old_picture_is_not_handed_out() {
+        let cache = Cache {
+            picture: Some(Picture {
+                bytes: Bytes::from_static(b"picture"),
+                content_type: "image/png",
+                rotate: 0,
+                captured: Instant::now(),
+            }),
+            ..Cache::default()
+        };
+        tokio::time::advance(OLDEST).await;
+        assert!(Camera::recent(&cache).is_some());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(Camera::recent(&cache).is_none());
     }
 }
