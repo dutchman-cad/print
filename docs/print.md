@@ -3994,7 +3994,7 @@ and starts no slicer. Use `--json` for fields, `--layers` for streaming layer CS
 or `inspect A B` for a JSON map of changed report fields (including start and end
 command windows). No configuration is needed.
 
-For the synthetic file in `inspect/tests.rs`, the expected summary begins:
+For a very small file, the summary begins:
 
 ```text
 Lines: 12
@@ -4005,8 +4005,7 @@ Highest speed: 10.00 mm/s
 Preview: false
 ```
 
-This sample is derived from the fixture. Metadata
-comments with `=` or `:` appear as settings, without inventing missing values.
+Metadata comments with `=` or `:` appear as settings, without inventing missing values.
 Movement estimates cover linear moves, use nozzle targets rather than measured
 temperatures, and exclude acceleration, heating and pauses. Layer CSV columns
 are layer, height in mm, estimated motion seconds, positive extrusion in mm,
