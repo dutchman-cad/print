@@ -18,8 +18,8 @@ pub(super) const MAX_LIST: usize = 1 << 20;
 /// The longest line read as one. The outlines of all parts are on a single line.
 const MAX_LINE: u64 = 16 << 20;
 
-const MODEL: &str = "3D/3dmodel.model";
-const MAX_MODEL: u64 = 512 << 20;
+pub(super) const MODEL: &str = "3D/3dmodel.model";
+pub(super) const MAX_MODEL: u64 = 512 << 20;
 /// OrcaSlicer's list of the parts on each plate.
 const PLATES: &str = "Metadata/slice_info.config";
 /// Longest tag that is read as one. Those that count here are far shorter.
@@ -124,7 +124,7 @@ fn items(model: impl Read) -> Option<Items> {
 }
 
 /// Calls `each` with the inside of every tag. Nothing if the text cannot be read.
-fn tags(text: impl Read, mut each: impl FnMut(&[u8])) -> Option<()> {
+pub(super) fn tags(text: impl Read, mut each: impl FnMut(&[u8])) -> Option<()> {
     let mut reader = BufReader::new(text);
     let mut piece = Vec::new();
     let mut comment = false;
@@ -149,7 +149,7 @@ fn tags(text: impl Read, mut each: impl FnMut(&[u8])) -> Option<()> {
     }
 }
 
-fn named(tag: &[u8], name: &[u8]) -> bool {
+pub(super) fn named(tag: &[u8], name: &[u8]) -> bool {
     tag.strip_prefix(name).is_some_and(|rest| {
         rest.first()
             .is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b'/')
@@ -162,7 +162,7 @@ fn has(tag: &[u8], name: &str) -> bool {
         .any(|word| word.split('=').next() == Some(name))
 }
 
-fn is(tag: &[u8], name: &str, value: &str) -> bool {
+pub(super) fn is(tag: &[u8], name: &str, value: &str) -> bool {
     String::from_utf8_lossy(tag)
         .split_ascii_whitespace()
         .map(|word| word.trim_end_matches('/'))

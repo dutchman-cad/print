@@ -334,8 +334,11 @@ and user presets. Lookup skips symbolic links, searches at most eight folder lev
 20,000 entries, and limits each JSON file to 1 MiB and total JSON reads to 64 MiB per
 profile lookup. Preset file paths must not contain semicolons, which Orca uses to separate
 settings files. Orca CLI settings files need inherited values resolved. Dutchman follows
-`inherits` names, preferring the same vendor or user account before searching the full
-catalog, and writes merged settings into the private job folder. Child values override
+`inherits` names, preferring the same vendor or user account, then for a built-in preset
+OrcaSlicer's shared filament library (`OrcaFilamentLibrary`), before searching the full
+catalog. If a vendor has two parents of one name, the one in the preset's own folder counts. A
+built-in file that the vendor's list (`system/<vendor>.json`) leaves out gives way to a listed one
+of the same name. Dutchman writes merged settings into the private job folder. Child values override
 parent values. Chains are limited to 32 presets; cycles, missing parents, ambiguous
 parents and merged settings above 1 MiB produce an error. The 64 MiB read limit includes
 inheritance reads. Printer model descriptions, which OrcaSlicer keeps in the same folder as the
@@ -356,20 +359,30 @@ These come from trying OrcaSlicer 2.3.0; its Linux Flatpak calls itself 2.0.0 in
   its layer-change G-code, including its own `Bambu Lab A1 0.4 nozzle`. Print adds `G92 E0` to the
   before-layer-change G-code in the job's copy of such a preset. With relative extrusion the
   command moves nothing. The installed preset stays as it is.
+- **G-code of a project.** With a printer preset set, OrcaSlicer takes all printer settings from the
+  preset, also the start, end, and layer G-code. Changes to them that are saved only in the project
+  are not used. Save them in a printer preset of your own, and use that.
+- **Printer presets of your own.** It accepts a print preset for one of these when the preset is
+  made for the built-in printer preset that yours is based on. Print tells it which one that is.
+- **Print presets without a printer list.** It refuses a print preset that names no printers, such as
+  those for the Prusa MK4S, which describe the printer in a condition. Print checks the condition
+  and adds the printer to the job's copy. A condition that Print does not know is left to
+  OrcaSlicer, which refuses the preset.
 - **Its own projects.** It refuses a 3MF project that OrcaSlicer 2.3.0 saved as made by a newer
   version. When it says so, Print runs it once more with `--allow-newer-file=1`, and the
   estimate and the Start question say that this was needed. If a newer slicer did save the
   project, settings that yours does not know may be left out.
 - **Several plates.** It slices every plate of a project, and Print uses the first. The estimate
   and the Start question say so. For another plate, export it from OrcaSlicer as a sliced file.
-  A project with an empty plate is refused; delete the empty plate.
+  If a plate has nothing to print, OrcaSlicer refuses to slice them all, so Print has it slice only
+  the first plate with parts.
 - **Position.** It may move the parts: a single part lands in the middle of the bed, wherever it
   was in the file.
 - **Presets that do not fit together.** It refuses a print preset made for another printer, and
   Print says so. It does not refuse a filament preset made for another printer, so check that name.
 - **Previews.** It needs a display to draw the plate picture. Without one, as in a service or over
   SSH, it slices normally and the job has no preview.
-- **Flatpak.** Print shares the job folder with it; see
+- **Flatpak.** Print shares the job folder with it, inside or outside your home folder; see
   [a slicer installed as a Flatpak](#slicer) for wrapper scripts.
 
 For a real printer, a failed preparation shows only what to do next, because the slicer's own

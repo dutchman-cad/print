@@ -6,8 +6,11 @@ mod flatpak;
 mod orca;
 #[doc(hidden)]
 pub mod output;
+mod pair;
+mod parents;
 mod parts;
 mod placement;
+mod plates;
 pub(crate) mod presence;
 mod printer_model;
 pub mod profiles;
@@ -255,6 +258,7 @@ impl Slicer {
             tokio::time::Instant::now() + Duration::from_secs(self.config.timeout_seconds);
         let profiles = profiles(printer, options);
         let mut survey = None;
+        let mut choice = None;
         if self.config.kind == "prusaslicer" {
             let names: Vec<_> = ["--printer-profile", "--print-profile", "--material-profile"]
                 .into_iter()
@@ -328,6 +332,18 @@ impl Slicer {
                     }
                 }
             }
+            if let [machine, process] = settings.as_mut_slice() {
+                let (printer, print) = (machine.clone(), process.clone());
+                let job = folder.to_path_buf();
+                let fitted =
+                    tokio::task::spawn_blocking(move || pair::fit_files(&printer, &print, &job))
+                        .await
+                        .map_err(|_| "Cannot search Orca presets.".to_string())??;
+                if let Some(fitted) = fitted {
+                    refuse_semicolon(&fitted)?;
+                    *process = fitted;
+                }
+            }
             if !settings.is_empty() {
                 let mut joined = OsString::new();
                 for path in settings {
@@ -338,8 +354,16 @@ impl Slicer {
                 }
                 command.arg(flag_value("--load-settings", joined));
             }
+            if model == ModelKind::ThreeMf {
+                let project = input.clone();
+                choice = tokio::task::spawn_blocking(move || plates::choose(&project))
+                    .await
+                    .map_err(|_| "Cannot read the model.".to_string())?;
+            }
+            let plate = choice.as_ref().map_or(0, |choice| choice.plate);
             command
-                .args(["--slice=0", "--export-3mf=sliced.3mf"])
+                .arg(format!("--slice={plate}"))
+                .arg("--export-3mf=sliced.3mf")
                 .arg(flag_value("--outputdir", folder));
         }
         command.arg(&input);
@@ -394,12 +418,15 @@ impl Slicer {
             let plate = plates.first().copied().unwrap_or(1);
             let mut notes = Vec::new();
             if model == ModelKind::ThreeMf {
-                let (wanted, printed) = parts::plated(&input, &archive);
+                let (all, printed) = parts::plated(&input, &archive);
+                // Of one plate, the slicer saves only the parts on it.
+                let wanted = choice.as_ref().map_or(all, |choice| Some(choice.wanted));
                 let placed = parts::placed(&input);
                 notes.extend(parts::compare("OrcaSlicer", wanted, printed, placed)?);
             }
             let prepared = output::finish_plate(&input, &gcode, &archive, kind, true, plate)?;
-            Ok::<_, String>((prepared, plates.len(), notes, raised))
+            let count = choice.map_or(plates.len(), |choice| choice.plates);
+            Ok::<_, String>((prepared, count, notes, raised))
         })
         .await
         .map_err(|_| "Cannot read slicer output.".to_string())??;
@@ -744,6 +771,8 @@ struct CatalogEntry {
     name: String,
     /// A base preset other presets inherit from; the slicer does not offer it for selection.
     base: bool,
+    /// Below the `user` folder, so not one that came with the slicer.
+    own: bool,
 }
 
 const MAX_PRESET_ENTRIES: usize = 20000;
@@ -806,6 +835,7 @@ fn catalog(
             if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
                 let base = value.get("instantiation").and_then(|v| v.as_str()) == Some("false");
                 catalog.push(CatalogEntry {
+                    own: path.starts_with(root.join("user")),
                     path,
                     name: name.to_string(),
                     base,
@@ -813,6 +843,7 @@ fn catalog(
             }
         }
     }
+    parents::drop_unlisted(root, category, &mut catalog);
     Ok(catalog)
 }
 
@@ -923,32 +954,26 @@ fn resolve(
             message,
         }
     };
-    let choose = |name: &str,
-                  vendor: Option<&Path>,
-                  child: Option<&str>|
-     -> Result<usize, LookupError> {
-        let matches: Vec<_> = catalog
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.name == name)
-            .collect();
-        let local: Vec<_> = matches
-            .iter()
-            .filter(|(_, entry)| vendor.is_some_and(|v| entry.path.starts_with(v)))
-            .collect();
-        let indices: Vec<_> = if local.is_empty() {
-            matches.iter().map(|(i, _)| *i).collect()
-        } else {
-            local.iter().map(|(i, _)| *i).collect()
+    let choose =
+        |name: &str, child: Option<(&CatalogEntry, &Path)>| -> Result<usize, LookupError> {
+            let found = parents::candidates(catalog, name, child);
+            let child = child.map(|(entry, _)| entry.name.as_str());
+            if found.len() > 1 {
+                let next = if child.is_some() {
+                    "Choose another profile."
+                } else {
+                    "Choose a unique preset name."
+                };
+                return Err(format!(
+                    "Orca profile \"{}\" is ambiguous.{} Searched {searched}. {next}",
+                    crate::terminal_line(name),
+                    asked(child)
+                )
+                .into());
+            }
+            found.first().copied().ok_or_else(|| missing(name, child))
         };
-        if indices.len() > 1 {
-            return Err(format!(
-                "Orca profile \"{}\" is ambiguous.{} Searched {searched}. Choose a unique preset name.", crate::terminal_line(name), asked(child)
-            ).into());
-        }
-        indices.first().copied().ok_or_else(|| missing(name, child))
-    };
-    let mut index = choose(name, None, None)?;
+    let mut index = choose(name, None)?;
     let mut chain = Vec::new();
     loop {
         if chain.len() >= 32 || chain.contains(&index) {
@@ -972,7 +997,8 @@ fn resolve(
             .ancestors()
             .find(|p| p.file_name().is_some_and(|n| n == category))
             .and_then(Path::parent);
-        index = choose(parent, vendor, Some(&entry.name))?;
+        let vendor = vendor.ok_or("Cannot locate Orca preset.")?;
+        index = choose(parent, Some((entry, vendor)))?;
     }
     let single = chain.len() == 1;
     let chosen = chain
@@ -980,6 +1006,17 @@ fn resolve(
         .and_then(|index| catalog.get(*index))
         .map(|entry| entry.path.clone())
         .ok_or("Cannot locate Orca preset.")?;
+    // What the slicer knows a printer preset of the user by: the built-in preset it is based on.
+    let own = chain
+        .first()
+        .and_then(|index| catalog.get(*index))
+        .is_some_and(|entry| entry.own);
+    let base = chain
+        .iter()
+        .filter_map(|index| catalog.get(*index))
+        .find(|entry| !entry.own && !entry.base)
+        .or_else(|| chain.last().and_then(|index| catalog.get(*index)))
+        .map(|entry| entry.name.clone());
     let mut resolved = serde_json::Map::new();
     for index in chain.into_iter().rev() {
         let path = &catalog.get(index).ok_or("Cannot locate Orca preset.")?.path;
@@ -998,8 +1035,12 @@ fn resolve(
         }
     }
     let reset = category == "machine" && orca::reset_each_layer(&mut resolved);
+    let based = match base {
+        Some(base) if category == "machine" && own => pair::keep_base(&mut resolved, &base),
+        _ => false,
+    };
     // A complete preset that needs no change is used where it is.
-    if single && !reset {
+    if single && !reset && !based {
         return Ok(Resolved {
             path: chosen,
             merged: None,
