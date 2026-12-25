@@ -5022,8 +5022,9 @@ async fn cancel_goes_out_when_the_prepared_file_changed_or_is_gone() {
                 let job = ready(&app).await;
                 let id = job["id"].as_str().unwrap();
                 if started {
-                    let start = confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token());
-                    accepted(&app, start.await, 200).await;
+                    let path = format!("/api/v1/jobs/{id}/start");
+                    let start = confirmed(&app, &path, &token()).await;
+                    accepted(&app, start, 200).await;
                 }
                 let file = dir.path().join(id).join("input.3mf");
                 let damage = || {
