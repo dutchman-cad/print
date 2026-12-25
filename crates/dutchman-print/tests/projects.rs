@@ -59,7 +59,10 @@ impl Farm {
             .method(method)
             .uri(path)
             .header("content-type", "application/json")
-            .header("Plugin-Confirmation", "a".repeat(64))
+            .header(
+                "Plugin-Confirmation",
+                dutchman_print::new_job_id().unwrap().repeat(2),
+            )
             .body(if body.is_null() {
                 Body::empty()
             } else {
@@ -558,10 +561,12 @@ async fn the_service_reads_project_files_only_inside_its_folder() {
             .send("POST", "/api/v1/projects", json!({"file":file}))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{part}: {check}");
-        answers.push(check["issues"].clone());
+        answers.push(check["error"].as_str().unwrap().to_owned());
     }
-    assert_eq!(answers[0].as_array().unwrap().len(), 1);
-    assert_eq!(answers[0][0]["line"], 3);
+    assert_eq!(
+        answers[0],
+        "This project was not added. Line 3: file: Choose a file inside the projects folder that is set in the config of the service."
+    );
     assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
     assert_eq!(saved(&data), 0);
 }

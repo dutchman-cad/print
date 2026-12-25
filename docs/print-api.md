@@ -90,7 +90,7 @@ See [the worked example](farm.md#projects) and [the manifest format](print.md#pr
 one-based integer, and `message`), and `project` (the resolved specification or null).
 An unreadable file or TOML syntax error prevents further checks; valid TOML reports all
 semantic problems. `POST /api/v1/projects` saves the resolved specification and initial
-SHA-256 hashes. It returns 400 for an invalid manifest, 409 at the project count limit.
+SHA-256 hashes. It returns 400 for an invalid manifest, with the first ten problems and their lines in `error`, 409 at the project count limit.
 Changes to the source TOML do not mutate a saved project: add it as a new project.
 Unknown manifest and saved-state fields are ignored. New request fields remain optional.
 
@@ -1276,6 +1276,7 @@ project show and the ordinary queue after an interrupted request. Preparation ne
 | The folder has too many models. Use at most 500 parts. | Correct the project or read its tracked jobs as the message directs. |
 | The generated manifest is too large. Use fewer parts. | Correct the project or read its tracked jobs as the message directs. |
 | The project file changed while queueing. Read project show and approve its current hash before continuing. | Correct the project or read its tracked jobs as the message directs. |
+| This project was not added. | Correct the lines it names. |
 | There are already 100 projects. Remove one that is finished, then add this one. | Remove a finished project. |
 | Too many saved projects. Move old records out of the projects folder in the data folder. | Move old records elsewhere. |
 | Choose a file inside the projects folder that is set in the config of the service. | Move the file into the projects folder. |

@@ -90,6 +90,43 @@ async fn room(app: &App) -> Result<(), Problem> {
     }
     Ok(())
 }
+/// The reasons a project file was not added, with their lines. Check gives the whole list.
+fn problems(issues: &[manifest::Issue]) -> String {
+    let mut text = "This project was not added.".to_owned();
+    for issue in issues.iter().take(10) {
+        text.push_str(&format!(" Line {}: {}", issue.line, issue.message));
+    }
+    if issues.len() > 10 {
+        text.push_str(" Run project check to see the other problems.");
+    }
+    text
+}
+/// A printer whose presets can prepare a part for any printer. The queue may choose another.
+async fn any_printer(app: &App) -> Result<String, Problem> {
+    let fits = |id: &String| {
+        app.backend.queue_profile(id).is_some() && app.backend.check_action(id, "start").is_ok()
+    };
+    let seen = app
+        .backend
+        .beds()
+        .await
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(fits);
+    if let Some(id) = seen {
+        return Ok(id);
+    }
+    // The service just started and has not read its printers yet.
+    let read = app.backend.printers().await.map_err(backend_error)?;
+    read.into_iter()
+        .map(|printer| printer.id)
+        .find(fits)
+        .ok_or_else(|| {
+            conflict(
+                "No configured printer can prepare this part. Configure a printer and try again.",
+            )
+        })
+}
 async fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>, Problem> {
     tokio::time::timeout(Duration::from_secs(2), store::EDIT.lock())
         .await
@@ -119,7 +156,7 @@ pub(super) async fn add(
         .await
         .map_err(bad)?;
     if !checked.valid {
-        return Ok((StatusCode::BAD_REQUEST, Json(checked)).into_response());
+        return Err(bad(problems(&checked.issues)));
     }
     let spec = checked
         .project
@@ -447,7 +484,7 @@ pub(super) async fn queue(
         let printer = if part.printer != "any" {
             part.printer.clone()
         } else {
-            app.backend.beds().await.into_iter().map(|(id, _)| id).find(|id| app.backend.queue_profile(id).is_some() && app.backend.check_action(id, "start").is_ok()).ok_or_else(|| conflict("No configured printer can prepare this part. Configure a printer and try again."))?
+            any_printer(&app).await?
         };
         for _ in 0..count {
             let (folder, path) = (folder.clone(), part.file.clone());
