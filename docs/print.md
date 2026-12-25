@@ -3995,6 +3995,16 @@ No currency or price is assumed. Prices accept nonnegative finite numbers
 with at most six decimal places, no greater than one billion.
 
 ```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench"
+model = "Example printer"
+average_watts = 100.0
+per_hour = 2.0
+
 [cost]
 currency = "USD"
 filament_per_kg = 22.0
@@ -4005,8 +4015,8 @@ failed_share = 0.05
 PETG = 26.0
 ```
 
-Each `[[printers]]` entry may set `average_watts = 100.0` and
-`per_hour = 2.0` for power consumption and hourly machine wear.
+Each `[[printers]]` entry may set `average_watts` for power consumption and
+`per_hour` for hourly machine wear.
 `failed_share` is a surcharge on known filament, power, and machine costs,
 from zero to one. Unknown cost keys are ignored for forward compatibility.
 Separate material prices are available to the calculator, but the existing

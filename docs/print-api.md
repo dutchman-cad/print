@@ -553,6 +553,7 @@ The route takes no preparation file, so `estimate_present` and `estimate` are al
 | `stable_state` | boolean | Whether both reads have the same `state` and `detail` |
 | `estimate_present` | null | Set only by the command line's `--prepare` |
 | `estimate` | null | Set only by the command line's `--prepare` |
+| `cost` | absent | Set only by the command line's `--prepare` when `[cost]` is configured; see [Local check cost object](#local-check-cost-object) |
 
 A slow or changing printer is reported in these fields with status 200. An unknown printer is
 404. Each read is limited to 15 seconds, so a request's reads take at most 30 seconds; a read
@@ -1454,6 +1455,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
+| Cost exceeds the supported range. Reduce the quantity or configured prices. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
