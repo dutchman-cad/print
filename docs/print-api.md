@@ -1177,9 +1177,12 @@ Filament-slot preparation refusals (no machine action is sent):
 | The slot map names a filament outside the file's reported list. Map only filaments listed in the file, then prepare again. | Correct the job map; preparation returns 409 |
 | Slot mapping is not supported yet for this printer. Leave out slot_map and review the printer's own tool assignments. | Use the existing tool workflow; preparation returns 409 |
 
-Slot changes or damaged saved slot data use the existing refusal:
-"Prepared file or printer changed. Prepare and review again." Start refuses before
-sending. A mapping-related preparation error may append the advisory filament review.
+For a job prepared with `slot_map`, Start refuses when the reported slots changed since then:
+"The filament slots changed since this job was prepared. Check them, then prepare and review again."
+Other jobs only need the right material in each slot, so a replaced spool doesn't block them. A
+slot that changes between the confirmation and Start is refused for every job. Damaged saved
+slot data uses the existing refusal "Prepared file or printer changed. Prepare and review
+again." Start refuses before sending. A mapping-related preparation error may append the advisory filament review.
 
 
 #### Something may have been sent: check the printer
@@ -1430,6 +1433,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | The G-code has a tool command that cannot be read, such as a T with no number or with extra characters. Slice the file again with plain T tool commands. | Check `sent` |
 | The active toolhead is unknown. Read fresh status and review the printer. | Check `sent` |
 | The Cura definition and settings files exceed 256 files or 64 MiB with their inherited definitions. Use smaller files, then prepare and review again. | Check `sent` |
+| The filament slots changed since this job was prepared. Check them, then prepare and review again. | Check `sent` |
 | The file names a printer model longer than 128 bytes, so it cannot be compared with this printer's. Slice the file again for this printer. | Check `sent` |
 | The installed head is not a printing head, so this machine is not a printer right now. | Check `sent` |
 | The job is already in that state. Read fresh status before another action. | Nothing was sent |
@@ -1822,6 +1826,7 @@ sliced_model.rs 1e93407d0d49695ddb7b31e6f98ec4ce662f69d70933faa1e8c73d3f4ecbf15d
 sliced_model.rs 22394b67cb11d4a43d22bb72f300906983bcc584ecdb808af6f93ef140146a50
 sliced_model.rs c132f48e6b233a7e1e2d5b3a8ba56266f09cd1ec749b9bce0db295d1f4ffff3d
 sliced_model.rs d61962b1a7a9fd18a1fe8d231f577d1e72b451642d236f5b8cc80b5f548368a8
+slots/mod.rs e1103bac668252026a8d3476a518363a4db196555129541e47350a85500a0074
 snapmaker.rs 9432aca305390d9637a2f85055d432d5e23630e9d75a90cffedb8149a0ebccde
 stop_deadline.rs 5c1f21e548c74cf4c263bd2cf558acff431b5b42dfed09854649161c73a41f2d
 stop_deadline.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db

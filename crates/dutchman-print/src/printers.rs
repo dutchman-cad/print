@@ -28,9 +28,10 @@ type MachineGuard = Option<OwnedMutexGuard<()>>;
 #[derive(Clone, Serialize, Deserialize)]
 struct Prepared {
     /// Decode only for Start: damaged slot data must never block Stop or Cancel.
-    #[serde(default)]
+    /// Only written for a job with chosen slots, so that other jobs keep their saved shape.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     slot_map: Value,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     slot_observation: Value,
     job: Job,
     path: PathBuf,
@@ -2550,7 +2551,13 @@ impl Backend for Printers {
                 jobs.insert(
                     id.into(),
                     Prepared {
-                        slot_observation: crate::slots::snapshot(status.slots)?,
+                        // Someone chose slots by what was in them. Without a choice, the check
+                        // of each filament's material at Start is enough.
+                        slot_observation: if options.slot_map.is_some() {
+                            crate::slots::snapshot(status.slots)?
+                        } else {
+                            Value::Null
+                        },
                         slot_map: options
                             .slot_map
                             .clone()
@@ -2680,7 +2687,7 @@ impl Backend for Printers {
                 id.into(),
                 Prepared {
                     slot_map: Value::Null,
-                    slot_observation: crate::slots::snapshot(slots)?,
+                    slot_observation: Value::Null,
                     job,
                     path: output.path,
                     digest: hash(&bytes),

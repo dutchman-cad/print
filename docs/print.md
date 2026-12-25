@@ -896,9 +896,11 @@ supported yet. The simulator records the option for review without machine I/O.
 The API uses the same `slot_map=1=3,2=0` query value or multipart text field.
 The chosen job mapping is saved privately with the job, retained by copies, and
 shown in its saved estimate and Start question. The confirmation binds the
-saved review and file digest, and Start rechecks the saved mapping and observed
-slot identities, material, color and occupancy. Changed slots require preparation
-and review again; a change after confirmation invalidates it. Remaining percent
+saved review and file digest. For a job with a chosen mapping, Start rechecks that
+mapping and the slots' identities, material, color and occupancy; if they changed since
+the job was prepared, prepare and review it again. Without a mapping, a replaced spool
+of the right material doesn't block the job. For every job, a slot that changes after
+the confirmation invalidates it. Remaining percent
 and active-tool changes alone do not mean a spool changed. Stop and Cancel
 ignore slot changes and do not decode saved slot fields. Nothing starts as a
 result of reporting or suggesting slots.

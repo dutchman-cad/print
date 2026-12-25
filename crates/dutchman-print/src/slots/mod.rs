@@ -130,6 +130,8 @@ pub(crate) fn snapshot(slots: Vec<Slot>) -> Result<serde_json::Value, crate::bac
     serde_json::to_value(binding(slots)).map_err(|_| crate::backend::Error::Unavailable)
 }
 
+const CHANGED: &str =
+    "The filament slots changed since this job was prepared. Check them, then prepare and review again.";
 pub(crate) fn check_snapshot(
     saved: &serde_json::Value,
     slots: Vec<Slot>,
@@ -145,9 +147,7 @@ pub(crate) fn check_snapshot(
     if matches {
         Ok(())
     } else {
-        Err(crate::backend::Error::NotSent(
-            "Prepared file or printer changed. Prepare and review again.".into(),
-        ))
+        Err(crate::backend::Error::NotSent(CHANGED.into()))
     }
 }
 
