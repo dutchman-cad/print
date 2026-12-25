@@ -3940,6 +3940,12 @@ The offline `docs_links` integration test checks relative links and heading anch
 README.md, AGENTS.md, every docs/*.md file, and fuzz/README.md. Run it with
 `cargo test -p dutchman-print --test docs_links`. External URLs are skipped.
 
+Programmers can use [OpenAPI 3.1](openapi.json) and the dependency-free
+[Python and JavaScript clients](../clients/README.md). Six short examples cover Stop,
+monitoring, queueing, history export and completion webhooks. Each machine action
+requires a fresh review with the exact question returned by the caller; nothing
+retries a changing request automatically. See the [programmer start](print-api.md#start-for-programmers).
+
 The [HTTP API specification](print-api.md#request-rejection-details) lists request schema
 rejections and body limits. Its route tables are checked against the
 server declarations by `tests/api_docs.rs`.

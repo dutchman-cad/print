@@ -1,0 +1,5039 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Print job API",
+    "version": "1",
+    "description": "Open HTTP job API v1. Additive response fields and optional request fields only within v1; ignore unknown response fields. Read docs/print-api.md for backend-specific refusals. Authentication is separate from action confirmation. All responses use Cache-Control: no-store. No CORS; browser clients must be same-origin. POST/DELETE reject cross-site Sec-Fetch-Site; Origin must match Host including port or a configured public origin. GET also accepts HEAD, except slicer paths return 404 for HEAD; HEAD health requires authentication. Actions never retry an uncertain Start. Stop/Cancel must remain available independently of slow preparation or storage."
+  },
+  "paths": {
+    "/api/v1/queue/{id}": {
+      "delete": {
+        "summary": "DELETE /api/v1/queue/{id}",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Removed unstarted copies when copies=unstarted.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueueEntry"
+                  },
+                  "maxItems": 100
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "copies",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "unstarted"
+              ]
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "delete_api_v1_queue_id",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      }
+    },
+    "/": {
+      "get": {
+        "summary": "GET /",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_farm_root",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "head_farm_root",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/history": {
+      "get": {
+        "summary": "GET /api/v1/history",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HistoryRecord"
+                  }
+                }
+              },
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 4180, CRLF rows; header in HistoryRecord field order in print-api.md. Null cells empty; estimate encoded as JSON; formula-like text prefixed with a single quote."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "done",
+                "cancelled",
+                "failed",
+                "stopped",
+                "ended",
+                "unresolved_after_restart",
+                "bed_clear",
+                "unresolved",
+                "unresolved after restart"
+              ]
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 100
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          }
+        ],
+        "operationId": "get_api_v1_history",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/history",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadError400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "outcome",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "done",
+                "cancelled",
+                "failed",
+                "stopped",
+                "ended",
+                "unresolved_after_restart",
+                "bed_clear",
+                "unresolved",
+                "unresolved after restart"
+              ]
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 100
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "csv"
+              ]
+            }
+          }
+        ],
+        "operationId": "head_api_v1_history",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/history/summary": {
+      "get": {
+        "summary": "GET /api/v1/history/summary",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistorySummary"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "operationId": "get_api_v1_history_summary",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/history/summary",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadError400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "operationId": "head_api_v1_history_summary",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "summary": "GET /api/v1/jobs",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitingJobs"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "get_api_v1_jobs",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "post": {
+        "summary": "POST /api/v1/jobs",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "201": {
+            "description": "Success; no machine action is sent by preparation or confirmation issuance.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+            },
+            "description": "For raw bodies only. Multipart fields come from the body."
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+            },
+            "description": "For raw bodies only. Multipart fields come from the body."
+          },
+          {
+            "name": "printer_profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+            },
+            "description": "For raw bodies only. Multipart fields come from the body."
+          },
+          {
+            "name": "print_profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+            },
+            "description": "For raw bodies only. Multipart fields come from the body."
+          },
+          {
+            "name": "filament_profile",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+            },
+            "description": "For raw bodies only. Multipart fields come from the body."
+          },
+          {
+            "name": "plate",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Bambu sliced 3MF plate number from 1.",
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "description": "For raw bodies only. Multipart fields come from the body."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_jobs",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "requestBody": {
+          "required": true,
+          "description": "Raw bodies require query printer; multipart requires printer text part. Exactly one file. Never starts printing. Defaults: 200 MiB file, 5000 zip entries, 2 GiB expanded. Duplicate/unknown fields refused. Sliced files refuse profile fields.",
+          "content": {
+            "model/3mf": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "application/vnd.ms-package.3dmanufacturing-3dmodel+xml": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "model/stl": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "text/x.gcode": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "application/x-bgcode": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "printer": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+                  },
+                  "printer_profile": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+                  },
+                  "print_profile": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+                  },
+                  "filament_profile": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Nonempty plain UTF-8 text; at most 256 bytes, no control characters."
+                  },
+                  "plate": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Bambu sliced 3MF plate number from 1.",
+                    "pattern": "^[1-9][0-9]*$"
+                  }
+                },
+                "required": [
+                  "file",
+                  "printer"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "summary": "HEAD /api/v1/jobs",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadError400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "head_api_v1_jobs",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/jobs/{id}": {
+      "get": {
+        "summary": "GET /api/v1/jobs/{id}",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "get_api_v1_jobs_id",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/jobs/{id}",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "head_api_v1_jobs_id",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/jobs/{id}/preview.png": {
+      "get": {
+        "summary": "GET /api/v1/jobs/{id}/preview.png",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "get_api_v1_jobs_id_preview_png",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/jobs/{id}/preview.png",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "head_api_v1_jobs_id_preview_png",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/printers": {
+      "get": {
+        "summary": "GET /api/v1/printers",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Printer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_api_v1_printers",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/printers",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "head_api_v1_printers",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/printers/{id}/check": {
+      "get": {
+        "summary": "GET /api/v1/printers/{id}/check",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Checklist"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "get_api_v1_printers_id_check",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/printers/{id}/check",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "operationId": "head_api_v1_printers_id_check",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/queue": {
+      "get": {
+        "summary": "GET /api/v1/queue",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueueEntry"
+                  },
+                  "maxItems": 5000
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "details",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "operationId": "get_api_v1_queue",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "post": {
+        "summary": "POST /api/v1/queue",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "201": {
+            "description": "Success; no machine action is sent by preparation or confirmation issuance.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueueEntry"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QueueEntry"
+                      },
+                      "maxItems": 100
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_queue",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueAdd"
+              }
+            }
+          },
+          "description": "At most 4096 bytes; unknown fields refused."
+        }
+      },
+      "head": {
+        "summary": "HEAD /api/v1/queue",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadError400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "details",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "operationId": "head_api_v1_queue",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/api/v1/queue/proposals": {
+      "get": {
+        "summary": "GET /api/v1/queue/proposals",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Proposal"
+                  },
+                  "maxItems": 5000
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "details",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "operationId": "get_api_v1_queue_proposals",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /api/v1/queue/proposals",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadError400"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "details",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "operationId": "head_api_v1_queue_proposals",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/farm": {
+      "get": {
+        "summary": "GET /farm",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_farm",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /farm",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "head_farm",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/farm.css": {
+      "get": {
+        "summary": "GET /farm.css",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "text/css": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_farm_css",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /farm.css",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "head_farm_css",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/farm.js": {
+      "get": {
+        "summary": "GET /farm.js",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "text/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_farm_js",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment."
+      },
+      "head": {
+        "summary": "HEAD /farm.js",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "head_farm_js",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/healthz": {
+      "get": {
+        "summary": "GET /healthz",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_healthz",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "security": []
+      },
+      "head": {
+        "summary": "HEAD /healthz",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "405": {
+            "$ref": "#/components/responses/HeadError405"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "head_healthz",
+        "description": "Same headers/status as GET, no body. HEAD /healthz requires authentication and initialization."
+      }
+    },
+    "/slicer/api/version": {
+      "get": {
+        "summary": "GET /slicer/api/version",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlicerVersion"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [],
+        "operationId": "get_slicer_api_version",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "security": [
+          {
+            "slicerKey": []
+          }
+        ]
+      },
+      "head": {
+        "summary": "HEAD /slicer/api/version",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/HeadFailure"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadError401"
+          },
+          "403": {
+            "$ref": "#/components/responses/HeadError403"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadError404"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadError500"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadError503"
+          }
+        },
+        "parameters": [],
+        "operationId": "head_slicer_api_version",
+        "description": "HEAD is refused with 404 while slicer uploads are enabled; no key is read. When disabled, Basic authentication runs before the 404.",
+        "security": [
+          {},
+          {
+            "basicAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/confirmations": {
+      "post": {
+        "summary": "POST /api/v1/confirmations",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "201": {
+            "description": "Success; no machine action is sent by preparation or confirmation issuance.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_confirmations",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Intent"
+              }
+            }
+          },
+          "description": "At most 4096 bytes; unknown fields refused."
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/cancel": {
+      "post": {
+        "summary": "POST /api/v1/jobs/{id}/cancel",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_jobs_id_cancel",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{id}/start": {
+      "post": {
+        "summary": "POST /api/v1/jobs/{id}/start",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_jobs_id_start",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/printers/{id}/clear": {
+      "post": {
+        "summary": "POST /api/v1/printers/{id}/clear",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_printers_id_clear",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/printers/{id}/pause": {
+      "post": {
+        "summary": "POST /api/v1/printers/{id}/pause",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_printers_id_pause",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/printers/{id}/resume": {
+      "post": {
+        "summary": "POST /api/v1/printers/{id}/resume",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_printers_id_resume",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/printers/{id}/stop": {
+      "post": {
+        "summary": "POST /api/v1/printers/{id}/stop",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Printer"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_printers_id_stop",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/queue/{id}/confirmations": {
+      "post": {
+        "summary": "POST /api/v1/queue/{id}/confirmations",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "201": {
+            "description": "Success; no machine action is sent by preparation or confirmation issuance.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_queue_id_confirmations",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueIntent"
+              }
+            }
+          },
+          "description": "At most 4096 bytes; unknown fields refused."
+        }
+      }
+    },
+    "/api/v1/queue/{id}/dispatch": {
+      "post": {
+        "summary": "POST /api/v1/queue/{id}/dispatch",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "confirmation",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Plugin-Confirmation",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "description": "Exactly one fresh header; used once, consumed before any attempt."
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_queue_id_dispatch",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment. Request a fresh challenge, show summary verbatim, obtain caller approval, then send its id once with a fresh header. Clear and Start require separate approvals. Observation, job and reviewed file digest must still match. No automatic retries; on uncertainty read fresh status and check the printer. Challenges expire in 60 seconds by default; restart invalidates them.",
+        "requestBody": {
+          "required": false,
+          "description": "At most 4096 bytes; alternatively use an empty body and query confirmation. Content-Type is not checked.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/queue/{id}/move": {
+      "post": {
+        "summary": "POST /api/v1/queue/{id}/move",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QueueEntry"
+                  },
+                  "maxItems": 5000
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_api_v1_queue_id_move",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueMove"
+              }
+            }
+          },
+          "description": "At most 4096 bytes; unknown fields refused."
+        }
+      }
+    },
+    "/slicer/api/files/local": {
+      "post": {
+        "summary": "POST /slicer/api/files/local",
+        "responses": {
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          },
+          "201": {
+            "description": "Success; no machine action is sent by preparation or confirmation issuance.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                },
+                "description": "All responses are private to this request; never cache."
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Path of the prepared job; requires Basic auth to read."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlicerUpload"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "If present, must match Host including port or an explicitly configured public origin."
+          },
+          {
+            "name": "Sec-Fetch-Site",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          }
+        ],
+        "operationId": "post_slicer_api_files_local",
+        "description": "See docs/print-api.md for the full contract. IDs are opaque; percent-encode each path segment.",
+        "security": [
+          {
+            "slicerKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Exactly one sliced file; never starts printing. print/select other than false, 0, no, off or empty returns 409; other text fields ignored. Refusal drains at most 60 seconds and 200 MiB more.",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "print": {
+                    "type": "string"
+                  },
+                  "select": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "security": [
+    {
+      "basicAuth": []
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "sent": {
+            "type": "boolean",
+            "const": false,
+            "description": "Present only when nothing was sent. Absence means may have been sent. Read fresh status; never retry an uncertain Start."
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": true,
+        "examples": [
+          {
+            "error": "Choose a printer."
+          },
+          {
+            "error": "Nothing was sent. Read fresh status.",
+            "sent": false
+          }
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "api": {
+            "type": "integer",
+            "const": 1
+          },
+          "last_save_failed_at": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "service",
+          "api"
+        ],
+        "additionalProperties": true,
+        "examples": [
+          {
+            "service": "dutchman-print",
+            "api": 1
+          },
+          {
+            "service": "dutchman-print",
+            "api": 1,
+            "last_save_failed_at": 1700000000
+          }
+        ]
+      },
+      "Printer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "controls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "start",
+                "cancel",
+                "stop",
+                "pause",
+                "resume",
+                "clear"
+              ]
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "printing",
+              "paused",
+              "attention",
+              "busy",
+              "error",
+              "offline"
+            ]
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "job_name": {
+            "type": "string"
+          },
+          "tracked_job_id": {
+            "type": "string"
+          },
+          "job_path": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "needs_clearing_reason": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "seconds_left": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "nozzle_temperature": {
+            "type": "number"
+          },
+          "bed_temperature": {
+            "type": "number"
+          },
+          "last_save_failed_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "needs_clearing": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "model",
+          "controls",
+          "state"
+        ],
+        "additionalProperties": true
+      },
+      "Estimate": {
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "filament_mm": {
+            "type": "number",
+            "minimum": 0
+          },
+          "filament_g": {
+            "type": "number",
+            "minimum": 0
+          },
+          "layers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "note": {
+            "type": "string",
+            "description": "Show verbatim at review; do not parse."
+          },
+          "sliced": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      },
+      "Job": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "printing",
+              "paused",
+              "done",
+              "cancelled",
+              "failed",
+              "ended"
+            ]
+          },
+          "estimate": {
+            "$ref": "#/components/schemas/Estimate"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds_left": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "printer",
+          "name",
+          "state",
+          "estimate",
+          "progress",
+          "seconds_left"
+        ],
+        "additionalProperties": true,
+        "examples": [
+          {
+            "id": "example-job",
+            "printer": "workbench",
+            "name": "Bracket",
+            "state": "ready",
+            "estimate": {
+              "seconds": 120,
+              "filament_mm": 1500,
+              "filament_g": 4.5,
+              "layers": 60
+            },
+            "progress": 0.0,
+            "seconds_left": 120
+          }
+        ]
+      },
+      "WaitingJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "const": "ready"
+          },
+          "estimate": {
+            "$ref": "#/components/schemas/Estimate"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds_left": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "added_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "printer",
+          "name",
+          "state",
+          "estimate",
+          "progress",
+          "seconds_left",
+          "added_at",
+          "queued"
+        ],
+        "additionalProperties": true
+      },
+      "WaitingJobs": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WaitingJob"
+            },
+            "maxItems": 100
+          },
+          "more": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "jobs",
+          "more"
+        ],
+        "additionalProperties": true
+      },
+      "Observation": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "printing",
+              "paused",
+              "attention",
+              "busy",
+              "error",
+              "offline"
+            ]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_path": {
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "needs_clearing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "detail",
+          "job_id",
+          "job_name",
+          "progress",
+          "needs_clearing"
+        ],
+        "additionalProperties": true
+      },
+      "Challenge": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "cancel",
+              "stop",
+              "pause",
+              "resume",
+              "clear"
+            ]
+          },
+          "printer": {
+            "type": "string"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "description": "Display this exact text; require a caller approval of this text before sending the action."
+          },
+          "observed": {
+            "$ref": "#/components/schemas/Observation"
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "printer",
+          "job",
+          "summary",
+          "observed",
+          "expires_at"
+        ],
+        "additionalProperties": true
+      },
+      "Intent": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "cancel"
+                ]
+              },
+              "printer": {
+                "type": "string"
+              },
+              "job": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "printer",
+              "job"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "stop",
+                  "pause",
+                  "resume",
+                  "clear"
+                ]
+              },
+              "printer": {
+                "type": "string"
+              },
+              "job": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "action",
+              "printer"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "Request a fresh challenge. Start/Cancel require a non-null job; printer actions omit job or use null."
+      },
+      "Approval": {
+        "type": "object",
+        "properties": {
+          "confirmation": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "description": "Supply the single-use reviewed challenge id here or in the query, plus a fresh Plugin-Confirmation header. Never automatically resend."
+      },
+      "HistoryRecord": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "printer_kind": {
+            "type": "string"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "job_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_size": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "done",
+              "cancelled",
+              "failed",
+              "stopped",
+              "ended",
+              "unresolved_after_restart",
+              "bed_clear"
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Estimate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "printer",
+          "printer_kind",
+          "job_id",
+          "job_name",
+          "file_name",
+          "file_size",
+          "source",
+          "outcome",
+          "started_at",
+          "ended_at",
+          "duration_seconds",
+          "estimate"
+        ],
+        "additionalProperties": true
+      },
+      "HistoryTotals": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "done": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ended": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unresolved_after_restart": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ran": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timed_jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bed_clears": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "filament_jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "average_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimated_filament_g": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "jobs",
+          "done",
+          "failed",
+          "cancelled",
+          "stopped",
+          "ended",
+          "unresolved_after_restart",
+          "ran",
+          "timed_jobs",
+          "total_seconds",
+          "bed_clears",
+          "filament_jobs",
+          "success_rate",
+          "average_seconds",
+          "last_finished_at",
+          "estimated_filament_g"
+        ],
+        "additionalProperties": true
+      },
+      "PrinterHistoryTotals": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "done": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancelled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ended": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unresolved_after_restart": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ran": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timed_jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bed_clears": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "filament_jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "average_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimated_filament_g": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "printer",
+          "jobs",
+          "done",
+          "failed",
+          "cancelled",
+          "stopped",
+          "ended",
+          "unresolved_after_restart",
+          "ran",
+          "timed_jobs",
+          "total_seconds",
+          "bed_clears",
+          "filament_jobs",
+          "success_rate",
+          "average_seconds",
+          "last_finished_at",
+          "estimated_filament_g"
+        ],
+        "additionalProperties": true
+      },
+      "HistorySummary": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "$ref": "#/components/schemas/HistoryTotals"
+          },
+          "printers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PrinterHistoryTotals"
+            }
+          }
+        },
+        "required": [
+          "total",
+          "printers"
+        ],
+        "additionalProperties": true
+      },
+      "Copy": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "of": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 100
+          },
+          "batch": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "of",
+          "batch",
+          "label"
+        ],
+        "additionalProperties": true
+      },
+      "QueueEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "job": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prepared": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attempted": {
+            "type": "boolean"
+          },
+          "copy": {
+            "$ref": "#/components/schemas/Copy"
+          },
+          "file_model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "estimate_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bed_check": {
+            "type": "string"
+          },
+          "maybe_started": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "id",
+          "job",
+          "target",
+          "profile",
+          "kind",
+          "reason",
+          "prepared",
+          "attempted"
+        ],
+        "additionalProperties": true
+      },
+      "Proposal": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "printer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "estimate_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bed_check": {
+            "type": "string"
+          },
+          "maybe_started": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "id",
+          "printer",
+          "reason"
+        ],
+        "additionalProperties": true
+      },
+      "QueueAdd": {
+        "type": "object",
+        "properties": {
+          "job": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Printer id or any; at most 256 UTF-8 bytes of plain text."
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "description": "At most 256 UTF-8 bytes of plain text."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "description": "At most 256 UTF-8 bytes of plain text."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "copies": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "job",
+          "target"
+        ],
+        "additionalProperties": false
+      },
+      "QueueMove": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "additionalProperties": false
+      },
+      "QueueIntent": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "printer"
+        ],
+        "additionalProperties": false
+      },
+      "Checklist": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "budget_ms": {
+            "type": "integer",
+            "const": 4000
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "step": {
+                  "type": "integer",
+                  "enum": [
+                    1,
+                    2
+                  ]
+                },
+                "elapsed_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "within_budget": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "$ref": "#/components/schemas/Printer"
+                }
+              },
+              "required": [
+                "step",
+                "elapsed_ms",
+                "within_budget",
+                "status"
+              ],
+              "additionalProperties": true
+            },
+            "maxItems": 2,
+            "minItems": 2
+          },
+          "stable_state": {
+            "type": "boolean"
+          },
+          "estimate_present": {
+            "type": "null"
+          },
+          "estimate": {
+            "type": "null"
+          }
+        },
+        "required": [
+          "printer",
+          "budget_ms",
+          "reads",
+          "stable_state",
+          "estimate_present",
+          "estimate"
+        ],
+        "additionalProperties": true
+      },
+      "SlicerVersion": {
+        "type": "object",
+        "properties": {
+          "api": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "api",
+          "server",
+          "text"
+        ],
+        "additionalProperties": true
+      },
+      "SlicerUpload": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "object",
+            "properties": {
+              "local": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string",
+                    "const": "local"
+                  },
+                  "refs": {
+                    "type": "object",
+                    "properties": {
+                      "resource": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "resource"
+                    ],
+                    "additionalProperties": true
+                  }
+                },
+                "required": [
+                  "name",
+                  "path",
+                  "origin",
+                  "refs"
+                ],
+                "additionalProperties": true
+              }
+            },
+            "required": [
+              "local"
+            ],
+            "additionalProperties": true
+          },
+          "done": {
+            "type": "boolean",
+            "const": true
+          },
+          "effectiveSelect": {
+            "type": "boolean",
+            "const": false
+          },
+          "effectivePrint": {
+            "type": "boolean",
+            "const": false
+          }
+        },
+        "required": [
+          "files",
+          "done",
+          "effectiveSelect",
+          "effectivePrint"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "securitySchemes": {
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic"
+      },
+      "slicerKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key"
+      }
+    },
+    "responses": {
+      "Failure": {
+        "description": "Refusal or failure. error is required; sent is optional and only false. Absence never proves delivery.",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error400": {
+        "description": "Invalid request",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "Authentication required",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          },
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Basic realm=\"Dutchman Print\", charset=\"UTF-8\""
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "Origin, key or confirmation refused",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "Unknown target or disabled route",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error405": {
+        "description": "Unsupported method",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          },
+          "Allow": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Supported methods, including HEAD for GET."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "Conflict; read fresh status",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error500": {
+        "description": "Operational failure; inspect delivery uncertainty",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "Storage or service unavailable",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "HeadFailure": {
+        "description": "Refusal or failure. error is required; sent is optional and only false. Absence never proves delivery.",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        }
+      },
+      "HeadError401": {
+        "description": "Authentication required",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          },
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Basic realm=\"Dutchman Print\", charset=\"UTF-8\""
+          }
+        }
+      },
+      "HeadError403": {
+        "description": "Origin, key or confirmation refused",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        }
+      },
+      "HeadError404": {
+        "description": "Unknown target or disabled route",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        }
+      },
+      "HeadError405": {
+        "description": "Unsupported method",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          },
+          "Allow": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "Supported methods, including HEAD for GET."
+          }
+        }
+      },
+      "HeadError500": {
+        "description": "Operational failure; inspect delivery uncertainty",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        }
+      },
+      "HeadError503": {
+        "description": "Storage or service unavailable",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        }
+      },
+      "HeadError400": {
+        "description": "Invalid request",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        }
+      },
+      "Error413": {
+        "description": "Request too large",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error415": {
+        "description": "Unsupported media type",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error422": {
+        "description": "Invalid JSON fields",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "type": "string",
+              "const": "no-store"
+            },
+            "description": "All responses are private to this request; never cache."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "x-limits": {
+    "upload_bytes_default": 209715200,
+    "zip_entries_default": 5000,
+    "expanded_bytes_default": 2147483648,
+    "json_body_bytes": 4096,
+    "error_json_bytes": 65536,
+    "preview_bytes": 16777216,
+    "preview_copy_seconds": 2,
+    "confirmation_seconds_default": 60,
+    "confirmation_seconds_range": [
+      1,
+      600
+    ],
+    "header_replay_retention_seconds_min": 600,
+    "queue_entries": 5000,
+    "queue_matching_seconds": 30,
+    "waiting_jobs": 100,
+    "history_limit_default": 100,
+    "history_limit_max": 10000,
+    "job_retention_seconds_default": 3600,
+    "status_read_seconds": 4,
+    "action_send_seconds": 4
+  }
+}

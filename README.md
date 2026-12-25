@@ -8,6 +8,8 @@ Not released yet. Tested against simulated printers.
 
 ## Features
 
+- Integrate with a [machine-readable OpenAPI description](docs/openapi.json),
+  [Python and JavaScript clients and six examples](clients/README.md); simulated-service tests check their contracts.
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and
