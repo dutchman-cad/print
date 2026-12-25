@@ -14,7 +14,8 @@ impl<'de> Deserialize<'de> for Price {
             ));
         }
         let scaled = value * 1_000_000.0;
-        if (scaled - scaled.round()).abs() > 0.000_001 {
+        // The nearest millionth must read back as the same number, at any size.
+        if scaled.round() / 1_000_000.0 != value {
             return Err(serde::de::Error::custom(
                 "Use at most six decimal places for a cost value.",
             ));
@@ -262,6 +263,17 @@ mod tests {
             }
         )
         .is_err());
+    }
+    #[test]
+    fn cost_large_prices_keep_their_decimals() {
+        for (value, expected) in [
+            ("22.99", 22_990_000),
+            ("123456.78", 123_456_780_000),
+            ("98765432.1", 98_765_432_100_000),
+        ] {
+            let prices: Prices = toml::from_str(&format!("filament_per_kg = {value}")).unwrap();
+            assert_eq!(prices.filament_per_kg, Some(Price(expected)));
+        }
     }
     #[test]
     fn cost_invalid_prices() {
