@@ -1,5 +1,6 @@
 //! Service adapter. Holds no action lock and never waits for the broker.
 use super::{App, Shared};
+use crate::backend::Backend as _;
 use crate::mqtt_status::{Config, Snapshot};
 use std::{sync::Arc, time::Duration};
 pub(super) fn start(config: Config, app: &Shared) {

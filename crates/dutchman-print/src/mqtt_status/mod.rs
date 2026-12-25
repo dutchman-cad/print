@@ -256,7 +256,7 @@ pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::S
             let copy = config.clone();
             let options = tokio::task::spawn_blocking(move || copy.options(false)).await;
             let Ok(Ok(options)) = options else {
-                crate::log_line!("Cannot configure MQTT. Check [mqtt] and its secret and CA files; printer controls remain available.");
+                log_line!("Cannot configure MQTT. Check [mqtt] and its secret and CA files; printer controls remain available.");
                 return;
             };
             let (client, mut events) = AsyncClient::new(options, 8);
