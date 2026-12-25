@@ -3990,7 +3990,7 @@ codes or job outcomes in the API.
 
 Optional outbound-only MQTT telemetry runs with `serve`. It never subscribes or accepts
 commands. Start, Stop, Cancel and shutdown do not wait for the broker. Broker failures
-retry with waits growing from one second to at most one minute. No new dependency is used.
+retry with waits growing from one second to at most one minute.
 
 ```toml
 [mqtt]
@@ -4027,5 +4027,4 @@ leave the config on restart; a damaged manifest is ignored and may require manua
 Keep the same prefix and broker when removing printers. Prefix/broker migrations and
 turning MQTT off require manual removal of the old retained topics.
 
-All broker, TLS, discovery, units, availability, reconnect and Home Assistant interoperability
-behavior is based on memory and needs a real try. No real broker or printer was contacted.
+This has not been tried with a real broker or Home Assistant yet. Please report what doesn't work.
