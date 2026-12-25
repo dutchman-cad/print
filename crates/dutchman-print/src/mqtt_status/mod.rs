@@ -165,6 +165,11 @@ fn id(text: &str) -> String {
     }
     result
 }
+fn set(object: &mut Value, key: &str, value: Value) {
+    if let Some(fields) = object.as_object_mut() {
+        fields.insert(key.to_owned(), value);
+    }
+}
 fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let base = &config.topic_prefix;
@@ -182,8 +187,11 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
             let unique = format!("{base}_{field}");
             let mut discovery = json!({"name": field, "unique_id": unique, "state_topic": format!("{base}/{field}"), "availability_topic": format!("{base}/availability"), "device": {"identifiers": [base], "name": "Dutchman Print farm"}});
             if field == "last_ended" {
-                discovery["value_template"] =
-                    json!("{{ value_json.outcome | default('unknown') }}");
+                set(
+                    &mut discovery,
+                    "value_template",
+                    json!("{{ value_json.outcome | default('unknown') }}"),
+                );
             }
             out.insert(
                 format!("homeassistant/sensor/{unique}/config"),
@@ -204,7 +212,7 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
             .as_secs()
             / 2
             * 2;
-        value["expected_end"] = printer
+        let expected_end = printer
             .seconds_left
             .and_then(|s| now.checked_add(s))
             .and_then(|s| i64::try_from(s).ok())
@@ -214,6 +222,7 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
                     .ok()
             })
             .map_or(Value::Null, Value::from);
+        set(&mut value, "expected_end", expected_end);
         let topic = format!("{base}/printer/{key}/status");
         let payload = value.to_string();
         if payload.len() > 32768 {
@@ -225,10 +234,10 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
                 let unique = format!("{base}_{key}_{field}");
                 let mut discovery = json!({"name": field, "unique_id": unique, "state_topic": topic, "value_template": format!("{{{{ value_json.{field} }}}}"), "availability_topic": format!("{base}/availability"), "device": {"identifiers": [format!("{base}_{key}")], "name": printer.name, "manufacturer": "Dutchman Print"}});
                 if *field == "expected_end" {
-                    discovery["device_class"] = json!("timestamp");
+                    set(&mut discovery, "device_class", json!("timestamp"));
                 }
                 if let Some(unit) = unit {
-                    discovery["unit_of_measurement"] = json!(unit);
+                    set(&mut discovery, "unit_of_measurement", json!(unit));
                 }
                 out.insert(
                     format!("homeassistant/sensor/{unique}/config"),
