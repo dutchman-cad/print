@@ -169,7 +169,7 @@ impl Fake {
                                         }
                                         bytes.extend_from_slice(&chunk[..n]);
                                         // Deliberately throttle transfer progress.
-                                        tokio::time::sleep(std::time::Duration::from_millis(2))
+                                        tokio::time::sleep(std::time::Duration::from_millis(5))
                                             .await;
                                     }
                                 } else {

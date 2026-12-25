@@ -160,6 +160,12 @@ impl IntoResponse for ProblemMessage {
 fn bad(message: impl Into<String>) -> Problem {
     (StatusCode::BAD_REQUEST, message.into().into())
 }
+fn slow_read() -> Problem {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        crate::safety::SLOW_READ.into(),
+    )
+}
 fn saved_state_error() -> Problem {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -477,14 +483,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
 /// other requests waiting for it, cannot hold up Stop.
 async fn prepare_for_stop(app: &Shared) -> Result<(), Problem> {
     const WAIT: Duration = Duration::from_secs(1);
-    let late = || {
-        Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Reading the saved jobs takes too long. Check the disk with the private data folder."
-                .to_owned()
-                .into(),
-        ))
-    };
+    let late = || Err(slow_read());
     let loaded = app.initialized.try_lock().ok().map(|loaded| *loaded);
     match loaded {
         // Removing old jobs is left to other requests and the timer.
@@ -530,6 +529,7 @@ async fn initialize(app: &App) -> Result<(), Problem> {
                 *app.saved.lock().await = saved;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if crate::safety::is_slow(&e) => return Err(slow_read()),
             Err(_) => return Err(saved_state_error()),
         }
         *app.queue.lock().await = queue::load(app).await?;

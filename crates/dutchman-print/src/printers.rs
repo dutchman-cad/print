@@ -278,6 +278,7 @@ impl Printers {
                 Ok(())
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) if crate::safety::is_slow(&e) => Err(crate::safety::SLOW_READ.into()),
             _ => Err("Cannot read printer job state.".into()),
         }
     }

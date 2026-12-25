@@ -126,18 +126,18 @@ async fn rejects_filename_injection_and_empty_bytes_before_connecting() {
 
 #[tokio::test]
 async fn slow_progress_succeeds_and_missing_completion_deletes_file() {
-    // Read by the server in small parts with pauses, in about three seconds.
-    const SIZE: usize = 40 << 20;
+    // At least 1,024 reads by the server with 5 ms after each, so more than five seconds.
+    const SIZE: usize = 64 << 20;
     let fake = Fake::new(false, false, 4).await;
     // Longer than a busy computer pauses, and shorter than the whole upload.
-    let idle = Duration::from_millis(1500);
+    let idle = Duration::from_millis(3500);
     let began = std::time::Instant::now();
     let result = upload_with_idle(
         &fake.config,
         "test.gcode.3mf",
         &vec![1; SIZE],
         idle,
-        Duration::from_millis(3000),
+        Duration::from_millis(7000),
     )
     .await;
     assert!(began.elapsed() > idle, "{:?}", began.elapsed());

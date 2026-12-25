@@ -152,6 +152,12 @@ pub fn hash(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+/// A saved file that is only slow to read is not damaged, so this names the disk and no backup.
+pub(crate) const SLOW_READ: &str =
+    "Reading the saved jobs takes too long. Check the disk with the private data folder.";
+pub(crate) fn is_slow(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::TimedOut
+}
 pub(crate) async fn read_state(path: &Path) -> std::io::Result<Vec<u8>> {
     // Lazy confirmation reads hold the ledger mutex also needed by Stop.
     // Include opening the file: a FIFO or stuck filesystem can stall there too.
@@ -1024,6 +1030,7 @@ impl Safety {
                 }
                 Ok(())
             }
+            Err(e) if is_slow(&e) => Err(SLOW_READ.into()),
             _ => Err("Cannot read safety.json. Check the private data folder and restore a valid backup.".into()),
         }
     }

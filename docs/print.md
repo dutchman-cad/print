@@ -1405,6 +1405,8 @@ deleting it, so used confirmations stay used. Fields written by a newer version 
 Stop keeps working while one of these files cannot be read, because it identifies the print
 from the printer itself. The printer list then names the file to repair and offers only
 Stop. Stopping this way changes none of the saved files and adds no history record.
+A file that is only slow to read is not damaged: after about three seconds the error names the disk
+instead, and no backup is needed.
 If the disk does not answer at all, Stop waits about a second for each of its requests and
 then goes ahead. Cancel uses the same bounded startup wait and can cancel a tracked job
 whose record has already loaded, with fresh confirmation and matching live identity.
