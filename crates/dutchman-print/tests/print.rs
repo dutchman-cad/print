@@ -5005,6 +5005,85 @@ async fn readonly_safety_store_refuses_start_but_forwards_cancel_and_stop() {
     }
 }
 
+/// The file only matters to a Start. Someone who cleans up the data folder during a print must
+/// still be able to end that print.
+#[tokio::test]
+async fn cancel_goes_out_when_the_prepared_file_changed_or_is_gone() {
+    // The file is damaged before the question, or between the question and the answer.
+    for before_question in [true, false] {
+        for deleted in [true, false] {
+            for started in [true, false] {
+                let case = format!("{before_question}, {deleted}, {started}");
+                let dir = tempfile::tempdir().unwrap();
+                let clock = Arc::new(TestClock::default());
+                let inner = simulation(clock.clone());
+                let app = router(inner.clone(), settings(dir.path(), clock));
+                let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+                let job = ready(&app).await;
+                let id = job["id"].as_str().unwrap();
+                if started {
+                    let path = format!("/api/v1/jobs/{id}/start");
+                    let start = confirmed(&app, &path, &token()).await;
+                    accepted(&app, start, 200).await;
+                }
+                let file = dir.path().join(id).join("input.3mf");
+                let damage = || {
+                    if deleted {
+                        std::fs::remove_file(&file).unwrap();
+                    } else {
+                        std::fs::write(&file, b"changed").unwrap();
+                    }
+                };
+                if before_question {
+                    damage();
+                }
+                let c = challenge(&app, "cancel", Some(id)).await;
+                if !before_question {
+                    damage();
+                }
+                let path = format!(
+                    "/api/v1/jobs/{id}/cancel?confirmation={}",
+                    c["id"].as_str().unwrap()
+                );
+                let reply = accepted(&app, action(&path, Some(&token())), 200).await;
+                assert_eq!(reply["state"], "cancelled", "{case}");
+                assert_eq!(
+                    inner.job(id).await.unwrap().state,
+                    JobState::Cancelled,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+/// The same damage still refuses a Start before anything is sent.
+#[tokio::test]
+async fn start_is_refused_when_the_prepared_file_changed_or_is_gone() {
+    for deleted in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let app = router(inner.clone(), settings(dir.path(), clock));
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let c = challenge(&app, "start", Some(id)).await;
+        let file = dir.path().join(id).join("input.3mf");
+        if deleted {
+            std::fs::remove_file(&file).unwrap();
+        } else {
+            std::fs::write(&file, b"changed").unwrap();
+        }
+        let path = format!(
+            "/api/v1/jobs/{id}/start?confirmation={}",
+            c["id"].as_str().unwrap()
+        );
+        let token = dutchman_print::new_job_id().unwrap().repeat(2);
+        let (status, _, _) = send(&app, action(&path, Some(&token))).await;
+        assert!(status.is_client_error(), "{deleted}: {status}");
+        assert_eq!(inner.job(id).await.unwrap().state, JobState::Ready);
+    }
+}
+
 #[tokio::test]
 async fn stop_and_cancel_go_out_when_confirmations_cannot_be_saved() {
     for act in ["stop", "cancel"] {

@@ -100,6 +100,18 @@ fn refused() -> Error {
 fn works_without_saving(action: &str) -> bool {
     matches!(action, "stop" | "cancel")
 }
+/// The hash of the job's reviewed file, which a Start must match. Cancel names its job by id
+/// and never reads the file, so a changed, deleted or unreachable file can't hold it up.
+async fn reviewed_file(
+    safety: &Safety,
+    action: &str,
+    job: Option<&str>,
+) -> Result<Option<String>, Error> {
+    if works_without_saving(action) {
+        return Ok(None);
+    }
+    safety.review_digest(job).await
+}
 // Share disk decoding and restart invalidation with the fuzz target.
 fn parse_ledger(bytes: &[u8], now: u64) -> Result<Ledger, Error> {
     if bytes.len() > 16 << 20 {
@@ -300,7 +312,7 @@ impl Confirmations {
         safety
             .review_action(&intent.action, &intent.printer, intent.job.as_deref())
             .await?;
-        let digest = safety.review_digest(intent.job.as_deref()).await?;
+        let digest = reviewed_file(safety, &intent.action, intent.job.as_deref()).await?;
         if intent.action == "start" && digest.is_none() {
             return Err(Error::Refused(
                 "This job has no saved review. Prepare and review the job again.".into(),
@@ -483,9 +495,10 @@ impl Confirmations {
         }
         .map_err(crate::printers::unsent_read)?
         .into();
-        let digest = safety.review_digest(intent.job.as_deref()).await?;
+        let digest = reviewed_file(safety, &intent.action, intent.job.as_deref()).await?;
         if !observed.matches(&entry.challenge.observed, &intent.action)
-            || digest != entry.digest
+            // A Cancel confirmed before an update can still carry the file's hash.
+            || (!works_without_saving(&intent.action) && digest != entry.digest)
             || job_state != entry.job_state
         {
             return Err(Error::NotSent(
