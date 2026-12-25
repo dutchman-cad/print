@@ -266,3 +266,34 @@ async fn serve_stop_stays_quick_and_recovers_after_safety_fifo_is_replaced() {
 async fn serve_stop_stays_quick_and_recovers_after_confirmations_fifo_is_replaced() {
     moonraker_fifo("confirmations.json", json!({"challenges":{},"headers":{}})).await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_file_that_is_only_slow_names_the_disk_and_no_backup() {
+    for file in ["jobs.json", "safety.json", "saved.json", "queue.json"] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let path = data.join(file);
+        assert!(Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success());
+        // Held open without bytes, so the read gets no answer until this closes.
+        let pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let (_service, address) = start(dir.path()).await;
+        let (code, body) = request(&address, "GET", "/api/v1/queue", Value::Null).await;
+        assert_eq!(code, 500, "{file}: {body}");
+        assert_eq!(
+            body["error"],
+            "Reading the saved jobs takes too long. Check the disk with the private data folder.",
+            "{file}"
+        );
+        drop(pipe);
+    }
+}
