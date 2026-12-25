@@ -991,6 +991,13 @@ async fn create_in(
         {
             let key = field.name().unwrap_or_default().to_owned();
             if key == "file" {
+                // Several files are only one plate when the form asks for a plate first.
+                if !plate_sources.is_empty()
+                    && slicer.is_none()
+                    && !fields.keys().any(|key| crate::plates::api::field(key))
+                {
+                    return Err(bad("Choose exactly one .3mf file."));
+                }
                 if plate_sources.len() >= crate::plates::MAX_FILES
                     || slicer.is_some() && filename.is_some()
                 {

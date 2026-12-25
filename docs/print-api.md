@@ -1510,7 +1510,6 @@ backend.rs 9f47d2a0c81981e4242441e52a6883a1ce303e90e4f37161e9d05b61ceb48da0
 backend.rs ac666a0cf9a9b4d5fe221806302e1d744b71afc129e9aac2b3521210e1df8b16
 backend.rs c493038b05118257194551abbbca1c8e1b83beb1cb7b8b7e020bc51a6ea0093e
 backend.rs cde62a3e94275795c83759b18fdba9eeecec9fdbcb4774c86c620071aef958cd
-backend.rs f16a9cb715188f56144770b692f6c4ef3ea6b5711652e57ebcd693e84dfaec71
 backend.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
 bambu.rs 1628b72b25203162bf31429610b650f6e0a957ba2b3092e0d3e38f1f80c7a71e
 bambu.rs 22148d3a3dfcd23afce996cb24c202248127d1de42d77ccbe78c4abc4bf0990e
@@ -2132,8 +2131,9 @@ settings that allow at least ten seconds before forced termination.
 The existing `POST /api/v1/jobs` route also prepares one plate from model files. No new
 route or machine action is introduced. Raw STL/3MF uploads use the query fields below;
 multipart uploads use plain text fields and repeated `file` fields (1–32 files).
-Single-file requests without plate fields keep their existing behavior. Several model
-files implicitly request one repetition of each. The entire upload shares max_upload;
+Single-file requests without plate fields keep their existing behavior. For several model
+files, send a plate field such as `per_plate` before the second file; without one, a second
+file is refused as before. The entire upload shares max_upload;
 plate processing additionally caps source files together at 64 MiB, instances at 200,
 and processing at five seconds per phase. Work runs outside printer and action locks.
 

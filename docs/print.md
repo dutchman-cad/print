@@ -4044,7 +4044,7 @@ Generated plates bypass Print's automatic PrusaSlicer centering; missing-part ch
 remain strict. This path has not been tried with a real slicer.
 
 The API accepts the same fields on its existing job upload; send repeated multipart
-`file` fields for different models. See [plate preparation](print-api.md#plate-preparation).
+`file` fields for different models, after a plate field such as `per_plate`. See [plate preparation](print-api.md#plate-preparation).
 Queue `copies` counts parts: for a plate with ten parts, `copies: 30` queues three
 executions, each with ten parts and its own review and bed check. Omit `copies` to queue
 one complete plate. A remainder is refused; prepare a smaller plate separately. Ordinary
