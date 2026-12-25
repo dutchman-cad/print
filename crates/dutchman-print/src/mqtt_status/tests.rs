@@ -50,6 +50,8 @@ async fn check_publishes_then_removes_retained_value_without_subscribing() {
                 .await
                 .unwrap();
         }
+        // A broker leaves the connection open; the check ends it.
+        let _ = stream.read_u8().await;
     });
     check(cfg).await.unwrap();
     broker.await.unwrap();

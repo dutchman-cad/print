@@ -4011,7 +4011,7 @@ broker set `tls = false` and omit `ca_file`. Use `password` or `password_file`, 
 keep credentials in private files. Trailing line endings in password files are removed.
 Give this account publish access only to its prefix and `homeassistant/sensor/`.
 
-Run `dutchman-print --config config.toml mqtt check` to connect, publish one retained
+The `mqtt` command has one action: `dutchman-print --config config.toml mqtt check`, to connect, publish one retained
 `<prefix>/check` test value, and remove it after acknowledgement. It times out after ten
 seconds; an interrupted check may leave that test value to clear at the broker.
 
