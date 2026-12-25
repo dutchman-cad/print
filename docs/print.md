@@ -3916,12 +3916,11 @@ Each running service keeps just the latest complete picture in memory per printe
 at most one camera request per printer at a time and starts at most one per second. Concurrent
 reads and reads within that second return the last picture immediately, with its age in
 milliseconds in `X-Camera-Age-Ms`. A failed refresh also returns the last picture with its
-original age. Until a first picture succeeds, those reads return 503 and ask you to try again.
+original age, but never one older than 30 seconds. Until a first picture succeeds, those reads return 503 and ask you to try again.
 **Always check the age: a cached picture may be old.** The standalone command makes its own
 single fetch; it does not share the service's cache. Pictures are not saved by the service,
 and camera handlers are cancelled during shutdown. Slow cameras do not hold printer locks
-or delay status, Start, Stop, or Cancel. A picture
-older than 30 seconds is never shown as if it were current: the request is refused.
+or delay status, Start, Stop, or Cancel.
 
 Find the camera's **snapshot/still image URL**, rather than a web page containing a player.
 These examples are from memory and each **needs a real try** with your installation; none

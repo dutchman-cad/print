@@ -246,10 +246,10 @@ other API reads. HEAD is supported without a response body.
 The service permits one in-flight request per printer and at most one attempt per second.
 Other reads immediately return the last complete picture with its age; they return 503
 until one succeeds. A failed refresh returns the last picture, if any, with its original
-age. There is no maximum cache age: viewers must show its age and judge freshness.
+age. A picture older than 30 seconds is never returned; the route answers 503 instead.
+Viewers must still show the age and judge freshness.
 Cache state is in memory only. Reads for other printers and all machine actions remain
-independent. Camera reads bypass saved job files, and shutdown cancels outstanding reads. A picture older than 30 seconds is
-never returned; the route answers 503 instead.
+independent. Camera reads bypass saved job files, and shutdown cancels outstanding reads.
 
 Each fetch has a five-second total deadline, an 8 MiB body cap including multipart framing,
 a 16 KiB HTTP response buffer, a 16 KiB multipart part-header cap, and at most 4,096 PNG
