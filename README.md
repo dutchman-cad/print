@@ -21,6 +21,9 @@ Not released yet. Tested against simulated printers.
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
 
+- Compare outcomes, busy time, and estimates with [`stats`](docs/print.md#statistics), export CSV,
+  keep lifetime totals, and enable private Prometheus metrics when needed.
+
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.

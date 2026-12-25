@@ -68,6 +68,7 @@ pub struct ServerConfig {
     pub slicer_upload: crate::slicer_upload::Keys,
     /// Serve the read-only farm page at `/` and `/farm`.
     pub farm_page: bool,
+    pub metrics: bool,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -83,6 +84,7 @@ impl Default for ServerConfig {
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
+            metrics: false,
         }
     }
 }
@@ -101,7 +103,10 @@ impl Saved {
         self.files.as_deref().unwrap_or(id)
     }
 }
+#[path = "statistics/routes.rs"]
+mod statistics_routes;
 struct App {
+    statistics: crate::statistics::http::Metrics,
     backend: Arc<crate::safety::Safety>,
     // Stop uses this while the saved files cannot be read: it never reads or writes them.
     stateless: Arc<crate::safety::Safety>,
@@ -267,6 +272,7 @@ pub fn router_with_shutdown(
     let confirmations =
         Confirmations::new(Some(config.storage.data_dir.join("confirmations.json")));
     let app = Arc::new(App {
+        statistics: Default::default(),
         backend: safety.clone(),
         stateless: Arc::new(crate::safety::Safety::new(backend.clone())),
         starting: Default::default(),
@@ -315,6 +321,8 @@ pub fn router_with_shutdown(
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
         .route("/api/v1/printers/{id}/check", get(checklist))
+        .route("/metrics", get(statistics_routes::metrics))
+        .route("/api/v1/statistics", get(statistics_routes::stats))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -459,6 +467,11 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             Some(response) => response,
             None => next.run(request).await,
         };
+    }
+    if request.uri().path() == "/api/v1/statistics"
+        || (request.uri().path() == "/metrics" && !app.config.metrics)
+    {
+        return next.run(request).await;
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -796,11 +809,15 @@ async fn checklist(
     })
 }
 async fn job(State(app): State<Shared>, Path(id): Path<String>) -> Result<Json<Job>, Problem> {
-    Ok(Json(app.backend.job(&id).await.map_err(backend_error)?))
+    let job = app.backend.job(&id).await.map_err(backend_error)?;
+    Ok(Json(statistics_routes::decorate(&app, job).await))
 }
 async fn create(State(app): State<Shared>, request: Request) -> Result<impl IntoResponse, Problem> {
     let job = create_job(&app, request).await?;
-    Ok((StatusCode::CREATED, Json(job)))
+    Ok((
+        StatusCode::CREATED,
+        Json(statistics_routes::decorate(&app, job).await),
+    ))
 }
 /// Receives, checks, and prepares one job. A refused or dropped upload leaves no folder.
 async fn create_job(app: &Shared, request: Request) -> Result<Job, Problem> {
@@ -1541,6 +1558,7 @@ mod coverage_tests {
     }
     pub(super) fn app_with(dir: &std::path::Path, raw: Arc<dyn Backend>) -> Shared {
         Arc::new(App {
+            statistics: Default::default(),
             backend: Arc::new(crate::safety::Safety::new(raw.clone())),
             stateless: Arc::new(crate::safety::Safety::new(raw.clone())),
             starting: Default::default(),

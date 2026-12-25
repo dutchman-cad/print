@@ -19,6 +19,8 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
+| `GET /metrics` | No body; enabled with server.metrics | 200, Prometheus 0.0.4 text; 404 when disabled |
+| `GET /api/v1/statistics` | Optional since, until (RFC 3339), by (printer, material, file, weekday, month) | 200, statistics report; read-only local data |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -581,6 +583,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | Field | Type | Meaning |
 |---|---|---|
 | `seconds` | nonnegative integer | Optional estimated print time in seconds |
+| `usually_seconds` | nonnegative integer | Optional advisory median-adjusted seconds on job reads and upload replies; never replaces seconds |
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
@@ -739,6 +742,7 @@ For example, plain-text `history` output for two unresolved records is:
 | `ended_at` | string | UTC RFC 3339 terminal observation or bed acknowledgement time |
 | `duration_seconds` | nonnegative integer or null | Wall-clock duration, including pauses; null without a start |
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
+| `statistics` | object | Optional material, slicer and reason labels for statistics; absent on old records |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
@@ -1123,6 +1127,15 @@ For confirmations, printer Pause/Resume/Stop/Clear, job Start/Cancel and queue
 confirmation/dispatch, `"sent": false` in the reply is the only proof that nothing was sent.
 Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
+
+#### Read-only statistics errors
+
+| Message or template | What it tells you |
+|---|---|
+| Statistics input is too large or has invalid dates. Use a narrower period or repair the saved history. | No machine action; correct the input |
+| Statistics since must be before until. Choose an increasing period. | No machine action; correct the period |
+| Cannot save statistics.json. Check the private data folder and available space; printer actions are unaffected. | No machine action; repair storage |
+| Cannot write statistics output. Check the output destination. | No machine action; repair output |
 
 #### Something may have been sent: check the printer
 
@@ -2084,3 +2097,51 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+
+## Farm statistics and metrics
+
+`GET /api/v1/statistics` reads local state without polling a printer. The schema is additive in v1.
+Dates, grouping and coverage match [stats](print.md#statistics). No request changes a machine.
+It uses the same authentication and origin rules as history. Unsupported group names or malformed
+query types return 400. Invalid ranges return 409; storage failures return 500. Unknown query keys
+are ignored. History statistics metadata contains optional `material` (filament preset label),
+`slicer` (public kind), and `reason` (approved exact reason); missing labels are unknown. Arbitrary
+backend detail is not copied. History CSV columns are unchanged; JSON gains only optional fields.
+
+| Report field | Type | Meaning |
+|---|---|---|
+| `by` | string | Group dimension |
+| `since` | string or null | Inclusive end-time lower bound |
+| `until` | string or null | Exclusive end-time upper bound |
+| `totals` | object | Count, done, failed, stopped, cancelled, unknown; timed, seconds, hours, success_rate, average_seconds, longest_seconds, estimated_weight_g, weight_samples, time_comparisons, real_minus_estimated_seconds |
+| `groups` | array | Each has key and totals; deterministic key order |
+| `busy_weeks` | array | printer, week (Monday UTC date), busy_seconds (interval union), observed_seconds (clipped week duration), share (0–1); retained history only |
+| `findings` | object | reasons (outcome, reason, count, decreasing frequency); files (file, printers with key/totals); drops (printer, recent/previous totals for adjacent 14-day periods); retained history only |
+| `estimates` | array | printer, slicer, samples, factor (median of successful real/estimated ratios, at least ten, capped 0.25–4); retained history only |
+| `notes` | string array | Coverage, missing facts, group limits and damaged-archive recovery |
+
+Success is done/count, including unknown outcomes in count, and null when count is zero.
+Average, longest and weight are null without samples. Time differences are signed sums over
+successful paired samples. Weight is estimated grams for successful prints, not consumption.
+Only unfiltered totals/groups include evicted history. The checkpoint contains no individual old
+jobs. Unknown fields in statistics.json are ignored; size is capped at 16 MiB and damaged copies
+are preserved; a private statistics-recovery.json marker retains the gap across interrupted recovery. Stop and Cancel never acquire its locks or wait for its reads/writes.
+
+`GET /metrics` is disabled by default (`server.metrics = false`); enable it in private config.
+Authentication, allowed host/origin policy and no-store headers are the API's ordinary ones.
+Content-Type is `text/plain; version=0.0.4; charset=utf-8`. Stable names:
+
+| Metric | Type | Labels / meaning |
+|---|---|---|
+| `dutchman_print_printers` | gauge | state: idle, printing, paused, attention, busy, error, offline; last complete fleet status read |
+| `dutchman_print_prints_total` | counter | outcome: done, failed, stopped, cancelled, unknown; lifetime recorded terminal counts |
+| `dutchman_print_hours_total` | counter | No labels; known wall durations including pauses |
+| `dutchman_print_queue_length` | gauge | No labels; queue entries including attempted entries |
+| `dutchman_print_status_age_seconds` | gauge | No labels; seconds since the last complete successful status read for metrics; absent before the first |
+
+A scrape gives status reads five seconds, retaining the prior snapshot on failure. Only one refresh
+runs at once. Offline is an observed state, not proof that the printer is idle. Scrapes never send
+machine commands. No metric label holds a filename, job, material, private address or printer name.
+Counter resets can occur after deliberate state removal or damaged archive recovery; inspect the
+statistics report's notes. Missing or unreadable statistics may fail the scrape, never the service.

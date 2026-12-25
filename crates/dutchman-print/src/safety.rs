@@ -682,6 +682,7 @@ impl Safety {
                 .unwrap_or(if stopped { "stopped" } else { terminal })
                 .into();
         }
+        record.statistics.reason = crate::statistics::Metadata::reason(job.detail.as_deref());
         record.ended_at = crate::history::now();
         record.duration_seconds = record.started_at.as_deref().and_then(|start| {
             let start = crate::history::parse_time(start).ok()?;
@@ -1146,6 +1147,9 @@ impl Safety {
     }
 }
 impl Backend for Safety {
+    fn statistics_slicer(&self, printer: &str) -> Option<String> {
+        self.inner.statistics_slicer(printer)
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         self.inner.queue_profile(printer)
     }
@@ -1267,6 +1271,7 @@ impl Backend for Safety {
             self.checkpoint(&state).await?;
             drop(state);
             self.queue_history(HistoryTask::Clear(crate::history::Record {
+                statistics: Default::default(),
                 printer: id.into(),
                 printer_kind: self.inner.printer_kind(id).into(),
                 job_id: None,
@@ -1292,6 +1297,7 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
+            let metadata_options = options.clone();
             let estimate = self.inner.prepare(id, path, printer, options).await?;
             let record = if self.history_root.is_some() {
                 let record = async {
@@ -1310,6 +1316,12 @@ impl Backend for Safety {
                         ),
                     };
                     Ok::<_, Error>(crate::history::Record {
+                        statistics: crate::statistics::Metadata::prepared(
+                            self.inner.as_ref(),
+                            printer,
+                            &metadata_options,
+                            estimate.sliced,
+                        ),
                         printer: printer.into(),
                         printer_kind: self.inner.printer_kind(printer).into(),
                         job_id: Some(id.into()),
@@ -2305,6 +2317,7 @@ mod tests {
 
     fn pending_record(printer: &str, id: &str, started: bool) -> crate::history::Record {
         crate::history::Record {
+            statistics: Default::default(),
             printer: printer.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.into()),
@@ -3273,6 +3286,7 @@ mod tests {
         safety.record_job(&job, None).await.unwrap();
         let safety = safety.with_history(dir.path().to_path_buf());
         let record = crate::history::Record {
+            statistics: Default::default(),
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: None,
@@ -4392,6 +4406,7 @@ mod tests {
             .unwrap();
         let safety = safety.with_history(dir.path().join("history"));
         let record = crate::history::Record {
+            statistics: Default::default(),
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: Some("job0".into()),

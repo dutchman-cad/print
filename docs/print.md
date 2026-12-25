@@ -146,7 +146,7 @@ Config files are limited to 1 MiB and 64 printers.
 IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. Names are
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
-to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+to false. The optional `[server]` table has `farm_page`, which defaults to true, and `metrics`, which defaults to false;
 `farm_page = false` turns off the [farm page](#farm-page).
 `printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
@@ -3985,3 +3985,57 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+
+## Statistics
+
+`dutchman-print stats [--since RFC3339] [--until RFC3339] [--by printer|material|file|weekday|month]`
+reads local history and statistics.json without loading printer configuration or connecting to a
+printer. Select the service's data folder with `--data-dir`. Text is the default; `--json` returns
+one report and `--csv` writes RFC 4180 rows with CRLF, quoting and the history export's spreadsheet
+formula guards. CSV includes group totals and a TOTAL row; JSON and text also include findings,
+weekly utilization, estimate factors and coverage notes. Dates select terminal observations in
+`[since, until)`; groups and weeks use UTC, regardless of local clock changes.
+
+`stats --week` summarizes the last complete Monday-to-Monday UTC week, as plain text suitable
+for mail or a post. It cannot be combined with `--since` or `--until`; it also accepts `--json`,
+`--csv` and `--by`. Print never sends mail or posts this text itself.
+
+Counts exclude bed acknowledgements. Success is done divided by all terminal records, with
+unknown outcomes separately counted and included in the denominator. Hours and durations include
+pauses; average and longest time use only known durations. Estimated weight counts only successful
+prints with positive, finite estimated grams. It is not measured consumption. Missing estimates
+stay unknown. Real-minus-estimated time compares successful prints with both durations known.
+Busy time unions overlapping start/end intervals per printer, clips them to the requested period,
+and divides by that period's overlap with each week. No interval means no utilization row.
+
+Material groups use the saved filament preset label. Filament chemistry for old history, arbitrary
+backend failure text, and slicer identity for already sliced inputs are not supported yet. Missing
+facts appear as unknown. Only exact approved reason messages are saved; no cause is guessed from
+an outcome or a filename. File comparisons match input basenames, which do not prove equal bytes.
+Success drops compare the last 14 days with the preceding 14 days and include both sets of counts;
+there is no minimum sample count or claim of statistical significance.
+
+Statistics keeps private running totals in `statistics.json` as records leave the 10,000-record
+history. The archive is saved before rotation and replay is suppressed after restart. The file is
+limited to 16 MiB; unknown fields are ignored. Damaged state is put aside as
+`statistics.damaged-<random>.json`, with a durable `statistics-recovery.json` gap marker, rebuilt from retained records, and marked incomplete. Restore
+a valid backup for older numbers. A failed archive save defers history rotation and is retried by
+the existing history writer; Stop and Cancel never wait for statistics storage.
+Unfiltered totals include the archive. Date filters, findings, estimate factors and busy weeks
+cover retained history only; older date-filtered statistics are not supported yet. Reports say so.
+There are at most 4,096 distinct groups plus an overflow group per dimension. Diagnostic groups
+beyond 4,096 are omitted. The pure calculator accepts at most 100,000 records; recorded durations
+above 366 days are treated as unknown and interval expansion is limited to 1,000,000 pieces.
+
+After at least ten successful prints with known times, a printer/slicer pair gets the median
+real/estimated factor, capped to 0.25–4. API job reads and uploads add `estimate.usually_seconds`
+when advice can be read promptly; CLI preparation says “Usually ...” beside the slicer's own time.
+The original `estimate.seconds` stays unchanged. Missing, slow or damaged history just omits advice.
+This is presentation only and never changes Start, confirmation, readiness or retries.
+
+Set `[server] metrics = true` (as a TOML table/key) to enable `GET /metrics`; the default is off.
+It uses the API's login, origin and host rules. It exports fixed state/outcome labels, recorded
+print hours, queue length and the age of its last successful fleet status read. There are no
+file, job, material, printer-name or address labels. Scrapes may read status, never send commands.
+See [the metrics reference](print-api.md#farm-statistics-and-metrics) for names and limits.

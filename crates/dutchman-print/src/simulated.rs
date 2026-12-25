@@ -323,6 +323,9 @@ impl Simulated {
 }
 
 impl Backend for Simulated {
+    fn statistics_slicer(&self, printer: &str) -> Option<String> {
+        self.slicers.get(printer).map(|s| s.statistics_kind())
+    }
     fn queue_setup(&self, printer: &str) -> Option<String> {
         self.slicers.get(printer)?.setup()
     }
@@ -577,6 +580,7 @@ impl Backend for Simulated {
                     .map_err(|_| Error::Failed("Cannot read the 3MF file.".into()))?
                     .len();
                 Estimate {
+                    usually_seconds: None,
                     seconds: Some(60 + size / 1024),
                     filament_mm: Some(size as f64 / 10.0),
                     filament_g: Some(size as f64 / 1000.0),
@@ -835,6 +839,7 @@ pub(crate) mod coverage_tests {
                 name: "Part".into(),
                 state: JobState::Ready,
                 estimate: Estimate {
+                    usually_seconds: None,
                     seconds: Some(60),
                     filament_mm: None,
                     filament_g: None,

@@ -65,6 +65,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show local print statistics without contacting printers.
+    Stats(dutchman_print::statistics::Flags),
     /// List persistent finished-job and bed-clear history.
     History {
         #[command(flatten)]
@@ -387,7 +389,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "check" | "config-check" | "find" | "history" | "printers" | "profiles"
+                "check" | "config-check" | "find" | "history" | "stats" | "printers" | "profiles"
                 | "fingerprint" | "queue",
             ) => values.any(|v| v == "--json"),
             _ => false,
@@ -458,6 +460,12 @@ async fn run(args: Args) -> Result<(), CliError> {
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+    if let Command::Stats(flags) = &args.command {
+        dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
+        return dutchman_print::statistics::run(&data_dir, flags)
+            .await
+            .map_err(Into::into);
+    }
     if let Command::ServiceFile(flags) = &args.command {
         return dutchman_print::service_file::run(flags, &path, &data_dir).map_err(Into::into);
     }
@@ -613,6 +621,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let _server_lock = server_lock(&data_dir)?;
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
+        let metrics = config.server.metrics;
         let farm_page = config.server.farm_page;
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
@@ -637,6 +646,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             notify,
             slicer_upload,
             farm_page,
+            metrics,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -819,6 +829,7 @@ async fn command(
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
+            Command::Stats(_) => {},
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;
@@ -880,7 +891,9 @@ async fn command(
                 if estimate.is_err() {
                     let _ = tokio::fs::remove_dir_all(&dir).await;
                 }
-                let estimate = estimate?;
+                let mut estimate = estimate?;
+                dutchman_print::statistics::decorate(data, backend, &printer, &mut estimate).await;
+                if let Some(seconds) = estimate.usually_seconds { if !json { eprintln!("Usually {seconds} seconds from past successful prints; the slicer estimate follows."); } }
                 backend.history_source(&id, &file.file_name().unwrap_or_default().to_string_lossy()).await?;
                 if !json {
                     eprintln!(
@@ -916,18 +929,21 @@ async fn command(
                     backend.clear(&printer).await?;
                     confirm_action(backend, &confirmations, "start", &printer, Some(&id), yes).await?
                 };
-                let job = if start {
+                let mut job = if start {
                     let job = backend.start(&id).await?;
                     dutchman_print::log_action("start", &job);
                     job
                 } else {
                     backend.job(&id).await?
                 };
+                dutchman_print::statistics::decorate(data, backend, &job.printer, &mut job.estimate).await;
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
             Command::Status { job, json, .. } => {
                 let job = job.ok_or_else(|| dutchman_print::backend::Error::Refused("Choose a job or use --server.".into()))?;
-                let mut report = serde_json::to_value(backend.job(&job).await?).map_err(|_| dutchman_print::backend::Error::Failed("Cannot format job status.".into()))?;
+                let mut job = backend.job(&job).await?;
+                dutchman_print::statistics::decorate(data, backend, &job.printer, &mut job.estimate).await;
+                let mut report = serde_json::to_value(job).map_err(|_| dutchman_print::backend::Error::Failed("Cannot format job status.".into()))?;
                 health.annotate(&mut report);
                 if !json {
                     if let Some(state) = report.get("state").and_then(serde_json::Value::as_str) {
@@ -1300,6 +1316,7 @@ async fn real_command(
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
+        let metrics = config.server.metrics;
         let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let mut settings = ServerConfig {
             login,
@@ -1311,6 +1328,7 @@ async fn real_command(
             notify,
             slicer_upload,
             farm_page,
+            metrics,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

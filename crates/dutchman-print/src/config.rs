@@ -32,10 +32,15 @@ pub struct Config {
 pub struct Server {
     /// Show the read-only farm page in a browser.
     pub farm_page: bool,
+    /// Expose Prometheus metrics with the API access policy.
+    pub metrics: bool,
 }
 impl Default for Server {
     fn default() -> Self {
-        Self { farm_page: true }
+        Self {
+            farm_page: true,
+            metrics: false,
+        }
     }
 }
 
@@ -283,7 +288,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     };
     if let Some(server) = value.get("server") {
         if server.clone().try_into::<Server>().is_err() {
-            return Err("The [server] table takes only farm_page, which is true or false. See docs/print.md.".into());
+            return Err("The [server] table takes only farm_page and metrics, each true or false. See docs/print.md.".into());
         }
     }
     let Some(printers) = value.get("printers").and_then(toml::Value::as_array) else {

@@ -120,6 +120,7 @@ fn config_mistakes_are_named_without_values() {
 
 fn record(id: &str, outcome: &str, ended_at: String) -> Record {
     Record {
+        statistics: Default::default(),
         printer: "bench".into(),
         printer_kind: "simulated".into(),
         job_id: Some(id.into()),
