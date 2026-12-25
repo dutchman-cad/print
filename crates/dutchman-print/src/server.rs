@@ -434,8 +434,8 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             // Only what the login needs: a request's body can't be shared while waiting.
             let caller = access_guard::Caller::of(&request);
             match access_guard::login(app, caller).await {
-                Ok(principal) => principal,
-                Err(response) => return response,
+                Some(principal) => principal,
+                None => return access_guard::sign_in(),
             }
         }
     };

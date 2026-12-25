@@ -56,7 +56,8 @@ impl Caller {
         }
     }
 }
-pub(super) async fn login(app: &Shared, caller: Caller) -> Result<Principal, Response> {
+/// Who signed in, or nobody.
+pub(super) async fn login(app: &Shared, caller: Caller) -> Option<Principal> {
     let Caller {
         address,
         credentials,
@@ -69,16 +70,16 @@ pub(super) async fn login(app: &Shared, caller: Caller) -> Result<Principal, Res
             app.config.access.signed_in(address);
             let mut principal = Principal::unrestricted();
             principal.name = Some("legacy".into());
-            return Ok(principal);
+            return Some(principal);
         }
     }
     if !app.config.access.configured() && app.config.login.is_none() {
-        return Ok(Principal::unrestricted());
+        return Some(Principal::unrestricted());
     }
     if let Some((user, password)) = credentials {
         if let Some(principal) = app.config.access.cached(&user, &password) {
             app.config.access.signed_in(address);
-            return Ok(principal);
+            return Some(principal);
         }
         if user.len() <= 64 && password.len() <= 1024 {
             let access = app.config.access.clone();
@@ -86,14 +87,17 @@ pub(super) async fn login(app: &Shared, caller: Caller) -> Result<Principal, Res
                 tokio::task::spawn_blocking(move || access.authenticate(&user, &password)).await
             {
                 app.config.access.signed_in(address);
-                return Ok(principal);
+                return Some(principal);
             }
         }
     }
     if app.config.access.failed(address, std::time::Instant::now()) {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    Err((
+    None
+}
+pub(super) fn sign_in() -> Response {
+    (
         StatusCode::UNAUTHORIZED,
         [(
             header::WWW_AUTHENTICATE,
@@ -101,7 +105,7 @@ pub(super) async fn login(app: &Shared, caller: Caller) -> Result<Principal, Res
         )],
         "Sign in to use Dutchman Print.",
     )
-        .into_response())
+        .into_response()
 }
 /// Called after initialization. No access files or rate-limit locks span the next handler.
 pub(super) async fn run(

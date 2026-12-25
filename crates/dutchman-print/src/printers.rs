@@ -2895,6 +2895,7 @@ mod locking_tests {
             slicer_upload: Default::default(),
             printers: Vec::new(),
             server: Default::default(),
+            access: Default::default(),
         };
         let backend = Printers::new(config).unwrap().with_store(path);
         let target: Prepared = serde_json::from_value(serde_json::json!({
