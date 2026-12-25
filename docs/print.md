@@ -3988,7 +3988,7 @@ codes or job outcomes in the API.
 
 ## Terminal watch and shell tools
 
-Run `dutchman-print watch` against a running `serve` for a read-only farm view.
+Run the `watch` command, `dutchman-print watch`, against a running `serve` for a read-only farm view.
 Use `--server http://127.0.0.1:8730` and `--user dutchman` to select the service;
 its password comes from `DUTCHMAN_PRINT_PASSWORD`, as for queue commands.
 The view shows printer states in words, progress, minutes left, expected end in
@@ -4044,7 +4044,7 @@ terminal text protection as other commands. Non-ASCII characters display as `?` 
 wide or invisible characters cannot corrupt the fixed-width layout. Uncatchable
 SIGKILL and SIGSTOP cannot restore a terminal; use `reset` after a forced kill.
 
-Generate shell setup with `dutchman-print completions bash|zsh|fish|powershell`.
+The `completions` command writes the setup for `bash`, `zsh`, `fish` or `powershell`.
 For example, save `dutchman-print completions bash > print-completion.bash` and
 `source print-completion.bash`; in zsh, run `compinit` first. Fish can source its
 output; dot-source the generated PowerShell file in your profile. The shell calls
@@ -4057,6 +4057,6 @@ have a 150 ms budget and bounded file reads; a damaged or unavailable file yield
 no suggestions. Completion never contacts a service or a printer, waits on a
 service lock, or writes files.
 
-`dutchman-print manpage > dutchman-print.1` writes a roff manual from the same
+The `manpage` command, `dutchman-print manpage > dutchman-print.1`, writes a roff manual from the same
 command tree, including subcommands, arguments, and help. View it with
 `man ./dutchman-print.1`. Both shell setup and manpage work without a config.
