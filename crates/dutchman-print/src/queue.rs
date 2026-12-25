@@ -522,11 +522,13 @@ async fn matches(app: &App, entry: &Entry, printer: &Printer) -> bool {
 }
 // All matching checks except bed clearance, also used to explain a waiting proposal.
 async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
-    if entry.attempted
-        || printer.state != PrinterState::Idle
-        || !printer.controls.iter().any(|c| c == "start")
-        || (entry.target != "any" && entry.target != printer.id)
-    {
+    if printer.state != PrinterState::Idle || !printer.controls.iter().any(|c| c == "start") {
+        return false;
+    }
+    compatible_for_plan(app, entry, printer).await
+}
+pub(super) async fn compatible_for_plan(app: &App, entry: &Entry, printer: &Printer) -> bool {
+    if entry.attempted || (entry.target != "any" && entry.target != printer.id) {
         return false;
     }
     if let Some(bound) = &entry.prepared {

@@ -571,3 +571,15 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## When will it be done?
+
+Run `dutchman-print queue plan --clear-minutes 10` to see each waiting job's
+printer, estimated start and finish, and each printer's next free time.
+For example, six ten-minute jobs on three idle matching printers take two rounds:
+all six finish about thirty minutes from now, including ten minutes to clear beds.
+Use `queue plan --suggest` to compare a filament-grouped, longest-first order.
+The output includes saved minutes and filament changes and the exact queue move
+commands; it does not execute them. Unknown estimates stay unknown.
+`--away 22:00-07:00` prevents new starts during those server-local hours; running
+prints may finish then. This is a forecast, not unattended dispatch.

@@ -1869,6 +1869,7 @@ without an explicit confirmed dispatch.
 | `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}`, optionally with `"copies":20` | 201, entry; with `copies`, an array of the new entries |
 | `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained. With `?copies=unstarted`, 200 and an array of the removed entries |
 | `POST /api/v1/queue/{id}/move` | `{"position":0}` (zero-based, within queue) | 200, ordered entry array |
+| `GET /api/v1/queue/plan` | Query: `clear_minutes` (0–1440, default 10), `away` (local HH:MM-HH:MM), `suggest` (boolean) | 200, read-only forecast; 400 for invalid options or capacity; never dispatches |
 | `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order. With `?details=true`, each proposal also has [details](#queue-details) |
 | `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
 | `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
@@ -2084,3 +2085,26 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+### Queue plan fields
+
+The plan reply has `current`, nullable `suggested`, `seconds_saved`, `changes_saved`,
+and `moves` (existing queue move commands, in execution order). Each plan contains
+`entries` (`id`, nullable `printer`, `start`, `end`, `reason`), `printers` (`id`,
+nullable `free_from`, `reason`), nullable `done`, `at_least_until`, and `changes`.
+All timestamps are UTC RFC 3339 strings. Null means unknown, never a guessed duration.
+The snapshot includes waiting entries only. Attempted entries are never reordered.
+A suggestion is offered only when both totals are known and it finishes no later.
+Away windows use the server local time zone, over a bounded 31-day horizon; beyond
+that horizon starts are unknown. Calendar lookup failure refuses only the plan.
+
+Plan refusals (nothing is sent):
+
+| Message | Next step |
+|---|---|
+| Plan timed out. Try again with fewer entries. | Reduce the queue snapshot. |
+| Plan capacity exceeded. Use at most 1,000 entries. | Reduce the queue. |
+| Plan capacity exceeded. Use at most 1,000 printers. | Reduce the printer list. |
+| Plan capacity exceeded. Use at most 1,000 entries and printers and 1,440 clear minutes. | Reduce the inputs. |
+| Use an away window HH:MM-HH:MM with different times. | Correct the window. |
+| Cannot read the server time zone. Configure its local time zone and try again. | Configure the server time zone. |

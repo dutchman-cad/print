@@ -56,6 +56,7 @@ pub mod moonraker;
 pub mod notify;
 pub mod octoprint;
 mod own_names;
+pub mod plan;
 pub mod printers;
 mod private_write;
 mod progress;

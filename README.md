@@ -156,3 +156,5 @@ The SolidCraft plugin lives in [dutchman-cad/plugins](https://github.com/dutchma
 ## Licence
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+`queue plan` shows estimated finish times; `--suggest` compares an order without moving jobs.

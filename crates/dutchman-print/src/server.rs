@@ -299,6 +299,7 @@ pub fn router_with_shutdown(
                 .post(queue::add)
                 .layer(DefaultBodyLimit::max(4096)),
         )
+        .route("/api/v1/queue/plan", get(plan_api::get))
         .route("/api/v1/queue/proposals", get(queue::proposals_request))
         .route(
             "/api/v1/queue/{id}",
@@ -1493,6 +1494,8 @@ async fn history_summary(
 
 #[path = "job_folders.rs"]
 mod job_folders;
+#[path = "plan_api.rs"]
+mod plan_api;
 #[path = "queue.rs"]
 mod queue;
 #[path = "slicer_routes.rs"]

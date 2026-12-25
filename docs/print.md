@@ -3985,3 +3985,14 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+### Queue completion forecast
+
+`dutchman-print queue plan [--clear-minutes 10] [--away 22:00-07:00] [--suggest] [--json]`
+reads a snapshot without moving or starting jobs. Clearance is 0–1440 minutes.
+Text dates use the client's local time; JSON dates use UTC. Away hours use the
+server's local time zone and must differ. The calendar horizon is 31 days.
+Unknown durations and paused or offline printers leave completion unknown.
+Suggestions group filament profiles and put longer prints first, and show existing
+`queue move ID POSITION` commands only when their calculated result is no worse.
+No suggestion changes the queue. Review it before applying its commands.
