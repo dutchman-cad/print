@@ -1,4 +1,4 @@
-//! UTC quiet hours and a persisted rolling-hour limit. Waiting only suspends a message task.
+//! Quiet hours in local time and a persisted rolling-hour limit. Waiting only suspends a message task.
 use super::{io, Config};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
@@ -51,7 +51,10 @@ pub(super) async fn wait(config: &Config, root: &Path) -> bool {
         .filter(|r| r.sent.len() <= 100)
         .unwrap_or_default();
     loop {
+        // Asked again each time, so that a clock change in the night is followed.
         let now = time::OffsetDateTime::now_utc();
+        let now =
+            now.to_offset(time::UtcOffset::local_offset_at(now).unwrap_or(time::UtcOffset::UTC));
         if rate.allowed(config, now) {
             rate.sent.push(now.unix_timestamp());
             let Ok(bytes) = serde_json::to_vec(&rate) else {
@@ -70,6 +73,14 @@ mod tests {
             "kind='webhook'\naddress='http://127.0.0.1/event'\nquiet='22:00-07:00'\nper_hour=2",
         )
         .unwrap()
+    }
+    #[test]
+    fn quiet_hours_follow_the_offset_of_the_time() {
+        // 21:30 UTC is 22:30 one hour east, inside 22:00-07:00.
+        let utc = time::OffsetDateTime::from_unix_timestamp(21 * 3600 + 1800).unwrap();
+        assert!(!quiet(&config(), utc));
+        let east = time::UtcOffset::from_hms(1, 0, 0).unwrap();
+        assert!(quiet(&config(), utc.to_offset(east)));
     }
     #[test]
     fn overnight_and_hourly_limit() {

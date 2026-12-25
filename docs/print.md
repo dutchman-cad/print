@@ -4009,7 +4009,7 @@ address = "https://ntfy.sh/your-private-topic"
 token_file = "/home/you/.config/dutchman-print/ntfy-token"
 events = ["done", "failed", "stopped", "attention", "queue_empty"]
 printer = "bench" # optional: only this configured printer
-quiet = "22:00-07:00" # UTC; overnight ranges work
+quiet = "22:00-07:00" # local time; overnight ranges work
 per_hour = 20
 preview = false # opt-in: pictures leave this computer
 ```
@@ -4051,7 +4051,7 @@ preview = false
 | `token` / `token_file` | Optional bearer credential; required bot token for Telegram. Choose one form. |
 | `events` | Defaults to done, failed, stopped, attention, queue_empty; choose any nonempty subset. |
 | `printer` | Optional exact configured printer ID; omitted means every printer. |
-| `quiet` | Optional UTC HH:MM-HH:MM range; equal endpoints mean no quiet interval. |
+| `quiet` | Optional HH:MM-HH:MM range in the time zone of the computer that runs the service; equal endpoints mean no quiet interval. |
 | `per_hour` | 1–100 logical messages per rolling hour, default 20. HTTP retries belong to the same logical message. |
 | `preview` | False by default. Optional existing PNG for ntfy, Discord, Telegram and webhooks. |
 
@@ -4059,7 +4059,13 @@ preview = false
 hourly limit, preview setting, and last result (`sent`, `failed`, or `not tried`). Addresses,
 file paths, credentials and private printer IDs are withheld. `config-check` includes the
 same safe configuration summary in its JSON `messages` array and summarizes it in text.
-`dutchman-print messages test [--kind K]` asks you to type `yes` and then sends one clearly
+
+```sh
+dutchman-print messages list
+dutchman-print messages test --kind ntfy
+```
+
+`messages test`, the `test` command, asks you to type `yes` and then sends one clearly
 marked test to each matching destination. It updates the last result. Tests bypass quiet
 hours and hourly limits and contain no picture. An empty selection sends nothing.
 
@@ -4070,9 +4076,10 @@ prepared job's existing PNG, at most 4 MiB, is eligible. Missing, expired or dam
 previews are skipped without failing the text message. Enabling previews does not fetch
 anything from a printer. Slack webhook image uploads are not supported yet; leave preview
 off for Slack. Email is omitted: SMTP TLS and authentication need a separate implementation
-rather than a small clear addition here. No dependency has been added for messages.
+rather than a small clear addition here.
 
-ntfy receives plain text, or PNG with the message header and preview filename. Discord
+ntfy receives plain text, or PNG with the message header (encoded when it is not plain
+ASCII) and preview filename. Discord
 receives JSON `content` with mentions disabled, or multipart `payload_json` and `files[0]`.
 Slack receives JSON `text`. Telegram uses `sendMessage` with `chat_id` and `text`, or
 `sendPhoto` with multipart `chat_id`, `caption` and `photo`. A generic webhook receives

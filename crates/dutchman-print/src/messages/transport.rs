@@ -27,6 +27,15 @@ struct Wire {
     token: String,
     telegram: bool,
 }
+/// Header values must be plain ASCII on one line, so any other text is sent as an encoded word.
+fn header_text(text: &str) -> String {
+    use base64::Engine as _;
+    if text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return text.to_owned();
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    format!("=?UTF-8?B?{encoded}?=")
+}
 fn wire(config: &Config, text: &str, picture: Option<&[u8]>) -> Result<Wire, &'static str> {
     if text.len() > 2048
         || picture.is_some_and(|p| {
@@ -79,7 +88,7 @@ fn wire(config: &Config, text: &str, picture: Option<&[u8]>) -> Result<Wire, &'s
         if config.kind == "ntfy" {
             body = png.to_vec();
             content_type = "image/png".into();
-            message = Some(text.to_owned());
+            message = Some(header_text(text));
         } else {
             let boundary = format!("print-{}", crate::new_job_id().map_err(|_| FAILED)?);
             body.clear();
@@ -155,7 +164,7 @@ fn retry_after(value: &str, now: time::OffsetDateTime) -> Option<u64> {
     if let Ok(seconds) = value.parse() {
         return Some(seconds);
     }
-    let format = time::format_description::parse(
+    let format = time::format_description::parse_borrowed::<1>(
         "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT",
     )
     .ok()?;
@@ -292,6 +301,14 @@ pub(super) async fn send_to(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn header_text_is_always_a_valid_header() {
+        assert_eq!(header_text("Done: bracket"), "Done: bracket");
+        assert_eq!(header_text("é\nb"), "=?UTF-8?B?w6kKYg==?=");
+        for text in ["Käsebrett fertig", "two\r\nlines: x", "done \u{1F600}"] {
+            assert!(axum::http::HeaderValue::from_str(&header_text(text)).is_ok());
+        }
+    }
     #[test]
     fn retry_dates_and_private_networks() {
         let now = time::OffsetDateTime::from_unix_timestamp(0).unwrap();

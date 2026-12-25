@@ -58,7 +58,7 @@ impl Config {
                 .as_deref()
                 .is_some_and(|q| super::policy::range(q).is_none())
             {
-                return Err("Set messages.quiet as HH:MM-HH:MM, using UTC.".into());
+                return Err("Set messages.quiet as HH:MM-HH:MM.".into());
             }
             if !matches!(
                 entry.kind.as_str(),

@@ -1195,27 +1195,27 @@ does not say so, it adds “Nothing happened at the printer.”
 
 | Message or template | What it tells you |
 |---|---|
-| Cannot save message results. Check the private data folder and retry messages test. | Message configuration/CLI only; no machine command is sent. |
+| Cannot save message results. Check the private data folder and retry messages test. | Nothing was sent |
 | Test messages were attempted, but results could not be saved. Check the private data folder before testing again. | A notification may have been sent; no machine command is sent. |
-| Use at most 16 message destinations. | Message configuration/CLI only; no machine command is sent. |
-| A message destination is listed twice. Keep one table per destination and printer filter. | Message configuration/CLI only; no machine command is sent. |
-| Preview pictures for this message kind are not supported yet. Set messages.preview to false. | Message configuration/CLI only; no machine command is sent. |
-| Set one of messages.address or messages.address_file. | Message configuration/CLI only; no machine command is sent. |
-| Choose a configured printer ID for messages.printer. | Message configuration/CLI only; no machine command is sent. |
-| Set messages.per_hour between 1 and 100. | Message configuration/CLI only; no machine command is sent. |
-| Set messages.quiet as HH:MM-HH:MM, using UTC. | Message configuration/CLI only; no machine command is sent. |
-| This message kind is not supported yet. Use ntfy, discord, slack, telegram or webhook. | Message configuration/CLI only; no machine command is sent. |
-| Check the message destination and use either token or token_file, at most 4096 bytes. | Message configuration/CLI only; no machine command is sent. |
-| Choose message events from done, failed, stopped, attention and queue_empty. | Message configuration/CLI only; no machine command is sent. |
-| Check the message address URL. | Message configuration/CLI only; no machine command is sent. |
-| Use an HTTP or HTTPS message URL without embedded credentials. | Message configuration/CLI only; no machine command is sent. |
-| Cannot read a private message secret file. Use a regular private UTF-8 file of at most 4096 bytes; printing is not affected. | Message configuration/CLI only; no machine command is sent. |
-| Message settings are invalid. Check the destination and credentials; printing is not affected. | Message configuration/CLI only; no machine command is sent. |
-| Cannot show confirmation. Use a working terminal and retry messages test. | Message configuration/CLI only; no machine command is sent. |
-| Cannot read confirmation. Use a working terminal and retry messages test. | Message configuration/CLI only; no machine command is sent. |
-| Test message not sent. Run messages test and type yes to send. | Message configuration/CLI only; no machine command is sent. |
-| No matching message destination. Add [[messages]] to the config. | Message configuration/CLI only; no machine command is sent. |
-| Message delivery failed. Check the destination and credentials; printing is not affected. | Message configuration/CLI only; no machine command is sent. |
+| Use at most 16 message destinations. | Nothing was sent |
+| A message destination is listed twice. Keep one table per destination and printer filter. | Nothing was sent |
+| Preview pictures for this message kind are not supported yet. Set messages.preview to false. | Nothing was sent |
+| Set one of messages.address or messages.address_file. | Nothing was sent |
+| Choose a configured printer ID for messages.printer. | Nothing was sent |
+| Set messages.per_hour between 1 and 100. | Nothing was sent |
+| Set messages.quiet as HH:MM-HH:MM. | Nothing was sent |
+| This message kind is not supported yet. Use ntfy, discord, slack, telegram or webhook. | Nothing was sent |
+| Check the message destination and use either token or token_file, at most 4096 bytes. | Nothing was sent |
+| Choose message events from done, failed, stopped, attention and queue_empty. | Nothing was sent |
+| Check the message address URL. | Nothing was sent |
+| Use an HTTP or HTTPS message URL without embedded credentials. | Nothing was sent |
+| Cannot read a private message secret file. Use a regular private UTF-8 file of at most 4096 bytes; printing is not affected. | Nothing was sent |
+| Message settings are invalid. Check the destination and credentials; printing is not affected. | Nothing was sent |
+| Cannot show confirmation. Use a working terminal and retry messages test. | Nothing was sent |
+| Cannot read confirmation. Use a working terminal and retry messages test. | Nothing was sent |
+| Test message not sent. Run messages test and type yes to send. | Nothing was sent |
+| No matching message destination. Add [[messages]] to the config. | Nothing was sent |
+| Message delivery failed. Check the destination and credentials; printing is not affected. | Nothing was sent |
 | A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number. | Check `sent` |
 | Bambu connection unavailable before the command was sent. Read fresh status and confirm again. | Nothing was sent |
 | Bambu control is disabled. Set lan_control = true only after confirming LAN/Developer Mode allows control. | Nothing was sent |
@@ -2116,10 +2116,10 @@ Start and machine actions never wait for it. See [Messages on your phone](print.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `messages` | array of objects | Safe configured destinations, without addresses, credential paths or tokens. |
+| `messages` | array of objects | Safe configured destinations, without addresses, credential paths or tokens. Absent when none is configured. |
 | `messages[].kind` | string | ntfy, discord, slack, telegram or webhook. |
 | `messages[].events` | array of strings | Selected event names. |
 | `messages[].printer_filter` | boolean | Whether an exact printer filter is set, without exposing its value. |
-| `messages[].quiet` | string or null | UTC quiet-hours range. |
+| `messages[].quiet` | string or null | Quiet-hours range in local time. |
 | `messages[].per_hour` | integer | Rolling-hour logical message limit. |
 | `messages[].preview` | boolean | Explicit consent to send an existing preview PNG outside the computer. |

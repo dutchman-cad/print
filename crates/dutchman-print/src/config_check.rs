@@ -50,6 +50,7 @@ pub struct SlicerCheck {
 
 #[derive(Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<crate::messages::Summary>,
     pub config: File,
     pub backend: Option<String>,
