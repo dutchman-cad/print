@@ -8,6 +8,11 @@ Not released yet. Tested against simulated printers.
 
 ## Features
 
+| Feature | Availability |
+|---|---|
+| Phone messages | ntfy, Discord, Slack, Telegram and webhooks; confirmed CLI test, UTC quiet hours and opt-in PNG previews; service formats need a real try. |
+
+
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and

@@ -2890,6 +2890,7 @@ mod locking_tests {
             },
             slicer: None,
             slicers: BTreeMap::new(),
+            messages: Vec::new(),
             notify: None,
             slicer_upload: Default::default(),
             printers: Vec::new(),

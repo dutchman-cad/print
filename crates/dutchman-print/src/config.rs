@@ -19,6 +19,8 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    #[serde(default)]
+    pub messages: Vec<crate::messages::Config>,
     pub notify: Option<crate::notify::Config>,
     #[serde(default)]
     pub slicer_upload: crate::slicer_upload::Section,
@@ -446,7 +448,11 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
                 for (key, value) in table {
                     if matches!(
                         key.as_str(),
-                        "api_key"
+                        "token"
+                            | "token_file"
+                            | "address"
+                            | "address_file"
+                            | "api_key"
                             | "password"
                             | "access_code"
                             | "cert_sha256"
@@ -545,6 +551,22 @@ impl Config {
                 .into_iter()
                 .flatten()
                 .cloned(),
+            );
+        }
+        for entry in &self.messages {
+            values.push(entry.address.clone());
+            values.extend(
+                entry
+                    .address_file
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned()),
+            );
+            values.extend(entry.token.iter().cloned());
+            values.extend(
+                entry
+                    .token_file
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned()),
             );
         }
         values.extend(self.slicer_upload.keys.values().cloned());
@@ -653,6 +675,15 @@ impl Config {
         }
         if self.backend.slice && self.slicer.is_none() && self.slicers.is_empty() {
             return Err("Set [slicers.<name>] or [slicer] when backend.slice is true.".into());
+        }
+        crate::messages::Config::validate_all(&self.messages)?;
+        if self
+            .messages
+            .iter()
+            .filter_map(|m| m.printer.as_ref())
+            .any(|id| !self.printers.iter().any(|p| &p.id == id))
+        {
+            return Err("Choose a configured printer ID for messages.printer.".into());
         }
         if let Some(notify) = &self.notify {
             notify.validate()?;

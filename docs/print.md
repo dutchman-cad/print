@@ -3985,3 +3985,126 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Messages on your phone
+
+Add one or more `[[messages]]` tables, up to 16, to send print events without writing
+an executable script. `[notify]` programs remain supported separately. Delivery runs
+beside the service, takes no machine-action lock, and never starts a print. Stop, Cancel
+and shutdown do not wait for a destination, disk read, retry wait or quiet hours.
+
+The destination and credentials are secrets. Keep the config private. Set `address` or
+`address_file`, and `token` or `token_file`; the file forms read at most 4096 UTF-8 bytes,
+trim surrounding whitespace and require regular private files (mode 600 on Unix).
+Use absolute file paths to avoid depending on the service's working directory. Unknown
+fields inside a destination table are ignored for compatibility; check spelling.
+
+Each service's request format below is **from memory, needs a real try**.
+These complete destination examples need your own topic, webhook or chat credentials.
+
+```toml
+[[messages]]
+kind = "ntfy"
+address = "https://ntfy.sh/your-private-topic"
+token_file = "/home/you/.config/dutchman-print/ntfy-token"
+events = ["done", "failed", "stopped", "attention", "queue_empty"]
+printer = "bench" # optional: only this configured printer
+quiet = "22:00-07:00" # UTC; overnight ranges work
+per_hour = 20
+preview = false # opt-in: pictures leave this computer
+```
+
+```toml
+[[messages]]
+kind = "discord"
+address_file = "/home/you/.config/dutchman-print/discord-webhook"
+# File contents: https://discord.com/api/webhooks/your-id/your-secret
+preview = false
+```
+
+```toml
+[[messages]]
+kind = "slack"
+address = "https://hooks.slack.com/services/your/secret/hook"
+```
+
+```toml
+[[messages]]
+kind = "telegram"
+address = "your-chat-id"
+token_file = "/home/you/.config/dutchman-print/telegram-token"
+preview = false
+```
+
+```toml
+[[messages]]
+kind = "webhook"
+address = "https://messages.example.com/events"
+token = "your-bearer-token"
+preview = false
+```
+
+| Setting | Meaning and default |
+|---|---|
+| `kind` | Required: ntfy, discord, slack, telegram or webhook. Email is not supported yet. |
+| `address` / `address_file` | Required: one URL, or a Telegram chat ID; the file form keeps the value outside the config. |
+| `token` / `token_file` | Optional bearer credential; required bot token for Telegram. Choose one form. |
+| `events` | Defaults to done, failed, stopped, attention, queue_empty; choose any nonempty subset. |
+| `printer` | Optional exact configured printer ID; omitted means every printer. |
+| `quiet` | Optional UTC HH:MM-HH:MM range; equal endpoints mean no quiet interval. |
+| `per_hour` | 1–100 logical messages per rolling hour, default 20. HTTP retries belong to the same logical message. |
+| `preview` | False by default. Optional existing PNG for ntfy, Discord, Telegram and webhooks. |
+
+`dutchman-print messages list` shows each kind, events, filter presence, quiet hours,
+hourly limit, preview setting, and last result (`sent`, `failed`, or `not tried`). Addresses,
+file paths, credentials and private printer IDs are withheld. `config-check` includes the
+same safe configuration summary in its JSON `messages` array and summarizes it in text.
+`dutchman-print messages test [--kind K]` asks you to type `yes` and then sends one clearly
+marked test to each matching destination. It updates the last result. Tests bypass quiet
+hours and hourly limits and contain no picture. An empty selection sends nothing.
+
+Messages contain the printer and file labels, known duration, and reason/outcome.
+Message text leaves this computer, including file labels. Preview pictures are also
+private design information: none are read or sent unless `preview = true`. Only a locally
+prepared job's existing PNG, at most 4 MiB, is eligible. Missing, expired or damaged
+previews are skipped without failing the text message. Enabling previews does not fetch
+anything from a printer. Slack webhook image uploads are not supported yet; leave preview
+off for Slack. Email is omitted: SMTP TLS and authentication need a separate implementation
+rather than a small clear addition here. No dependency has been added for messages.
+
+ntfy receives plain text, or PNG with the message header and preview filename. Discord
+receives JSON `content` with mentions disabled, or multipart `payload_json` and `files[0]`.
+Slack receives JSON `text`. Telegram uses `sendMessage` with `chat_id` and `text`, or
+`sendPhoto` with multipart `chat_id`, `caption` and `photo`. A generic webhook receives
+JSON `text`, or multipart `payload_json` and `files[0]` containing preview.png.
+All formats are from memory, need a real try. HTTPS verifies certificates with system
+trust; HTTP is permitted only when all resolved addresses are loopback or private.
+No redirects are followed. Telegram must also return JSON `ok: true`; a successful HTTP
+response still does not prove that a person received the message.
+
+Quiet hours include midnight. Events collected during quiet hours or after the hourly
+limit are combined into one summary carrying their count and the latest event's details.
+Each destination keeps at most 100 pending events, dropping the oldest on overflow.
+`queue_empty` observes saved queue transitions from populated to empty, not the end of
+all live prints. With `printer`, only entries targeting that exact ID count; group targets
+are not counted for that filter. Without a filter it names All printers. Transitions
+that occur entirely between polls can be missed.
+
+Each HTTP attempt has a ten-second deadline. There are at most three attempts with
+one- then two-second fallback waits. Numeric and HTTP-date Retry-After are honored;
+waits longer than one day end that event rather than retrying early. Redirects and
+permanent HTTP refusals are not retried. Secret reads and other message file operations
+have separate three-second deadlines on a bounded detached worker, so even a stuck
+filesystem or resolver cannot keep runtime shutdown waiting for message work.
+
+Private position files save pending events and the consumed history position, rate files
+save the rolling hour, and result files store only sent/failed. Unknown saved fields are
+ignored and reads are size-capped. An unreadable position file resets the baseline to now
+and logs a fixed message; printing continues. Failed position/rate saves suppress delivery.
+Save-before-send favors losing an event over replaying it after a crash. Network retries
+can still duplicate a message accepted before its reply was lost. Exactly-once delivery
+is not promised. Damaged rate state resets the rate window. Changing an inline address, address-file path or
+printer filter creates a new position; changing the contents of an address file retains
+the position. Turning a destination off retains its position;
+turning it back on can announce later retained history. Retire old message state files
+when removing a destination permanently.

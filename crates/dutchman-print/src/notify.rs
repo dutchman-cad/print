@@ -137,13 +137,21 @@ impl Config {
 #[derive(Clone)]
 pub struct Settings {
     config: Config,
+    messages: Vec<crate::messages::Settings>,
     printers: HashMap<String, String>,
 }
 impl Settings {
     /// None unless `[notify]` is configured.
     pub fn from_config(config: &crate::config::Config) -> Option<Self> {
         Some(Self {
-            config: config.notify.clone()?,
+            config: config.notify.clone().or_else(|| {
+                (!config.messages.is_empty()).then(|| Config {
+                    command: Vec::new(),
+                    events: Vec::new(),
+                    timeout_seconds: 10,
+                })
+            })?,
+            messages: crate::messages::Settings::from_config(config),
             printers: config
                 .printers
                 .iter()
@@ -218,6 +226,12 @@ pub(crate) fn start(
     backend: &Arc<dyn Backend>,
     interval: Duration,
 ) -> Arc<Notifier> {
+    for entry in settings.messages.clone() {
+        crate::messages::start(entry, root.clone(), backend, interval);
+    }
+    if settings.config.command.is_empty() {
+        return Arc::new(Notifier::new(settings, root));
+    }
     // Taken before anything else can add a record: the first start announces only later ones.
     let notifier = Arc::new(Notifier::new(settings, root));
     let (task, backend) = (notifier.clone(), Arc::downgrade(backend));

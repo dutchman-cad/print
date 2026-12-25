@@ -137,6 +137,7 @@ fn record(id: &str, outcome: &str, ended_at: String) -> Record {
 
 fn settings(command: Vec<String>, timeout_seconds: u64) -> Settings {
     Settings {
+        messages: Vec::new(),
         config: Config {
             command,
             events: every_event(),

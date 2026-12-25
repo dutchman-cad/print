@@ -378,6 +378,7 @@ pub fn run(mut flags: Flags, config: Option<PathBuf>) -> Result<(), String> {
         println!("{}", search::what_was_sent(setup.kind));
     } else {
         println!("Nothing has been sent to the printer yet; init only wrote this file.");
+        println!("Phone messages and their preview pictures are off. Enabling messages.preview sends a picture outside this computer. See Messages on your phone in docs/print.md.");
     }
     if setup.uses_cura {
         println!(

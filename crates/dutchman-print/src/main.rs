@@ -52,6 +52,11 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Configure and test messages on your phone.
+    Messages {
+        #[command(subcommand)]
+        command: dutchman_print::messages::cli::Command,
+    },
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -472,6 +477,11 @@ async fn run(args: Args) -> Result<(), CliError> {
         dutchman_print::log_file::start(log, &data_dir, &path, config.as_ref().ok())?;
     }
     let config = config?;
+    if let Command::Messages { command } = &args.command {
+        return dutchman_print::messages::cli::run(command, &config.messages, &data_dir)
+            .await
+            .map_err(Into::into);
+    }
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -819,6 +829,7 @@ async fn command(
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
+            Command::Messages { .. } => return Ok(()),
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;

@@ -50,6 +50,7 @@ pub struct SlicerCheck {
 
 #[derive(Serialize)]
 pub struct Report {
+    pub messages: Vec<crate::messages::Summary>,
     pub config: File,
     pub backend: Option<String>,
     pub printers: Vec<PrinterCheck>,
@@ -64,6 +65,7 @@ pub struct Report {
 /// `slicer` also looks for each slicer's program, presets and Cura files.
 pub fn check(path: &Path, chosen_by: ChosenBy, slicer: bool) -> Report {
     let mut report = Report {
+        messages: Vec::new(),
         config: File {
             path: shown(path),
             chosen_by,
@@ -118,6 +120,11 @@ fn redacted(private: &[String], text: &str) -> String {
 }
 
 fn inspect(config: &Config, report: &mut Report) {
+    report.messages = config
+        .messages
+        .iter()
+        .map(crate::messages::Config::summary)
+        .collect();
     let real = config.backend.kind == "printers";
     report.backend = Some(config.backend.kind.clone());
     let private = config.private_values();
@@ -298,6 +305,14 @@ impl Report {
                     .as_ref()
                     .map(|volume| format!("; build volume {volume}"))
                     .unwrap_or_default()
+            ));
+        }
+        for message in &self.messages {
+            text.push_str(&format!(
+                "Messages: {}; events {}; previews {}\n",
+                message.kind,
+                message.events.join(", "),
+                if message.preview { "on" } else { "off" }
             ));
         }
         for s in &self.slicers {
