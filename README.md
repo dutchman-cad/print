@@ -25,9 +25,10 @@ Not released yet. Tested against simulated printers.
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.
 2. Write a config for your printer. `init` asks for the printer type, its address, any
-   key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, or CuraEngine),
-   then writes a private config file. It contacts nothing unless you ask it to look
-   for printers on your network, or to read a Bambu printer's certificate.
+   key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, CuraEngine, or
+   none if you only add files that are already sliced), then writes a private config file.
+   It contacts nothing unless you ask it to look for printers on your network, or to read a
+   Bambu printer's certificate.
 
    ```sh
    dutchman-print init

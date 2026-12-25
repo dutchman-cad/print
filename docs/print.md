@@ -547,7 +547,8 @@ already sliced. Print keeps it as it is and runs no slicer. Which file to use de
 dutchman-print print bracket.gcode --printer workbench
 ```
 
-No slicer has to be installed. Set `slicer = "none"` for a printer that never needs one.
+No slicer has to be installed. Set `slicer = "none"` for a printer that never needs one;
+[`init --slicer none`](#set-up-a-printer-without-a-slicer) writes it for you.
 
 The file passes the same checks as one that Print sliced itself, including the nozzle, the tool on
 a Snapmaker U1, and every check before a Bambu Start. Time and filament come from the file's own
@@ -869,8 +870,9 @@ each; see [Find printers on your network](#find-printers-on-your-network).
 `init` writes a commented config for one printer; [`init --add`](#add-another-printer) adds
 more. On a terminal it asks for the printer
 type, its address, the key, password, or access code that kind needs, a name, id, and model,
-and, for printers Print slices for, the slicer (PrusaSlicer, OrcaSlicer, or
-[CuraEngine](#set-up-curaengine-during-init)) and its printer, print, and filament preset
+and, for printers Print slices for, the slicer (PrusaSlicer, OrcaSlicer,
+[CuraEngine](#set-up-curaengine-during-init), or
+[none](#set-up-a-printer-without-a-slicer)) and its printer, print, and filament preset
 names; CuraEngine takes files instead of names. Keys, passwords, and access codes are hidden
 as you type. If your terminal cannot hide them, `init` says so before it asks. Every answer also
 has a flag, for scripts:
@@ -896,7 +898,7 @@ dutchman-print init --kind bambu --host 192.168.1.40 --serial SERIAL --secret-st
 | `--nozzle-diameter` | PrusaLink fallback, Duet (either kind), or Repetier-Server installed nozzle, in millimetres |
 | `--storage` | PrusaLink storage path name, such as `local` or `usb`; omit for automatic selection |
 | `--slug` | Repetier-Server printer slug, from the server's printer settings |
-| `--slicer` | `prusaslicer` (default), `orcaslicer`, or `cura`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer |
+| `--slicer` | `prusaslicer` (default), `orcaslicer`, or `cura`; PrusaLink needs PrusaSlicer and Bambu needs OrcaSlicer. Or `none` for a printer that [only gets already sliced files](#set-up-a-printer-without-a-slicer) |
 | `--definition FILE` | CuraEngine only: the printer definition JSON file; required without a terminal |
 | `--settings FILE` | CuraEngine only: a settings JSON file; repeat it for more, in order |
 | `--printer-profile`, `--print-profile`, `--filament-profile` | Preset names; they default to the MINI or A1 examples on this page |
@@ -963,7 +965,7 @@ question, and it reads a Bambu printer's certificate when you give `--read-certi
 yes to that question. It never runs the slicer, does not
 check that the slicer exists, and never refuses a preset name for not being installed
 (`config-check --slicer` checks both); without a terminal it does not look for presets at all. Its last lines name the next commands: `printers` to read
-the printer, then `serve`. Bambu printers are written with `lan_control = false`; without
+the printer, then `serve`, and `queue add` for a printer without a slicer. Bambu printers are written with `lan_control = false`; without
 a trusted certificate, the file loads only for `fingerprint` until you add one, and
 the closing message names that command first. Elegoo and Snapmaker 2.0 and J1 printers are
 written as monitoring only, without a slicer.
@@ -1107,6 +1109,32 @@ dutchman-print init --kind moonraker --url http://klipper.local:7125 --slicer cu
   line `; nozzle_diameter = 0.4`, with the size in `machine_nozzle_size`, to
   `machine_start_gcode` in the Cura files. Without it, every job for a real printer is refused.
 - Set `path` in the written file when `CuraEngine` is not on PATH.
+
+### Set up a printer without a slicer
+
+If you slice in the slicer's own window and only want Print to queue, send, and watch the file,
+answer `none` to the slicer question, or give `--slicer none`:
+
+```sh
+dutchman-print init --kind moonraker --url http://klipper.local:7125 --slicer none
+```
+
+- `init` writes `slicer = "none"` for the printer and no slicer table, and asks for no preset
+  names or Cura files. `config-check` then looks for no slicer for it.
+- It works for every kind that takes [already sliced files](#already-sliced-files). Kinds that
+  Print only monitors have no slicer anyway, and `--slicer` is refused for them.
+- Preset names and Cura files given with `--slicer none` are refused. On a terminal, `none` is
+  not offered when you give any of them as a flag.
+- Give the printer's real model: a sliced file that names another one is refused. If you keep the
+  placeholder, `init` ends by saying how to set `model` or `sliced_for`.
+- The last lines show how to add a file: `queue add part.gcode`, or `part.gcode.3mf` for Bambu.
+  PrusaLink also takes `.bgcode`.
+- To let Print slice for this printer later, remove its `slicer = "none"` line, set its
+  `printer_profile`, `print_profile`, and `filament_profile` to your preset names, and add a
+  `[slicer]` table with `kind = "prusaslicer"` or `kind = "orcaslicer"` if the file has none. Then
+  restart `serve`.
+- With `--add`, the other printers keep their slicers. A file with a table named `[slicers.none]`
+  is refused, because `slicer = "none"` would select that table.
 
 ### Read a Bambu certificate during init
 
