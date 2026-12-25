@@ -3,7 +3,7 @@ use crate::backend::{Error, Estimate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_BYTES: u64 = 4 << 20;
 const MAX_SPOOLS: usize = 1000;
