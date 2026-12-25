@@ -1,7 +1,6 @@
 //! The checkpoint contains only evicted records. History's OS lock serializes both files.
 //! Save checkpoint first; its last-evicted digest suppresses replay before/after rotation.
 use super::*;
-use sha2::{Digest as _, Sha256};
 use std::path::Path;
 use tokio::io::AsyncReadExt as _;
 const MAX_BYTES: u64 = 16 << 20;
@@ -26,7 +25,7 @@ fn storage_error() -> Error {
 fn digest(r: &Record) -> Result<String, Error> {
     let bytes = serde_json::to_vec(&(&r.printer, &r.job_id, &r.started_at, &r.ended_at))
         .map_err(|_| storage_error())?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(crate::safety::hash(&bytes))
 }
 fn dimension(by: By) -> &'static str {
     match by {
