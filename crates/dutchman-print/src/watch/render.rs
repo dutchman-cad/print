@@ -37,7 +37,7 @@ fn field(value: &Value, name: &str) -> String {
         _ => "not supported yet".into(),
     }
 }
-fn progress(printer: &Value, read_at: i64) -> String {
+fn progress(printer: &Value, read_at: i64, utc_offset: i32) -> String {
     let fraction = printer
         .get("progress")
         .and_then(Value::as_f64)
@@ -68,8 +68,12 @@ fn progress(printer: &Value, read_at: i64) -> String {
             let end = i64::try_from(s)
                 .ok()
                 .and_then(|s| read_at.checked_add(s))
+                .and_then(|s| s.checked_add(i64::from(utc_offset)))
                 .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
-                .map(|t| format!("{:02}:{:02}Z", t.hour(), t.minute()))
+                .map(|t| {
+                    let zone = if utc_offset == 0 { "Z" } else { "" };
+                    format!("{:02}:{:02}{zone}", t.hour(), t.minute())
+                })
                 .unwrap_or_else(|| "unknown".into());
             format!("{}m left; end {end}", s.div_ceil(60))
         }
@@ -161,11 +165,16 @@ pub fn draw(
             .collect()];
     }
     let mut lines = vec![format!(
-        "Dutchman Print | {} | UTC",
+        "Dutchman Print | {} | {}",
         if data.fresh {
             "live"
         } else {
             "stale; checking service"
+        },
+        if data.utc_offset == 0 {
+            "UTC"
+        } else {
+            "local time"
         }
     )];
     let count = data.printers.len().min(64);
@@ -262,7 +271,7 @@ pub fn draw(
                     ""
                 }
             ));
-            lines.push(progress(p, data.read_at));
+            lines.push(progress(p, data.read_at, data.utc_offset));
             if plain {
                 for name in ["job_name", "detail", "needs_clearing_reason"] {
                     if p.get(name).is_some() {

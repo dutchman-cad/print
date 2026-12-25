@@ -11,6 +11,7 @@ fn fixture() -> Snapshot {
         fresh: true,
         queue_fresh: true,
         read_at: 0,
+        utc_offset: 0,
         ..Snapshot::default()
     }
 }
@@ -149,6 +150,30 @@ fn diff_writes_only_changed_rows_and_clears_removed_rows() {
         .any(|b| b == b"\x1b[36m"));
 }
 
+#[test]
+fn end_times_follow_the_computers_time_zone() {
+    let size = Size {
+        columns: 80,
+        rows: 16,
+    };
+    let mut data = fixture();
+    data.utc_offset = -5 * 3600;
+    let text = draw(&data, size, &View::default(), None, None, false).join("\n");
+    assert!(text.contains("| local time"), "{text}");
+    assert!(text.contains("end 19:02"), "{text}");
+    assert!(!text.contains("19:02Z"), "{text}");
+}
+#[test]
+fn a_read_without_the_needed_report_is_not_an_answer() {
+    let job = Until::Done("a".repeat(32));
+    let mut data = Snapshot::default();
+    assert!(data.unread(&Until::Idle) && data.unread(&job));
+    data.fresh = true;
+    assert!(data.unread(&Until::Idle) && data.unread(&job));
+    data.queue_fresh = true;
+    data.watched_job = Some(json!({}));
+    assert!(!data.unread(&Until::Idle) && !data.unread(&job));
+}
 #[test]
 fn scripts_wait_only_for_known_fresh_outcomes() {
     let mut data = fixture();

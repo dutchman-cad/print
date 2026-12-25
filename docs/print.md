@@ -3991,8 +3991,8 @@ codes or job outcomes in the API.
 Run `dutchman-print watch` against a running `serve` for a read-only farm view.
 Use `--server http://127.0.0.1:8730` and `--user dutchman` to select the service;
 its password comes from `DUTCHMAN_PRINT_PASSWORD`, as for queue commands.
-The view shows printer states in words, progress, minutes left, expected end in UTC,
-the queue, recently ended prints, and service messages. Estimates are measured from
+The view shows printer states in words, progress, minutes left, expected end in
+your computer's time (or UTC, marked `Z`, when its time zone is unknown), the queue, recently ended prints, and service messages. Estimates are measured from
 the report time, never presented as a countdown on stale data. Paused jobs have no
 expected end until they resume. Unknown values say `not supported yet` or `unknown`.
 
@@ -4034,7 +4034,7 @@ A slow watch or broken output pipe does not stop the service or block Stop or Ca
 | `--no-color`, `NO_COLOR` | Disable color; the words and selection marker remain |
 | `--plain` | Print changed snapshots as ordinary lines; also automatic when input or output is not a terminal. No escape codes and no key reading; suitable for screen readers |
 | `--until idle` | Exit 0 only after a fresh report shows at least one printer, every printer idle, and an empty, freshly read queue. Offline, paused, busy, and attention printers do not count as idle |
-| `--until done:JOB` | Track a service job id; exit 0 for `done`, 1 for failed, cancelled, or unresolved (`ended`). An expired/missing job or a failed required read exits 1; never infer success from a disappearing job |
+| `--until done:JOB` | Track a service job id; exit 0 for `done`, 1 for failed, cancelled, or unresolved (`ended`). An expired/missing job or a required read that fails three times in a row exits 1; never infer success from a disappearing job |
 | `--bell` | Ring when a newly ended print appears after the initial history read, and once when an `--until` watch exits, including a failed outcome. Bed-clear events do not ring |
 
 Invalid arguments exit 2; output errors exit 1. Ctrl+C exits 130. Watch never starts,

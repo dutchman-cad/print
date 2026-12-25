@@ -57,6 +57,9 @@ impl Commands {
     }
 }
 
+/// Failed reads in a row, five seconds apart, that end an `--until` watch.
+const UNREAD_LIMIT: u8 = 3;
+
 #[derive(Args)]
 pub struct Flags {
     /// Running service on a trusted local network.
@@ -101,6 +104,8 @@ pub struct Snapshot {
     pub history: Vec<Value>,
     pub messages: Vec<String>,
     pub read_at: i64,
+    /// Seconds between UTC and this computer's time at the last read; 0 when it is unknown.
+    pub utc_offset: i32,
     pub fresh: bool,
     pub queue_fresh: bool,
     pub history_fresh: bool,
@@ -112,6 +117,14 @@ impl Snapshot {
         self.printers
             .iter()
             .any(|p| !matches!(render::word(p, "state"), "idle" | "offline"))
+    }
+    /// The last read lacks what `until` needs, so it says nothing about the farm.
+    pub fn unread(&self, until: &Until) -> bool {
+        !self.fresh
+            || match until {
+                Until::Idle => !self.queue_fresh,
+                Until::Done(_) => self.watched_job.is_none(),
+            }
     }
     pub fn finished(&self, until: &Until) -> Option<u8> {
         if !self.fresh {
@@ -159,7 +172,12 @@ pub async fn run(
         let mut previous = Snapshot::default();
         loop {
             let next = client.snapshot(&previous, until.as_ref()).await;
-            let pace = if next.active() || !next.fresh { 5 } else { 30 };
+            let unread = until.as_ref().is_some_and(|until| next.unread(until));
+            let pace = if next.active() || !next.fresh || unread {
+                5
+            } else {
+                30
+            };
             previous = next.clone();
             if send.send(next).await.is_err() {
                 break;
@@ -180,6 +198,7 @@ pub async fn run(
     let mut snapshot = Snapshot::default();
     let mut last_plain = Vec::new();
     let mut exit = None;
+    let mut unread = 0u8;
     let mut known_endings: Option<Vec<String>> = None;
     let mut bell_pending = false;
     loop {
@@ -196,9 +215,9 @@ pub async fn run(
                 snapshot = next;
                 if let Some(until) = &flags.until {
                     exit = snapshot.finished(until);
-                    if !snapshot.fresh || (matches!(until, Until::Idle) && !snapshot.queue_fresh) || (matches!(until, Until::Done(_)) && snapshot.watched_job.is_none()) {
-                        exit = Some(1);
-                    }
+                    // One lost answer must not end a watch that may have run all night.
+                    unread = if snapshot.unread(until) { unread.saturating_add(1) } else { 0 };
+                    if unread >= UNREAD_LIMIT { exit = Some(1); }
                 }
             }
             key = keys.recv(), if interactive => {

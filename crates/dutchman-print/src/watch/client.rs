@@ -117,7 +117,10 @@ impl Client {
             Ok(p) => {
                 next.printers = p;
                 next.fresh = true;
-                next.read_at = time::OffsetDateTime::now_utc().unix_timestamp();
+                let now = time::OffsetDateTime::now_utc();
+                next.read_at = now.unix_timestamp();
+                next.utc_offset =
+                    time::UtcOffset::local_offset_at(now).map_or(0, |o| o.whole_seconds());
             }
             Err(e) => next.messages.push(format!("Printers stale: {e}")),
         }
