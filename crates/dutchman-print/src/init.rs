@@ -2959,7 +2959,7 @@ mod tests {
         ]);
         let setup = build(&Flags::default(), Some(&mut script)).unwrap();
         assert!(setup.needs_trust);
-        assert!(script.shown.contains("slices with OrcaSlicer"));
+        assert!(script.shown.contains("With OrcaSlicer on this computer"));
         assert!(setup.text.contains("\nlan_control = false\n"));
         assert!(crate::config::Config::from_text(&setup.text, None).is_err());
         let config = crate::config::Config::from_text(&setup.text, Some("a1")).unwrap();
