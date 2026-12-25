@@ -1196,7 +1196,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Message or template | What it tells you |
 |---|---|
 | Cannot save message results. Check the private data folder and retry messages test. | Nothing was sent |
-| Test messages were attempted, but results could not be saved. Check the private data folder before testing again. | A notification may have been sent; no machine command is sent. |
+| Test messages were attempted, but results could not be saved. Check the private data folder before testing again. | Nothing was sent |
 | Use at most 16 message destinations. | Nothing was sent |
 | A message destination is listed twice. Keep one table per destination and printer filter. | Nothing was sent |
 | Preview pictures for this message kind are not supported yet. Set messages.preview to false. | Nothing was sent |
