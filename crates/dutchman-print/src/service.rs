@@ -17,11 +17,14 @@ pub async fn serve_until(
 ) -> Result<(), std::io::Error> {
     use std::future::IntoFuture as _;
     let (signal, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = stopped.await;
+    })
+    .into_future();
     tokio::pin!(server);
     let result = tokio::select! {
         result = &mut server => Some(result),

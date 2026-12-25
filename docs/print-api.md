@@ -19,7 +19,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
-| `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
+| `GET /api/v1/history` | Optional `printer`, `outcome`, `who`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
@@ -695,6 +695,7 @@ Authentication and no-store policy match the history route.
 
 | Field | Type | Meaning |
 |---|---|---|
+| `who` | array | Optional, at most four `{name, action}` objects recording the named login that started, stopped, cancelled or cleared; actions are `start`, `stop`, `cancel`, `clear`. Older records omit it. |
 | `printer` | string | Configured printer id |
 | `jobs` | integer | Finished jobs of any outcome |
 | `done` | integer | Number of jobs with outcome `done` |
@@ -1124,6 +1125,14 @@ confirmation/dispatch, `"sent": false` in the reply is the only proof that nothi
 Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
 
+#### Access refusals
+
+| Message or template | Delivery |
+|---|---|
+| Nothing was sent. | Not sent; HTTP 403 for a role refusal. |
+| Cannot read the access password. Use a private regular UTF-8 file containing 1 to 1024 bytes, or a supported password hash. | Not sent; fix the private password source before starting the service. |
+| Not found. List the resources available to this login. | Not sent; HTTP 404 for an absent or hidden resource. |
+
 #### Something may have been sent: check the printer
 
 These messages can come after a command or a file has already reached the printer. **Look at
@@ -1459,6 +1468,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Waiting for fresh Elegoo status. | Check `sent` |
 
 <!-- not-sent-boundaries
+access/http.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
 backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
 backend.rs 5dd14acc96d896411b9c1957e90bc40b546f61fde86f28c175bce926d786d8e8
@@ -2084,3 +2094,37 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+## Named access
+
+HTTP Basic may select a configured `[[access]]` entry by its name. The legacy service
+password remains unrestricted operate access. See [Who may do what](print.md#who-may-do-what).
+
+| Route family | Minimum role |
+|---|---|
+| All GET routes, including HEAD | view |
+| Job upload and preparation; queue add, remove, move | queue |
+| Job Start; queue confirmations and dispatch; Pause, Resume, Clear; settings | operate |
+| Job Cancel and printer Stop, including their confirmation requests | queue, or view with `view_may_stop` |
+| General confirmations | The role of the requested action |
+| Slicer compatibility routes | A printer's slicer key; Basic access does not replace it |
+
+The exhaustive method/path policy lives in `src/access/policy.rs`; a test compares it with
+the server's route declarations. Health GET remains public. Unknown future routes fail
+closed for restricted roles. Role refusals return HTTP 403 with `error: "Nothing was sent."`
+and `sent: false`; no challenge or machine action is issued. Printer restrictions apply to
+lists and aggregate history before counting or pagination, and to job/preview/queue reads,
+uploads, confirmations and mutations. An out-of-scope resource returns the same generic 404
+as an absent resource. Limited logins cannot target `any` in the queue. Their queue reasons
+are null to avoid disclosing other printers.
+
+History accepts optional `who`, an access name of at most 64 ASCII letters, digits, dots,
+underscores or hyphens. It selects records whose additive `who` array names that login.
+Each array item has `name` and `action`; existing records can omit the array. The legacy
+password is attributed to `legacy`. Local unauthenticated work has no named actor. Attribution
+uses the existing history writer and is best effort. Invalid optional attribution is ignored.
+
+Ten failed passwords in a rolling minute add one second to failed authentication replies
+from that socket address. Correct credentials bypass the delay and reset that address's
+counter, including Stop and Cancel. The address map is bounded to 4096 entries and does not
+trust forwarding headers. A successful sign-in never waits for a failure delay.

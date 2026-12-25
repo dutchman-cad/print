@@ -125,6 +125,7 @@ impl Fake2 {
 
 pub fn config(printer: dutchman_print::config::Printer) -> dutchman_print::config::Config {
     dutchman_print::config::Config {
+        access: Vec::new(),
         backend: dutchman_print::config::Backend {
             kind: "printers".into(),
             slice: false,

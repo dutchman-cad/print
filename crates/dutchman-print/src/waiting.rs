@@ -65,6 +65,9 @@ pub(super) async fn list(
         .map_err(backend_error)?;
     let mut matching = stored.iter().filter_map(|(created, id)| {
         let job = found.remove(id)?;
+        if !crate::access::visible(&job.printer) {
+            return None;
+        }
         if filter.printer.as_ref().is_some_and(|p| *p != job.printer) {
             return None;
         }

@@ -1,0 +1,310 @@
+//! Runs inside server so integration stays in one small block.
+use super::*;
+use crate::access::{self, Principal, Requirement};
+use axum::extract::ConnectInfo;
+use std::net::SocketAddr;
+
+fn refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        ProblemMessage {
+            message: access::REFUSAL.into(),
+            not_sent: true,
+        },
+    )
+        .into_response()
+}
+pub(super) fn hidden() -> Problem {
+    (
+        StatusCode::NOT_FOUND,
+        ProblemMessage {
+            message: "Not found. List the resources available to this login.".into(),
+            not_sent: true,
+        },
+    )
+}
+fn segment(value: &str) -> Option<String> {
+    if value.len() > 1024 {
+        return None;
+    }
+    let mut result = Vec::new();
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
+            result.push(u8::try_from(hi * 16 + lo).ok()?);
+        } else {
+            result.push(byte);
+        }
+    }
+    String::from_utf8(result).ok()
+}
+pub(super) async fn login(app: &Shared, request: &Request) -> Result<Principal, Response> {
+    let address = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ip| ip.0.ip());
+    let credentials = hardening::credentials(request.headers());
+    if let Some((user, password)) = credentials.as_ref() {
+        if app.config.login.as_ref().is_some_and(|(u, p)| {
+            hardening::same(user.as_bytes(), u.as_bytes())
+                & hardening::same(password.as_bytes(), p.as_bytes())
+        }) {
+            app.config.access.signed_in(address);
+            let mut principal = Principal::unrestricted();
+            principal.name = Some("legacy".into());
+            return Ok(principal);
+        }
+    }
+    if !app.config.access.configured() && app.config.login.is_none() {
+        return Ok(Principal::unrestricted());
+    }
+    if let Some((user, password)) = credentials {
+        if let Some(principal) = app.config.access.cached(&user, &password) {
+            app.config.access.signed_in(address);
+            return Ok(principal);
+        }
+        if user.len() <= 64 && password.len() <= 1024 {
+            let access = app.config.access.clone();
+            if let Ok(Some(principal)) =
+                tokio::task::spawn_blocking(move || access.authenticate(&user, &password)).await
+            {
+                app.config.access.signed_in(address);
+                return Ok(principal);
+            }
+        }
+    }
+    if app.config.access.failed(address, std::time::Instant::now()) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        [(
+            header::WWW_AUTHENTICATE,
+            "Basic realm=\"Dutchman Print\", charset=\"UTF-8\"",
+        )],
+        "Sign in to use Dutchman Print.",
+    )
+        .into_response())
+}
+/// Called after initialization. No access files or rate-limit locks span the next handler.
+pub(super) async fn run(
+    app: &Shared,
+    mut request: Request,
+    next: Next,
+    principal: Principal,
+    slicer_key: bool,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    let rule = access::requirement(request.method().as_str(), &path);
+    if !slicer_key
+        && !rule.map_or(principal.role == access::Role::Operate, |rule| {
+            access::allows(principal.role, rule, principal.view_may_stop)
+        })
+    {
+        return refused();
+    }
+    let mut json = None;
+    if request.method() == Method::POST
+        && (rule == Some(Requirement::Confirmation)
+            || path.starts_with("/api/v1/queue") && !path.ends_with("/dispatch"))
+    {
+        let (parts, body) = request.into_parts();
+        let bytes =
+            match tokio::time::timeout(Duration::from_secs(10), axum::body::to_bytes(body, 4096))
+                .await
+            {
+                Ok(Ok(bytes)) => bytes,
+                _ => return bad("Use a small JSON request body.").into_response(),
+            };
+        json = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+        request = Request::from_parts(parts, axum::body::Body::from(bytes));
+    }
+    if rule == Some(Requirement::Confirmation) {
+        if let Some(action) = json
+            .as_ref()
+            .and_then(|v| v.get("action"))
+            .and_then(serde_json::Value::as_str)
+        {
+            let rule = if matches!(action, "stop" | "cancel") {
+                Requirement::Stop
+            } else {
+                Requirement::Operate
+            };
+            if !access::allows(principal.role, rule, principal.view_may_stop) {
+                return refused();
+            }
+        }
+    }
+    if principal.printers.is_some() {
+        if let Err(problem) = scope(app, &request, json.as_ref(), &principal).await {
+            return problem.into_response();
+        }
+    }
+    let actor = if request.method() == Method::POST {
+        path.rsplit('/')
+            .next()
+            .filter(|action| matches!(*action, "start" | "dispatch" | "stop" | "cancel" | "clear"))
+            .and_then(|action| {
+                principal.name.clone().map(|name| access::audit::Actor {
+                    name,
+                    action: if action == "dispatch" {
+                        "start"
+                    } else {
+                        action
+                    }
+                    .into(),
+                })
+            })
+    } else {
+        None
+    };
+    access::CURRENT
+        .scope(
+            principal.clone(),
+            access::audit::scope(actor, async {
+                let response = next.run(request).await;
+                if principal.printers.is_none() || !response.status().is_success() {
+                    return response;
+                }
+                let content_json = response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .is_some_and(|v| v.as_bytes().starts_with(b"application/json"));
+                if !content_json {
+                    return response;
+                }
+                let (mut parts, body) = response.into_parts();
+                let bytes = match axum::body::to_bytes(body, 32 << 20).await {
+                    Ok(bytes) => bytes,
+                    Err(_) => return internal("access response limit").into_response(),
+                };
+                let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                    return internal("access response JSON").into_response();
+                };
+                if principal.printers.is_some() {
+                    if let Some(rows) = value.as_array_mut() {
+                        let mut kept = Vec::new();
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                        for mut row in std::mem::take(rows) {
+                            let allowed = if path == "/api/v1/printers" {
+                                row.get("id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .is_some_and(|id| principal.permits(id))
+                            } else if path.starts_with("/api/v1/queue") {
+                                match tokio::time::timeout_at(
+                                    deadline,
+                                    queue_row(app, &row, &principal),
+                                )
+                                .await
+                                {
+                                    Ok(allowed) => allowed,
+                                    Err(_) => break,
+                                }
+                            } else {
+                                row.get("printer")
+                                    .and_then(serde_json::Value::as_str)
+                                    .is_some_and(|id| principal.permits(id))
+                            };
+                            if allowed {
+                                if path.starts_with("/api/v1/queue") {
+                                    if let Some(object) = row.as_object_mut() {
+                                        object.insert("reason".into(), serde_json::Value::Null);
+                                    }
+                                }
+                                kept.push(row);
+                            }
+                        }
+                        *rows = kept;
+                    }
+                }
+                parts.headers.remove(header::CONTENT_LENGTH);
+                let mut response = Json(value).into_response();
+                *response.status_mut() = parts.status;
+                response.headers_mut().extend(parts.headers);
+                response
+            }),
+        )
+        .await
+}
+async fn job_scope(app: &Shared, job: &str, principal: &Principal) -> Result<(), Problem> {
+    let printer = tokio::time::timeout(Duration::from_secs(1), app.stateless.job_printer(job))
+        .await
+        .map_err(|_| hidden())?
+        .map_err(|_| hidden())?;
+    if !principal.permits(&printer) {
+        return Err(hidden());
+    }
+    Ok(())
+}
+async fn queue_scope(app: &Shared, id: &str, principal: &Principal) -> Result<(), Problem> {
+    let entry = tokio::time::timeout(Duration::from_secs(1), app.queue.lock())
+        .await
+        .map_err(|_| hidden())?
+        .iter()
+        .find(|entry| entry.id == id)
+        .cloned()
+        .ok_or_else(hidden)?;
+    if !principal.permits(&entry.target) {
+        return Err(hidden());
+    }
+    job_scope(app, &entry.job, principal).await?;
+    if let Some(job) = entry.prepared {
+        job_scope(app, &job, principal).await?;
+    }
+    Ok(())
+}
+async fn queue_row(app: &Shared, row: &serde_json::Value, principal: &Principal) -> bool {
+    let Some(id) = row.get("id").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    queue_scope(app, id, principal).await.is_ok()
+        && row
+            .get("printer")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|id| principal.permits(id))
+}
+async fn scope(
+    app: &Shared,
+    request: &Request,
+    json: Option<&serde_json::Value>,
+    principal: &Principal,
+) -> Result<(), Problem> {
+    let path = request.uri().path();
+    let query = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
+        .map_err(|_| hidden())?
+        .0;
+    for (key, id) in query {
+        if key == "printer" && !principal.permits(&id) {
+            return Err(hidden());
+        }
+    }
+    if let Some(id) = path.split('/').nth(4).and_then(segment) {
+        if path.starts_with("/api/v1/printers/") && !principal.permits(&id) {
+            return Err(hidden());
+        }
+        if path.starts_with("/api/v1/jobs/") {
+            job_scope(app, &id, principal).await?;
+        }
+        if path.starts_with("/api/v1/queue/") && id != "proposals" {
+            queue_scope(app, &id, principal).await?;
+        }
+    }
+    if let Some(json) = json {
+        if let Some(printer) = json.get("printer").and_then(serde_json::Value::as_str) {
+            if !principal.permits(printer) {
+                return Err(hidden());
+            }
+        }
+        if let Some(job) = json.get("job").and_then(serde_json::Value::as_str) {
+            job_scope(app, job, principal).await?;
+        }
+        if let Some(target) = json.get("target").and_then(serde_json::Value::as_str) {
+            if !principal.permits(target) {
+                return Err(hidden());
+            }
+        }
+    }
+    Ok(())
+}

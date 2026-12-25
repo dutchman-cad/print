@@ -74,6 +74,7 @@ fn job() -> crate::backend::Job {
 
 fn record() -> crate::history::Record {
     crate::history::Record {
+        who: None,
         printer: "synthetic".into(),
         printer_kind: "synthetic".into(),
         job_id: Some("synthetic".into()),

@@ -111,6 +111,7 @@ async fn read(kind: &str, partial: bool) {
     if matches!(kind, "snapmaker-2" | "snapmaker-j1") {
         use dutchman_print::backend::Backend as _;
         let config = dutchman_print::config::Config {
+            access: Vec::new(),
             backend: dutchman_print::config::Backend {
                 kind: "printers".into(),
                 slice: false,

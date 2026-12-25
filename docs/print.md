@@ -3985,3 +3985,82 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Who may do what
+
+Named service passwords let a wall screen read the farm and helpers prepare work without
+starting a printer. HTTP Basic uses the access entry's `name` as its username. Keep using
+HTTPS across an untrusted network. The existing `DUTCHMAN_PRINT_PASSWORD` and `serve --user`
+still work, with unrestricted operate access. Without either kind of login, the existing
+local service behavior remains available.
+
+```toml
+[server]
+view_may_stop = false
+
+[[access]]
+name = "wall"
+role = "view"
+password_file = "wall-password.txt"
+printers = ["workbench"]
+
+[[access]]
+name = "helper"
+role = "queue"
+password_file = "helper-password.txt"
+```
+
+| Role | Allowed work |
+|---|---|
+| `view` | GET and HEAD reads. |
+| `queue` | Reads, uploads, preparation, queue add, remove and move; Stop and Cancel. |
+| `operate` | All of these, plus action reviews, Start, dispatch, Pause, Resume, Clear and settings. |
+
+`[server].view_may_stop = true` also permits a view login to request and confirm Stop and
+Cancel. It is off by default. Enable it for a supervised wall screen when the person nearest
+the printer must be able to end a dangerous print; a read-only screen would otherwise have
+no machine controls. The same fresh confirmation and reconciliation checks still apply.
+Queue and view logins cannot obtain a Start review or acknowledge a bed. There is no new
+settings route. A role refusal is HTTP 403, `Nothing was sent.`, with `sent: false`.
+
+Each `[[access]]` needs a unique plain name (1–64 ASCII letters, digits, dots, underscores or
+hyphens), a `role`, and exactly one of `password_file` or `password_hash`. At most 64 entries
+are supported. Unknown entry fields are ignored. `printers` is an optional nonempty list of
+at most 64 configured IDs; omit it for every printer. Lists, history totals, job reads,
+previews, uploads and confirmations respect the limit. An unavailable or out-of-scope ID
+gets the same 404. Limited logins may queue only to an explicit allowed printer; queue
+entries targeting `any` are not visible or editable by them. Queue refusal reasons are
+omitted for limited logins so they cannot reveal other printers.
+
+Password files are private regular UTF-8 files, 1–1024 bytes of password with an optional
+final newline. Relative paths are relative to the config file. On Unix, use mode 600.
+Passwords and hashes are never listed or put in error text. `password_hash` uses
+`pbkdf2-sha256$600000$<base64 salt>$<base64 key>` (16-byte random salt, 32-byte key).
+Use the command to make a hash; other formats are not supported yet. Password verification
+uses the existing AWS-LC dependency and constant-time verification.
+
+```sh
+dutchman-print --config print.toml access add wall --role view --printer workbench
+dutchman-print --config print.toml access add helper --role queue --password-file helper-password.txt
+dutchman-print --config print.toml access list
+dutchman-print --config print.toml access test helper --password-file helper-password.txt
+dutchman-print --config print.toml access remove wall
+dutchman-print history --who helper --json
+```
+
+The `access` command has `add`, `list`, `remove`, and `test` operations.
+`access add` and `access test` use a hidden terminal prompt without `--password-file`;
+passwords are never arguments. The commands work offline. Add stores a hash in the private
+config; add and remove rewrite TOML and do not preserve comments. Restart the service to
+apply a change. Existing legacy logins are named `legacy` in attribution. `history --who`
+filters records whose optional `who` array contains that name; each item has `name` and
+`action` (`start`, `stop`, `cancel`, or `clear`). Older and local command line records may
+have no attribution. `--who` with `--summary` is not supported yet; use records instead.
+Attribution uses the existing best-effort history writer, including its bounded retries;
+invalid optional attribution is ignored and cannot block machine actions.
+
+Ten wrong passwords within a minute add a one-second delay to failed attempts from that
+socket address. Correct passwords are checked first and clear that address's failure
+counter; successful sign-ins and correctly authenticated Stop/Cancel requests are never
+delayed by this counter. Other addresses have separate counters. Forwarded address headers
+are not trusted. Slicer upload keys keep their separate, printer-specific access.

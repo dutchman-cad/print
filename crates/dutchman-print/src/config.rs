@@ -13,6 +13,8 @@ pub const MAX_PRINTERS: usize = 64;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub access: Vec<crate::access::Entry>,
     pub backend: Backend,
     pub slicer: Option<crate::slicer::Config>,
     #[serde(default)]
@@ -30,12 +32,16 @@ pub struct Config {
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
+    pub view_may_stop: bool,
     /// Show the read-only farm page in a browser.
     pub farm_page: bool,
 }
 impl Default for Server {
     fn default() -> Self {
-        Self { farm_page: true }
+        Self {
+            farm_page: true,
+            view_may_stop: false,
+        }
     }
 }
 
@@ -446,7 +452,9 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
                 for (key, value) in table {
                     if matches!(
                         key.as_str(),
-                        "api_key"
+                        "password_hash"
+                            | "password_file"
+                            | "api_key"
                             | "password"
                             | "access_code"
                             | "cert_sha256"
@@ -610,6 +618,7 @@ impl Config {
 
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
+        crate::access::diagnose(text)?;
         diagnose_printers(text)?;
         if let Ok(table) = text.parse::<toml::Table>() {
             crate::notify::diagnose(&table)?;

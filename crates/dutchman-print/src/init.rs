@@ -1933,6 +1933,7 @@ fn render(kind: &Kind, a: &Answers) -> String {
     t.comment(
         "Dutchman Print config, written by dutchman-print init.\n\
          Keep this file private: it can hold printer passwords and keys.\n\
+         Use access add to give a named password view, queue, or operate access.\n\
          docs/print.md describes every field. Repeat [[printers]] to add more printers.",
     );
     t.line("");

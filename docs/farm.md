@@ -571,3 +571,16 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## Named helpers and wall screens
+
+Use [Who may do what](print.md#who-may-do-what) to give a wall screen `view` access,
+helpers `queue` access, and operators `operate` access. Limit entries to the printers
+those people may see. A queue helper can prepare work and end a print with Stop or Cancel,
+but cannot review or send Start, dispatch a queue entry, or clear a bed.
+
+A view screen can end a print only when `[server].view_may_stop = true`. Enable this for
+a supervised screen near the printers when reaching Stop quickly matters. It still needs
+a fresh confirmation; this does not make a screen an emergency-stop circuit. Unattended
+screens should keep the default `false`. Password changes take effect after service restart.
+History can show the login that acted with `dutchman-print history --who helper --json`.
