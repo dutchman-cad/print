@@ -35,7 +35,7 @@ fn warnings_carry_source_lines() {
 #[test]
 fn a_warning_on_every_line_is_reported_once_with_its_count() {
     // Klipper files heat in a macro, so no line of the file names a temperature.
-    let text = format!("START_PRINT\nG28\n{}", "G1 X1 E1\n".repeat(5000));
+    let text = format!("START_PRINT\nG28\nM83\n{}", "G1 X1 E1\n".repeat(5000));
     let report = inspect(&text);
     let cold: Vec<_> = report
         .warnings
@@ -43,8 +43,8 @@ fn a_warning_on_every_line_is_reported_once_with_its_count() {
         .filter(|w| w.message.contains("hot nozzle"))
         .collect();
     assert_eq!(cold.len(), 1);
-    assert_eq!((cold[0].line, cold[0].count), (3, 5000));
-    assert!(report.text().contains("Line 3 (5000 lines): "));
+    assert_eq!((cold[0].line, cold[0].count), (4, 5000));
+    assert!(report.text().contains("Line 4 (5000 lines): "));
 }
 #[test]
 fn the_move_after_an_arc_starts_where_the_arc_ended() {
