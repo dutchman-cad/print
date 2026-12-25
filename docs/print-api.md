@@ -14,7 +14,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save |
+| `GET /healthz` | No body | 200, `{"service":"dutchman-print","api":1,"version":"0.1.0"}` for Dutchman Print; optional `last_save_failed_at` (Unix seconds) after a failed state save |
 | `GET /` | No body | 200, the read-only [farm page](print.md#farm-page) of Dutchman Print as `text/html`; not part of the job API. 404 when turned off |
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
@@ -49,7 +49,7 @@ For example, `GET /healthz` after a failed save returns:
 
 <!-- failed-save-health-example -->
 ```json
-{"service":"dutchman-print","api":1,"last_save_failed_at":1700000000}
+{"service":"dutchman-print","api":1,"version":"0.1.0","last_save_failed_at":1700000000}
 ```
 
 The CLI `status --server URL --json` retains this field; text output displays the
@@ -2084,3 +2084,39 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+## Doctor command report
+
+`doctor` is a standalone read-only CLI command, not an HTTP action or new route.
+See [When something doesn't work](print.md#when-something-doesnt-work) for checks,
+limits, incomplete results, privacy and report export. It never consumes a machine
+confirmation or sends a machine command. No new not-sent refusal is introduced.
+
+The existing `GET /healthz` success object gains `version` (string), the running
+service's package version, alongside `service`, `api` and optional storage health
+fields. Older services without this field remain readable; doctor reports their
+version as unknown. No API schema version or existing field changes.
+
+`doctor --json` has the following additive schema (independent of job API v1):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | integer | Doctor report schema, currently 1 |
+| `version` | string | Doctor command package version |
+| `checks` | array | Checks in config, computer, slicer, printer, service order |
+| `first` | integer or null | Zero-based index of first broken check, otherwise first incomplete check |
+| `ok` | boolean | No check is known broken; incomplete checks may remain |
+
+Each check has:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Stable ordinal subject and check label; never a configured identity |
+| `result` | string | `fine`, `look_at_this`, or `broken` |
+| `sentence` | string | One sentence describing the observation |
+| `next_step` | string | One action to take next |
+
+Text reports saved by `--report` use the same checklist and aliases as console and
+JSON output. They have private permissions and never overwrite an existing file.
+A failed export is an operational error (CLI exit 1); broken checks still produce
+the full JSON report and exit 1. Unknown or optional checks alone do not fail the CLI.

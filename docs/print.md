@@ -28,6 +28,97 @@ HTTP backends report an unavailable read (shown as `offline` by the printer list
 monitoring backends return `offline` with a detail when no fresh telemetry arrives.
 Background reconnects do not extend the status read deadline.
 
+## When something doesn't work
+
+Start with `dutchman-print doctor`. It combines config, computer, slicer, printer and
+local service checks and prints what to fix first. It reads status only: it never
+uploads a file or sends Start, Stop, Cancel, Pause, Resume or a bed acknowledgement.
+It does not restore, repair or lock saved job state. Keep the service running so
+Stop and Cancel remain available while investigating a problem.
+
+```sh
+dutchman-print --config config.toml doctor
+dutchman-print --config config.toml doctor --json
+dutchman-print --config config.toml doctor --slice
+dutchman-print --config config.toml doctor --report doctor.txt
+```
+
+Each check has a name, a result (`fine`, `look_at_this`, or `broken` in JSON), one
+sentence, and one next step. Fix the first broken check before later symptoms;
+when none is broken, the first incomplete check is shown. Exit status is 1 for a
+broken check or an operational failure, 0 when none is known broken (incomplete
+checks still need attention), and 2 for invalid arguments, as in [Exit codes](#exit-codes).
+`--json` prints a single report even when broken checks produce exit status 1.
+
+Subjects always use stand-ins, in config order: `printer-1`, `printer-2`, and
+`slicer-1`, `slicer-2` (the single `[slicer]`, otherwise named slicers in sorted
+order). `config-file`, `data-folder`, and `service-log` name local files. Stand-ins
+stay the same throughout the report. Raw addresses, names, serials, credentials,
+user names, folder names, process output, status details and log text are omitted.
+Use `config-check --slicer` locally to identify a particular preset or file. Slicer
+items follow that command's check order; they are labeled `slicer-item-1` onward.
+
+Doctor checks config validity and Unix private file modes, data folder access and
+available space (256 MiB minimum, not a slicing capacity estimate), a clock between
+2024 and 2100, time zone availability, lock holders on Linux, files previously put
+aside as damaged, and the command's version. It makes no write probe. Off Unix,
+account access and free space need the operating system's tools. Linux lock checks
+only see the current process namespace and are a snapshot, never permission to
+remove a lock. The saved files are never opened or changed by doctor.
+
+Slicer checks use preparation's discovery and preset lookup, and start each
+configured executable with `--version` (CuraEngine: `help`), with a three-second
+limit and 64 KiB output cap. Only a short dotted version following a known product name is shown, after checking
+configured private values; other output is withheld because wrappers can print private
+paths. Unrecognized version formats need the slicer application. Only `--slice` creates
+private scratch folders under the existing `--data-dir`, slices a built-in 5 mm
+cube for each printer that needs slicing, and removes its scratch folders. Each
+cube has a one-minute limit; at most two slicers run at once. No output becomes a
+job, and none is uploaded. An interrupted run can leave a `doctor-<id>` scratch
+folder; inspect it locally before removing it. Slicer programs can keep their own
+application state, just as when invoked directly.
+
+Real printer checks resolve up to eight addresses (two seconds), probe the TCP port
+(two seconds), then read normalized backend status twice (four seconds per read).
+Printers run independently and concurrently, with no shared command or service
+lock. With a configured proxy, direct DNS and TCP checks are skipped and the
+protocol check uses that proxy. Environment proxy settings are noted, never copied.
+Authentication and unavailable status get advice specific to PrusaLink, OctoPrint,
+Moonraker/U1, Duet/SBC, Repetier, Bambu, SDCP, or Snapmaker. A protocol reply does not
+independently verify a physical machine's identity. Independent model/serial checks
+and printer clock differences are **not supported yet** by the normalized status
+interface; compare the printer's screen. The simulator contacts no printers.
+
+`--listen 127.0.0.1:8730` selects the local service port; only loopback addresses
+are probed, with a three-second limit. Doctor recognizes the service through
+`GET /healthz`, compares its reported version, and notes reported save failures.
+It does not send authentication secrets. Detailed ownership of other programs'
+ports is **not supported yet**: use the operating system's port viewer. It queries
+systemd user services on Linux, launchd on macOS and scheduled tasks on Windows.
+Linux can compare an explicit absolute `--config` in the running service's arguments;
+environment/default config paths and other platforms' running arguments cannot be
+verified yet. Missing service manager access is an incomplete check, not proof
+that a foreground service has stopped. macOS disabled overrides and Windows task
+runtime state still need the service manager's own tools.
+
+`--log-file PATH` selects a log, or Linux can discover an absolute `--log-file` in
+the running service's arguments. Doctor reads only its last 64 KiB and counts up to
+4,096 lines by authentication, storage, slicer, connection and other error text.
+Counts describe recent log mentions, not confirmed current failures; old and rotated
+logs are not searched. Pipes, devices and symbolic links are refused.
+
+### A doctor report for a bug report
+
+Run `dutchman-print doctor --report FILE.txt` to create a **new private text file**
+with the complete anonymized checklist; add `--slice` if the problem is slicing.
+An existing file or link is never replaced. `--json` can be combined with report
+export. Export happens even when checks are broken. No config, model, credential,
+raw log or printer reply is copied into the report. Read it before attaching it to
+a public issue: the check outcomes and counts can still reveal operational details.
+For exact local error text, inspect the config check and log yourself and redact
+private information before sharing anything further. Start bug reports with this
+report and the steps that failed; see the issue forms.
+
 ## Words used here
 
 - **Not sent** means the service knows none of this action's command reached the printer, even if login or status requests did.
@@ -1679,7 +1770,7 @@ except `GET /healthz` when `DUTCHMAN_PRINT_PASSWORD` is set. The two routes for
 
 | Route | Result |
 |---|---|
-| `GET /healthz` | `{"service":"dutchman-print","api":1}`; service liveness and optional `last_save_failed_at` diagnostic |
+| `GET /healthz` | `{"service":"dutchman-print","api":1,"version":"0.1.0"}`; service liveness and optional `last_save_failed_at` diagnostic |
 | `GET /api/v1/printers` | Printer array, in config order |
 | `POST /api/v1/confirmations` | Issue an observation-bound challenge; 201 |
 | `GET /api/v1/jobs` | Prepared jobs that wait, newest first; optional `printer` |
@@ -2015,6 +2106,9 @@ If the config cannot be used, the file only says so: run `dutchman-print config-
 reason.
 
 #### What to attach to a bug report
+
+Start with [When something doesn't work](#when-something-doesnt-work) and attach a
+reviewed `doctor --report FILE.txt` report before collecting raw diagnostic files.
 
 1. The log file, and `PATH.1` if the problem is older. Read them first and remove anything you
    do not want to share, such as printer ids.

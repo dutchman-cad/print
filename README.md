@@ -8,6 +8,9 @@ Not released yet. Tested against simulated printers.
 
 ## Features
 
+- Diagnose config, slicers, printers and the local service with `dutchman-print doctor`;
+  export an anonymized [bug report](docs/print.md#when-something-doesnt-work).
+
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and

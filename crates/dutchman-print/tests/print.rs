@@ -1770,7 +1770,7 @@ async fn raw_3mf_uploads_use_query_fields_and_the_same_limits() {
     assert_eq!(accepted(&app, request, 201).await["name"], "input.3mf");
     assert_eq!(
         accepted(&app, get("/healthz"), 200).await,
-        json!({"service":"dutchman-print", "api":1})
+        json!({"service":"dutchman-print", "api":1, "version":env!("CARGO_PKG_VERSION")})
     );
     assert_eq!(send(&app, get("/printers")).await.0, 404);
 }

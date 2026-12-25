@@ -732,7 +732,7 @@ fn with_save_health(app: &App, mut report: serde_json::Value) -> serde_json::Val
 async fn health(State(app): State<Shared>) -> Json<serde_json::Value> {
     Json(with_save_health(
         &app,
-        serde_json::json!({"service": "dutchman-print", "api": 1}),
+        serde_json::json!({"service": "dutchman-print", "api": 1, "version": env!("CARGO_PKG_VERSION")}),
     ))
 }
 fn printer_reports(
