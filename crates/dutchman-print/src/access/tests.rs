@@ -55,6 +55,10 @@ async fn request(
                     format!("Basic {}", STANDARD.encode("helper:synthetic-password")),
                 )
                 .header(header::CONTENT_TYPE, "application/json")
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [127, 0, 0, 1],
+                    1234,
+                ))))
                 .body(Body::from(body.to_owned()))
                 .unwrap(),
         )

@@ -133,13 +133,25 @@ pub(super) async fn run(
             || path.starts_with("/api/v1/queue") && !path.ends_with("/dispatch"))
     {
         let (parts, body) = request.into_parts();
-        let bytes =
-            match tokio::time::timeout(Duration::from_secs(10), axum::body::to_bytes(body, 4096))
-                .await
+        let bytes = match tokio::time::timeout(
+            Duration::from_secs(10),
+            axum::body::to_bytes(body, 4096),
+        )
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(error))
+                if std::error::Error::source(&error)
+                    .is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>()) =>
             {
-                Ok(Ok(bytes)) => bytes,
-                _ => return bad("Use a small JSON request body.").into_response(),
-            };
+                return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "This request is over the length limit of 4096 bytes. Send a smaller JSON body.",
+                    )
+                        .into_response();
+            }
+            _ => return bad("Use a small JSON request body.").into_response(),
+        };
         json = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
         request = Request::from_parts(parts, axum::body::Body::from(bytes));
     }

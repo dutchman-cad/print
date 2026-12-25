@@ -695,7 +695,6 @@ Authentication and no-store policy match the history route.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `who` | array | Optional, at most four `{name, action}` objects recording the named login that started, stopped, cancelled or cleared; actions are `start`, `stop`, `cancel`, `clear`. Older records omit it. |
 | `printer` | string | Configured printer id |
 | `jobs` | integer | Finished jobs of any outcome |
 | `done` | integer | Number of jobs with outcome `done` |
@@ -728,6 +727,7 @@ For example, plain-text `history` output for two unresolved records is:
 
 | Record field | Type | Meaning |
 |---|---|---|
+| `who` | array | Optional, at most four `{name, action}` objects recording the named login that started, stopped, cancelled or cleared; actions are `start`, `stop`, `cancel`, `clear`. Older records omit it. |
 | `printer` | string | Configured printer id |
 | `printer_kind` | string | Configured backend kind, or `simulated` |
 | `job_id` | string or null | Tracked job id; null for bed clearance |

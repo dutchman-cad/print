@@ -3994,7 +3994,7 @@ HTTPS across an untrusted network. The existing `DUTCHMAN_PRINT_PASSWORD` and `s
 still work, with unrestricted operate access. Without either kind of login, the existing
 local service behavior remains available.
 
-```toml
+```text
 [server]
 view_may_stop = false
 

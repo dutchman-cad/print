@@ -1528,6 +1528,7 @@ impl Backend for Safety {
             if let Ok(mut records) = self.history_pending.records.try_lock() {
                 if let Some(record) = records.get_mut(id) {
                     record.started_at = Some(time);
+                    crate::access::audit::mark(record);
                     self.checkpoint_history(&records);
                 }
             } else {
