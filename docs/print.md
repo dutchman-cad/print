@@ -30,7 +30,7 @@ Background reconnects do not extend the status read deadline.
 
 ## When something doesn't work
 
-Start with `dutchman-print doctor`. It combines config, computer, slicer, printer and
+Start with the `doctor` command, `dutchman-print doctor`. It combines config, computer, slicer, printer and
 local service checks and prints what to fix first. It reads status only: it never
 uploads a file or sends Start, Stop, Cancel, Pause, Resume or a bed acknowledgement.
 It does not restore, repair or lock saved job state. Keep the service running so

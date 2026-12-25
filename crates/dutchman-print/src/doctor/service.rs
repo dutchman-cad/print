@@ -203,7 +203,7 @@ pub(super) async fn connection(listen: Option<SocketAddr>) -> Vec<Check> {
         Ok(Ok(value)) if value.get("service").and_then(|v| v.as_str()) == Some("dutchman-print") && value.get("api").and_then(|v| v.as_u64()) == Some(1) => {
             let mut checks = vec![Check::new("service.port", Fine, "A Dutchman Print API v1 service answers on this local port.", "No change needed.")];
             checks.push(match value.get("version").and_then(|v| v.as_str()) {
-                Some(version) if version == env!("CARGO_PKG_VERSION") => Check::new("service.version", Fine, "The running service version matches this command.", "No change needed."),
+                Some(env!("CARGO_PKG_VERSION")) => Check::new("service.version", Fine, "The running service version matches this command.", "No change needed."),
                 Some(_) => Check::unknown("service.version", "The running service version differs from this command.", "Use the same installed version for the service and command line."),
                 None => Check::unknown("service.version", "This service does not report its version.", "Update the service or check the executable selected by its service file."),
             });

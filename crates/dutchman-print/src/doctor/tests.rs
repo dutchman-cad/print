@@ -362,9 +362,9 @@ fn cube_has_twelve_triangles_and_bounded_coordinates() {
     let bytes = slicers::cube_bytes();
     assert_eq!(bytes.len(), 84 + 12 * 50);
     assert_eq!(&bytes[80..84], &12u32.to_le_bytes());
-    for triangle in bytes[84..].chunks_exact(50) {
-        for coordinate in triangle[12..48].chunks_exact(4) {
-            let value = f32::from_le_bytes(coordinate.try_into().unwrap());
+    for triangle in bytes[84..].as_chunks::<50>().0 {
+        for coordinate in triangle[12..48].as_chunks::<4>().0 {
+            let value = f32::from_le_bytes(*coordinate);
             assert!(value == 0.0 || value == 5.0);
         }
     }
@@ -465,7 +465,7 @@ async fn a_silent_mock_printer_does_not_delay_fast_printer_requests() {
                 "/api/job" => serde_json::json!({"state":"Operational", "job":{"file":null}, "progress":{}}),
                 "/api/printer" => {
                     if seen.fetch_add(1, Ordering::SeqCst) + 1 == 2 { signal.notify_one(); }
-                    serde_json::json!({"state":{"text":"Operational", "flags":{"operational":true, "ready":true}}, "temperature":{}})
+                    serde_json::json!({"state":{"text":"Operational", "flags":{"operational":true, "printing":false, "paused":false, "pausing":false, "cancelling":false, "error":false, "ready":true, "closedOrError":false}}, "temperature":{}})
                 }
                 _ => serde_json::json!({}),
             };
@@ -507,9 +507,16 @@ async fn a_silent_mock_printer_does_not_delay_fast_printer_requests() {
     assert!(results
         .iter()
         .any(|c| c.name == "printer-1.status-1" && c.result == ResultKind::Broken));
-    assert!(results
-        .iter()
-        .any(|c| c.name == "printer-2.status-1" && c.result == ResultKind::Fine));
+    assert!(
+        results
+            .iter()
+            .any(|c| c.name == "printer-2.status-1" && c.result == ResultKind::Fine),
+        "{:?}",
+        results
+            .iter()
+            .map(|c| (&c.name, &c.sentence))
+            .collect::<Vec<_>>()
+    );
     let _ = done.send(());
     slow.await.unwrap();
     fast.abort();
