@@ -597,7 +597,7 @@ async fn a_part_that_later_leads_out_of_the_folder_is_not_read_or_queued() {
     let (status, body) = farm
         .send("POST", &format!("/api/v1/projects/{id}/queue"), json!({}))
         .await;
-    assert_eq!(status, StatusCode::The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.LICT, "{body}");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert!(farm
         .get("/api/v1/queue")
         .await
@@ -619,7 +619,7 @@ async fn without_a_projects_folder_no_file_is_read() {
         format!("/api/v1/projects/{id}/queue"),
     ] {
         let (status, body) = farm.send("POST", &path, json!({"file":file})).await;
-        assert_eq!(status, StatusCode::The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.LICT, "{path}: {body}");
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {body}");
         assert!(body["error"].as_str().unwrap().contains("[projects]"));
     }
     // A project that is already there can still be read, corrected and removed.
@@ -671,7 +671,7 @@ async fn removed_projects_make_room_and_reading_writes_nothing() {
     }
     let body = json!({"file":file});
     let (status, reply) = farm.send("POST", "/api/v1/projects", body.clone()).await;
-    assert_eq!(status, StatusCode::The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.LICT, "{reply}");
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     let gone = farm
         .send("DELETE", &format!("/api/v1/projects/{first}"), Value::Null)
         .await;
