@@ -3993,7 +3993,7 @@ dutchman-print queue plan
 dutchman-print queue plan --clear-minutes 10 --away 22:00-07:00 --suggest
 ```
 
-`queue plan` reads a snapshot without moving or starting jobs. `--clear-minutes`
+The queue command `plan` reads a snapshot without moving or starting jobs. `--clear-minutes`
 is the time to clear a bed, 0 to 1440 minutes (10 if you leave it out). `--json`
 prints the same report for scripts. Jobs whose Start was already tried are left
 out of the forecast.
