@@ -195,7 +195,6 @@ impl Fake {
             slicer_upload: Default::default(),
             printers: vec![self.printer(profile)],
             server: Default::default(),
-            access: Default::default(),
         }
     }
 }
