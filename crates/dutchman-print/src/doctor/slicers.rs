@@ -85,7 +85,7 @@ pub(super) async fn check(config: Option<&Config>, data: &Path, slice: bool) -> 
     versions.sort_by_key(|(i, _)| *i);
     checks.extend(versions.into_iter().map(|(_, c)| c));
     if !slice {
-        checks.push(Check::unknown("slicers.cube", "Local cube slicing was not requested.", "Run doctor --slice to test each printer's presets without uploading or starting anything."));
+        checks.push(Check::new("slicers.cube", Fine, "Slicing was not tried.", "Run doctor --slice to test each printer's presets without uploading or starting anything."));
     } else {
         let results = stream::iter(jobs.iter()).map(|(printer, slicer)| async move {
             let number = config.printers.iter().position(|p| std::ptr::eq(p, *printer)).map_or(0, |i| i + 1);
@@ -115,15 +115,7 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-async fn cube(
-    slicer: &crate::slicer::Config,
-    printer: &crate::config::Printer,
-    data: &Path,
-) -> Result<(), ()> {
-    if super::computer::privacy(data, "data").result == Broken {
-        return Err(());
-    }
-    let folder = data.join(format!("doctor-{}", crate::new_job_id().map_err(|_| ())?));
+fn private_folder() -> std::fs::DirBuilder {
     #[allow(unused_mut)]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -131,7 +123,22 @@ async fn cube(
         use std::os::unix::fs::DirBuilderExt as _;
         builder.mode(0o700);
     }
-    builder.create(&folder).map_err(|_| ())?;
+    builder
+}
+async fn cube(
+    slicer: &crate::slicer::Config,
+    printer: &crate::config::Printer,
+    data: &Path,
+) -> Result<(), ()> {
+    // Before the first print there is no data folder yet; slicing is asked for, so make it.
+    if !data.exists() {
+        let _ = private_folder().recursive(true).create(data);
+    }
+    if super::computer::privacy(data, "data").result == Broken {
+        return Err(());
+    }
+    let folder = data.join(format!("doctor-{}", crate::new_job_id().map_err(|_| ())?));
+    private_folder().create(&folder).map_err(|_| ())?;
     let scratch = Scratch(folder);
     let input = scratch.0.join("cube.stl");
     let mut options = std::fs::OpenOptions::new();

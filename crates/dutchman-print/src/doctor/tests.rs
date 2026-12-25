@@ -270,9 +270,23 @@ async fn printer_checks_cover_fine_broken_and_unavailable() {
     assert!(bad
         .iter()
         .any(|c| c.name.ends_with("status-1") && c.result == ResultKind::Broken));
-    assert!(bad
-        .iter()
-        .any(|c| c.name.ends_with("clock-difference") && c.result == ResultKind::LookAtThis));
+}
+
+#[tokio::test]
+async fn a_healthy_first_run_has_nothing_to_look_at_but_the_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, config) = config(dir.path());
+    let missing = dir.path().join("not-made-yet");
+    let mut checks = computer::check(&path, &missing).await;
+    checks.extend(printers::check(Some(&config)).await);
+    checks.extend(slicers::check(Some(&config), &missing, false).await);
+    // The time zone and, off Unix, file permissions depend on the computer.
+    checks.retain(|c| c.name != "computer.time-zone" && !c.name.ends_with("privacy"));
+    for check in &checks {
+        assert_eq!(check.result, ResultKind::Fine, "{}", check.name);
+    }
+    assert!(checks.iter().any(|c| c.name == "data-folder"));
+    assert!(!missing.exists());
 }
 
 async fn mock_service(body: &'static str) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {

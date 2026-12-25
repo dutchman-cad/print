@@ -175,7 +175,6 @@ async fn one(config: &Config, printer: &Printer, number: usize) -> (usize, Vec<C
             "Run config-check --slicer; check certificate trust and the configured printer kind.",
         )),
     }
-    checks.push(Check::unknown(format!("{prefix}.clock-difference"), "Printer clock comparison is not supported yet by the normalized status report.", "Compare the printer's clock with this computer and enable automatic time synchronization where available."));
     (number, checks)
 }
 
@@ -225,12 +224,6 @@ pub(super) async fn reads(
             advice,
         ));
     }
-    // A valid normalized reply establishes protocol compatibility, not physical identity.
-    checks.push(Check::unknown(
-        format!("{prefix}.machine-identity"),
-        "Independent machine model and serial verification is not supported yet.",
-        "Compare the configured kind and machine identity with the printer's own screen.",
-    ));
     checks
 }
 fn authentication(detail: &str) -> bool {

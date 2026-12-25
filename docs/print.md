@@ -59,19 +59,20 @@ Use `config-check --slicer` locally to identify a particular preset or file. Sli
 items follow that command's check order; they are labeled `slicer-item-1` onward.
 
 Doctor checks config validity and Unix private file modes, data folder access and
-available space (256 MiB minimum, not a slicing capacity estimate), a clock between
+available space (256 MiB minimum, not a slicing capacity estimate; a data folder that
+does not exist yet is fine, Print makes it when it is first needed), a clock between
 2024 and 2100, time zone availability, lock holders on Linux, files previously put
 aside as damaged, and the command's version. It makes no write probe. Off Unix,
 account access and free space need the operating system's tools. Linux lock checks
 only see the current process namespace and are a snapshot, never permission to
-remove a lock. The saved files are never opened or changed by doctor.
+remove a lock; one held by Dutchman Print itself is fine. The saved files are never opened or changed by doctor.
 
 Slicer checks use preparation's discovery and preset lookup, and start each
 configured executable with `--version` (CuraEngine: `help`), with a three-second
 limit and 64 KiB output cap. Only a short dotted version following a known product name is shown, after checking
 configured private values; other output is withheld because wrappers can print private
 paths. Unrecognized version formats need the slicer application. Only `--slice` creates
-private scratch folders under the existing `--data-dir`, slices a built-in 5 mm
+private scratch folders under `--data-dir`, which it makes if needed, slices a built-in 5 mm
 cube for each printer that needs slicing, and removes its scratch folders. Each
 cube has a one-minute limit; at most two slicers run at once. No output becomes a
 job, and none is uploaded. An interrupted run can leave a `doctor-<id>` scratch

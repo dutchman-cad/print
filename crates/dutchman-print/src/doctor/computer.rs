@@ -79,11 +79,25 @@ pub(super) async fn check(path: &Path, data: &Path) -> Vec<Check> {
     // No service state lock, preparation directory creation, or lock file opens.
     let mut checks = vec![
         privacy(path, "config-file.privacy"),
-        privacy(data, "data-folder.privacy"),
-        writable(data),
-        space(data),
         clock(std::time::SystemTime::now()),
     ];
+    // Only a folder that isn't there; one that can't be read is still reported below.
+    let new = std::fs::symlink_metadata(data)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if new {
+        checks.push(Check::new(
+            "data-folder",
+            Fine,
+            "The data folder does not exist yet; Print makes it when it is first needed.",
+            "If you have printed before, check that --data-dir names the folder you used then.",
+        ));
+    } else {
+        checks.extend([
+            privacy(data, "data-folder.privacy"),
+            writable(data),
+            space(data),
+        ]);
+    }
     let zone_known = std::env::var("TZ").is_ok_and(|z| {
         matches!(z.as_str(), "UTC" | "GMT" | "UTC0" | "GMT0")
             || (!z.is_empty()
@@ -110,6 +124,18 @@ pub(super) async fn check(path: &Path, data: &Path) -> Vec<Check> {
             "Set the operating system's time zone, then restart Print.",
         )
     });
+    checks.push(Check::new(
+        "computer.version",
+        Fine,
+        format!(
+            "This command is Dutchman Print {}.",
+            env!("CARGO_PKG_VERSION")
+        ),
+        "Include this version when reporting a problem.",
+    ));
+    if new {
+        return checks;
+    }
     let mut damaged = 0usize;
     let mut locks = Vec::new();
     let mut complete = false;
@@ -179,15 +205,6 @@ pub(super) async fn check(path: &Path, data: &Path) -> Vec<Check> {
             )
         });
     }
-    checks.push(Check::new(
-        "computer.version",
-        Fine,
-        format!(
-            "This command is Dutchman Print {}.",
-            env!("CARGO_PKG_VERSION")
-        ),
-        "Include this version when reporting a problem.",
-    ));
     checks
 }
 
@@ -295,10 +312,10 @@ fn lock_check(path: &Path, number: usize) -> Check {
                     let pid = words.get(4).and_then(|w| w.parse::<u32>().ok());
                     let command =
                         pid.and_then(|p| read(Path::new(&format!("/proc/{p}/comm")), 256).ok());
-                    let owner = if command
+                    let ours = command
                         .as_deref()
-                        .is_some_and(|c| c.trim() == "dutchman-print")
-                    {
+                        .is_some_and(|c| c.trim() == "dutchman-print");
+                    let owner = if ours {
                         let args = pid.and_then(|p| {
                             read(Path::new(&format!("/proc/{p}/cmdline")), 65536).ok()
                         });
@@ -311,7 +328,8 @@ fn lock_check(path: &Path, number: usize) -> Check {
                     } else {
                         "Another command holds this lock; its identity is unavailable.".to_owned()
                     };
-                    return Check::new(name, super::ResultKind::LookAtThis, owner,
+                    // Print holds its own locks while it works, so that alone is nothing to look at.
+                    return Check::new(name, if ours { Fine } else { super::ResultKind::LookAtThis }, owner,
                         "Do not delete a held lock; let that command finish, and keep the service available for Stop and Cancel.");
                 }
             }
