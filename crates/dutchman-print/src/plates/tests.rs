@@ -69,6 +69,23 @@ fn random_fixed_seed_layouts_stay_inside_and_apart() {
     }
 }
 #[test]
+fn preview_shows_the_front_of_the_bed_at_the_bottom() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut b = bed(30., 100.);
+    b.keep_out.push([0., 0., 30., 10.]);
+    let models = [rectangle(20., 20.)];
+    let layout = pack(&models, &b, &Settings::default()).unwrap();
+    let svg = temp.path().join("plate.svg");
+    preview(&svg, &models, &layout).unwrap();
+    let text = std::fs::read_to_string(svg).unwrap();
+    // SVG's Y grows downward, so an area at the front edge ends at the bottom, Y 100.
+    assert!(
+        text.contains("<rect x=\"0\" y=\"90\" width=\"30\" height=\"10\" fill=\"#fcc\""),
+        "{text}"
+    );
+    assert!(text.contains("5,88 25,88 25,68 5,68"), "{text}");
+}
+#[test]
 fn quarter_turn_keep_out_and_exact_fit() {
     let s = Settings {
         margin: 0.,

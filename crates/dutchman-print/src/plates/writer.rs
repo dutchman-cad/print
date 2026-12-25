@@ -136,15 +136,19 @@ pub fn preview(path: &Path, models: &[Model], layout: &Layout) -> Result<(), Str
     if ![left, front, width, depth].iter().all(|v| v.is_finite()) || width <= 0. || depth <= 0. {
         return Err(BAD_MODEL.into());
     }
+    // Seen from above with the front edge at the bottom, as a person stands at the printer.
+    let flip = |y: f64| front + back - y;
     let mut svg=format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\"><title>Plate: {width} by {depth} mm, {} parts</title><rect x=\"{left}\" y=\"{front}\" width=\"{width}\" height=\"{depth}\" fill=\"white\" stroke=\"black\"/>",left-10.,front-10.,width+20.,depth+20.,layout.parts);
-    svg.push_str(&format!("<text x=\"{left}\" y=\"{}\" font-size=\"4\">{width} x {depth} mm; {} parts; X right, Y down</text>",front-3.,layout.parts));
+    svg.push_str(&format!("<text x=\"{left}\" y=\"{}\" font-size=\"4\">{width} x {depth} mm; {} parts; front of the bed at the bottom</text>",front-3.,layout.parts));
     super::validate_keep_out(&layout.keep_out)?;
     for &[x0, y0, x1, y1] in &layout.keep_out {
+        let (y0, y1) = (flip(y1), flip(y0));
         svg.push_str(&format!("<rect x=\"{x0}\" y=\"{y0}\" width=\"{}\" height=\"{}\" fill=\"#fcc\" stroke=\"#900\"><title>Keep-out area</title></rect>",x1-x0,y1-y0));
     }
     for p in &layout.placements {
         let m = models.get(p.model).ok_or(BAD_MODEL)?;
         let [x, y, r, b] = p.rectangle;
+        let (y, b) = (flip(b), flip(y));
         let mut points = String::new();
         for &[a, b] in &m.footprint {
             budget(start)?;
@@ -155,7 +159,7 @@ pub fn preview(path: &Path, models: &[Model], layout: &Layout) -> Result<(), Str
                 _ => (b, -a),
             };
             let [tx, ty, _] = p.translation;
-            points.push_str(&format!("{},{} ", a + tx, b + ty));
+            points.push_str(&format!("{},{} ", a + tx, flip(b + ty)));
         }
         let name = escape(&m.name);
         svg.push_str(&format!("<rect x=\"{x}\" y=\"{y}\" width=\"{}\" height=\"{}\" fill=\"none\" stroke=\"#777\" stroke-dasharray=\"1 1\"/><polygon points=\"{points}\" fill=\"#cde\" stroke=\"#246\"><title>{name}: {} x {} mm</title></polygon><text x=\"{x}\" y=\"{}\" font-size=\"3\">{name}</text>",r-x,b-y,r-x,b-y,y+3.));

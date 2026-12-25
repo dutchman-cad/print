@@ -4032,8 +4032,8 @@ base materials, and material color groups are retained. Other extensions, textur
 external model files, forward component references, and slicer project 3MFs with their
 own settings are not supported yet: export a plain core 3MF or STL. Already sliced
 G-code, binary G-code, and sliced 3MF cannot be multiplied or combined; use the original
-models. Preview is a top view with millimeter bed dimensions, footprints, brim boxes,
-and names. It creates a new private SVG and refuses an existing output path.
+models. Preview is a top view, with the front of the bed at the bottom, showing millimeter bed
+dimensions, footprints, brim boxes, and names. It creates a new private SVG and refuses an existing output path.
 
 `prepare` returns a JSON job with `estimate.parts`, a count note, and the estimate for
 **the entire plate**. The simulator's estimate remains a demo based on file size; it is
