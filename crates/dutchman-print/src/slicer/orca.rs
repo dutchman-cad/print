@@ -26,6 +26,10 @@ pub(super) fn is_model(preset: &Value) -> bool {
 /// Adds the extruder reset that OrcaSlicer demands at each layer with relative extrusion, when a
 /// complete printer preset has none. Its command line refuses its own Bambu Lab A1 preset without
 /// it. With relative extrusion the command moves nothing. Returns whether the preset changed.
+///
+/// A preset that does not state the key gets it too. That takes nothing from a 3MF project with
+/// G-code of its own: the printer preset replaces all of the project's printer settings, and a key
+/// that it does not state counts as empty. OrcaSlicer 2.3.0 refused such a project without this.
 pub(super) fn reset_each_layer(preset: &mut Map<String, Value>) -> bool {
     // Only a complete printer preset names its G-code flavor.
     if !preset.contains_key("gcode_flavor") {
@@ -65,10 +69,12 @@ pub(super) fn never_started(out: &str, err: &str) -> bool {
     out.trim().is_empty() && err.trim_start().starts_with("bwrap: ")
 }
 
-const BED: &str = "No part fits completely inside the print volume. Choose a smaller model, or a printer profile for a larger printer. In a project with several plates, delete the empty plates.";
+const BED: &str = "No part fits completely inside the print volume. Choose a smaller model, or a printer profile for a larger printer. In a project with several plates, delete the plates whose parts do not fit.";
 const PAIR: &str = "The print profile is not made for this printer profile. Choose one that is; `dutchman-print profiles --kind print` lists the names.";
 const START: &str = "Flatpak could not start OrcaSlicer. Prepare the job again.";
 const RESET_NEEDED: &str = "OrcaSlicer needs G92 E0 in the printer profile's before-layer-change G-code. Add it in OrcaSlicer and save the profile.";
+const EMPTY: &str =
+    "This file has no part to print. Add one, or switch one on, and save the file again.";
 const FOLDER: &str = "OrcaSlicer cannot read the job folder. A Flatpak sees your home folder but not the system's temporary folder: set --data-dir to a folder in your home folder.";
 
 /// What a refusal means and what to do next, for the refusals that were seen.
@@ -81,6 +87,8 @@ pub(super) fn advice(out: &str, err: &str) -> Option<&'static str> {
         Some(FOLDER)
     } else if says("no object is fully inside the print volume") {
         Some(BED)
+    } else if says("couldn't be read because it's empty") {
+        Some(EMPTY)
     } else if says("process not compatible with printer") {
         Some(PAIR)
     } else if says("Relative extruder addressing requires resetting") {
@@ -93,7 +101,7 @@ pub(super) fn advice(out: &str, err: &str) -> Option<&'static str> {
 /// The advice inside a slicer error, which has no profile name and no path. A real printer's
 /// refusal shows only this part of the error.
 pub(crate) fn public(error: &str) -> Option<&'static str> {
-    [BED, PAIR, START, RESET_NEEDED, FOLDER]
+    [BED, PAIR, START, RESET_NEEDED, FOLDER, EMPTY]
         .into_iter()
         .find(|advice| error.contains(advice))
 }
@@ -167,6 +175,11 @@ mod tests {
                 "OrcaSlicer needs G92 E0",
             ),
             ("", "No such file: /x/input.3mf", "OrcaSlicer cannot read"),
+            (
+                "/x/input.3mf: The supplied file couldn't be read because it's empty",
+                "",
+                "This file has no part",
+            ),
             ("", "bwrap: Can't get type of source /x", "Flatpak could not"),
         ] {
             let advice = advice(out, err).unwrap();
