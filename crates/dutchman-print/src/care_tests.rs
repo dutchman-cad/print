@@ -257,6 +257,30 @@ async fn list_after_damage(root: &Path) -> bool {
     list(root, false).await.unwrap().warning.is_some()
 }
 #[tokio::test]
+async fn care_due_names_never_wait_for_history() {
+    let root = dir();
+    let mut due = request("Oil the rods");
+    due.hours = Some(1.0);
+    add(root.path(), due).await.unwrap();
+    let mut state = load(root.path()).await.unwrap();
+    for task in &mut state.tasks {
+        state
+            .totals
+            .entry(task.printer.clone())
+            .or_default()
+            .seconds = 7200;
+    }
+    save(root.path(), &state).await.unwrap();
+    let _held = crate::history::lock(root.path()).await.unwrap();
+    let names = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        due_names(root.path()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(names.values().flatten().count(), 1);
+}
+#[tokio::test]
 async fn care_two_writers_keep_both_changes() {
     let root = dir();
     let (a, b) = tokio::join!(

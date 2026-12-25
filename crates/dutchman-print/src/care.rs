@@ -526,9 +526,11 @@ pub async fn due_names(root: &Path) -> BTreeMap<String, Vec<String>> {
     {
         return BTreeMap::new();
     }
+    // Printer lists ask every few seconds, so this never reads or locks history: `observe`
+    // counts each finished print, and catches up on any it missed.
     let result = async {
-        let (_history, _care, state) = current(root).await?;
-        entries(&state, OffsetDateTime::now_utc(), true)
+        let _care = lock(root).await?;
+        entries(&load(root).await?, OffsetDateTime::now_utc(), true)
     }
     .await;
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
