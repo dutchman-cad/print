@@ -19,6 +19,12 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
+| `GET /api/v1/spools` | No query fields | 200, spool report |
+| `POST /api/v1/spools` | `{"name":"Black PLA","material":"PLA","color":"Black","left":750}` | 201, spool report |
+| `POST /api/v1/spools/{id}/set` | `{"left":180.5}` | 200, spool report |
+| `POST /api/v1/spools/{id}/load` | `{"printer":"workbench","slot":0}` | 200, spool report |
+| `POST /api/v1/spools/unload` | `{"printer":"workbench","slot":0}` | 200, spool report |
+| `DELETE /api/v1/spools/{id}` | No query fields | 200, spool report |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -583,6 +589,8 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `seconds` | nonnegative integer | Optional estimated print time in seconds |
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
+| `filaments` | array | Optional, at most 16 per-slot comment estimates: `slot` (0–15), `filament_g` (number or null), `material` (string or null) |
+| `spools` | array | Optional, at most 16 preparation-time bindings: `spool` (ID), `slot` (0–15), `required_tenths` (integer or null), `note` (string or null). Notes also appear in `estimate.note` |
 | `layers` | nonnegative integer | Optional layer count |
 | `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, a 3MF whose objects start at different heights, a project with parts off the bed, any file for a printer with a `build_volume` setting, an OrcaSlicer project with several plates, and one that OrcaSlicer counts as saved by a newer version. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
@@ -738,6 +746,7 @@ For example, plain-text `history` output for two unresolved records is:
 | `started_at` | string or null | UTC RFC 3339 Start-attempt time; null if never attempted |
 | `ended_at` | string | UTC RFC 3339 terminal observation or bed acknowledgement time |
 | `duration_seconds` | nonnegative integer or null | Wall-clock duration, including pauses; null without a start |
+| `progress` | number | Optional last observed progress fraction, 0–1, for partial filament accounting; omitted if unknown |
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
@@ -767,13 +776,63 @@ from older safety files on startup. History disk writes hold no machine safety l
 calls the backend first and withdraws clearance even if the backend reports an error.
 No external printer jobs are added to history.
 
-The private `history.jsonl` retains the newest 10,000 records including acknowledgements,
+The private `history.jsonl` retains up to the newest 10,000 records including acknowledgements,
+rotating sooner at 15 MiB. Complete lines are capped at 32 KiB for multi-slot estimates,
 independently of the one-hour job-file retention. It appends complete lines and syncs them;
 rotation syncs an atomic replacement. A torn final line is skipped on read and repaired
 before append. Complete corrupt lines produce a storage error. Labels contain at most
 256 bytes, omit local directories, and redact URLs; credentials, backend addresses,
 confirmation values, previews, and file contents are never serialized. See
 [Print history](print.md#print-history) for storage and automatic lock release after a crash.
+
+## Filament spool records
+
+These routes have the ordinary authentication, origin, HEAD, and no-store rules. JSON
+mutation bodies are capped at 4 KiB; unknown or duplicate JSON fields and any query fields
+are refused. `color` is optional; `slot` defaults to 0. All other listed body fields are
+required. `left` is grams, 0–1,000,000, with at most one decimal place; internal and report
+weights are integer tenths. Slots are zero-based, 0–15. Names, materials, colors, and printer
+IDs are nonempty plain text of at most 256 bytes. Printer IDs here identify local records;
+these routes never read or command a printer and need no machine confirmation.
+
+Every success returns the complete spool report. Two spools may share a name; IDs decide.
+Loading moves a spool from its former slot and replaces the record for the target slot.
+Unloading an empty slot succeeds. Removing a loaded spool also unloads it.
+
+| Spool report field | Type | Meaning |
+|---|---|---|
+| `spools` | array | At most 1,000 spool objects |
+| `warnings` | array of strings | Damaged storage, unavailable history, or accounting-cap guidance |
+
+| Spool field | Type | Meaning |
+|---|---|---|
+| `id` | string | Generated 32-character lowercase hexadecimal ID |
+| `name` | string | Person's display label, not unique |
+| `material` | string | Person's material label, compared without ASCII case distinctions |
+| `color` | string or null | Person's optional color label |
+| `left_tenths` | nonnegative integer | Remaining tenths of a gram |
+| `loaded` | object or null | `printer` (string) and `slot` (integer 0–15) |
+| `estimated` | boolean | A partial print has been deducted since the last manual set |
+| `unaccounted_jobs` | array of strings | Bound finished-job IDs with unknown outcome, weight, or progress; nothing deducted |
+
+Preparation adds advisory shortage and material notes to the existing `estimate.note`, and
+captures the bindings in `estimate.spools`. Unknown weight or no loaded spool adds no shortage
+note. Notes never refuse or alter a job. Prepare again after changing loaded spools. The
+history estimate retains the binding; its duplicated advisory text is omitted. `done` uses
+full weight; `stopped`, `cancelled`, and `failed` use last progress and mark `estimated`.
+Unknown outcomes subtract nothing and populate `unaccounted_jobs`. Jobs never attempted
+subtract nothing. Fractions round to a tenth of a gram; subtraction stops at zero.
+
+Accounting replays retained history during service polling and spool requests. Weights and
+counted IDs are synced atomically under a separate process lock. Restarts and repeated reads
+never deduct a bound job twice. At 20,000 remembered job IDs accounting stops with a warning
+rather than forgetting IDs. Restore unavailable storage before history rotates; after a long
+gap check balances by hand. `set` replaces a balance and clears its estimate flag and
+unaccounted-job list; it retains counted IDs. Unknown fields in saved spool files are ignored. Spool storage errors never block printer actions,
+service initialization, or history. Damaged or oversized (over 4 MiB) files are kept aside as
+`spools.damaged-ID.json`, reported, and tracking continues empty.
+
+Local record refusal messages are listed in the [Not-sent message inventory](#not-sent-message-inventory).
 
 ## Confirmation for machine actions
 
@@ -1458,6 +1517,22 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
 
+#### Local spool record refusals
+
+These messages concern local records and do not carry `sent: false` (no machine
+action was requested):
+
+| Message | What to do |
+|---|---|
+| `Use a weight from 0 to 1000000 grams, with at most one decimal place.` | Supply a supported weight |
+| `Use nonempty spool names, materials, colors and printer IDs of at most 256 bytes, without control characters.` | Correct the text |
+| `Use a filament slot from 0 to 15.` | Supply a supported slot |
+| `Spool not found. Run spool list and use its ID.` | List spools again |
+| `Spool records are busy. Try the spool command again.` | Retry the local record operation |
+| `Spool records are full. Remove an unused spool first.` | Free a spool record |
+| `Spool routes take no query fields. Use the JSON request fields.` | Drop the query fields |
+| Cannot update spools.json. Check the private data folder's permissions, free space and file contents; printer controls are unaffected. | Restore writable private spool storage |
+
 <!-- not-sent-boundaries
 backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
@@ -1765,6 +1840,13 @@ sliced_model.rs 22394b67cb11d4a43d22bb72f300906983bcc584ecdb808af6f93ef140146a50
 sliced_model.rs c132f48e6b233a7e1e2d5b3a8ba56266f09cd1ec749b9bce0db295d1f4ffff3d
 sliced_model.rs d61962b1a7a9fd18a1fe8d231f577d1e72b451642d236f5b8cc80b5f548368a8
 snapmaker.rs 9432aca305390d9637a2f85055d432d5e23630e9d75a90cffedb8149a0ebccde
+spools.rs 2b4d4a575f775769ebe2d1aa161678767582d067b722f27d709d7104e8d95e2a
+spools.rs 66c3f9e26229b0b5d7c1c1c13a17e5f8aed245fe053fb8c6bd2fe8dbe29a7cb5
+spools.rs 6a1afd8c1426aeb70d8d18b844b42980eb5840ac1108e004508317abd8211750
+spools.rs ab2a382975d336948939725e0418bbb4699aa695a4aeaf5dd53bad0c8d38bc4e
+spools.rs d3de2151003bda2dff474246d6b4db09dbb84d4f40e0bc1e5b73832db8a9745b
+spools.rs dce52f5e7c89691c99702f4f018ba37052fe372edf24ecfe5b3d064cd0547ea9
+spools.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 stop_deadline.rs 5c1f21e548c74cf4c263bd2cf558acff431b5b42dfed09854649161c73a41f2d
 stop_deadline.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db
 stop_deadline.rs 78b927770f3feb341539e1503efd76ff5827cb3a48c18af2661dc1560247e0f3

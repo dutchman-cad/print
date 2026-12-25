@@ -310,6 +310,7 @@ fn parse(text: &str) -> Estimate {
             _ => (),
         }
     }
+    crate::spools::comments(text, &mut estimate);
     estimate
 }
 fn numbers(text: &str) -> Option<f64> {

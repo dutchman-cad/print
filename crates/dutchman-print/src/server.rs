@@ -315,6 +315,28 @@ pub fn router_with_shutdown(
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
         .route("/api/v1/printers/{id}/check", get(checklist))
+        .route(
+            "/api/v1/spools",
+            get(spool_routes::list)
+                .post(spool_routes::add)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/{id}/set",
+            post(spool_routes::set).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/{id}/load",
+            post(spool_routes::load).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/unload",
+            post(spool_routes::unload).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/{id}",
+            axum::routing::delete(spool_routes::remove),
+        )
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -2207,3 +2229,6 @@ async fn error_reply_bounds_and_delivery_markers() {
         }
     }
 }
+
+#[path = "spool_routes.rs"]
+mod spool_routes;

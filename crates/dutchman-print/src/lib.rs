@@ -74,6 +74,7 @@ mod sliced_model;
 pub mod slicer;
 pub mod slicer_upload;
 pub mod snapmaker;
+pub mod spools;
 mod status_detail;
 mod thumbnail;
 pub mod upload;

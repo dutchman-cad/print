@@ -53,6 +53,8 @@ struct StopReceipt {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Review {
+    #[serde(default)]
+    spools: Vec<crate::spools::Usage>,
     printer: String,
     path: std::path::PathBuf,
     hash: String,
@@ -660,12 +662,27 @@ impl Safety {
             let stopping = self.stop_in_flight(&record.printer);
             (record, stopping)
         };
+        if let Some(progress) = job
+            .progress
+            .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
+        {
+            record.progress = Some(progress);
+        }
         let terminal = match job.state {
             JobState::Done => "done",
             JobState::Cancelled => "cancelled",
             JobState::Failed => "failed",
             JobState::Ended => "ended",
-            _ => return Ok(()),
+            _ => {
+                let mut records = self.history_pending.records.lock().await;
+                if let Some(pending) = records.get_mut(&job.id) {
+                    if pending.progress != record.progress {
+                        pending.progress = record.progress;
+                        self.checkpoint_history(&records);
+                    }
+                }
+                return Ok(());
+            }
         };
         if lost && stopping {
             return Ok(());
@@ -898,6 +915,12 @@ impl Safety {
         });
     }
     // History reads must not delay the existing bed-clear polling cadence.
+    async fn spool_notes(&self, job: &mut Job) {
+        if let Some(review) = self.state.lock().await.reviews.get(&job.id) {
+            job.estimate.spools = review.spools.clone();
+            crate::spools::append_notes(&mut job.estimate);
+        }
+    }
     fn monitor_history(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let interval = self.interval;
@@ -907,6 +930,14 @@ impl Safety {
                 let Some(safety) = weak.upgrade() else { break };
                 // Failures are logged where they happen, once per change.
                 let _ = safety.poll_history(false).await;
+                if let Some(root) = &safety.history_root {
+                    if crate::spools::change(root, crate::spools::Change::List)
+                        .await
+                        .is_err()
+                    {
+                        log_line!("Cannot update spool accounting. Run spool list to check it; printer controls are unaffected.");
+                    }
+                }
             }
         });
     }
@@ -1267,6 +1298,7 @@ impl Backend for Safety {
             self.checkpoint(&state).await?;
             drop(state);
             self.queue_history(HistoryTask::Clear(crate::history::Record {
+                progress: None,
                 printer: id.into(),
                 printer_kind: self.inner.printer_kind(id).into(),
                 job_id: None,
@@ -1292,7 +1324,10 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
-            let estimate = self.inner.prepare(id, path, printer, options).await?;
+            let mut estimate = self.inner.prepare(id, path, printer, options).await?;
+            if let Some(root) = &self.history_root {
+                crate::spools::review(root, printer, &mut estimate).await;
+            }
             let record = if self.history_root.is_some() {
                 let record = async {
                     let name = crate::history::label(&self.inner.job(id).await?.name);
@@ -1310,6 +1345,7 @@ impl Backend for Safety {
                         ),
                     };
                     Ok::<_, Error>(crate::history::Record {
+                        progress: None,
                         printer: printer.into(),
                         printer_kind: self.inner.printer_kind(printer).into(),
                         job_id: Some(id.into()),
@@ -1321,7 +1357,7 @@ impl Backend for Safety {
                         started_at: None,
                         ended_at: String::new(),
                         duration_seconds: None,
-                        estimate: Some(estimate.clone()),
+                        estimate: Some(crate::spools::history_estimate(&estimate)),
                     })
                 }
                 .await;
@@ -1339,6 +1375,7 @@ impl Backend for Safety {
             state.reviews.insert(
                 id.into(),
                 Review {
+                    spools: estimate.spools.clone(),
                     printer: printer.into(),
                     path: path.into(),
                     hash: digest,
@@ -1700,14 +1737,21 @@ impl Backend for Safety {
         self.inner.job_summaries(ids)
     }
     fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
-        self.inner.waiting_jobs(ids)
+        Box::pin(async move {
+            let mut jobs = self.inner.waiting_jobs(ids).await?;
+            for job in jobs.values_mut() {
+                self.spool_notes(job).await;
+            }
+            Ok(jobs)
+        })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         self.inner.job_printer(id)
     }
     fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
-            let job = self.inner.job(id).await?;
+            let mut job = self.inner.job(id).await?;
+            self.spool_notes(&mut job).await;
             if matches!(job.state, JobState::Printing | JobState::Paused)
                 && self.stops.lock().await.contains_key(id)
             {
@@ -2305,6 +2349,7 @@ mod tests {
 
     fn pending_record(printer: &str, id: &str, started: bool) -> crate::history::Record {
         crate::history::Record {
+            progress: None,
             printer: printer.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.into()),
@@ -3273,6 +3318,7 @@ mod tests {
         safety.record_job(&job, None).await.unwrap();
         let safety = safety.with_history(dir.path().to_path_buf());
         let record = crate::history::Record {
+            progress: None,
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: None,
@@ -4392,6 +4438,7 @@ mod tests {
             .unwrap();
         let safety = safety.with_history(dir.path().join("history"));
         let record = crate::history::Record {
+            progress: None,
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: Some("job0".into()),

@@ -577,6 +577,8 @@ impl Backend for Simulated {
                     .map_err(|_| Error::Failed("Cannot read the 3MF file.".into()))?
                     .len();
                 Estimate {
+                    filaments: Vec::new(),
+                    spools: Vec::new(),
                     seconds: Some(60 + size / 1024),
                     filament_mm: Some(size as f64 / 10.0),
                     filament_g: Some(size as f64 / 1000.0),
@@ -835,6 +837,8 @@ pub(crate) mod coverage_tests {
                 name: "Part".into(),
                 state: JobState::Ready,
                 estimate: Estimate {
+                    filaments: Vec::new(),
+                    spools: Vec::new(),
                     seconds: Some(60),
                     filament_mm: None,
                     filament_g: None,

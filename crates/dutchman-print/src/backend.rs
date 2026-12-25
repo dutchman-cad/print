@@ -215,6 +215,10 @@ impl Options {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Estimate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filaments: Vec<crate::spools::Filament>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spools: Vec<crate::spools::Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]

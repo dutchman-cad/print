@@ -17,6 +17,8 @@ Not released yet. Tested against simulated printers.
   Only one Start per printer runs at a time; Stop never waits for it.
 - Watch the whole farm in a browser on a phone, a tablet, or a wide screen: the read-only
   [farm page](docs/print.md#farm-page) shows printers, progress, the queue, and recent history.
+- Track [filament left](docs/print.md#filament-left) on person-maintained spools and printer slots;
+  reviews warn about shortages and material differences, and finished history deducts use once.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.

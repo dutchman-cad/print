@@ -761,6 +761,71 @@ Print was tried with PrusaSlicer 2.9.8 (the Linux Flatpak). To repeat that with 
 `scripts/try-real-prusaslicer.sh <dutchman-print program>` from the source folder. It uses invented
 shapes, its own data folder, and simulated printers.
 
+## Filament left
+
+`spool` is an opt-in record you keep yourself. It measures nothing on a printer and sends
+no printer command. Use the same `--data-dir` as your service or standalone print commands.
+No configuration key is needed. `list`, `add`, `set`, `load`, `unload`, and `remove` all
+accept `--json`, including after the subcommand. JSON success is an object with `spools`
+and `warnings`; the ordinary command line JSON errors and exit codes apply.
+
+```sh
+dutchman-print --data-dir private-jobs spool add --name 'Black PLA' --material PLA --color Black --left 750
+dutchman-print --data-dir private-jobs spool list --json
+dutchman-print --data-dir private-jobs spool set SPOOL_ID --left 180.5
+dutchman-print --data-dir private-jobs spool load SPOOL_ID --printer workbench --slot 0
+dutchman-print --data-dir private-jobs spool unload --printer workbench --slot 0
+dutchman-print --data-dir private-jobs spool remove SPOOL_ID
+```
+
+`--left` is grams, from 0 to 1,000,000 with at most one decimal place. Stored and reported
+`left_tenths` is an integer in tenths of a gram. Names may repeat; use the generated ID.
+`--name`, `--material`, and optional `--color` are plain text, at most 256 bytes.
+`--printer` identifies a local record; loading does not check or contact that printer.
+`--slot` defaults to 0 and accepts 0–15. A spool occupies one slot on one printer; loading
+another spool in that slot replaces its record. Unloading and removing stop no print.
+
+Preparation compares the estimated weight and material with the recorded loaded spools.
+For example, a review says: This print needs 212 g. The spool "Black PLA" has about 180 g
+left. Change the spool or be ready to add filament. Different materials also get a note.
+These appear in `estimate.note`, in job JSON and the command line review. They never
+refuse preparation or change the file, readiness checks, confirmation, or Start.
+Just enough filament produces no shortage note. Unknown weight and no spool produce no
+shortage note. Estimates still display unavailable weight as before.
+
+Slots match the zero-based order of `filament used [g]` comma-separated values and
+`filament_type` semicolon- or comma-separated values in the bounded slicer comments.
+There are at most 16 slots. With only a total weight, Print can compare a single loaded
+spool in slot 0; distributing a total across several filaments is not supported yet.
+The spool IDs are captured when the job is prepared and retained in its review and history.
+After changing loaded spools, prepare and review the job again. A spool unloaded afterward
+can still receive its already prepared job's deduction; removing it discards that record.
+
+The service accounts for finished jobs during history polling; `spool list` and other spool
+commands/routes also replay retained history. A `done` job uses its full estimated weight.
+Stopped, cancelled and failed jobs use the last known progress fraction, rounded to a tenth
+of a gram, and mark the remaining amount as an estimate. This is not a measurement:
+progress may measure time rather than filament. An unknown outcome, missing weight, or
+missing progress deducts nothing; `unaccounted_jobs` and text output say to check the spool.
+`spool set` records a measured balance and clears those warnings and the partial-print flag.
+Weights never go below zero. Check and set the balance if the spool ran out or was changed
+mid-print. Jobs never started consume nothing. Jobs prepared before spool tracking have no
+spool binding and are not backfilled.
+
+Private `spools.json` holds at most 1,000 spools in 4 MiB. Updates use a separate
+operating-system lock (`spools.lock`), private synced replacement, and remembered job IDs
+in the same replacement as weight changes. Concurrent services and commands cannot lose
+one another's edits or deduct a job twice, including a restart between finish and accounting.
+The ID ledger retains at most 20,000 jobs without eviction. At that cap accounting stops
+with a warning; keep a backup and maintain balances manually. History rotation can remove
+old jobs before accounting if spool storage stays unavailable; restore it promptly and
+check balances by hand after a long gap. Spool storage never holds a machine-control lock.
+
+A damaged or oversized file is kept as `spools.damaged-ID.json` and tracking continues empty
+with a warning. Restore a valid backup or add the spools again. If the file cannot be kept
+aside, spool operations report a storage error and preparation goes on without spools.
+Printing, Stop, Cancel, and history remain available. Back up this file with your data folder.
+
 ### Preset names
 
 `dutchman-print profiles` lists the printer, print and filament preset names of each
@@ -1017,7 +1082,7 @@ the same array as `GET /api/v1/printers`. The CLI calls the backend directly; no
 
 JSON output has exactly one document on stdout, including failures. This applies to
 `printers`, `profiles`, `find`, `history` (including `--summary`), `check`, `fingerprint`, and every
-`queue` subcommand with `--json`, and always to `print`, `status`, `cancel`, `stop`, `pause`, and
+`queue` and `spool` subcommand with `--json`, and always to `print`, `status`, `cancel`, `stop`, `pause`, and
 `resume`. Successful responses retain their command-specific fields. Failures return
 a JSON object with a required `error` string and optional `sent` boolean, whose only
 value is `false`; diagnostics, usage, progress, and confirmation hints go to stderr.
@@ -1650,7 +1715,9 @@ one, so old safety snapshots cannot resurrect finished jobs.
 A damaged pending file is copied to `history-pending.damaged.json` when possible, and the
 service starts without it. A failed copy is logged. Neither blocks printer actions.
 
-The JSON Lines journal retains the newest **10,000 records**, including acknowledgements.
+The JSON Lines journal retains up to the newest **10,000 records**, including acknowledgements,
+rotating sooner at 15 MiB when records hold several filament estimates. Each line is capped
+at 32 KiB.
 Writes append a complete line and sync it to disk. A torn final line is ignored on read
 and removed before the next append. Rotation writes and syncs a replacement before an
 atomic rename, preserving earlier complete lines if interrupted. An operating-system lock

@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Keep local records of filament left on spools; contacts no printer.
+    Spool(spool_cli::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -388,7 +390,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "check" | "config-check" | "find" | "history" | "printers" | "profiles"
-                | "fingerprint" | "queue",
+                | "fingerprint" | "queue" | "spool",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -396,6 +398,12 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
     false
 }
 async fn run(args: Args) -> Result<(), CliError> {
+    if let Command::Spool(flags) = args.command {
+        let data = args
+            .data_dir
+            .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+        return spool_cli::run(flags, &data).await;
+    }
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
@@ -989,6 +997,7 @@ async fn command(
             Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
+            | Command::Spool(_)
             | Command::Queue(_)
             | Command::Jobs(_)
             | Command::Printers { .. }
@@ -1820,3 +1829,5 @@ mod docs_examples;
 
 #[cfg(test)]
 mod shutdown_real_stop;
+
+mod spool_cli;
