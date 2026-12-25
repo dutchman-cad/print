@@ -28,7 +28,9 @@ fn one_unit_and_external_spool_with_unknown_values() {
     assert_eq!(slots[0].active, Some(true));
     assert_eq!(slots[1].active, Some(false));
     assert_eq!(slots[2].empty, Some(true));
-    assert!(slots.iter().all(|s| s.source.contains("not confirmed on a real printer")));
+    assert!(slots
+        .iter()
+        .all(|s| s.source.contains("not confirmed on a real printer")));
     let mut cache = BambuSlots::default();
     update(
         &mut cache,
