@@ -99,9 +99,12 @@ pub(super) async fn run(
     let path = request.uri().path().to_owned();
     let rule = access::requirement(request.method().as_str(), &path);
     if !slicer_key
-        && !rule.map_or(principal.role == access::Role::Operate, |rule| {
-            access::allows(principal.role, rule, principal.view_may_stop)
-        })
+        // A route without a rule has no printer check either, so a login limited to some
+        // printers never gets it.
+        && !rule.map_or(
+            principal.role == access::Role::Operate && principal.printers.is_none(),
+            |rule| access::allows(principal.role, rule, principal.view_may_stop),
+        )
     {
         return refused();
     }

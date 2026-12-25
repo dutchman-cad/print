@@ -4021,7 +4021,7 @@ Cancel. It is off by default. Enable it for a supervised wall screen when the pe
 the printer must be able to end a dangerous print; a read-only screen would otherwise have
 no machine controls. The same fresh confirmation and reconciliation checks still apply.
 Queue and view logins cannot obtain a Start review or acknowledge a bed. There is no new
-settings route. A role refusal is HTTP 403, `Nothing was sent.`, with `sent: false`.
+settings route. A role refusal is HTTP 403, starts with `Nothing was sent.` and has `sent: false`.
 
 Each `[[access]]` needs a unique plain name (1–64 ASCII letters, digits, dots, underscores or
 hyphens), a `role`, and exactly one of `password_file` or `password_hash`. At most 64 entries

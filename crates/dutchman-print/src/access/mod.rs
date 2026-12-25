@@ -14,7 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const REFUSAL: &str = "Nothing was sent.";
+pub const REFUSAL: &str =
+    "Nothing was sent. This login may not do that; ask the person who runs Print for access.";
 const MAX_ENTRIES: usize = 64;
 #[derive(Clone, Copy, Debug, Deserialize, clap::ValueEnum, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

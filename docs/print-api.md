@@ -1129,9 +1129,9 @@ Messages are unchanged. `{name}` placeholders below are runtime substitutions.
 
 | Message or template | Delivery |
 |---|---|
-| Nothing was sent. | Not sent; HTTP 403 for a role refusal. |
-| Cannot read the access password. Use a private regular UTF-8 file containing 1 to 1024 bytes, or a supported password hash. | Not sent; fix the private password source before starting the service. |
-| Not found. List the resources available to this login. | Not sent; HTTP 404 for an absent or hidden resource. |
+| Nothing was sent. This login may not do that; ask the person who runs Print for access. | Nothing was sent |
+| Cannot read the access password. Use a private regular UTF-8 file containing 1 to 1024 bytes, or a supported password hash. | Nothing was sent |
+| Not found. List the resources available to this login. | Nothing was sent |
 
 #### Something may have been sent: check the printer
 
@@ -2111,8 +2111,8 @@ password remains unrestricted operate access. See [Who may do what](print.md#who
 
 The exhaustive method/path policy lives in `src/access/policy.rs`; a test compares it with
 the server's route declarations. Health GET remains public. Unknown future routes fail
-closed for restricted roles. Role refusals return HTTP 403 with `error: "Nothing was sent."`
-and `sent: false`; no challenge or machine action is issued. Printer restrictions apply to
+closed for restricted roles and for logins limited to some printers. Role refusals return
+HTTP 403 with an `error` that starts with "Nothing was sent." and `sent: false`; no challenge or machine action is issued. Printer restrictions apply to
 lists and aggregate history before counting or pagination, and to job/preview/queue reads,
 uploads, confirmations and mutations. An out-of-scope resource returns the same generic 404
 as an absent resource. Limited logins cannot target `any` in the queue. Their queue reasons

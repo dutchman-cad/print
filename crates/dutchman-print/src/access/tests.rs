@@ -180,6 +180,15 @@ async fn printer_limits_hide_lists_reads_and_encoded_ids() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+#[tokio::test]
+async fn a_route_without_a_rule_is_refused_to_a_login_limited_to_some_printers() {
+    let root = tempfile::tempdir().unwrap();
+    for limited in [true, false] {
+        let (router, _, _) = setup(root.path(), Role::Operate, limited, false);
+        let (_, body) = request(router, "GET", "/api/v1/not-in-the-table", "").await;
+        assert_eq!(body.contains(REFUSAL), limited, "{body}");
+    }
+}
 #[test]
 fn password_hashes_are_salted_checked_and_bounded() {
     let first = password::hash("synthetic-password").unwrap();
