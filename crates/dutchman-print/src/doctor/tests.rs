@@ -467,6 +467,7 @@ async fn a_silent_mock_printer_does_not_delay_fast_printer_requests() {
                     if seen.fetch_add(1, Ordering::SeqCst) + 1 == 2 { signal.notify_one(); }
                     serde_json::json!({"state":{"text":"Operational", "flags":{"operational":true, "printing":false, "paused":false, "pausing":false, "cancelling":false, "error":false, "ready":true, "closedOrError":false}}, "temperature":{}})
                 }
+                "/api/files" => serde_json::json!({"files":[]}),
                 _ => serde_json::json!({}),
             };
             axum::Json(value)
