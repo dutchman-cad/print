@@ -4028,7 +4028,7 @@ A slow watch or broken output pipe does not stop the service or block Stop or Ca
 | Arrows, Tab, Shift+Tab | Choose the next or previous printer, wrapping across pages |
 | Enter | Toggle details: reported temperatures, file, layers, slots, notes, last error, and backend detail |
 | `?` | Toggle help |
-| `s` | Show the selected printer's exact `dutchman-print stop` command, including explicit global config/data paths, for a POSIX shell in another window. Backslash-newline continues long commands. Confirm there; this key sends nothing |
+| `s` | Show the selected printer's exact `stop` command, including explicit global config/data paths, for a POSIX shell in another window. Backslash-newline continues long commands. Confirm there; this key sends nothing |
 | `q`, Ctrl+C | Leave; the terminal mode, cursor, and original screen are restored |
 | Ctrl+Z / resume (Unix) | Restore the terminal before suspending; redraw on continuation |
 | `--no-color`, `NO_COLOR` | Disable color; the words and selection marker remain |
