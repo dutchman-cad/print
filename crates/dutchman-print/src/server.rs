@@ -430,10 +430,14 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
     let principal = match gate {
         Gate::Closed(status, message) => return (status, message).into_response(),
         Gate::Open => crate::access::Principal::unrestricted(),
-        Gate::Other | Gate::Off => match access_guard::login(app, &request).await {
-            Ok(principal) => principal,
-            Err(response) => return response,
-        },
+        Gate::Other | Gate::Off => {
+            // Only what the login needs: a request's body can't be shared while waiting.
+            let caller = access_guard::Caller::of(&request);
+            match access_guard::login(app, caller).await {
+                Ok(principal) => principal,
+                Err(response) => return response,
+            }
+        }
     };
     if matches!(gate, Gate::Off) {
         return (

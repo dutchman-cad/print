@@ -40,12 +40,27 @@ fn segment(value: &str) -> Option<String> {
     }
     String::from_utf8(result).ok()
 }
-pub(super) async fn login(app: &Shared, request: &Request) -> Result<Principal, Response> {
-    let address = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ip| ip.0.ip());
-    let credentials = hardening::credentials(request.headers());
+/// Who asks: the address and the name and password they sent.
+pub(super) struct Caller {
+    address: Option<std::net::IpAddr>,
+    credentials: Option<(String, String)>,
+}
+impl Caller {
+    pub(super) fn of(request: &Request) -> Self {
+        Self {
+            address: request
+                .extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ip| ip.0.ip()),
+            credentials: hardening::credentials(request.headers()),
+        }
+    }
+}
+pub(super) async fn login(app: &Shared, caller: Caller) -> Result<Principal, Response> {
+    let Caller {
+        address,
+        credentials,
+    } = caller;
     if let Some((user, password)) = credentials.as_ref() {
         if app.config.login.as_ref().is_some_and(|(u, p)| {
             hardening::same(user.as_bytes(), u.as_bytes())
@@ -141,7 +156,7 @@ pub(super) async fn run(
         }
     }
     if principal.printers.is_some() {
-        if let Err(problem) = scope(app, &request, json.as_ref(), &principal).await {
+        if let Err(problem) = scope(app, request.uri(), json.as_ref(), &principal).await {
             return problem.into_response();
         }
     }
@@ -270,12 +285,12 @@ async fn queue_row(app: &Shared, row: &serde_json::Value, principal: &Principal)
 }
 async fn scope(
     app: &Shared,
-    request: &Request,
+    uri: &axum::http::Uri,
     json: Option<&serde_json::Value>,
     principal: &Principal,
 ) -> Result<(), Problem> {
-    let path = request.uri().path();
-    let query = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
+    let path = uri.path();
+    let query = Query::<Vec<(String, String)>>::try_from_uri(uri)
         .map_err(|_| hidden())?
         .0;
     for (key, id) in query {
