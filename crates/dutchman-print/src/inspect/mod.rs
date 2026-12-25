@@ -33,7 +33,10 @@ pub struct Layer {
 }
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Warning {
+    /// The first line with this warning.
     pub line: u64,
+    /// How many lines have it.
+    pub count: u64,
     pub message: String,
 }
 #[derive(Debug, Serialize, PartialEq)]
@@ -65,12 +68,19 @@ pub struct Report {
 }
 impl Report {
     fn warn(&mut self, line: u64, message: impl Into<String>) -> Result<(), String> {
+        // A start macro that heats the nozzle would otherwise warn on every extrusion.
+        let message = message.into();
+        if let Some(known) = self.warnings.iter_mut().find(|w| w.message == message) {
+            known.count = known.count.saturating_add(1);
+            return Ok(());
+        }
         if self.warnings.len() >= MAX_ITEMS {
             return Err(LIMIT.into());
         }
         self.warnings.push(Warning {
             line,
-            message: message.into(),
+            count: 1,
+            message,
         });
         Ok(())
     }
@@ -80,7 +90,14 @@ impl Report {
             out.push_str(&format!("{key}: {value}\n"));
         }
         for warning in &self.warnings {
-            out.push_str(&format!("Line {}: {}\n", warning.line, warning.message));
+            let more = match warning.count {
+                0 | 1 => String::new(),
+                n => format!(" ({n} lines)"),
+            };
+            out.push_str(&format!(
+                "Line {}{more}: {}\n",
+                warning.line, warning.message
+            ));
         }
         for limitation in &self.limitations {
             out.push_str(&format!("{limitation}\n"));
@@ -137,7 +154,7 @@ pub fn scan(
             return Err("Inspection took too long. Export a smaller file and try again.".into());
         }
         let line = report.lines;
-        crate::gcode_lines::lines(&bytes).map_err(|e| format!("{e}"))?;
+        let _ = crate::gcode_lines::lines(&bytes).map_err(|e| format!("{e}"))?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| "The G-code is not UTF-8 text. Export the file again.")?
             .trim();

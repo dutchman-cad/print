@@ -33,6 +33,20 @@ fn warnings_carry_source_lines() {
     }
 }
 #[test]
+fn a_warning_on_every_line_is_reported_once_with_its_count() {
+    // Klipper files heat in a macro, so no line of the file names a temperature.
+    let text = format!("START_PRINT\nG28\n{}", "G1 X1 E1\n".repeat(5000));
+    let report = inspect(&text);
+    let cold: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("hot nozzle"))
+        .collect();
+    assert_eq!(cold.len(), 1);
+    assert_eq!((cold[0].line, cold[0].count), (3, 5000));
+    assert!(report.text().contains("Line 3 (5000 lines): "));
+}
+#[test]
 fn hostile_lines_and_unusual_breaks_fail() {
     assert!(scan(std::io::Cursor::new(vec![b'a'; 65537]), |_| Ok(())).is_err());
     assert!(scan(std::io::Cursor::new(b";name\rM112\n"), |_| Ok(())).is_err());
@@ -45,11 +59,23 @@ fn cut_off_binary_is_rejected() {
 }
 #[test]
 fn hundred_megabytes_are_streamed_without_a_file_sized_buffer() {
-    // Read::take generates the input; the scanner stores only a bounded line and report.
-    let input = std::io::repeat(b'\n').take(100 * 1024 * 1024);
+    // The input is made while it is read; the scanner stores only a bounded line and report.
+    struct Moves(u64);
+    impl Read for Moves {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            for byte in buffer.iter_mut() {
+                *byte = MOVE[(self.0 % MOVE.len() as u64) as usize];
+                self.0 += 1;
+            }
+            Ok(buffer.len())
+        }
+    }
+    const MOVE: &[u8] = b"G1 X101.250 Y98.400 F1800 ; travel to the next wall\n";
+    let lines = 100 * 1024 * 1024 / MOVE.len() as u64;
+    let input = Moves(0).take(lines * MOVE.len() as u64);
     let start = std::time::Instant::now();
     let report = scan(BufReader::new(input), |_| Ok(())).unwrap();
-    assert_eq!(report.lines, 100 * 1024 * 1024);
+    assert_eq!(report.lines, lines);
     assert!(start.elapsed() < std::time::Duration::from_secs(120));
     assert!(report.settings.is_empty());
     assert!(report.events.is_empty());

@@ -3988,7 +3988,7 @@ codes or job outcomes in the API.
 
 ## Look into a print file
 
-`dutchman-print inspect FILE` reads text G-code, binary `.bgcode`, or a sliced
+`inspect` describes a print file. `dutchman-print inspect FILE` reads text G-code, binary `.bgcode`, or a sliced
 3MF containing exactly one `Metadata/plate_N.gcode` entry. It contacts no printer
 and starts no slicer. Use `--json` for fields, `--layers` for streaming layer CSV,
 or `inspect A B` for a JSON map of changed report fields (including start and end
@@ -4005,13 +4005,13 @@ Highest speed: 10.00 mm/s
 Preview: false
 ```
 
-This sample is derived from the fixture; it has not been executed yet. Metadata
+This sample is derived from the fixture. Metadata
 comments with `=` or `:` appear as settings, without inventing missing values.
 Movement estimates cover linear moves, use nozzle targets rather than measured
 temperatures, and exclude acceleration, heating and pauses. Layer CSV columns
 are layer, height in mm, estimated motion seconds, positive extrusion in mm,
 nozzle target in Celsius, and fan setting on a 0–255 scale. The last observed Z
-is reported as height. Warnings have source line numbers. A heater left on can
+is reported as height. A warning names the first line it applies to and how many lines have it. A heater left on can
 mean a cut-off file, or a printer macro that inspection cannot interpret.
 
 Limits are 512 MiB of text or input, 64 KiB per line, and 4096 metadata,
