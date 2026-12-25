@@ -4,7 +4,7 @@
 use super::*;
 use crate::config::Config;
 
-const LINE: &str = "none         I only add files that are already sliced";
+const LINE: &str = "none         Not here: I only add files that are already sliced";
 
 /// Scripted answers, and everything shown.
 struct Script(std::collections::VecDeque<&'static str>, String);
