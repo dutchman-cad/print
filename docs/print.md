@@ -1542,7 +1542,8 @@ The service could not save its state at 2023-11-14T22:13:20Z. Check the private 
 
 Each private state read or save has a three-second limit; a request that saves several
 files can take longer. Stop and Cancel still go out when the disk is full, read-only
-or stops answering, subject to their usual confirmation and live-identity checks.
+or stops answering, subject to their usual confirmation and live-identity checks. Cancel
+also goes out when the prepared file was changed or deleted; only Start checks that file.
 Their confirmation saves wait at most a quarter of a second each; saving the result
 after the printer answers waits at most three seconds in total. If that result cannot
 be saved, the service replies "Stop was sent. Cannot keep the job files. Check the
