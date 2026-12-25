@@ -549,7 +549,7 @@ async fn camera_init_and_add_write_url_without_connecting_or_showing_it() {
             "--id",
             id,
             "--name",
-            "Demo",
+            id,
             "--model",
             "Synthetic",
             "--camera-url",

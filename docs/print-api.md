@@ -264,7 +264,7 @@ confirmation, reconciliation, or bed-check state. See [Camera](print.md#camera) 
 ## Printer JSON
 
 ```json
-[{"id":"workbench","name":"Workbench","model":"Example printer","camera":false,"state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
+[{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
 ```
 
 | Field | Type | Presence |
@@ -272,7 +272,7 @@ confirmation, reconciliation, or bed-check state. See [Camera](print.md#camera) 
 | `id` | string | Required |
 | `name` | string | Required |
 | `model` | string | Required |
-| `camera` | boolean | Required; camera_url is configured, independent of availability |
+| `camera` | boolean | Optional; `true` when camera_url is configured, whether or not the camera answers. Omitted otherwise. |
 | `controls` | array of strings | Required; supported machine actions in this configuration |
 | `state` | string | Required: `idle`, `printing`, `paused`, `attention`, `busy`, `error`, or `offline` |
 | `job_id` | string | Optional; active job ID, the live file path for Duet, the queued job id for Repetier-Server, or the `TaskId` for Elegoo SDCP |

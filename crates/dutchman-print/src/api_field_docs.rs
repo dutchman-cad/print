@@ -19,7 +19,7 @@ pub(crate) fn assert_fields(value: &impl serde::Serialize, heading: &str) {
 
 fn printer() -> crate::backend::Printer {
     crate::backend::Printer {
-        camera: false,
+        camera: true,
         job_path: Some("synthetic".into()),
         id: "synthetic".into(),
         name: "synthetic".into(),

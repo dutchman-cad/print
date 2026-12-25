@@ -14,7 +14,7 @@ Not released yet. Tested against simulated printers.
   start them with `dutchman-print jobs` and the queue. Off by default, and not tried with a real
   slicer yet.
 - View a configured printer [camera picture](docs/print.md#camera) through the API or save it
-  with `dutchman-print camera`. A picture never acknowledges bed clearance.
+  with the `camera` command. A picture never acknowledges bed clearance.
 - Review and confirm each machine action, with a bed check before every start.
   Only one Start per printer runs at a time; Stop never waits for it.
 - Watch the whole farm in a browser on a phone, a tablet, or a wide screen: the read-only

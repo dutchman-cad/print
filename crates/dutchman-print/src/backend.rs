@@ -71,7 +71,8 @@ pub enum JobState {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Printer {
-    #[serde(default)]
+    /// Only written when a camera is configured, so other reports stay as they were.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub camera: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
