@@ -80,8 +80,10 @@ return 405 with `Allow`; unknown paths return 404 after the same guards.
 Projects track local model files and ordinary queued jobs. They never Start or dispatch.
 All routes use the existing authentication, origin checks and error envelope. Request bodies
 are limited to 8 KiB. Paths name files on the **server's computer**; there is no remote file
-upload in these routes. Only authenticated, trusted local users should be given access to
-server-local paths. File contents and backend addresses are not echoed in errors.
+upload in these routes. The service reads project files only inside the `folder` set under
+`[projects]` in its config, after following links and `..`, and checks this again at every
+read. A file outside gets the same answer as a missing one. Without that setting, add, check
+and queue answer 409. File contents and backend addresses are not echoed in errors.
 See [the worked example](farm.md#projects) and [the manifest format](print.md#projects).
 
 `POST /api/v1/projects/check` returns `valid` (boolean), `issues` (array of `line`, a
@@ -161,7 +163,7 @@ Removal hides a project and refuses further queue requests. Its saved record and
 remain, including counting for running jobs, and show/mark remain available by ID. No
 queued entry is removed, no job is cancelled, and Stop/Cancel do not read project files or
 wait on project locks. A damaged project file is isolated from service initialization.
-Limits: 100 saved projects including removed ones, 500 parts per project, 5000 tracked jobs
+Limits: 100 projects in use, 1000 saved records including removed ones, 500 parts per project, 5000 tracked jobs
 per project, 4 MiB per saved project, 1 MiB per TOML, 200 MiB per model, 2 GiB of distinct
 model bytes per read operation. Keep archived project backups outside projects/.
 File operations use a separate worker permit and 20-second read budgets. The project
@@ -1274,7 +1276,12 @@ project show and the ordinary queue after an interrupted request. Preparation ne
 | The folder has too many models. Use at most 500 parts. | Correct the project or read its tracked jobs as the message directs. |
 | The generated manifest is too large. Use fewer parts. | Correct the project or read its tracked jobs as the message directs. |
 | The project file changed while queueing. Read project show and approve its current hash before continuing. | Correct the project or read its tracked jobs as the message directs. |
-| The projects folder is full. Keep at most 100 projects and their backups elsewhere. | Correct the project or read its tracked jobs as the message directs. |
+| There are already 100 projects. Remove one that is finished, then add this one. | Remove a finished project. |
+| Too many saved projects. Move old records out of the projects folder in the data folder. | Move old records elsewhere. |
+| Choose a file inside the projects folder that is set in the config of the service. | Move the file into the projects folder. |
+| Cannot read the projects folder. Check that it exists and that the service can read it. | Create the folder or fix its access. |
+| Projects have no folder yet. Set folder under [projects] in the config, put the project's files there, and restart the service. | Set the folder and restart the service. |
+| The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md. | Correct the `[projects]` table. |
 | This project was removed. Add its manifest as a new project to queue more parts. | Correct the project or read its tracked jobs as the message directs. |
 | Use 1 to 500 parts. | Correct the project or read its tracked jobs as the message directs. |
 | Use a printed count from 0 to 10000000. | Correct the project or read its tracked jobs as the message directs. |

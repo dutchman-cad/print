@@ -8,6 +8,10 @@ pub(crate) static EDIT: Mutex<()> = Mutex::const_new(());
 static FILES: Semaphore = Semaphore::const_new(1);
 pub(crate) const ERROR: &str = "Cannot read or save this project. Check the projects folder and restore a valid backup; printer controls are unaffected.";
 pub(crate) const MAX_RUNS: usize = 5000;
+/// Projects in use. Removed ones keep their records and do not count.
+pub(crate) const MAX_PROJECTS: usize = 100;
+/// All saved records, removed projects included.
+pub(crate) const MAX_RECORDS: usize = 1000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Project {
@@ -165,16 +169,16 @@ pub(crate) async fn ids(data: &Path) -> Result<Vec<String>, String> {
         let entries = match std::fs::read_dir(dir) { Ok(entries) => entries, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()), Err(_) => return Err(ERROR.into()) };
         let mut ids = Vec::new();
         for (count, entry) in entries.enumerate() {
-            if count >= 201 { return Err("The projects folder is full. Keep at most 100 projects and their backups elsewhere.".into()); }
+            if count >= MAX_RECORDS * 2 { return Err("Too many saved projects. Move old records out of the projects folder in the data folder.".into()); }
             let name = entry.map_err(|_| ERROR)?.file_name();
             if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")).filter(|id| crate::validate_job_id(id).is_ok()) { ids.push(id.into()); }
         }
-        if ids.len() > 100 { return Err("The projects folder is full. Keep at most 100 projects and their backups elsewhere.".into()); }
+        if ids.len() > MAX_RECORDS { return Err("Too many saved projects. Move old records out of the projects folder in the data folder.".into()); }
         ids.sort();
         Ok(ids)
     }).await
 }
-pub(crate) async fn snapshot(spec: &Spec) -> Result<Vec<String>, String> {
+pub(crate) async fn snapshot(folder: PathBuf, spec: &Spec) -> Result<Vec<String>, String> {
     let parts = spec.parts.clone();
     work(move || {
         let mut cache = std::collections::HashMap::new();
@@ -184,7 +188,7 @@ pub(crate) async fn snapshot(spec: &Spec) -> Result<Vec<String>, String> {
             let hash = match cache.entry(part.file) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    let bytes = manifest::read(entry.key(), manifest::MAX_FILE)?;
+                    let bytes = manifest::read_inside(&folder, entry.key(), manifest::MAX_FILE)?;
                     total = total.saturating_add(bytes.len() as u64);
                     if total > 2 << 30 {
                         return Err(

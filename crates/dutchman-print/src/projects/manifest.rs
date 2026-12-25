@@ -90,6 +90,34 @@ pub(crate) fn read(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+/// Where `path` really is, if that is inside `folder`. Links and `..` on the way are followed
+/// first, so neither can lead out. A missing file gets the same answer as one outside, so the
+/// answer says nothing about the rest of the disk. Repeat this for every read: the folder can
+/// change after a project was added.
+pub(crate) fn inside(folder: &Path, path: &Path) -> Result<PathBuf, String> {
+    let outside = || {
+        "Choose a file inside the projects folder that is set in the config of the service."
+            .to_owned()
+    };
+    let folder = folder.canonicalize().map_err(|_| {
+        "Cannot read the projects folder. Check that it exists and that the service can read it."
+    })?;
+    let name = path.file_name().ok_or_else(outside)?;
+    let parent = path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .filter(|parent| parent.starts_with(&folder))
+        .ok_or_else(outside)?;
+    let path = parent.join(name);
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(outside());
+    }
+    Ok(path)
+}
+/// Read a file that a request named, which must be inside `folder`.
+pub(crate) fn read_inside(folder: &Path, path: &Path, cap: u64) -> Result<Vec<u8>, String> {
+    read(&inside(folder, path)?, cap)
+}
 pub(crate) fn hash(bytes: &[u8]) -> String {
     crate::safety::hash(bytes)
 }
@@ -139,7 +167,14 @@ fn text_field(
 }
 /// Check all semantic problems; a syntax problem must be fixed before later TOML can be read.
 pub fn check(path: &Path) -> Check {
-    match parse(path) {
+    report(parse(path, None))
+}
+/// The same check for the service, which reads nothing outside `folder`.
+pub(crate) fn check_inside(folder: &Path, path: &Path) -> Check {
+    report(inside(folder, path).and_then(|path| parse(&path, Some(folder))))
+}
+fn report(parsed: Result<Check, String>) -> Check {
+    match parsed {
         Ok(report) => report,
         Err(message) => Check {
             valid: false,
@@ -148,7 +183,7 @@ pub fn check(path: &Path) -> Check {
         },
     }
 }
-fn parse(path: &Path) -> Result<Check, String> {
+fn parse(path: &Path, folder: Option<&Path>) -> Result<Check, String> {
     let bytes = read(path, MAX_MANIFEST)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "Save the project as UTF-8 TOML.")?;
     let raw: Raw = match toml::from_str(text) {
@@ -184,6 +219,15 @@ fn parse(path: &Path) -> Result<Check, String> {
         let p = item.into_inner();
         let file = text_field(&p.file, text, at, "file", None, &mut issues);
         let file = parent.join(file);
+        if let Some(Err(message)) = folder.map(|folder| inside(folder, &file)) {
+            issue(
+                &mut issues,
+                p.file.as_ref().map_or(at, |f| line(text, f.span().start)),
+                format!("file: {message}"),
+            );
+            // Say nothing more about a file that may not be looked at.
+            continue;
+        }
         if !supported(&file) {
             issue(
                 &mut issues,

@@ -619,6 +619,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let farm_page = config.server.farm_page;
+        let projects_folder = config.projects.folder.clone();
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -642,6 +643,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             notify,
             slicer_upload,
             farm_page,
+            projects_folder,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1307,6 +1309,7 @@ async fn real_command(
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
         let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
+        let projects_folder = config.projects.folder.clone();
         let mut settings = ServerConfig {
             login,
             public_origin,
@@ -1317,6 +1320,7 @@ async fn real_command(
             notify,
             slicer_upload,
             farm_page,
+            projects_folder,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

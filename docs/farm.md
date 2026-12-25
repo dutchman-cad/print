@@ -580,7 +580,7 @@ fresh confirmation and bed-clear acknowledgement.
 
 For example, put `bracket.3mf` and `cover.3mf` in a folder and write `project.toml` beside them:
 
-```toml
+```text
 name = "Workbench camera"
 [[parts]]
 file = "bracket.3mf"
@@ -602,6 +602,10 @@ filament_profile = "My PLA"
 Alternatively, `dutchman-print project new FOLDER` inventories a folder of models into a
 new private project.toml. A sliced 3MF with several `Metadata/plate_N.gcode` entries produces
 one part per plate. Edit materials, counts and printer choices before checking it.
+
+The service reads project files only from one folder. Name it once in the service's config, as
+`folder` under `[projects]`, restart the service, and keep your projects there; see
+[Projects](print.md#projects).
 
 ```sh
 dutchman-print project check project.toml

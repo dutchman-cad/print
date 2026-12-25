@@ -1,4 +1,4 @@
-//! Synthetic manifests and simulated printers only. These tests have not run yet.
+//! Synthetic manifests and simulated printers only.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use axum::{
     body::Body,
@@ -36,10 +36,15 @@ struct Farm {
     clock: Arc<Time>,
 }
 impl Farm {
+    /// The project files sit beside the data folder.
     fn new(data: &Path, clock: Arc<Time>) -> Self {
+        Self::with_folder(data, clock, data.parent().map(Into::into))
+    }
+    fn with_folder(data: &Path, clock: Arc<Time>, folder: Option<std::path::PathBuf>) -> Self {
         let backend = Simulated::new(toml::from_str(CONFIG).unwrap(), clock.clone()).unwrap();
         let mut config = ServerConfig {
             clock: clock.clone(),
+            projects_folder: folder,
             ..Default::default()
         };
         config.storage.data_dir = data.into();
@@ -485,4 +490,200 @@ async fn partial_preparation_failure_keeps_earlier_queue_links_without_duplicate
     project["future_field"] = json!({"ignored":true});
     std::fs::write(saved, project.to_string()).unwrap();
     assert_eq!(farm.show(&id).await["parts"][0]["queued"], 1);
+}
+
+fn saved(data: &Path) -> usize {
+    std::fs::read_dir(data.join("projects")).map_or(0, |entries| {
+        entries
+            .filter(|e| e.as_ref().unwrap().path().is_file())
+            .count()
+    })
+}
+
+/// A request names a file by its path on the service's computer. Nobody who can only reach
+/// the API may have other files there read, printed, or tested for existence.
+#[tokio::test]
+async fn the_service_reads_project_files_only_inside_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let (inside, outside) = (dir.path().join("inside"), dir.path().join("outside"));
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let other = manifest(&outside, 1, 1, "demo");
+    let farm = Farm::with_folder(&data, Arc::default(), Some(inside.clone()));
+    let mut paths = vec![
+        other.clone(),
+        inside.join("../outside/project.toml"),
+        outside.join("nothing-here.toml"),
+        inside.join("nothing-here.toml"),
+        "project.toml".into(),
+        "/".into(),
+        "".into(),
+    ];
+    #[cfg(unix)]
+    {
+        // A linked folder leads out just the same.
+        std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
+        paths.push(inside.join("link/project.toml"));
+    }
+    for path in &paths {
+        let body = json!({"file": path});
+        let (status, check) = farm
+            .send("POST", "/api/v1/projects/check", body.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{path:?}: {check}");
+        assert_eq!(
+            check,
+            json!({"valid":false,"project":null,"issues":[{"line":1,"message":"Choose a file inside the projects folder that is set in the config of the service."}]}),
+            "{path:?}"
+        );
+        let (status, _) = farm.send("POST", "/api/v1/projects", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path:?}");
+    }
+    // A manifest inside can't point out either, and a present and an absent file look alike.
+    model(&inside.join("part.3mf"), "<model/>");
+    let file = inside.join("project.toml");
+    let mut answers = Vec::new();
+    for part in [
+        "../outside/part.3mf".to_owned(),
+        "../outside/absent.3mf".to_owned(),
+        outside.join("part.3mf").to_str().unwrap().to_owned(),
+    ] {
+        std::fs::write(
+            &file,
+            format!("name='Reach'\n[[parts]]\nfile='{part}'\ncount=1\nmaterial='PLA'\n"),
+        )
+        .unwrap();
+        let (status, check) = farm
+            .send("POST", "/api/v1/projects", json!({"file":file}))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{part}: {check}");
+        answers.push(check["issues"].clone());
+    }
+    assert_eq!(answers[0].as_array().unwrap().len(), 1);
+    assert_eq!(answers[0][0]["line"], 3);
+    assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+    assert_eq!(saved(&data), 0);
+}
+
+/// The folder can change after a project was added, so every read checks again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_part_that_later_leads_out_of_the_folder_is_not_read_or_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let (inside, outside) = (dir.path().join("inside"), dir.path().join("outside"));
+    std::fs::create_dir_all(inside.join("models")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    model(&inside.join("models/part.3mf"), "<model/>");
+    // The same bytes outside: only the place can refuse them, not the changed hash.
+    model(&outside.join("part.3mf"), "<model/>");
+    let file = inside.join("project.toml");
+    std::fs::write(
+        &file,
+        "name='Later'\n[[parts]]\nfile='models/part.3mf'\ncount=1\nmaterial='PLA'\nprinter='demo'\n",
+    )
+    .unwrap();
+    let farm = Farm::with_folder(&data, Arc::default(), Some(inside.clone()));
+    let id = farm.add(&file).await;
+    std::fs::remove_dir_all(inside.join("models")).unwrap();
+    std::os::unix::fs::symlink(&outside, inside.join("models")).unwrap();
+    let part = farm.show(&id).await["parts"][0].clone();
+    assert!(part["current_hash"].is_null(), "{part}");
+    assert!(part["file_problem"]
+        .as_str()
+        .unwrap()
+        .contains("inside the projects folder"));
+    let (status, body) = farm
+        .send("POST", &format!("/api/v1/projects/{id}/queue"), json!({}))
+        .await;
+    assert_eq!(status, StatusCode::The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.LICT, "{body}");
+    assert!(farm
+        .get("/api/v1/queue")
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn without_a_projects_folder_no_file_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let file = manifest(dir.path(), 1, 1, "demo");
+    let id = Farm::new(&data, Arc::default()).add(&file).await;
+    let farm = Farm::with_folder(&data, Arc::default(), None);
+    for path in [
+        "/api/v1/projects".to_owned(),
+        "/api/v1/projects/check".to_owned(),
+        format!("/api/v1/projects/{id}/queue"),
+    ] {
+        let (status, body) = farm.send("POST", &path, json!({"file":file})).await;
+        assert_eq!(status, StatusCode::The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.LICT, "{path}: {body}");
+        assert!(body["error"].as_str().unwrap().contains("[projects]"));
+    }
+    // A project that is already there can still be read, corrected and removed.
+    assert!(farm.show(&id).await["parts"][0]["current_hash"].is_null());
+    let mark = format!("/api/v1/projects/{id}/parts/1/mark");
+    assert_eq!(
+        farm.send("POST", &mark, json!({"printed":1})).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(farm.show(&id).await["parts"][0]["printed"], 1);
+}
+
+#[test]
+fn the_projects_folder_must_be_a_full_path() {
+    let config = |text: &str| {
+        dutchman_print::config::Config::from_text(
+            &format!("[backend]\nkind='simulated'\n{text}"),
+            None,
+        )
+    };
+    let folder = std::env::temp_dir();
+    let set = config(&format!(
+        "[projects]\nfolder='{}'\n",
+        folder.to_str().unwrap()
+    ))
+    .unwrap();
+    assert_eq!(set.projects.folder, Some(folder));
+    assert!(config("").unwrap().projects.folder.is_none());
+    for wrong in ["folder='models'", "folder=''", "folder=1", "folders='/x'"] {
+        assert_eq!(
+            config(&format!("[projects]\n{wrong}\n")).err().unwrap(),
+            "The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md."
+        );
+    }
+}
+
+#[tokio::test]
+async fn removed_projects_make_room_and_reading_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let file = manifest(dir.path(), 1, 1, "demo");
+    let farm = Farm::new(&data, Arc::default());
+    let first = farm.add(&file).await;
+    let record = |id: &str| data.join("projects").join(format!("{id}.json"));
+    let text = std::fs::read_to_string(record(&first)).unwrap();
+    for n in 1..100 {
+        let id = format!("{n:032x}");
+        std::fs::write(record(&id), text.replace(&first, &id)).unwrap();
+    }
+    let body = json!({"file":file});
+    let (status, reply) = farm.send("POST", "/api/v1/projects", body.clone()).await;
+    assert_eq!(status, StatusCode::The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.LICT, "{reply}");
+    let gone = farm
+        .send("DELETE", &format!("/api/v1/projects/{first}"), Value::Null)
+        .await;
+    assert_eq!(gone.0, StatusCode::NO_CONTENT);
+    // Space that a save would normalize away shows whether reading saved the record.
+    let id = farm.add(&file).await;
+    let spaced = std::fs::read_to_string(record(&id)).unwrap() + "\n";
+    std::fs::write(record(&id), &spaced).unwrap();
+    assert_eq!(
+        farm.get("/api/v1/projects").await.as_array().unwrap().len(),
+        100
+    );
+    farm.show(&id).await;
+    assert_eq!(std::fs::read_to_string(record(&id)).unwrap(), spaced);
 }

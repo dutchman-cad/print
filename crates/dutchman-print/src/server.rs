@@ -68,6 +68,8 @@ pub struct ServerConfig {
     pub slicer_upload: crate::slicer_upload::Keys,
     /// Serve the read-only farm page at `/` and `/farm`.
     pub farm_page: bool,
+    /// The only folder project files are read from; none refuses new projects.
+    pub projects_folder: Option<PathBuf>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -83,6 +85,7 @@ impl Default for ServerConfig {
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
+            projects_folder: None,
         }
     }
 }

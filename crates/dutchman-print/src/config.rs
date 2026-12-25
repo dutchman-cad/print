@@ -24,6 +24,17 @@ pub struct Config {
     pub slicer_upload: crate::slicer_upload::Section,
     #[serde(default)]
     pub server: Server,
+    #[serde(default)]
+    pub projects: Projects,
+}
+
+/// Settings for the projects of the service.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Projects {
+    /// The only folder the service reads project files from. Without it, the service adds
+    /// no projects: a request names a file by its path, and must not reach other files.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 /// Settings for `serve`.
@@ -284,6 +295,12 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
     if let Some(server) = value.get("server") {
         if server.clone().try_into::<Server>().is_err() {
             return Err("The [server] table takes only farm_page, which is true or false. See docs/print.md.".into());
+        }
+    }
+    if let Some(projects) = value.get("projects") {
+        let folder = projects.clone().try_into::<Projects>().map(|p| p.folder);
+        if !folder.is_ok_and(|folder| folder.is_none_or(|path| path.is_absolute())) {
+            return Err("The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md.".into());
         }
     }
     let Some(printers) = value.get("printers").and_then(toml::Value::as_array) else {

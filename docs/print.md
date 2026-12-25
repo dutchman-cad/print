@@ -147,7 +147,8 @@ IDs must be unique, with 1–64 ASCII letters, digits, hyphens, or underscores. 
 nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes without control characters.
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
 to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
-`farm_page = false` turns off the [farm page](#farm-page).
+`farm_page = false` turns off the [farm page](#farm-page). The optional `[projects]` table has one
+setting, `folder`; see [Projects](#projects).
 `printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
@@ -3994,7 +3995,7 @@ A project is a TOML list of parts to make over several days. It records wanted, 
 printing, queued, failed and missing counts, plus unresolved jobs that must be reconciled
 before replacement. See [Projects in the farm guide](farm.md#projects) for a worked example.
 
-```toml
+```text
 name = "Camera mount"
 
 [[parts]]
@@ -4042,9 +4043,18 @@ Limits are 1 MiB of TOML, 500 parts, 200 MiB per model and 2 GiB of distinct mod
 
 `--server URL`, `--user USER` and `--json` apply to every project command. The service
 commands use the same `DUTCHMAN_PRINT_PASSWORD` authentication as queue commands.
-Check and new work locally without config; add sends an absolute local path to the server,
-so both the manifest and its models must be readable on the server's computer. No new
-configuration key or dependency is needed. Generated files start with material `unspecified`,
+Check and new work locally without config. Before the first `project add`, name one folder in
+the service's config and restart it:
+
+```text
+[projects]
+folder = "/home/me/print-projects"
+```
+
+The service reads project files only inside this folder, because anyone who may use the service
+can name a file. Links and `..` can't lead out of it. Put the manifest and its models there, on
+the service's computer; add sends the manifest's full path. Without the setting, the service
+adds and queues no projects. Generated files start with material `unspecified`,
 count 1 and printer `any`: edit these before adding a project.
 
 Saved projects use private atomic JSON files under `projects/` in the service data folder.
@@ -4058,5 +4068,5 @@ Only successful tracked job IDs count, once; failed, stopped and cancelled jobs 
 Uncertain or missing outcomes remain unresolved and reserve their copy, never automatically
 resend Start. If queueing failed after preparation, read project show and explicitly Cancel
 its unresolved prepared job before queueing a replacement. Removing a project stops no job;
-its ID can still be shown and corrected. The limit of 100 saved projects includes removed
-ones; archive backups outside projects/. A damaged project never prevents Stop or Cancel.
+its ID can still be shown and corrected. Up to 100 projects can be in use; removed ones
+don't count, and up to 1000 records are kept. A damaged project never prevents Stop or Cancel.

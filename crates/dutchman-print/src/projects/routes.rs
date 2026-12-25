@@ -60,6 +60,36 @@ fn conflict(message: impl Into<String>) -> Problem {
 fn root(app: &App) -> &std::path::Path {
     &app.config.storage.data_dir
 }
+/// The one folder project files may come from. A request names files by their path on this
+/// computer, so without a folder none is read.
+fn folder(app: &App) -> Result<PathBuf, Problem> {
+    app.config
+        .projects_folder
+        .clone()
+        .ok_or_else(|| conflict("Projects have no folder yet. Set folder under [projects] in the config, put the project's files there, and restart the service."))
+}
+/// Refuses one project more than the limit. Removed projects are kept but not counted.
+async fn room(app: &App) -> Result<(), Problem> {
+    let ids = store::ids(root(app)).await.map_err(bad)?;
+    let mut used = 0usize;
+    if ids.len() >= store::MAX_PROJECTS {
+        for id in &ids {
+            // A damaged record counts: it may be a project in use.
+            if !matches!(store::load(root(app), id).await, Ok(project) if project.removed) {
+                used += 1;
+            }
+        }
+    }
+    if used >= store::MAX_PROJECTS {
+        return Err(conflict(
+            "There are already 100 projects. Remove one that is finished, then add this one.",
+        ));
+    }
+    if ids.len() >= store::MAX_RECORDS {
+        return Err(conflict("Too many saved projects. Move old records out of the projects folder in the data folder."));
+    }
+    Ok(())
+}
 async fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>, Problem> {
     tokio::time::timeout(Duration::from_secs(2), store::EDIT.lock())
         .await
@@ -68,11 +98,12 @@ async fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>, Problem> {
         })
 }
 pub(super) async fn check(
-    State(_app): State<Shared>,
+    State(app): State<Shared>,
     Json(input): Json<FileRequest>,
 ) -> Result<Json<manifest::Check>, Problem> {
+    let folder = folder(&app)?;
     Ok(Json(
-        store::work(move || Ok(manifest::check(&input.file)))
+        store::work(move || Ok(manifest::check_inside(&folder, &input.file)))
             .await
             .map_err(bad)?,
     ))
@@ -81,8 +112,10 @@ pub(super) async fn add(
     State(app): State<Shared>,
     Json(input): Json<FileRequest>,
 ) -> Result<Response, Problem> {
+    let folder = folder(&app)?;
+    let files = folder.clone();
     let _edit = lock().await?;
-    let checked = store::work(move || Ok(manifest::check(&input.file)))
+    let checked = store::work(move || Ok(manifest::check_inside(&folder, &input.file)))
         .await
         .map_err(bad)?;
     if !checked.valid {
@@ -92,12 +125,8 @@ pub(super) async fn add(
         .project
         .ok_or_else(|| bad("Check the project file and try again."))?;
     store::folders(root(&app)).await.map_err(bad)?;
-    if store::ids(root(&app)).await.map_err(bad)?.len() >= 100 {
-        return Err(conflict(
-            "The projects folder is full. Keep at most 100 projects and their backups elsewhere.",
-        ));
-    }
-    let hashes = store::snapshot(&spec).await.map_err(bad)?;
+    room(&app).await?;
+    let hashes = store::snapshot(files, &spec).await.map_err(bad)?;
     let project = Project {
         version: 1,
         id: crate::new_job_id().map_err(internal)?,
@@ -136,6 +165,15 @@ pub(super) async fn list(State(app): State<Shared>) -> Result<Json<Vec<Value>>, 
 }
 async fn refresh(app: &Shared, project: &mut Project) -> Result<HashMap<String, String>, Problem> {
     // No project lock is ever needed by printer controls. Bound the entire history/job read.
+    // A project whose jobs have all ended needs neither, and nothing about it can change.
+    if project.runs.iter().all(|run| run.outcome.is_some()) {
+        return Ok(project
+            .runs
+            .iter()
+            .filter_map(|run| Some((run.job.clone(), run.outcome.clone()?)))
+            .collect());
+    }
+    let mut changed = false;
     let read = async {
         let history = crate::history::query(
             root(app),
@@ -189,13 +227,17 @@ async fn refresh(app: &Shared, project: &mut Project) -> Result<HashMap<String, 
                 "done" | "failed" | "cancelled" | "stopped" | "ended" | "unresolved_after_restart"
             ) {
                 run.outcome = Some(state.clone());
+                changed = true;
             }
             states.insert(run.job.clone(), state);
         }
         Ok::<_, Problem>(states)
     };
     let states = tokio::time::timeout(Duration::from_secs(20), read).await.map_err(|_| conflict("Reading project progress took too long. Read job status and try again; never repeat an uncertain Start."))??;
-    store::save(root(app), project).await.map_err(bad)?;
+    // Reading is frequent: every list and a check every 30 seconds. Write only news.
+    if changed {
+        store::save(root(app), project).await.map_err(bad)?;
+    }
     Ok(states)
 }
 fn counts(project: &Project, part: usize, states: &HashMap<String, String>) -> Counts {
@@ -238,7 +280,15 @@ fn counts(project: &Project, part: usize, states: &HashMap<String, String>) -> C
     );
     c
 }
-async fn revisions(project: &Project) -> Result<Vec<Result<String, String>>, Problem> {
+async fn revisions(app: &App, project: &Project) -> Result<Vec<Result<String, String>>, Problem> {
+    let folder = match folder(app) {
+        Ok(folder) => folder,
+        // The project can still be read and corrected; only its files can't.
+        Err(_) => {
+            let missing = "Projects have no folder yet. Set folder under [projects] in the config, put the project's files there, and restart the service.".to_owned();
+            return Ok(vec![Err(missing); project.spec.parts.len()]);
+        }
+    };
     let parts = project.spec.parts.clone();
     store::work(move || {
         let mut cache = HashMap::new();
@@ -246,7 +296,7 @@ async fn revisions(project: &Project) -> Result<Vec<Result<String, String>>, Pro
         let mut rows = Vec::new();
         for part in parts {
             let hash = cache.entry(part.file.clone()).or_insert_with(|| {
-                let bytes = manifest::read(&part.file, manifest::MAX_FILE)?;
+                let bytes = manifest::read_inside(&folder, &part.file, manifest::MAX_FILE)?;
                 total = total.saturating_add(bytes.len() as u64);
                 if total > 2 << 30 {
                     return Err(
@@ -263,8 +313,12 @@ async fn revisions(project: &Project) -> Result<Vec<Result<String, String>>, Pro
     .await
     .map_err(bad)
 }
-async fn view(project: &Project, states: &HashMap<String, String>) -> Result<View, Problem> {
-    let revisions = revisions(project).await?;
+async fn view(
+    app: &App,
+    project: &Project,
+    states: &HashMap<String, String>,
+) -> Result<View, Problem> {
+    let revisions = revisions(app, project).await?;
     let parts = project.spec.parts.iter().enumerate().map(|(index, part)| {
         let revision = revisions.get(index);
         let current = revision.and_then(|r| r.as_ref().ok()).cloned();
@@ -287,7 +341,7 @@ pub(super) async fn show(
     let _edit = lock().await?;
     let mut project = store::load(root(&app), &id).await.map_err(bad)?;
     let states = refresh(&app, &mut project).await?;
-    Ok(Json(view(&project, &states).await?).into_response())
+    Ok(Json(view(&app, &project, &states).await?).into_response())
 }
 pub(super) async fn mark(
     State(app): State<Shared>,
@@ -349,7 +403,8 @@ pub(super) async fn queue(
         ));
     }
     let states = refresh(&app, &mut project).await?;
-    let revisions = revisions(&project).await?;
+    let folder = folder(&app)?;
+    let revisions = revisions(&app, &project).await?;
     let selected: Vec<_> = (1..=project.spec.parts.len())
         .filter(|n| input.part.is_none_or(|p| p == *n))
         .collect();
@@ -395,10 +450,11 @@ pub(super) async fn queue(
             app.backend.beds().await.into_iter().map(|(id, _)| id).find(|id| app.backend.queue_profile(id).is_some() && app.backend.check_action(id, "start").is_ok()).ok_or_else(|| conflict("No configured printer can prepare this part. Configure a printer and try again."))?
         };
         for _ in 0..count {
-            let path = part.file.clone();
-            let bytes = store::work(move || manifest::read(&path, manifest::MAX_FILE))
-                .await
-                .map_err(bad)?;
+            let (folder, path) = (folder.clone(), part.file.clone());
+            let bytes =
+                store::work(move || manifest::read_inside(&folder, &path, manifest::MAX_FILE))
+                    .await
+                    .map_err(bad)?;
             if manifest::hash(&bytes) != hash {
                 return Err(conflict("The project file changed while queueing. Read project show and approve its current hash before continuing."));
             }
