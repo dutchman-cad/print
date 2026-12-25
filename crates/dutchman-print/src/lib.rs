@@ -162,6 +162,11 @@ pub fn terminal_json(json: &str) -> String {
 }
 
 pub fn text_report(reports: &[Printer]) -> String {
+    text_report_with(reports, false)
+}
+
+/// The same list, with the reported filament slots when they are asked for.
+pub fn text_report_with(reports: &[Printer], slots: bool) -> String {
     let mut text = String::new();
     for report in reports {
         text.push_str(&format!(
@@ -185,8 +190,10 @@ pub fn text_report(reports: &[Printer]) -> String {
             ));
         }
         text.push('\n');
-        text.push_str(&terminal_text(&slots::words(&report.slots)));
-        text.push('\n');
+        if slots {
+            text.push_str(&terminal_text(&slots::words(&report.slots)));
+            text.push('\n');
+        }
     }
     text
 }
@@ -309,10 +316,7 @@ mod terminal_tests {
             "id": "demo", "name": hostile, "model": "Synthetic", "state": "idle", "controls": []
         }))
         .unwrap();
-        assert_eq!(
-            text_report(&[printer]),
-            "Part [31m  forged   2J: idle\nFilament slots: not reported.\n"
-        );
+        assert_eq!(text_report(&[printer]), "Part [31m  forged   2J: idle\n");
     }
 }
 
@@ -350,8 +354,7 @@ mod expiry_coverage_tests {
         printer.needs_clearing_reason = Some("Stop\nCheck\u{1b}[2J".into());
         let text = text_report(&[printer.clone()]);
         assert!(text.contains("Bed check needed: Stop Check [2J"));
-        assert_eq!(text.lines().count(), 2);
-        assert_eq!(text.lines().last(), Some("Filament slots: not reported."));
+        assert_eq!(text.lines().count(), 1);
         printer.needs_clearing = Some(false);
         assert!(!text_report(&[printer]).contains("Bed check needed"));
     }
@@ -360,6 +363,10 @@ mod expiry_coverage_tests {
     fn report_includes_progress_and_time() {
         assert_eq!(
             text_report(&[backend::coverage_tests::printer()]),
+            "Printer: idle, 12.5%, 42s left\n"
+        );
+        assert_eq!(
+            text_report_with(&[backend::coverage_tests::printer()], true),
             "Printer: idle, 12.5%, 42s left\nFilament slots: not reported.\n"
         );
     }

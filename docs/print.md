@@ -835,7 +835,7 @@ list jobs that the `print` command prepared: those belong to the command line.
 
 ## Filament slots
 
-`dutchman-print printers` and `dutchman-print printers --slots` show reported slots
+`dutchman-print printers --slots` shows reported slots
 in words; `--json` adds a `slots` array to each printer. An empty array means
 **not reported**, not that every slot is empty. Tools reported by Moonraker and
 Snapmaker U1, OctoPrint temperature entries, and Duet tools show their numbers

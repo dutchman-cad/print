@@ -114,7 +114,7 @@ enum Command {
     },
     /// List printers.
     Printers {
-        /// Include the reported filament slots (also shown in the ordinary list).
+        /// Also show the filament slots the printers report.
         #[arg(long)]
         slots: bool,
         #[arg(long)]
@@ -562,7 +562,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     if config.backend.kind == "printers" {
         return real_commands(args.command, config, &data_dir, &path).await;
     }
-    if let Command::Printers { json, .. } = args.command {
+    if let Command::Printers { json, slots } = args.command {
         let backend = Simulated::new(config, Arc::new(WallClock))?;
         // Listing also reflects jobs prepared by earlier CLI commands when storage exists.
         let state = state_path(&data_dir, &path)?;
@@ -601,7 +601,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         if json {
             output(&reports)?;
         } else {
-            print!("{}", dutchman_print::text_report(&reports));
+            print!("{}", dutchman_print::text_report_with(&reports, slots));
         }
         return Ok(());
     }
@@ -1248,7 +1248,7 @@ async fn real_command(
     state: &Path,
     slicer_upload: dutchman_print::slicer_upload::Keys,
 ) -> Result<(), CliError> {
-    if let Command::Printers { json, .. } = cmd {
+    if let Command::Printers { json, slots } = cmd {
         if data.exists() {
             dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
         }
@@ -1281,7 +1281,7 @@ async fn real_command(
         if json {
             output(&reports)?;
         } else {
-            print!("{}", dutchman_print::text_report(&reports));
+            print!("{}", dutchman_print::text_report_with(&reports, slots));
         }
         return Ok(());
     }

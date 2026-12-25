@@ -1270,7 +1270,7 @@ fn cli_output_confirmation_and_json_prepare_only() {
     assert!(listed.status.success());
     assert_eq!(
         listed.stdout,
-        b"Demo printer: idle, Bed check needed: Check the bed, then confirm it is clear.\nFilament slots: not reported.\n"
+        b"Demo printer: idle, Bed check needed: Check the bed, then confirm it is clear.\n"
     );
     let listed = cli(&path, &["printers", "--json"]);
     assert!(listed.status.success());

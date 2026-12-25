@@ -58,14 +58,18 @@ fn command_line_lists_unknown_slots_and_saves_explicit_job_mapping() {
             .output()
             .unwrap()
     };
-    for args in [&["printers"][..], &["printers", "--slots"][..]] {
+    for (args, shown) in [
+        (&["printers"][..], false),
+        (&["printers", "--slots"][..], true),
+    ] {
         let output = run(args);
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("Filament slots: not reported."));
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(text.contains("Filament slots: not reported."), shown);
     }
     let output = run(&[
         "print",
