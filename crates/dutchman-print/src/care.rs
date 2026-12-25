@@ -1,7 +1,6 @@
 //! Advisory printer care. Its files and locks are never prerequisites for machine actions.
 use crate::{backend::Error, history::Record};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     path::Path,
@@ -294,7 +293,7 @@ async fn save(root: &Path, state: &State) -> Result<(), Error> {
 }
 fn key(r: &Record) -> String {
     // Same execution identity as history; bed-clear events do not affect care.
-    let mut hash = Sha256::new();
+    let mut bytes = Vec::new();
     let execution_time = if r.job_id.is_some() {
         r.started_at.as_deref().unwrap_or("")
     } else {
@@ -305,10 +304,10 @@ fn key(r: &Record) -> String {
         r.job_id.as_deref().unwrap_or(""),
         execution_time,
     ] {
-        hash.update((part.len() as u64).to_le_bytes());
-        hash.update(part.as_bytes());
+        bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(part.as_bytes());
     }
-    format!("{:x}", hash.finalize())
+    crate::safety::hash(&bytes)
 }
 fn count(state: &mut State, records: &[Record]) -> Result<bool, Error> {
     let mut seen: HashSet<String> = state.seen.iter().cloned().collect();
