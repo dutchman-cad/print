@@ -64,7 +64,12 @@ fn care_cli_commands_json_printers_and_errors() {
     );
     let record = json!({"printer":"bench","printer_kind":"simulated","job_id":"synthetic-job","outcome":"done","started_at":"2026-12-01T00:00:00Z","ended_at":"2026-12-01T01:00:00Z","duration_seconds":3600});
     std::fs::write(root.join("data/history.jsonl"), format!("{record}\n")).unwrap();
-    // Printer reporting catches up history even after an interrupted care checkpoint.
+    // The care list catches up on prints that ended while no service ran. The printer list
+    // only shows what is already counted, so it never waits for the history.
+    assert_eq!(
+        run(root, &["care", "list", "--due", "--json"])["tasks"][0]["due"],
+        true
+    );
     assert_eq!(
         run(root, &["printers", "--json"])[0]["care_due"],
         json!(["Nozzle"])

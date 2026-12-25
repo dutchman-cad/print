@@ -4036,7 +4036,7 @@ and per-job filament estimates over 1,000,000 grams are treated as unknown.
 Only work observed in Print's history is counted; outside or unrecorded printing
 is not supported yet. Care metadata is not a calibrated machine-hours meter.
 
-`printers --json` adds `care_due`, an array of due task names; text output adds one
+`printers --json` adds `care_due`, an array of due task names, when there are any; text output adds one
 care line for each printer with due tasks. Ready job estimates and Start reviews get
 one advisory note (the first eight names, with guidance to read the full list).
 Completing care clears the reminder on the next report or review. No machine safety

@@ -573,11 +573,9 @@ pub async fn printer_values(
         .iter()
         .map(|p| {
             let mut value = serde_json::to_value(p).map_err(storage)?;
-            if let Some(object) = value.as_object_mut() {
-                object.insert(
-                    "care_due".into(),
-                    serde_json::json!(names.get(&p.id).cloned().unwrap_or_default()),
-                );
+            // Left out when nothing is due, like every other optional field.
+            if let (Some(object), Some(due)) = (value.as_object_mut(), names.get(&p.id)) {
+                object.insert("care_due".into(), serde_json::json!(due));
             }
             Ok(value)
         })

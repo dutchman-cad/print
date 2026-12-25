@@ -419,10 +419,9 @@ async fn care_simulated_print_due_in_three_places_and_done_clears_it() {
         .contains("Printer care due"));
     done(root.path(), &task.id, None).await.unwrap();
     assert!(list(root.path(), true).await.unwrap().tasks.is_empty());
-    assert_eq!(
-        printer_values(root.path(), &printers).await.unwrap()[0]["care_due"],
-        serde_json::json!([])
-    );
+    assert!(printer_values(root.path(), &printers).await.unwrap()[0]
+        .get("care_due")
+        .is_none());
     let (_, report) = api(
         app,
         "GET",

@@ -259,11 +259,12 @@ cross-site check, are answered at once and the rest is not read.
 | `bed_temperature` | number | Optional; degrees Celsius |
 | `detail` | string | Optional; original printer state or a safe availability reason |
 | `last_save_failed_at` | nonnegative integer | Optional; service state save failure time in Unix seconds, also reported by `GET /healthz`. Omitted after the next successful state save or restart; no paths or error details are exposed. Does not change printer state, controls, or health HTTP status. |
-| `care_due` | array of strings | Optional; due care names in printer lists, empty when none are due. Advisory only. |
 | `needs_clearing` | boolean | Optional; true when an operator must check and acknowledge the bed |
 | `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. The CLI printer listing displays this reason as plain text when a bed check is needed. |
 
-Unavailable optional fields are omitted. An empty fleet is `[]`.
+Unavailable optional fields are omitted. An empty fleet is `[]`. Printer lists also have
+`care_due`, an array with the names of due [care tasks](print.md#printer-care), when there are any. It is
+advice only.
 
 ### Controls
 
@@ -1138,6 +1139,8 @@ machine action or replace its confirmation:
 | Message or template | Sending |
 |---|---|
 | Choose a configured printer ID. | No printer command |
+| Cannot save printer care. Check permissions and free space in the private data folder; printer actions are unaffected. | No printer command |
+| Printer care data was damaged or too large and was put aside. Review care.damaged files in the private data folder and recreate your tasks. Older care totals are unavailable; printer actions are unaffected. | No printer command |
 | Use a printer ID, a care name of 1 to 256 bytes, and a note of at most 1024 bytes, without control characters. | No printer command |
 | Choose at least one positive care interval: hours up to 1000000, days up to 365000, or grams up to 1000000000. | No printer command |
 | Printer care is full. Remove an old task before adding one. | No printer command |
@@ -1527,6 +1530,12 @@ bambu_ftps.rs e37523a1b0e3db8a47f44a360fa8ff071bd41e3dc38eff22e6183d04b931c723
 bambu_ftps.rs e6507e0ad34758d7f11d72fe6685a05dd7afd14bc4992c29edbe593dc9904d65
 bambu_ftps.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 bambu_ftps.rs fec6d95dc68fcfb3e5f4324efb255287a7a256ba1fbcbb10f5f5012492ad048c
+care.rs 19bce528a69225195b10f306563c0788abcb49eb1202cbd253484e05a40ca20f
+care.rs 38bcc6b5baacc3de7f2b375a13bb9fd3b779e175062ffd69dec7041f14bc02f2
+care.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+care.rs 82ee222c0ece9d1fc0c144972df8bb1d445d4a53cd0b5a16527f598555a6d685
+care.rs b358a2d5868a6c2fd233fc3837479d08125e895111967560a139824708dbe2f2
+care.rs f861e0937fd68d65fa7ff3124f0c85f7a3c989a2a352fe96278fcf7ad3536ff2
 confirmation.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
 confirmation.rs 458f7ad60b0054a8038e21172dd4ed12d44f8d99850633db42e72fb381219e72
 confirmation.rs a723aaf9a565c131bcaca64bcf9481a3ec70c5ddeb428c888508d274aaa6a77f
@@ -2151,7 +2160,7 @@ The log route returns objects containing `task` (ID), `printer`, `name`, `done_a
 Suggest returns `{"note":"General habits, not any maker's instructions. ...",
 "commands":["dutchman-print care add ..."]}` and saves nothing.
 
-Printer list JSON gains `care_due`, an array of due names (empty when none are due).
+Printer list JSON gains `care_due`, an array of due names (left out when none are due).
 Ready job `estimate.note` gains one advisory reminder, including in Start reviews.
 Care never refuses a print or changes machine controls. Private care storage has
 its own lock and bounded reads. A damaged or oversized store is put aside and
