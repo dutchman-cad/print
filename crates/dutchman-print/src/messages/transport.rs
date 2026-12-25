@@ -1,4 +1,4 @@
-//! Service formats are from memory and need a real try. Redirects are never followed.
+//! Service formats have not been tried with the real services yet. Redirects are never followed.
 use super::{io, Config};
 use axum::{
     body::Bytes,

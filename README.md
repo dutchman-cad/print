@@ -10,7 +10,7 @@ Not released yet. Tested against simulated printers.
 
 | Feature | Availability |
 |---|---|
-| Phone messages | ntfy, Discord, Slack, Telegram and webhooks; confirmed CLI test, UTC quiet hours and opt-in PNG previews; service formats need a real try. |
+| Phone messages | ntfy, Discord, Slack, Telegram and webhooks; a test command, quiet hours in local time and optional preview pictures; not tried with the real services yet. |
 
 
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print

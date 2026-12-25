@@ -3999,7 +3999,7 @@ trim surrounding whitespace and require regular private files (mode 600 on Unix)
 Use absolute file paths to avoid depending on the service's working directory. Unknown
 fields inside a destination table are ignored for compatibility; check spelling.
 
-Each service's request format below is **from memory, needs a real try**.
+The formats below have not been tried with the real services yet. Run `dutchman-print messages test` first.
 These complete destination examples need your own topic, webhook or chat credentials.
 
 ```toml
@@ -4084,7 +4084,7 @@ receives JSON `content` with mentions disabled, or multipart `payload_json` and 
 Slack receives JSON `text`. Telegram uses `sendMessage` with `chat_id` and `text`, or
 `sendPhoto` with multipart `chat_id`, `caption` and `photo`. A generic webhook receives
 JSON `text`, or multipart `payload_json` and `files[0]` containing preview.png.
-All formats are from memory, need a real try. HTTPS verifies certificates with system
+HTTPS verifies certificates with system
 trust; HTTP is permitted only when all resolved addresses are loopback or private.
 No redirects are followed. Telegram must also return JSON `ok: true`; a successful HTTP
 response still does not prove that a person received the message.
