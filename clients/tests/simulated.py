@@ -201,10 +201,10 @@ def run(base):
     # Both error variants are checked as the exact raw objects from the wire.
     raw(base, 'GET', '/api/v1/jobs/missing', expected=404)
     raw(base, 'GET', '/api/v1/jobs/' + job['id'] + '/preview.png', expected=404)
-    raw(base, 'POST', '/api/v1/printers/demo/stop', payload=b'{}', expected=403)
+    raw(base, 'POST', '/api/v1/printers/demo/stop', payload=b'{}', headers={'Content-Type':'application/json'}, expected=403)
     raw(base, 'POST', '/api/v1/confirmations', payload=b'{"action":"stop","printer":"demo"}', headers={'Content-Type':'application/json'}, expected=409)
     raw(base, 'POST', '/api/v1/confirmations', payload=b'{}', headers={'Content-Type':'application/json'}, expected=422)
-    raw(base, 'POST', '/api/v1/confirmations', payload=b'{}', expected=415)
+    raw(base, 'POST', '/api/v1/confirmations', payload=b'not-json', headers={'Content-Type':'text/plain'}, expected=415)
     raw(base, 'POST', '/api/v1/confirmations', payload=b'x'*4097, headers={'Content-Type':'application/json'}, expected=413)
     raw(base, 'POST', '/api/v1/confirmations', payload=b'{', headers={'Content-Type':'application/json'}, expected=400)
     raw(base, 'GET', '/slicer/api/version', headers={'X-Api-Key':'synthetic-upload-key'}, expected=200)
