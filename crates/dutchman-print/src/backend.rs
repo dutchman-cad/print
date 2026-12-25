@@ -215,6 +215,9 @@ impl Options {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Estimate {
+    /// Number of model instances on a generated plate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,6 +280,10 @@ impl From<&Job> for JobSummary {
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
+    /// Local geometry settings only; never returns credentials or opens a connection.
+    fn plate_bed(&self, _printer: &str) -> Result<crate::plates::Bed, Error> {
+        Err(Error::Refused("Automatic plate placement is not supported yet by this backend. Choose another backend.".into()))
+    }
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
         None

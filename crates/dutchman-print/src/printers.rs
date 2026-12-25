@@ -1779,6 +1779,15 @@ impl Printers {
 }
 
 impl Backend for Printers {
+    fn plate_bed(&self, printer: &str) -> Result<crate::plates::Bed, Error> {
+        crate::plates::Bed::of(
+            self.configs
+                .iter()
+                .find(|p| p.id == printer)
+                .ok_or(Error::NotFound)?,
+        )
+        .map_err(Error::Refused)
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         let p = self.configs.iter().find(|p| p.id == printer)?;
         Some((
@@ -2606,6 +2615,7 @@ impl Backend for Printers {
                         .push_str(&format!(" Check that the loaded filament is {filament}, as this printer's filament_profile says."));
                 }
             }
+            crate::plates::annotate(path, &mut output.estimate).await;
             // The printer tells the two apart by the ending.
             let ending = if binary { "bgcode" } else { "gcode" };
             let filename = format!("dutchman-{}.{ending}", hash(id.as_bytes()));

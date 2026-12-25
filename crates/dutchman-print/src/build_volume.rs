@@ -88,6 +88,10 @@ impl Volume {
         ])))
     }
 
+    pub(crate) fn bounds(&self) -> ([f64; 3], [f64; 3]) {
+        (self.0.map(|side| side.low), self.0.map(|side| side.high))
+    }
+
     pub(crate) fn describe(&self) -> String {
         let [x, y, z] = self.0.map(|side| mm(side.high - side.low));
         let [left, front, _] = self.0.map(|side| mm(side.low));

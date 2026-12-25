@@ -323,6 +323,15 @@ impl Simulated {
 }
 
 impl Backend for Simulated {
+    fn plate_bed(&self, printer: &str) -> Result<crate::plates::Bed, Error> {
+        crate::plates::Bed::of(
+            self.printers
+                .iter()
+                .find(|p| p.id == printer)
+                .ok_or(Error::NotFound)?,
+        )
+        .map_err(Error::Refused)
+    }
     fn queue_setup(&self, printer: &str) -> Option<String> {
         self.slicers.get(printer)?.setup()
     }
@@ -536,7 +545,7 @@ impl Backend for Simulated {
                 self.check_stl(printer, &options)?;
             }
             let sliced = crate::sliced::read(input, profile, &options).await?;
-            let estimate = if let Some(mut sliced) = sliced {
+            let mut estimate = if let Some(mut sliced) = sliced {
                 let mut bytes = crate::safety::file_bytes(input).await?;
                 let mut _turn = None;
                 if ModelKind::from_name(input) == Some(ModelKind::Bgcode) {
@@ -582,10 +591,12 @@ impl Backend for Simulated {
                     filament_g: Some(size as f64 / 1000.0),
                     layers: Some(1 + size / 4096),
                     note: None,
+                    parts: None,
                     sliced: false,
                     preview: None,
                 }
             };
+            crate::plates::annotate(input, &mut estimate).await;
             let mut jobs = self.jobs()?;
             if jobs.contains_key(job_id) {
                 return Err(Error::Refused("This job id is already in use.".into()));
@@ -840,6 +851,7 @@ pub(crate) mod coverage_tests {
                     filament_g: None,
                     layers: None,
                     note: None,
+                    parts: None,
                     sliced: false,
                     preview: None,
                 },

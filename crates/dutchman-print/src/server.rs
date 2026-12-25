@@ -861,7 +861,8 @@ fn job_field(
     if !matches!(
         key.as_str(),
         "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate"
-    ) || fields.contains_key(&key)
+    ) && !crate::plates::api::field(&key)
+        || fields.contains_key(&key)
     {
         return Err(bad("Use each documented job field once."));
     }
@@ -948,6 +949,7 @@ async fn create_in(
     let mut path = dir.join(model.file_name());
     let mut fields = HashMap::new();
     let mut filename = None;
+    let mut plate_sources = Vec::new();
     if raw.is_some() {
         let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
             .map_err(|_| bad("Cannot read the job query fields."))?;
@@ -970,6 +972,7 @@ async fn create_in(
         }
         file.flush().await.map_err(internal)?;
         filename = Some(model.file_name().to_owned());
+        plate_sources.push((path.clone(), model.file_name().to_owned()));
     } else {
         if content_type != "multipart/form-data" {
             return Err((
@@ -988,8 +991,10 @@ async fn create_in(
         {
             let key = field.name().unwrap_or_default().to_owned();
             if key == "file" {
-                if filename.is_some() {
-                    return Err(bad("Choose exactly one .3mf file."));
+                if plate_sources.len() >= crate::plates::MAX_FILES
+                    || slicer.is_some() && filename.is_some()
+                {
+                    return Err(bad("Choose at most 32 model files, or exactly one sliced file for slicer upload."));
                 }
                 let name = upload_name(
                     field
@@ -999,8 +1004,13 @@ async fn create_in(
                 let named = std::path::Path::new(&name);
                 model = ModelKind::from_name(named)
                     .ok_or_else(|| bad("Choose one .3mf, .stl, .gcode, or .bgcode file."))?;
-                path = dir.join(model.file_name());
-                filename = Some(name);
+                path = dir.join(format!(
+                    "plate-source-{}-{}",
+                    plate_sources.len(),
+                    model.file_name()
+                ));
+                plate_sources.push((path.clone(), name.clone()));
+                filename.get_or_insert(name);
                 let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
                 while let Some(chunk) = field
                     .chunk()
@@ -1051,6 +1061,28 @@ async fn create_in(
     let printer = fields
         .remove("printer")
         .ok_or_else(|| bad("Choose a printer."))?;
+    let generated = dir.join("plate-generated.3mf");
+    let placed = crate::plates::api::prepare(
+        app.backend.as_ref(),
+        &printer,
+        &mut fields,
+        &plate_sources,
+        generated.clone(),
+        folder.clone(),
+    )
+    .await
+    .map_err(backend_error)?;
+    if placed {
+        model = ModelKind::ThreeMf;
+        path = generated;
+    }
+    let canonical = dir.join(model.file_name());
+    if path != canonical {
+        tokio::fs::rename(&path, &canonical)
+            .await
+            .map_err(internal)?;
+        path = canonical;
+    }
     let options = Options {
         name: Some(name),
         printer_profile: fields.remove("printer_profile"),

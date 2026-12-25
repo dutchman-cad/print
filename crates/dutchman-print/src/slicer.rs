@@ -9,7 +9,7 @@ pub mod output;
 mod pair;
 mod parents;
 mod parts;
-mod placement;
+pub(crate) mod placement;
 mod plates;
 pub(crate) mod presence;
 mod printer_model;
@@ -404,7 +404,12 @@ impl Slicer {
                         .and_then(parts::counts)
                         .map_err(|e| format!("Cannot read or save slicer output: {e}"))?
                         .parts;
-                    notes.extend(parts::compare("PrusaSlicer", wanted, printed, placed)?);
+                    notes.extend(parts::compare(
+                        "PrusaSlicer",
+                        wanted,
+                        printed,
+                        placed && crate::plates::part_count(&input).is_none(),
+                    )?);
                     notes.extend(centered.then(parts::centered_note));
                 } else if model == ModelKind::ThreeMf {
                     // CuraEngine is not asked about the parts.
@@ -422,7 +427,12 @@ impl Slicer {
                 // Of one plate, the slicer saves only the parts on it.
                 let wanted = choice.as_ref().map_or(all, |choice| Some(choice.wanted));
                 let placed = parts::placed(&input);
-                notes.extend(parts::compare("OrcaSlicer", wanted, printed, placed)?);
+                notes.extend(parts::compare(
+                    "OrcaSlicer",
+                    wanted,
+                    printed,
+                    placed && crate::plates::part_count(&input).is_none(),
+                )?);
             }
             let prepared = output::finish_plate(&input, &gcode, &archive, kind, true, plate)?;
             let count = choice.map_or(plates.len(), |choice| choice.plates);

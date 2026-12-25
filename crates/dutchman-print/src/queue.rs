@@ -263,22 +263,11 @@ pub(super) async fn add(
             ));
         }
     }
-    let count = input.copies.unwrap_or(1);
-    if !(1..=100).contains(&count) {
-        return Err(bad("Choose 1 to 100 copies."));
-    }
     let mut entries = app.queue.lock().await;
     if entries.len() >= 5000 {
         return Err((
             StatusCode::SERVICE_UNAVAILABLE,
             "The queue is full. Remove entries first.".into(),
-        ));
-    }
-    if entries.len().saturating_add(count) > 5000 {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The queue has no room for all of these copies. Remove entries or ask for fewer copies."
-                .into(),
         ));
     }
     if entries
@@ -295,6 +284,23 @@ pub(super) async fn add(
     let job = app.backend.job(&input.job).await.map_err(backend_error)?;
     if job.state != JobState::Ready || !app.saved.lock().await.contains_key(&input.job) {
         return Err(refused("Queue a prepared, ready service job."));
+    }
+    let count = crate::plates::api::queue_count(input.copies, job.estimate.parts).map_err(bad)?;
+    if !(1..=100).contains(&count) {
+        return Err(bad("Choose 1 to 100 copies."));
+    }
+    if entries.len().saturating_add(count) > 5000 {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The queue has no room for all of these copies. Remove entries or ask for fewer copies."
+                .into(),
+        ));
+    }
+
+    if job.estimate.parts.is_some() && input.target != job.printer {
+        return Err(bad(
+            "Queue a placed plate for its original printer. Prepare it again for another bed.",
+        ));
     }
     // After a start with a lost reply the job can still be ready, and it may be printing.
     let id = input.job.as_str();
@@ -341,7 +347,12 @@ pub(super) async fn add(
                 number,
                 of: count,
                 batch: batch.clone(),
-                label: format!("{}, {number} of {count}", job.name),
+                label: crate::plates::api::queue_label(
+                    &job.name,
+                    number,
+                    count,
+                    job.estimate.parts,
+                ),
             }),
             file_model: file_model.clone(),
         });

@@ -95,6 +95,9 @@ pub struct Printer {
     pub build_volume: Option<Vec<f64>>,
     /// The lowest X and Y of the bed, when that is not 0, 0: negative halves for a centered origin.
     pub build_volume_origin: Option<Vec<f64>>,
+    /// Rectangles excluded from automatic plate placement, in bed coordinates (mm).
+    #[serde(default)]
+    pub keep_out: Vec<[f64; 4]>,
     /// The person's word that printers with the same name here have the same firmware and settings,
     /// for printers that do not report all of them: every kind but Moonraker.
     pub setup: Option<String>,
@@ -366,6 +369,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         "build_volume" => {
                             "Use the width, depth, and height in mm, such as [250, 210, 220]."
                         }
+                        "keep_out" => "Use rectangles [[x0, y0, x1, y1]] in millimeters.",
                         "build_volume_origin" => {
                             "Use the lowest X and Y of the bed in mm, such as [-125, -125]."
                         }
@@ -803,6 +807,7 @@ impl Config {
                 return Err("Give each printer a plain model of at most 256 bytes.".into());
             }
             crate::build_volume::Volume::of(printer)?;
+            crate::plates::validate_keep_out(&printer.keep_out)?;
             if [&printer.setup, &printer.plate_type, &printer.nozzle_type]
                 .into_iter()
                 .flatten()

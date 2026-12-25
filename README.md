@@ -8,6 +8,8 @@ Not released yet. Tested against simulated printers.
 
 ## Features
 
+- [Place several parts on one plate](docs/print.md#several-parts-on-one-plate), with repeated models, keep-outs, and an offline SVG preview (real slicer validation pending).
+
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and

@@ -187,7 +187,7 @@ fn number(text: &[u8]) -> Option<f64> {
 
 /// Reads the next tag, without its angle brackets. `Some(false)` is the end of the file; `None`
 /// is a file that cannot be read.
-fn next_tag(reader: &mut impl BufRead, tag: &mut Vec<u8>) -> Option<bool> {
+pub(crate) fn next_tag(reader: &mut impl BufRead, tag: &mut Vec<u8>) -> Option<bool> {
     tag.clear();
     loop {
         let bytes = reader.fill_buf().ok()?;
@@ -274,7 +274,7 @@ fn attribute<'a>(mut rest: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// Text with the characters that XML writes as `&name;` or `&#number;`.
-fn unescape(bytes: &[u8]) -> String {
+pub(crate) fn unescape(bytes: &[u8]) -> String {
     // Far more than is shown.
     let bytes = bytes.get(..1024).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);

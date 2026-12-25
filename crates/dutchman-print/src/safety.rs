@@ -1146,6 +1146,9 @@ impl Safety {
     }
 }
 impl Backend for Safety {
+    fn plate_bed(&self, printer: &str) -> Result<crate::plates::Bed, Error> {
+        self.inner.plate_bed(printer)
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         self.inner.queue_profile(printer)
     }
