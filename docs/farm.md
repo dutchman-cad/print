@@ -571,3 +571,17 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## What does a print cost?
+
+Filament cost is its weight in kilograms times its price per kilogram. Power
+cost is print time in hours times average watts divided by one thousand,
+times the price per kilowatt-hour. Machine wear is print time in hours times
+the machine's hourly price. The failed-print allowance is the sum of those
+known parts times the configured failed share. Add the allowance to the parts
+for the total. Missing measurements or prices are named, rather than guessed.
+
+The cost calculator uses currency millionths and checked integer arithmetic.
+`check PRINTER --prepare FILE --json` exposes its estimate when `[cost]` is
+configured. Monthly farm accounting, stored historical prices, and quotes
+are not supported yet.

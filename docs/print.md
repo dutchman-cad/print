@@ -3985,3 +3985,31 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+### Cost configuration
+
+Optional `[cost]` prices are used by `check PRINTER --prepare FILE --json`.
+Amounts in its `cost` object are integer millionths of the named currency.
+Missing inputs appear in `missing`; a partial total includes only known parts.
+No currency or price is assumed. Prices accept nonnegative finite numbers
+with at most six decimal places, no greater than one billion.
+
+```toml
+[cost]
+currency = "USD"
+filament_per_kg = 22.0
+power_per_kwh = 0.20
+failed_share = 0.05
+
+[cost.materials]
+PETG = 26.0
+```
+
+Each `[[printers]]` entry may set `average_watts = 100.0` and
+`per_hour = 2.0` for power consumption and hourly machine wear.
+`failed_share` is a surcharge on known filament, power, and machine costs,
+from zero to one. Unknown cost keys are ignored for forward compatibility.
+Separate material prices are available to the calculator, but the existing
+preparation estimate only supplies total weight: it uses `filament_per_kg`
+and includes a note. Per-material preparation estimates, historical cost
+snapshots, `history cost`, and `quote` are not supported yet.

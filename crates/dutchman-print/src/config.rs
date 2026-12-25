@@ -13,6 +13,7 @@ pub const MAX_PRINTERS: usize = 64;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub cost: Option<crate::cost::Prices>,
     pub backend: Backend,
     pub slicer: Option<crate::slicer::Config>,
     #[serde(default)]
@@ -66,6 +67,8 @@ pub(crate) const PRINTER_KINDS: &[&str] = &[
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Printer {
+    pub average_watts: Option<crate::cost::Price>,
+    pub per_hour: Option<crate::cost::Price>,
     pub kind: Option<String>,
     pub slicer: Option<String>,
     pub url: Option<String>,
@@ -610,6 +613,7 @@ impl Config {
 
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
+        crate::cost::diagnose(text)?;
         diagnose_printers(text)?;
         if let Ok(table) = text.parse::<toml::Table>() {
             crate::notify::diagnose(&table)?;

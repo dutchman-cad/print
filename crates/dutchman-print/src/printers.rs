@@ -2884,6 +2884,7 @@ mod locking_tests {
 
     async fn fixture(path: PathBuf) -> Printers {
         let config = crate::config::Config {
+            cost: None,
             backend: crate::config::Backend {
                 kind: "printers".into(),
                 slice: false,

@@ -2084,3 +2084,14 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+### Local check cost object
+
+The local `check --prepare --json` report adds optional `cost` when `[cost]`
+is configured. This does not add an HTTP route. The object contains `currency`,
+`filament`, `power`, `machine_hours`, `failed_prints`, `total`, `missing`, and
+`notes`. Each monetary value is an integer millionth of the currency; missing
+parts are null. `total` is exactly the sum of non-null parts and can be partial.
+`missing` names unavailable prices and measurements. `notes` explains the
+lack of separate material weights in preparation estimates. Without `[cost]`,
+the field is omitted. Existing job-review and history schemas are unchanged.
