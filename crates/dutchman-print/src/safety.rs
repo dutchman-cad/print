@@ -915,9 +915,22 @@ impl Safety {
         });
     }
     // History reads must not delay the existing bed-clear polling cadence.
-    async fn spool_notes(&self, job: &mut Job) {
-        if let Some(review) = self.state.lock().await.reviews.get(&job.id) {
-            job.estimate.spools = review.spools.clone();
+    /// Adds what is known about the spools to a job. Cancel looks its job up this way, so this
+    /// never waits: a Start can hold the state for as long as its save takes. Without the state
+    /// or its snapshot the job goes out without the notes.
+    fn spool_notes(&self, job: &mut Job) {
+        let spools = match self.state.try_lock() {
+            Ok(state) => state.reviews.get(&job.id).map(|r| r.spools.clone()),
+            Err(_) => self
+                .checkpoint_reviews
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|reviews| reviews.get(&job.id))
+                .map(|r| r.spools.clone()),
+        };
+        if let Some(spools) = spools {
+            job.estimate.spools = spools;
             crate::spools::append_notes(&mut job.estimate);
         }
     }
@@ -1740,7 +1753,7 @@ impl Backend for Safety {
         Box::pin(async move {
             let mut jobs = self.inner.waiting_jobs(ids).await?;
             for job in jobs.values_mut() {
-                self.spool_notes(job).await;
+                self.spool_notes(job);
             }
             Ok(jobs)
         })
@@ -1751,7 +1764,7 @@ impl Backend for Safety {
     fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let mut job = self.inner.job(id).await?;
-            self.spool_notes(&mut job).await;
+            self.spool_notes(&mut job);
             if matches!(job.state, JobState::Printing | JobState::Paused)
                 && self.stops.lock().await.contains_key(id)
             {

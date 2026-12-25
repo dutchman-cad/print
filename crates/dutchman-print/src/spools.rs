@@ -499,6 +499,10 @@ pub(crate) fn comments(text: &str, estimate: &mut Estimate) {
             })
         })
         .collect();
+    // One filament of unnamed material says no more than the estimate's own weight.
+    if matches!(estimate.filaments.as_slice(), [only] if only.material.is_none()) {
+        estimate.filaments.clear();
+    }
 }
 fn text_valid(value: &str) -> bool {
     text(value).is_ok()
