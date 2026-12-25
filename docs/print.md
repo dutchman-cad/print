@@ -3923,15 +3923,14 @@ and camera handlers are cancelled during shutdown. Slow cameras do not hold prin
 or delay status, Start, Stop, or Cancel.
 
 Find the camera's **snapshot/still image URL**, rather than a web page containing a player.
-These examples are from memory and each **needs a real try** with your installation; none
-has been verified on hardware here:
+These are typical places to look. They have not been tried with real cameras yet:
 
 - OctoPrint: the webcam settings may list a snapshot URL, often a camera service path such
-  as `http://camera-host/webcam/?action=snapshot`. From memory; needs a real try.
+  as `http://camera-host/webcam/?action=snapshot`.
 - Klipper frontends with a camera service: the webcam settings may show a snapshot address,
-  often `/webcam/?action=snapshot` on that server. From memory; needs a real try.
+  often `/webcam/?action=snapshot` on that server.
 - A separate IP camera: look in its web settings or vendor manual for an HTTP JPEG/PNG
-  snapshot address and a viewer-only login. The path varies. From memory; needs a real try.
+  snapshot address and a viewer-only login. The path varies.
 
 A picture is only shown. It is never proof that the bed is clear and never acknowledges
 clearance or confirms an action. Check the actual bed yourself and keep the existing fresh
