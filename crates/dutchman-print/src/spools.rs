@@ -282,6 +282,14 @@ fn count(
             continue;
         }
         if saved.counted.len() >= MAX_COUNTED {
+            // A job that history no longer holds can't be counted again, so its ID may go.
+            let held: BTreeSet<_> = records.iter().filter_map(|r| r.job_id.as_ref()).collect();
+            for spool in &mut saved.spools {
+                spool.unaccounted_jobs.retain(|id| held.contains(id));
+            }
+            saved.counted.retain(|id| held.contains(id));
+        }
+        if saved.counted.len() >= MAX_COUNTED {
             warnings.push("Spool accounting has reached 20000 jobs. No further deductions were made; set the remaining weights by hand and keep a backup.".into());
             break;
         }
@@ -496,6 +504,19 @@ fn text_valid(value: &str) -> bool {
     text(value).is_ok()
 }
 
+/// Keep the durable binding without repeating long advisory messages in history.
+pub(crate) fn history_estimate(estimate: &Estimate) -> Estimate {
+    let mut saved = estimate.clone();
+    for usage in &mut saved.spools {
+        if let Some(note) = usage.note.take() {
+            if let Some(text) = &mut saved.note {
+                *text = text.replace(&note, "").trim().to_owned();
+            }
+        }
+    }
+    saved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,10 +602,12 @@ mod tests {
         }))
         .unwrap();
         let mut warnings = Vec::new();
-        assert!(!count(&mut saved, &[record], &mut warnings));
-        assert_eq!(saved.spools[0].left_tenths, 1);
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(saved.counted.len(), MAX_COUNTED);
+        // The full list only holds jobs that left history, so counting goes on.
+        assert!(count(&mut saved, &[record], &mut warnings));
+        assert_eq!(saved.spools[0].left_tenths, 0);
+        assert!(warnings.is_empty());
+        assert_eq!(saved.counted.len(), 1);
+        saved.spools[0].left_tenths = 1;
         // Unknown outcomes do not subtract, and subtraction can never go below zero.
         saved.counted.clear();
         let record: crate::history::Record = serde_json::from_value(serde_json::json!({
@@ -596,17 +619,4 @@ mod tests {
         assert!(count(&mut saved, &[record], &mut warnings));
         assert_eq!(saved.spools[0].left_tenths, 0);
     }
-}
-
-/// Keep the durable binding without repeating long advisory messages in history.
-pub(crate) fn history_estimate(estimate: &Estimate) -> Estimate {
-    let mut saved = estimate.clone();
-    for usage in &mut saved.spools {
-        if let Some(note) = usage.note.take() {
-            if let Some(text) = &mut saved.note {
-                *text = text.replace(&note, "").trim().to_owned();
-            }
-        }
-    }
-    saved
 }

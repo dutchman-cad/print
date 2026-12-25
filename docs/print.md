@@ -816,8 +816,8 @@ Private `spools.json` holds at most 1,000 spools in 4 MiB. Updates use a separat
 operating-system lock (`spools.lock`), private synced replacement, and remembered job IDs
 in the same replacement as weight changes. Concurrent services and commands cannot lose
 one another's edits or deduct a job twice, including a restart between finish and accounting.
-The ID ledger retains at most 20,000 jobs without eviction. At that cap accounting stops
-with a warning; keep a backup and maintain balances manually. History rotation can remove
+The ID ledger retains at most 20,000 jobs. When it is full, the IDs of jobs that history no
+longer holds are dropped; those jobs cannot be counted again. History rotation can remove
 old jobs before accounting if spool storage stays unavailable; restore it promptly and
 check balances by hand after a long gap. Spool storage never holds a machine-control lock.
 

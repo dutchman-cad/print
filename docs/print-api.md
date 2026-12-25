@@ -825,8 +825,8 @@ subtract nothing. Fractions round to a tenth of a gram; subtraction stops at zer
 
 Accounting replays retained history during service polling and spool requests. Weights and
 counted IDs are synced atomically under a separate process lock. Restarts and repeated reads
-never deduct a bound job twice. At 20,000 remembered job IDs accounting stops with a warning
-rather than forgetting IDs. Restore unavailable storage before history rotates; after a long
+never deduct a bound job twice. At 20,000 remembered job IDs, the IDs of jobs that history
+no longer holds are dropped, so counting goes on. Restore unavailable storage before history rotates; after a long
 gap check balances by hand. `set` replaces a balance and clears its estimate flag and
 unaccounted-job list; it retains counted IDs. Unknown fields in saved spool files are ignored. Spool storage errors never block printer actions,
 service initialization, or history. Damaged or oversized (over 4 MiB) files are kept aside as
