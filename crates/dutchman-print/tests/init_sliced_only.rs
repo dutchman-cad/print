@@ -75,6 +75,8 @@ fn the_written_file_passes_both_config_checks_and_the_end_says_how_to_add_a_file
         assert!(out.status.success(), "{}", stderr(&out));
         let shown = stdout(&out);
         let add = format!("dutchman-print queue add {file} --printer bench\n");
+        assert!(shown.contains("Next, start the print queue and leave it running:\n"));
+        assert!(shown.contains("To add one, open a second terminal:\n"));
         assert!(shown.contains(&add), "{shown}");
         assert_eq!(shown.contains(".bgcode"), binary, "{shown}");
         // The model is still the placeholder.
@@ -214,7 +216,7 @@ fn a_terminal_offers_it() {
         let mut steps = vec![
             ("Storage path name", ""),
             ("Installed nozzle diameter", ""),
-            ("Slicer (number or name) [prusaslicer]: ", answer),
+            ("Slicer (number or name, Enter for 1): ", answer),
         ];
         if !none {
             steps.extend([("Printer preset", ""), ("Print preset", "")]);

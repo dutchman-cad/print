@@ -121,7 +121,7 @@ pub(crate) fn check_bgcode(printer: &Printer, options: &Options) -> Result<(), E
 
 /// Refuses a model for a printer that has no slicer.
 pub(crate) fn needs_slicer() -> Error {
-    Error::Refused("This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a PrusaLink printer, also .bgcode; for a Bambu printer, a sliced .gcode.3mf), or set a slicer for this printer in the configuration.".into())
+    Error::Refused("This printer has slicer = \"none\", so it only takes files that are already sliced. Choose a sliced text .gcode file (for a PrusaLink printer, also .bgcode; for a Bambu printer, a sliced .gcode.3mf), or turn a slicer on: in the configuration, remove slicer = \"none\" from this printer, give it its three preset names, and add a [slicer] table if there is none. Then restart serve.".into())
 }
 
 /// Adds how to fix it to the refusal of a file without a nozzle comment.

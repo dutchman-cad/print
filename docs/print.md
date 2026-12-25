@@ -1129,6 +1129,10 @@ dutchman-print init --kind moonraker --url http://klipper.local:7125 --slicer no
   placeholder, `init` ends by saying how to set `model` or `sliced_for`.
 - The last lines show how to add a file: `queue add part.gcode`, or `part.gcode.3mf` for Bambu.
   PrusaLink also takes `.bgcode`.
+- To let Print slice for this printer later, remove its `slicer = "none"` line, set its
+  `printer_profile`, `print_profile`, and `filament_profile` to your preset names, and add a
+  `[slicer]` table with `kind = "prusaslicer"` or `kind = "orcaslicer"` if the file has none. Then
+  restart `serve`.
 - With `--add`, the other printers keep their slicers. A file with a table named `[slicers.none]`
   is refused, because `slicer = "none"` would select that table.
 

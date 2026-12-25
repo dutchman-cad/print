@@ -915,15 +915,25 @@ impl Session<'_> {
         names: &[&'static str],
         default: Option<usize>,
     ) -> Result<&'static str, String> {
-        let Some(ask) = self.ask.as_deref_mut() else {
-            return Err("Cannot ask without a terminal.".into());
-        };
         let shown = match default.and_then(|d| names.get(d)) {
             Some(name) => format!("{prompt} [{name}]: "),
             None => format!("{prompt}: "),
         };
+        self.pick(&shown, names, default)
+    }
+
+    /// Like `choose`, with the whole question as it is shown.
+    fn pick(
+        &mut self,
+        shown: &str,
+        names: &[&'static str],
+        default: Option<usize>,
+    ) -> Result<&'static str, String> {
+        let Some(ask) = self.ask.as_deref_mut() else {
+            return Err("Cannot ask without a terminal.".into());
+        };
         loop {
-            let answer = ask.line(&shown)?.to_ascii_lowercase();
+            let answer = ask.line(shown)?.to_ascii_lowercase();
             let picked = if answer.is_empty() {
                 default
             } else {
@@ -1617,7 +1627,7 @@ fn slicing(
     let slicer = match (fixed, flags.slicer.as_deref().map(str::to_ascii_lowercase)) {
         _ if sliced_only::given(flags) => sliced_only::NAME,
         (Some(fixed), None) if offer_none && session.ask.is_some() => {
-            sliced_only::choose(session, fixed)?
+            sliced_only::choose(session, &[fixed], true, fixed)?
         }
         // `check_flags` refused any other --slicer.
         (Some(fixed), _) => {
@@ -1635,19 +1645,8 @@ fn slicing(
         },
         (None, None) if session.ask.is_none() => usual,
         (None, None) => {
-            session.say("  1. prusaslicer  PrusaSlicer")?;
-            session.say("  2. orcaslicer   OrcaSlicer")?;
-            session.say("  3. cura         CuraEngine")?;
-            let mut names = vec!["prusaslicer", "orcaslicer", "cura"];
-            if offer_none {
-                names.push(sliced_only::NAME);
-                sliced_only::say(session, names.len())?;
-            }
-            session.choose(
-                "Installed slicer (number or name)",
-                &names,
-                names.iter().position(|name| *name == usual),
-            )?
+            let slicers = ["prusaslicer", "orcaslicer", "cura"];
+            sliced_only::choose(session, &slicers, offer_none, usual)?
         }
     };
     if slicer == sliced_only::NAME {
@@ -2346,7 +2345,10 @@ mod tests {
         }
 
         fn line(&mut self, prompt: &str) -> Result<String, String> {
-            let answer = if prompt.ends_with("]: ") || prompt.contains("leave empty") {
+            let answer = if prompt.ends_with("]: ")
+                || prompt.contains("Enter for")
+                || prompt.contains("leave empty")
+            {
                 ""
             } else if prompt.starts_with("Printer address") {
                 "http://127.0.0.1:9"

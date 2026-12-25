@@ -192,3 +192,43 @@ fn the_closing_lines_name_the_file_each_kind_takes() {
         );
     }
 }
+
+#[test]
+fn enter_names_the_slicer_the_file_already_has() {
+    let read = |_: &crate::config::Printer| Err("not read".into());
+    let cases = [
+        ("moonraker", "prusaslicer", 1),
+        ("moonraker", "orcaslicer", 2),
+        ("bambu", "orcaslicer", 1),
+    ];
+    for (name, slicer, number) in cases {
+        let file = existing(&format!(
+            "[backend]\nkind = \"printers\"\n[slicer]\nkind = \"{slicer}\"\n"
+        ));
+        let given = flags(kind_by_name(name).unwrap());
+        let mut script = Script::new(&["", "P", "P", "Q", "Q", "F", "F"]);
+        let setup = build_onto(&given, Some(&mut script), Some(&file), &read).unwrap();
+        let question = format!("Slicer (number or name, Enter for {number}): ");
+        assert!(script.1.contains(&question), "{}", script.1);
+        let config = Config::from_text(&setup.text, None).unwrap();
+        let printer = &config.printers[0];
+        assert_eq!(config.slicer_for(printer).unwrap().kind, slicer);
+    }
+}
+
+#[test]
+fn removing_the_line_and_naming_presets_turns_a_slicer_on() {
+    for (name, slicer) in [("prusalink", "prusaslicer"), ("bambu", "orcaslicer")] {
+        let mut given = flags(kind_by_name(name).unwrap());
+        given.slicer = Some("none".into());
+        let text = build(&given, None).unwrap().text;
+        let presets = "printer_profile = \"P\"\nprint_profile = \"Q\"\nfilament_profile = \"F\"\n";
+        let changed = text.replace("slicer = \"none\"\n", presets);
+        assert_ne!(changed, text);
+        let changed = format!("{changed}\n[slicer]\nkind = \"{slicer}\"\n");
+        let config = Config::from_text(&changed, None).unwrap();
+        let printer = &config.printers[0];
+        assert!(!config.sliced_only(printer));
+        assert_eq!(config.slicer_for(printer).unwrap().kind, slicer);
+    }
+}

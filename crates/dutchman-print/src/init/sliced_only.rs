@@ -76,23 +76,37 @@ pub(super) fn offered(kind: &Kind, flags: &Flags, existing: Option<&Existing>) -
     kind.slicing != Slicing::None && slicer_flag(flags).is_none() && !name_taken(existing)
 }
 
-/// The slicer question for a kind that only one slicer works for.
+/// Asks how to slice for the printer: with one of these slicers or, when `none` is set, not at
+/// all. An empty answer takes `usual`, and the question says which number that is.
 pub(super) fn choose(
     session: &mut Session<'_>,
-    fixed: &'static str,
+    slicers: &[&'static str],
+    none: bool,
+    usual: &str,
 ) -> Result<&'static str, String> {
-    let title = super::slicer_title(fixed);
-    session.say(&format!("This printer slices with {title}."))?;
-    session.say(&format!("  1. {fixed:<12} {title}"))?;
-    say(session, 2)?;
-    session.choose("Slicer (number or name)", &[fixed, NAME], Some(0))
-}
-
-/// Its line in the slicer question.
-pub(super) fn say(session: &mut Session<'_>, number: usize) -> Result<(), String> {
-    session.say(&format!(
-        "  {number}. {NAME:<12} I only add files that are already sliced"
-    ))
+    let mut names = slicers.to_vec();
+    if none {
+        names.push(NAME);
+    }
+    session.say("How do you want to slice for this printer?")?;
+    for (number, name) in (1..).zip(&names) {
+        let what = if *name == NAME {
+            "Not here: I only add files that are already sliced".to_owned()
+        } else {
+            format!("With {} on this computer", super::slicer_title(name))
+        };
+        session.say(&format!("  {number}. {name:<12} {what}"))?;
+    }
+    let default = names.iter().position(|name| *name == usual);
+    let enter = match default {
+        Some(index) => format!(", Enter for {}", index + 1),
+        None => String::new(),
+    };
+    session.pick(
+        &format!("Slicer (number or name{enter}): "),
+        &names,
+        default,
+    )
 }
 
 /// The printer's lines in the config.
@@ -118,7 +132,7 @@ pub(super) fn closing(kind: &str, id: &str, config: &str) -> String {
         ""
     };
     format!(
-        "Then start the job API, which keeps the queue:\n  dutchman-print{config} serve\n\
-         This printer takes only files that are already sliced. While serve runs, add one from another terminal:\n  dutchman-print queue add {file} --printer {id}{binary}"
+        "Next, start the print queue and leave it running:\n  dutchman-print{config} serve\n\
+         This printer takes only files that are already sliced. To add one, open a second terminal:\n  dutchman-print queue add {file} --printer {id}{binary}"
     )
 }
