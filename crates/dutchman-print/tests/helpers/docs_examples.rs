@@ -50,6 +50,11 @@ const FRAGMENTS: &[(&str, &str, &str)] = &[
         r#"id = "u1""#,
         "U1 entry is appended to the Moonraker configuration",
     ),
+    (
+        "camera_url = ",
+        "camera_rotate = ",
+        "Camera settings belong inside a printer entry",
+    ),
 ];
 
 // Minimal shell word reader for the examples: quoted names and line continuations,
