@@ -271,7 +271,11 @@ bracket.3mf, 1 of 2 (4f0c2a7e91d35b68a0e4c7f1d2b39658): Check the bed, then conf
 
 ### 3. Check the bed and dispatch
 
-Look at the printer's bed yourself: empty, clean, the right plate. Then:
+A configured [camera](print.md#camera) can show the bed before you act:
+`dutchman-print camera mini --output bed.jpg`, or open `/api/v1/printers/mini/camera`
+at the Print service. A cached picture may be old; check `X-Camera-Age-Ms`. A picture never
+counts as proof or acknowledges bed clearance. Look at the printer's bed yourself: empty,
+clean, the right plate. Then:
 
 ```sh
 dutchman-print queue dispatch ENTRY_ID --printer mini --bed-clear

@@ -22,6 +22,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
+| `GET /api/v1/printers/{id}/camera` | No body | 200, first complete JPEG or PNG picture; 404 without camera configuration, 503 without an available picture |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
 | `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
@@ -230,10 +231,39 @@ file can therefore end in a closed connection in the slicer instead of the "too 
 Refusals made before the file is looked at, such as a wrong key, uploads turned off, or the
 cross-site check, are answered at once and the rest is not read.
 
+## Camera picture
+
+`GET /api/v1/printers/{id}/camera` returns raw picture bytes with `Content-Type: image/jpeg`
+or `image/png`, selected from the bytes, plus `Cache-Control: no-store`. No backend header,
+URL, login, or error body is forwarded. All redirects are refused. Authentication matches
+other API reads. HEAD is supported without a response body.
+
+| Response header | Meaning |
+|---|---|
+| `X-Camera-Age-Ms` | Nonnegative integer milliseconds since this complete picture was received; cached pictures retain their original time |
+| `X-Camera-Rotate` | Configured clockwise rotation in degrees: 0, 90, 180, or 270; the bytes are not rotated |
+
+The service permits one in-flight request per printer and at most one attempt per second.
+Other reads immediately return the last complete picture with its age; they return 503
+until one succeeds. A failed refresh returns the last picture, if any, with its original
+age. There is no maximum cache age: viewers must show its age and judge freshness.
+Cache state is in memory only. Reads for other printers and all machine actions remain
+independent. Camera reads bypass saved job files, and shutdown cancels outstanding reads.
+
+Each fetch has a five-second total deadline, an 8 MiB body cap including multipart framing,
+a 16 KiB HTTP response buffer, a 16 KiB multipart part-header cap, and at most 4,096 PNG
+chunks. An MJPEG stream is closed after its first complete JPEG or PNG. Image framing and PNG chunk checksums are
+checked without decoding pixels. Unsupported, oversized, cut-off, authentication-failed,
+redirected, and timed-out replies yield 503 if no cached picture exists. A missing printer
+or camera yields 404. No request can supply or override the configured camera URL.
+
+A picture never supplies bed clearance or confirms an action. It never changes readiness,
+confirmation, reconciliation, or bed-check state. See [Camera](print.md#camera) for setup.
+
 ## Printer JSON
 
 ```json
-[{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
+[{"id":"workbench","name":"Workbench","model":"Example printer","camera":false,"state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
 ```
 
 | Field | Type | Presence |
@@ -241,6 +271,7 @@ cross-site check, are answered at once and the rest is not read.
 | `id` | string | Required |
 | `name` | string | Required |
 | `model` | string | Required |
+| `camera` | boolean | Required; camera_url is configured, independent of availability |
 | `controls` | array of strings | Required; supported machine actions in this configuration |
 | `state` | string | Required: `idle`, `printing`, `paused`, `attention`, `busy`, `error`, or `offline` |
 | `job_id` | string | Optional; active job ID, the live file path for Duet, the queued job id for Repetier-Server, or the `TaskId` for Elegoo SDCP |
@@ -1123,6 +1154,22 @@ For confirmations, printer Pause/Resume/Stop/Clear, job Start/Cancel and queue
 confirmation/dispatch, `"sent": false` in the reply is the only proof that nothing was sent.
 Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
+
+#### Camera read refusals
+
+These read-only messages never report a machine action and do not add `sent`. A camera GET
+may have been attempted. They cannot authorize a Start, Stop, or bed-clear acknowledgement.
+
+| Message or template | What to do next |
+|---|---|
+| Camera is not configured. Set camera_url for this printer. | Configure the camera on the selected printer. |
+| Camera picture is not ready. Try again in one second. | Wait for a first complete picture, then read again. |
+| Camera picture is unavailable. Check the camera address, credentials, and connection, then try again. | Correct the camera configuration or connection. |
+| Camera read stopped because the service is shutting down. | Wait until the service is running again. |
+| Set camera_url to an http or https picture URL without credentials or a fragment, camera_rotate to 0, 90, 180, or 270, and both camera_user and camera_password for Basic authentication. | Correct the private config. |
+| Cannot create a private camera picture. Choose a writable output folder. | Choose an output folder you can write to. |
+| Cannot save the camera picture. Choose a new output file or use --force to replace it. | Choose an unused output path or explicitly replace the file. |
+| Cannot save the camera picture. Check the output folder. | Check access to the output folder. |
 
 #### Something may have been sent: check the printer
 

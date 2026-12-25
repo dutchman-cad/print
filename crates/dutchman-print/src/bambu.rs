@@ -614,6 +614,7 @@ impl Telemetry {
             detail: Some(detail),
             needs_clearing: Some(self.terminal),
             needs_clearing_reason: None,
+            camera: p.camera_url.is_some(),
             job_path: None,
             job_id: if live {
                 let name = self

@@ -3869,6 +3869,75 @@ wire dumps. Credentials are excluded by the backend report contract; private job
 names and paths are removed. Existing files are refused; choose a fresh folder.
 If a later step fails, earlier saved reads remain available for diagnosis.
 
+## Camera
+
+A printer can have a camera picture at a separate address. In its `[[printers]]` table:
+
+```toml
+camera_url = "http://camera-host/snapshot.jpg"
+camera_user = "viewer"          # Optional HTTP Basic login; set both fields or neither.
+camera_password = "CHANGE_ME"   # Keep the config private, like printer keys.
+camera_rotate = 90              # Optional: 0 (default), 90, 180, or 270 degrees.
+```
+
+`camera_url` accepts HTTP or HTTPS, including a query string, without an embedded login
+or fragment. HTTPS uses system certificate trust. Camera credentials are separate from
+printer credentials and are never included in reports, logs, errors, or `config-check`
+output. Basic credentials over HTTP require a trusted network. The printer's explicitly
+configured `proxy`, when present, also carries camera requests using the same CONNECT and
+address rules; an HTTP proxy requires an HTTPS camera URL, except for PrusaLink. Environment
+proxy variables are ignored. Every redirect is refused; configure the final picture URL.
+
+Set the address while creating or adding a printer with `init --camera-url URL` or
+`init --add --camera-url URL`, along with the other initialization flags. Edit the private
+config for the optional login and rotation. These initialization commands do not fetch a picture.
+
+The `camera` command saves one picture with private permissions:
+
+```sh
+dutchman-print camera workbench --output bed.jpg
+dutchman-print camera workbench --output bed.jpg --force
+```
+
+An existing output file is refused unless `--force` is present. The bytes are kept as received,
+so choose `.jpg` or `.png` to match the camera; Print does not convert or rotate them.
+The API serves the same picture from `GET /api/v1/printers/workbench/camera`. Open this path
+at your Print service's address in a browser to see it. It needs the same login as other API
+reads. Printer JSON includes `camera: true` when configured, or `false` otherwise.
+`X-Camera-Rotate` gives the rotation number for a viewer; the pixels remain unchanged.
+
+Only JPEG and PNG bytes are accepted, regardless of the server's image header. For an
+MJPEG multipart stream, Print reads the first complete picture and closes the connection.
+A fetch has a five-second total deadline, an 8 MiB total body limit (including multipart
+framing), and bounded response and multipart headers. PNG chunk checksums (up to 4,096 chunks) and image framing
+are checked; pixels are not decoded. SVG, video, and other formats are not supported yet.
+
+Each running service keeps just the latest complete picture in memory per printer. It sends
+at most one camera request per printer at a time and starts at most one per second. Concurrent
+reads and reads within that second return the last picture immediately, with its age in
+milliseconds in `X-Camera-Age-Ms`. A failed refresh also returns the last picture with its
+original age. Until a first picture succeeds, those reads return 503 and ask you to try again.
+**Always check the age: a cached picture may be old.** The standalone command makes its own
+single fetch; it does not share the service's cache. Pictures are not saved by the service,
+and camera handlers are cancelled during shutdown. Slow cameras do not hold printer locks
+or delay status, Start, Stop, or Cancel.
+
+Find the camera's **snapshot/still image URL**, rather than a web page containing a player.
+These examples are from memory and each **needs a real try** with your installation; none
+has been verified on hardware here:
+
+- OctoPrint: the webcam settings may list a snapshot URL, often a camera service path such
+  as `http://camera-host/webcam/?action=snapshot`. From memory; needs a real try.
+- Klipper frontends with a camera service: the webcam settings may show a snapshot address,
+  often `/webcam/?action=snapshot` on that server. From memory; needs a real try.
+- A separate IP camera: look in its web settings or vendor manual for an HTTP JPEG/PNG
+  snapshot address and a viewer-only login. The path varies. From memory; needs a real try.
+
+A picture is only shown. It is never proof that the bed is clear and never acknowledges
+clearance or confirms an action. Check the actual bed yourself and keep the existing fresh
+bed-clear acknowledgement and action confirmation steps. A camera can be stale, obscured,
+or aimed at the wrong printer.
+
 ## Forward proxies for printers
 
 PrusaLink, OctoPrint, Moonraker (including WebSocket monitoring), Duet, and

@@ -34,6 +34,9 @@ pub struct Flags {
     /// Printer address for PrusaLink, OctoPrint, Moonraker, Snapmaker U1, and Duet.
     #[arg(long)]
     pub url: Option<String>,
+    /// Still JPEG, PNG, or MJPEG camera address.
+    #[arg(long)]
+    pub camera_url: Option<String>,
     /// Hostname or IP address for Bambu, Elegoo, Snapmaker 2.0, and J1 printers.
     #[arg(long)]
     pub host: Option<String>,
@@ -780,6 +783,7 @@ fn search_network(adding: Option<PathBuf>, kind: &str) -> Result<crate::find::Re
 
 #[derive(Default)]
 struct Answers {
+    camera_url: Option<String>,
     url: Option<String>,
     host: Option<String>,
     port: Option<u16>,
@@ -1158,6 +1162,7 @@ fn build_with(
     }
     sliced_only::check(flags, existing)?;
     let mut answers = Answers {
+        camera_url: flags.camera_url.clone(),
         port: flags.port,
         ..Answers::default()
     };
@@ -2076,6 +2081,9 @@ fn printer_table(t: &mut Text, kind: &Kind, a: &Answers) {
 }
 
 fn printer_fields(t: &mut Text, kind: &Kind, a: &Answers) {
+    if let Some(url) = &a.camera_url {
+        t.string("camera_url", url);
+    }
     let url = a.url.as_deref().unwrap_or_default();
     let host = a.host.as_deref().unwrap_or_default();
     match kind.name {

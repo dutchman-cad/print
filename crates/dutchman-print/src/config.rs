@@ -69,6 +69,11 @@ pub struct Printer {
     pub kind: Option<String>,
     pub slicer: Option<String>,
     pub url: Option<String>,
+    pub camera_url: Option<String>,
+    pub camera_user: Option<String>,
+    pub camera_password: Option<String>,
+    #[serde(default)]
+    pub camera_rotate: u16,
     /// HTTP or HTTPS CONNECT proxy for printer endpoints (an HTTP proxy needs an HTTPS printer URL, except for PrusaLink). May contain Basic credentials.
     pub proxy: Option<String>,
     pub host: Option<String>,
@@ -160,7 +165,14 @@ impl Printer {
     ) -> Result<serde_json::Value, crate::backend::Error> {
         // The username is not secret (PrusaLink's default is a common word), and a short value
         // would match unrelated text and make a working printer look unavailable.
-        let secrets = [&self.api_key, &self.password, &self.access_code];
+        let secrets = [
+            &self.api_key,
+            &self.password,
+            &self.access_code,
+            &self.camera_user,
+            &self.camera_password,
+            &self.camera_url,
+        ];
         let mut pending = vec![&reply];
         while let Some(value) = pending.pop() {
             match value {
@@ -306,10 +318,20 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
             .filter(|id| {
                 !id.is_empty()
                     && id.len() <= 64
-                    && !["api_key", "password", "access_code", "proxy", "url", "host"]
-                        .iter()
-                        .filter_map(|field| value.get(*field).and_then(toml::Value::as_str))
-                        .any(|private| !private.is_empty() && id.contains(private))
+                    && ![
+                        "api_key",
+                        "password",
+                        "access_code",
+                        "proxy",
+                        "url",
+                        "host",
+                        "camera_url",
+                        "camera_user",
+                        "camera_password",
+                    ]
+                    .iter()
+                    .filter_map(|field| value.get(*field).and_then(toml::Value::as_str))
+                    .any(|private| !private.is_empty() && id.contains(private))
                     && id
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
@@ -358,6 +380,7 @@ fn diagnose_printers(text: &str) -> Result<(), String> {
                         "lan_control" | "resume_commissioned" | "offline" | "bed_sensor" => {
                             "Use true or false."
                         }
+                        "camera_rotate" => "Use 0, 90, 180, or 270.",
                         "fail_after_seconds" => "Use a positive integer.",
                         "unsent_controls" | "uncertain_controls" => {
                             "Use a list of control names: start, pause, resume, cancel, stop."
@@ -446,7 +469,10 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
                 for (key, value) in table {
                     if matches!(
                         key.as_str(),
-                        "api_key"
+                        "camera_url"
+                            | "camera_user"
+                            | "camera_password"
+                            | "api_key"
                             | "password"
                             | "access_code"
                             | "cert_sha256"
@@ -514,7 +540,7 @@ impl Config {
     pub(crate) fn private_values(&self) -> Vec<String> {
         let mut values = Vec::new();
         for p in &self.printers {
-            for url in [&p.url, &p.proxy].into_iter().flatten() {
+            for url in [&p.url, &p.proxy, &p.camera_url].into_iter().flatten() {
                 values.push(url.clone());
                 if let Ok(uri) = url.parse::<axum::http::Uri>() {
                     values.extend(crate::http_host(&uri).map(str::to_owned));
@@ -540,6 +566,8 @@ impl Config {
                     &p.cert_sha256,
                     &p.api_key,
                     &p.password,
+                    &p.camera_user,
+                    &p.camera_password,
                     &p.mainboard_id,
                 ]
                 .into_iter()
@@ -659,6 +687,7 @@ impl Config {
         }
         let mut ids = HashSet::new();
         for printer in &self.printers {
+            crate::camera::validate(printer)?;
             if printer.proxy.is_some()
                 && (self.backend.kind != "printers"
                     || !matches!(

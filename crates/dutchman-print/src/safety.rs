@@ -2888,6 +2888,7 @@ mod tests {
                                 .collect(),
                             job_id: active.map(|job| job.id.clone()),
                             job_name: active.map(|job| job.name.clone()),
+                            camera: false,
                             job_path: None,
                             detail: None,
                             needs_clearing: Some(false),
