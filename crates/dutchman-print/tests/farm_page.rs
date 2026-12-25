@@ -125,7 +125,7 @@ fn the_config_switch_is_checked() {
     for wrong in ["farm_page = 'no'", "farm_page = 1", "farm = false"] {
         assert_eq!(
             config(&format!("[server]\n{wrong}\n")).err().unwrap(),
-            "The [server] table takes only farm_page, which is true or false. See docs/print.md.",
+            "The [server] table takes only farm_page and metrics, each true or false. See docs/print.md.",
             "{wrong}"
         );
     }

@@ -3989,8 +3989,8 @@ codes or job outcomes in the API.
 
 ## Statistics
 
-`dutchman-print stats [--since RFC3339] [--until RFC3339] [--by printer|material|file|weekday|month]`
-reads local history and statistics.json without loading printer configuration or connecting to a
+The `stats` command, with optional `--since` and `--until` (RFC 3339 times) and `--by` (`printer`,
+`material`, `file`, `weekday` or `month`), for example `dutchman-print stats --by material`, reads local history and statistics.json without loading printer configuration or connecting to a
 printer. Select the service's data folder with `--data-dir`. Text is the default; `--json` returns
 one report and `--csv` writes RFC 4180 rows with CRLF, quoting and the history export's spreadsheet
 formula guards. CSV includes group totals and a TOTAL row; JSON and text also include findings,
