@@ -595,7 +595,7 @@ for denominators, limits, missing data and median estimate advice.
 
 For monitoring, opt in with:
 
-```toml
+```text
 [server]
 metrics = true
 ```
