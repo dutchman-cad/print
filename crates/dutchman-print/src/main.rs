@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Check outbound MQTT publishing.
+    Mqtt(dutchman_print::mqtt_status::Args),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -472,6 +474,17 @@ async fn run(args: Args) -> Result<(), CliError> {
         dutchman_print::log_file::start(log, &data_dir, &path, config.as_ref().ok())?;
     }
     let config = config?;
+    if let Command::Mqtt(_) = &args.command {
+        dutchman_print::mqtt_status::check(
+            config
+                .mqtt
+                .clone()
+                .ok_or("Set [mqtt] before running mqtt check.")?,
+        )
+        .await?;
+        say("MQTT check published and removed its test value.");
+        return Ok(());
+    }
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -634,6 +647,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            mqtt: config.mqtt.clone(),
             notify,
             slicer_upload,
             farm_page,
@@ -986,7 +1000,8 @@ async fn command(
                 dutchman_print::log_action("resume", &job);
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Init(_)
+            Command::Mqtt(_)
+            | Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
@@ -1308,6 +1323,7 @@ async fn real_command(
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
+            mqtt: config.mqtt.clone(),
             notify,
             slicer_upload,
             farm_page,

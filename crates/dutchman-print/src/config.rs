@@ -19,6 +19,7 @@ pub struct Config {
     pub slicers: BTreeMap<String, crate::slicer::Config>,
     #[serde(default)]
     pub printers: Vec<Printer>,
+    pub mqtt: Option<crate::mqtt_status::Config>,
     pub notify: Option<crate::notify::Config>,
     #[serde(default)]
     pub slicer_upload: crate::slicer_upload::Section,
@@ -653,6 +654,9 @@ impl Config {
         }
         if self.backend.slice && self.slicer.is_none() && self.slicers.is_empty() {
             return Err("Set [slicers.<name>] or [slicer] when backend.slice is true.".into());
+        }
+        if let Some(mqtt) = &self.mqtt {
+            mqtt.validate()?;
         }
         if let Some(notify) = &self.notify {
             notify.validate()?;

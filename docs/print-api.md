@@ -2084,3 +2084,11 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+### Optional outbound MQTT telemetry
+
+`[mqtt]` adds no HTTP route and changes no API v1 response or machine-action refusal.
+The read-only publisher described in [Home Assistant and MQTT](print.md#home-assistant-and-mqtt)
+exports printer reports, queue length and the latest history record independently of HTTP
+requests. Incoming MQTT packets never authorize or dispatch actions. MQTT delivery is
+best effort and must not be used as fresh machine confirmation or bed-clear acknowledgement.

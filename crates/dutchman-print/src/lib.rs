@@ -53,6 +53,7 @@ mod klipper_settings;
 pub mod log_file;
 mod log_limit;
 pub mod moonraker;
+pub mod mqtt_status;
 pub mod notify;
 pub mod octoprint;
 mod own_names;

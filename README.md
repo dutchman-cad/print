@@ -156,3 +156,7 @@ The SolidCraft plugin lives in [dutchman-cad/plugins](https://github.com/dutchma
 ## Licence
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+
+| Optional farm integration | Status |
+|---|---|
+| [Home Assistant and MQTT](docs/print.md#home-assistant-and-mqtt) | Outbound retained telemetry and discovery; needs a real try |

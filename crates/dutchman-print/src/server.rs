@@ -62,6 +62,8 @@ pub struct ServerConfig {
     pub clearance_interval: Duration,
     pub clearance_expiry: Duration,
     pub confirmation_ttl: Duration,
+    /// Optional outbound-only farm telemetry.
+    pub mqtt: Option<crate::mqtt_status::Config>,
     /// Runs a program when a print ends; nothing runs without it.
     pub notify: Option<crate::notify::Settings>,
     /// Keys for uploads from slicers; none turns those routes off.
@@ -80,6 +82,7 @@ impl Default for ServerConfig {
             clearance_interval: Duration::from_secs(5),
             clearance_expiry: Duration::from_secs(900),
             confirmation_ttl: Duration::from_secs(60),
+            mqtt: None,
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
@@ -283,6 +286,9 @@ pub fn router_with_shutdown(
         saved: Mutex::new(HashMap::new()),
         queue: Mutex::new(Vec::new()),
     });
+    if let Some(settings) = app.config.mqtt.clone() {
+        mqtt_feed::start(settings, &app);
+    }
     spawn_expiry(&app);
     if announces {
         spawn_initialize(&app);
@@ -2207,3 +2213,6 @@ async fn error_reply_bounds_and_delivery_markers() {
         }
     }
 }
+
+#[path = "mqtt_status/feed.rs"]
+mod mqtt_feed;
