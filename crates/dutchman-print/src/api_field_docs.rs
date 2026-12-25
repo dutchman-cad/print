@@ -165,6 +165,7 @@ fn read() -> crate::check::Read {
 
 fn report() -> crate::check::Report {
     crate::check::Report {
+        cost: Some(crate::cost::Cost::default()),
         printer: "synthetic".into(),
         budget_ms: 1,
         reads: vec![read()],
