@@ -389,8 +389,9 @@ pub fn file(
                 let entry = archive
                     .by_index(i)
                     .map_err(|_| "Cannot read a 3MF entry.")?;
-                if entry.name().starts_with("Metadata/plate_") && entry.name().ends_with(".gcode") {
-                    plates.push(entry.name().to_owned());
+                let name = entry.name().map_err(|_| "Cannot read a 3MF entry.")?;
+                if name.starts_with("Metadata/plate_") && name.ends_with(".gcode") {
+                    plates.push(name.into_owned());
                 }
             }
             if plates.len() != 1 {
