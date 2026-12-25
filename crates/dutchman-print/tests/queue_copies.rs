@@ -597,3 +597,61 @@ async fn a_full_queue_with_missing_jobs_is_listed_quickly() {
     assert_eq!(rows[..4998], waiting[..], "a missing job adds no field");
     assert_eq!(rows[4999]["name"], "bracket.3mf, 2 of 2");
 }
+
+/// Asks to start the entry on the other printer, which prepares the part again.
+async fn ask_other(farm: &Farm, entry: &Value) -> (StatusCode, Value) {
+    farm.clear("second").await;
+    let path = format!(
+        "/api/v1/queue/{}/confirmations",
+        entry["id"].as_str().unwrap()
+    );
+    farm.post(&path, json!({"printer":"second"})).await
+}
+
+#[tokio::test]
+async fn a_projects_link_follows_the_job_prepared_for_another_printer() {
+    let dir = tempfile::tempdir().unwrap();
+    let farm = Farm::new(dir.path());
+    let ordinary = farm.add(1).await;
+    let (status, asked) = ask_other(&farm, &ordinary[0]).await;
+    assert_eq!(status, StatusCode::CREATED, "{asked}");
+    assert!(!dir.path().join("projects").exists());
+
+    let part = farm.add(1).await;
+    let original = part[0]["job"].as_str().unwrap();
+    let links = dir.path().join("projects/links");
+    std::fs::create_dir_all(&links).unwrap();
+    let link = links.join(format!("{original}.json"));
+    std::fs::write(&link, serde_json::to_vec(original).unwrap()).unwrap();
+    let (status, asked) = ask_other(&farm, &part[0]).await;
+    assert_eq!(status, StatusCode::CREATED, "{asked}");
+    let bound: String = serde_json::from_slice(&std::fs::read(&link).unwrap()).unwrap();
+    assert_ne!(bound, original);
+    assert_eq!(asked["job"], bound.as_str());
+}
+
+#[tokio::test]
+async fn no_start_is_offered_when_the_projects_link_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let farm = Farm::new(dir.path());
+    let part = farm.add(1).await;
+    let original = part[0]["job"].as_str().unwrap();
+    // A folder in the link's place can't be replaced by a file.
+    let link = dir
+        .path()
+        .join(format!("projects/links/{original}.json/taken"));
+    std::fs::create_dir_all(link).unwrap();
+    let (status, asked) = ask_other(&farm, &part[0]).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{asked}");
+    assert_eq!(
+        asked["error"],
+        "Cannot keep the job files. Check the private data folder."
+    );
+    assert_eq!(farm.queue().await[0]["attempted"], false);
+    let printers = farm.get("/api/v1/printers").await;
+    assert!(printers
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|printer| printer["state"] == "idle"));
+}

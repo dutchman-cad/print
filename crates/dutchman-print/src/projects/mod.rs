@@ -1,4 +1,5 @@
 //! Local, bounded project manifests and durable links to ordinary queued jobs.
+pub(crate) mod link;
 pub mod manifest;
 pub(crate) mod store;
 

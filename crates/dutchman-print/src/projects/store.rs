@@ -206,11 +206,7 @@ pub(crate) async fn snapshot(folder: PathBuf, spec: &Spec) -> Result<Vec<String>
     .await
 }
 fn link(data: &Path, job: &str) -> Result<PathBuf, String> {
-    crate::validate_job_id(job).map_err(str::to_owned)?;
-    Ok(data
-        .join("projects")
-        .join("links")
-        .join(format!("{job}.json")))
+    super::link::path(data, job).map_err(|_| ERROR.into())
 }
 pub(crate) async fn reserve(data: &Path, job: &str) -> Result<(), String> {
     crate::safety::write_state(
@@ -219,25 +215,6 @@ pub(crate) async fn reserve(data: &Path, job: &str) -> Result<(), String> {
     )
     .await
     .map_err(|_| ERROR.into())
-}
-/// The ordinary queue records its final printer-specific job before offering Start.
-/// Missing links mean ordinary work, so no project file or lock is consulted.
-pub(crate) async fn bind(data: &Path, source: &str, bound: &str) -> Result<(), String> {
-    // Nonservice jobs cannot have project links. Normal queue validation owns their IDs.
-    if crate::validate_job_id(source).is_err() {
-        return Ok(());
-    }
-    let path = link(data, source)?;
-    match tokio::fs::symlink_metadata(&path).await {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(ERROR.into()),
-        Ok(_) => {
-            crate::validate_job_id(bound).map_err(str::to_owned)?;
-            crate::safety::write_state(&path, &serde_json::to_vec(bound).map_err(|_| ERROR)?)
-                .await
-                .map_err(|_| ERROR.into())
-        }
-    }
 }
 pub(crate) async fn bound(data: &Path, job: &str) -> Result<String, String> {
     let path = link(data, job)?;
