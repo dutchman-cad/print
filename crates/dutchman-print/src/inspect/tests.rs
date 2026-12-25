@@ -47,6 +47,15 @@ fn a_warning_on_every_line_is_reported_once_with_its_count() {
     assert!(report.text().contains("Line 3 (5000 lines): "));
 }
 #[test]
+fn the_move_after_an_arc_starts_where_the_arc_ended() {
+    let report =
+        inspect("G28\nM109 S200\nM82\nG2 X10 Y0 I5 J0 E3 F600\nG1 X12 E4\nG0 X15\nM104 S0\n");
+    assert_eq!(report.travel_mm, 3.0);
+    assert_eq!(report.extrusion_mm, 1.0);
+    assert_eq!(report.extruded_min, Some([10.0, 0.0, 0.0]));
+    assert!(report.limitations.iter().any(|l| l.contains("Arc")));
+}
+#[test]
 fn hostile_lines_and_unusual_breaks_fail() {
     assert!(scan(std::io::Cursor::new(vec![b'a'; 65537]), |_| Ok(())).is_err());
     assert!(scan(std::io::Cursor::new(b";name\rM112\n"), |_| Ok(())).is_err());

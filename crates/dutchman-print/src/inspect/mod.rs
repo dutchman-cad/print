@@ -318,6 +318,20 @@ pub fn scan(
                 layer.height = position.get(2).copied().unwrap_or_default();
             }
             "G2" | "G3" => {
+                // The path itself is not measured, but the next move starts where the arc ends.
+                if let Some(f) = number(&code, 'F') {
+                    feed = f.max(0.0) / 60.0;
+                    report.highest_speed_mm_s = report.highest_speed_mm_s.max(feed);
+                }
+                for (axis, letter) in position.iter_mut().zip(['X', 'Y', 'Z']) {
+                    if let Some(n) = number(&code, letter) {
+                        *axis = if xyz_relative { *axis + n } else { n };
+                    }
+                }
+                if let Some(e) = number(&code, 'E') {
+                    extrusion = if relative { extrusion + e } else { e };
+                }
+                layer.height = position.get(2).copied().unwrap_or_default();
                 report.limitations =
                     vec!["Arc movement is not supported yet; movement totals exclude arcs.".into()];
             }
