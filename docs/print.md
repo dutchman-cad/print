@@ -3985,3 +3985,78 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Terminal watch and shell tools
+
+Run `dutchman-print watch` against a running `serve` for a read-only farm view.
+Use `--server http://127.0.0.1:8730` and `--user dutchman` to select the service;
+its password comes from `DUTCHMAN_PRINT_PASSWORD`, as for queue commands.
+The view shows printer states in words, progress, minutes left, expected end in UTC,
+the queue, recently ended prints, and service messages. Estimates are measured from
+the report time, never presented as a countdown on stale data. Paused jobs have no
+expected end until they resume. Unknown values say `not supported yet` or `unknown`.
+
+The picture below is checked against the pure renderer by
+`watch::tests::stored_pictures_and_guide_are_the_actual_view` (40 columns by 10 rows).
+
+<!-- watch-picture -->
+```text
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> Workbench: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (0): empty
+Last ended: none
+Messages: none
+
+
+Tab/arrows choose; Enter details; ? s q
+```
+<!-- /watch-picture -->
+
+The interactive view fits terminals from 40x10 up, checks size on each redraw, and
+shows the selected printer's page when the farm has up to 64 printers. Below that
+size it asks for a resize or `--plain`. It redraws only changed rows, at most twice
+per second. Service reads use the farm page's pace: five seconds while active,
+thirty seconds while quiet, after the previous read finishes. Reads have a twenty
+second deadline and a 2 MiB reply limit. Unavailable sections retain their previous
+values with a stale message. Watch owns no service locks or printer connections.
+A slow watch or broken output pipe does not stop the service or block Stop or Cancel.
+
+| Key or option | What it does |
+|---|---|
+| Arrows, Tab, Shift+Tab | Choose the next or previous printer, wrapping across pages |
+| Enter | Toggle details: reported temperatures, file, layers, slots, notes, last error, and backend detail |
+| `?` | Toggle help |
+| `s` | Show the selected printer's exact `dutchman-print stop` command, including explicit global config/data paths, for a POSIX shell in another window. Backslash-newline continues long commands. Confirm there; this key sends nothing |
+| `q`, Ctrl+C | Leave; the terminal mode, cursor, and original screen are restored |
+| Ctrl+Z / resume (Unix) | Restore the terminal before suspending; redraw on continuation |
+| `--no-color`, `NO_COLOR` | Disable color; the words and selection marker remain |
+| `--plain` | Print changed snapshots as ordinary lines; also automatic when input or output is not a terminal. No escape codes and no key reading; suitable for screen readers |
+| `--until idle` | Exit 0 only after a fresh report shows at least one printer, every printer idle, and an empty, freshly read queue. Offline, paused, busy, and attention printers do not count as idle |
+| `--until done:JOB` | Track a service job id; exit 0 for `done`, 1 for failed, cancelled, or unresolved (`ended`). An expired/missing job or a failed required read exits 1; never infer success from a disappearing job |
+| `--bell` | Ring when a newly ended print appears after the initial history read, and once when an `--until` watch exits, including a failed outcome. Bed-clear events do not ring |
+
+Invalid arguments exit 2; output errors exit 1. Ctrl+C exits 130. Watch never starts,
+stops, cancels, pauses, resumes, or acknowledges anything. It writes no saved state.
+Terminal control characters from printers and files are neutralized with the same
+terminal text protection as other commands. Non-ASCII characters display as `?` so
+wide or invisible characters cannot corrupt the fixed-width layout. Uncatchable
+SIGKILL and SIGSTOP cannot restore a terminal; use `reset` after a forced kill.
+
+Generate shell setup with `dutchman-print completions bash|zsh|fish|powershell`.
+For example, save `dutchman-print completions bash > print-completion.bash` and
+`source print-completion.bash`; in zsh, run `compinit` first. Fish can source its
+output; dot-source the generated PowerShell file in your profile. The shell calls
+the hidden `_complete` command, which uses the real command tree for commands,
+flags, and fixed choices. Printer ids come from the local config; job ids from local
+job directories; queue ids from local `queue.json`. These are suggestions and may
+include expired jobs or miss jobs in another service's data folder. Set the normal
+`--config` / `--data-dir` or environment variables to select local files. ID lookups
+have a 150 ms budget and bounded file reads; a damaged or unavailable file yields
+no suggestions. Completion never contacts a service or a printer, waits on a
+service lock, or writes files.
+
+`dutchman-print manpage > dutchman-print.1` writes a roff manual from the same
+command tree, including subcommands, arguments, and help. View it with
+`man ./dutchman-print.1`. Both shell setup and manpage work without a config.

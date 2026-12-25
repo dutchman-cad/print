@@ -2084,3 +2084,15 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+## Terminal watch client
+
+`dutchman-print watch` is a read-only client of the existing v1 routes: printer
+list, `queue?details=true`, `history?limit=10`, and (only for `--until done:JOB`)
+`jobs/{id}`. It sends GET only, uses the existing Basic authentication, and never
+adds machine actions, routes, or schema fields. Status reads follow the farm page's
+five-second active / thirty-second quiet pace, with no overlapping snapshot reads.
+Unknown fields are ignored. Failed sections are labeled stale; scripts require
+fresh printer/queue reports for idle and a reported terminal job state for done.
+Local shell completion reads bounded local files only and adds no API routes.
+See [terminal watch and shell tools](print.md#terminal-watch-and-shell-tools).

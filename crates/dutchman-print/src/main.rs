@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, Parser, Subcommand};
 use dutchman_print::backend::{Backend, Options};
 use dutchman_print::log_file::say;
 use dutchman_print::simulated::{Clock, Simulated};
@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Terminal(dutchman_print::watch::Commands),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -316,6 +318,15 @@ async fn whole_command() -> ExitCode {
             return ExitCode::from(u8::try_from(code).unwrap_or(2));
         }
     };
+    if let Command::Terminal(command) = &args.command {
+        return command
+            .run(
+                Args::command(),
+                args.config.as_deref(),
+                args.data_dir.as_deref(),
+            )
+            .await;
+    }
     let code = match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -986,7 +997,8 @@ async fn command(
                 dutchman_print::log_action("resume", &job);
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Init(_)
+            Command::Terminal(_)
+            | Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)

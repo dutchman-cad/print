@@ -22,6 +22,11 @@ fn quiet(saved: &Termios) -> Termios {
     let mut quiet = saved.clone();
     quiet.local_modes.remove(LocalModes::ECHO);
     quiet.local_modes.insert(LocalModes::ECHONL);
+    if crate::watch::terminal::active() {
+        quiet
+            .local_modes
+            .remove(LocalModes::ICANON | LocalModes::ECHONL);
+    }
     quiet
 }
 
@@ -68,6 +73,7 @@ fn suspend() {
     if getsid(None).is_ok_and(|session| session == getpgrp()) {
         return;
     }
+    crate::watch::terminal::restore_display();
     if let Some(saved) = hidden().as_ref().filter(|_| foreground()) {
         apply(saved);
     }
@@ -79,11 +85,13 @@ fn suspend() {
 fn resume() {
     if let Some(saved) = hidden().as_ref().filter(|_| foreground()) {
         apply(&quiet(saved));
+        crate::watch::terminal::resume_display();
     }
 }
 
 /// Ends the program with the status shells give for this signal.
 fn end(by: Signal) -> ! {
+    crate::watch::terminal::restore_display();
     if let Some(saved) = hidden().take().filter(|_| foreground()) {
         apply(&saved);
     }

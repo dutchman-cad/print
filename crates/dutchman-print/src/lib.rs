@@ -77,6 +77,7 @@ pub mod snapmaker;
 mod status_detail;
 mod thumbnail;
 pub mod upload;
+pub mod watch;
 
 pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};
 

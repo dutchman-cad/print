@@ -21,6 +21,9 @@ Not released yet. Tested against simulated printers.
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
 
+- Watch the farm in a [read-only terminal view](docs/print.md#terminal-watch-and-shell-tools),
+  with plain output for screen readers, script exit conditions, shell completions, and a manual page.
+
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.
