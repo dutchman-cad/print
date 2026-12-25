@@ -71,6 +71,8 @@ pub enum JobState {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Printer {
+    #[serde(default)]
+    pub slots: Vec<crate::slots::Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
     pub id: String,
@@ -174,6 +176,12 @@ pub(crate) const JOB_ENDED: &str = "job ended";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Options {
+    #[serde(
+        default,
+        deserialize_with = "crate::slots::decode_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub slot_map: Option<String>,
     pub printer_profile: Option<String>,
     pub print_profile: Option<String>,
     pub filament_profile: Option<String>,
@@ -199,6 +207,9 @@ pub(crate) fn validate_profile_name(name: &str) -> Result<(), String> {
 impl Options {
     /// Applies the same preset rules to API, CLI, and direct backend callers.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(map) = &self.slot_map {
+            crate::slots::parse_map(map)?;
+        }
         for name in [
             &self.printer_profile,
             &self.print_profile,
@@ -600,6 +611,7 @@ pub(crate) mod coverage_tests {
             progress: Some(0.125),
             seconds_left: Some(42),
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

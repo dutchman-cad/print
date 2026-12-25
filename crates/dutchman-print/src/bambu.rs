@@ -222,6 +222,7 @@ pub(crate) fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, St
 
 #[derive(Clone)]
 struct Telemetry {
+    slots: crate::slots::BambuSlots,
     fields: Map<String, Value>,
     received: Option<Instant>,
     state_received: Option<Instant>,
@@ -239,6 +240,7 @@ impl Default for Telemetry {
     fn default() -> Self {
         Self {
             fields: Map::new(),
+            slots: Default::default(),
             received: None,
             state_received: None,
             job_received: None,
@@ -316,6 +318,7 @@ impl Telemetry {
         let Some(print) = value.get("print").and_then(Value::as_object) else {
             return false;
         };
+        self.slots.update(print);
         let previous_state = self.fields.get("gcode_state").cloned();
         let previous_job = self.fields.get("subtask_name").cloned();
         if print
@@ -658,6 +661,7 @@ impl Telemetry {
             nozzle_temperature: number("nozzle_temper")
                 .or_else(|| number("nozzle_temperature_0"))
                 .or_else(|| number("nozzle_temperature_1")),
+            slots: if live { self.slots.slots() } else { Vec::new() },
             bed_temperature: number("bed_temper"),
         }
     }
@@ -724,8 +728,17 @@ impl Client {
     }
     /// Stages bytes without starting a print, after a read-only readiness check.
     pub async fn upload(&self, filename: &str, bytes: &[u8], plate: u32) -> Result<(), Error> {
+        self.upload_mapped(filename, bytes, plate, None).await
+    }
+    pub(crate) async fn upload_mapped(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        plate: u32,
+        selected: Option<&str>,
+    ) -> Result<(), Error> {
         self.check_control()?;
-        self.check_materials(bytes, plate).await?;
+        self.check_materials_mapped(bytes, plate, selected).await?;
         if self
             .state
             .borrow()
@@ -759,8 +772,18 @@ impl Client {
     }
 
     pub async fn check_materials(&self, bytes: &[u8], plate: u32) -> Result<(), Error> {
+        self.check_materials_mapped(bytes, plate, None).await
+    }
+    pub(crate) async fn check_materials_mapped(
+        &self,
+        bytes: &[u8],
+        plate: u32,
+        selected: Option<&str>,
+    ) -> Result<(), Error> {
         self.ready().await?;
-        control::check_materials(&self.config, bytes, &self.state.borrow().fields, plate).map_err(
+        let config = crate::slots::configured(&self.config, selected)?;
+        crate::slots::check_file_map(bytes, selected)?;
+        control::check_materials(&config, bytes, &self.state.borrow().fields, plate).map_err(
             |error| match error {
                 Error::Refused(mut message) => {
                     if let Some(secret) = self.config.access_code.as_deref() {
@@ -1041,6 +1064,14 @@ impl Client {
             }
         }
         let mut printer = rx.borrow().printer(&self.config, self.fresh);
+        crate::slots::redact(
+            &mut printer.slots,
+            &[
+                self.config.access_code.as_deref(),
+                self.config.host.as_deref(),
+                self.config.serial.as_deref(),
+            ],
+        );
         if let Some(secret) = self.config.access_code.as_deref() {
             for value in [&mut printer.detail, &mut printer.job_name]
                 .into_iter()
@@ -1380,3 +1411,7 @@ pub fn fuzz_parse(data: &[u8]) {
         let _ = telemetry.report(frame);
     }
 }
+
+#[cfg(test)]
+#[path = "slots/bambu_tests.rs"]
+mod slot_report_tests;

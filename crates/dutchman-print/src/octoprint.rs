@@ -446,6 +446,7 @@ impl Client {
         printer.seconds_left = job
             .pointer("/progress/printTimeLeft")
             .and_then(Value::as_u64);
+        printer.slots = crate::slots::octoprint(&data);
         printer.nozzle_temperature = data
             .pointer("/temperature/tool0/actual")
             .and_then(Value::as_f64);
@@ -500,6 +501,7 @@ impl Client {
             progress: None,
             seconds_left: None,
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

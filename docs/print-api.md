@@ -98,6 +98,7 @@ preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; stored inputs use 
 | `printer_profile` | string | No | Backend printer profile name |
 | `print_profile` | string | No | Backend print profile name |
 | `filament_profile` | string | No | Backend filament profile name |
+| `slot_map` | string | No | Explicit Bambu job mapping, for example `1=3,2=0`; 1-based filaments 1–64 to absolute AMS slots 0–15. At most 256 bytes. Replaces the configured map for this job; never chosen from a suggestion. Also accepted by the simulator for review |
 | `plate` | number as text | No | Plate of an already sliced 3MF to print, a whole number from 1. Bambu printers only |
 
 Each supplied field is nonempty plain UTF-8 text, at most 256 bytes, with no control
@@ -233,7 +234,7 @@ cross-site check, are answered at once and the rest is not read.
 ## Printer JSON
 
 ```json
-[{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
+[{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","slots":[],"controls":["start","pause","resume","cancel","stop","clear"]}]
 ```
 
 | Field | Type | Presence |
@@ -241,6 +242,7 @@ cross-site check, are answered at once and the rest is not read.
 | `id` | string | Required |
 | `name` | string | Required |
 | `model` | string | Required |
+| `slots` | array of objects | Required in new reports; at most 64 entries. Empty means not reported; see Filament slot fields below |
 | `controls` | array of strings | Required; supported machine actions in this configuration |
 | `state` | string | Required: `idle`, `printing`, `paused`, `attention`, `busy`, `error`, or `offline` |
 | `job_id` | string | Optional; active job ID, the live file path for Duet, the queued job id for Repetier-Server, or the `TaskId` for Elegoo SDCP |
@@ -257,6 +259,48 @@ cross-site check, are answered at once and the rest is not read.
 | `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. The CLI printer listing displays this reason as plain text when a bed check is needed. |
 
 Unavailable optional fields are omitted. An empty fleet is `[]`.
+
+### Filament slot fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | integer or null | Zero-based AMS unit; null for tools and external spool |
+| `slot` | integer | Absolute zero-based AMS tray (`unit * 4 + tray`), tool number, or 254 for the external spool |
+| `material` | string or null | Reported material, at most 128 bytes; unknown stays null |
+| `color` | string or null | Reported hex RGB or RGBA, normalized to uppercase with a leading `#` |
+| `name` | string or null | Reported tool name where available; at most 128 bytes |
+| `remaining_percent` | integer or null | Reported remaining percent, 0–100 |
+| `active` | boolean or null | Reported selected tray/tool; null when unknown |
+| `empty` | boolean or null | Explicitly empty Bambu tray shape; unknown is null, not empty |
+| `source` | string | Provenance and limits of the observation; Bambu fields say "needs a real try" |
+
+Bambu reads bounded deltas from its existing reports (four units, four trays each,
+plus external). Unknown or malformed values do not become loaded materials.
+Missing entries in a partial delta retain prior values; empty arrays clear their
+scope. Offline Bambu reports contain no cached slots. Moonraker (including U1),
+OctoPrint and Duet only report tools already present in status, with null filament
+attributes. PrusaLink tool-changer filament status is not reported by the shapes
+currently supported here. Tool reporting does not enable multi-tool Start.
+
+Preparation records requirements and advisory matches in `estimate.note`, which
+is also included verbatim in the Start summary. It reads at most 64 filament types
+and colors from bounded sliced settings or G-code comments. Empty slots, missing
+materials, and equally fitting slots are notes. Existing material and tooling
+refusals are preserved. Suggestions give the exact `--slot-map` or `ams_mapping`
+entries to use on a new preparation; they never alter a job. An explicit job map
+replaces configuration for that job; explicit maps always win over suggestions.
+Matching treats RGB and opaque RGBA as the same color.
+Malformed API maps return 400. Mapping another real backend is not supported yet
+(409); no machine action is sent by preparation. See [the guide](print.md#filament-slots).
+
+Saved slot fields use the existing private job storage and its 16 MiB state cap.
+Unknown saved slot object fields are ignored. Damaged optional slot fields do not
+prevent restoration or Stop/Cancel; Start refuses the affected job. Start compares
+slot identities, material, color and occupancy against preparation and confirmation;
+changes require review again. Remaining percent and active selection are excluded
+from that comparison. The Start digest also binds the saved review text containing
+the chosen map. Copies keep the map and observations; preparation for another
+printer rechecks them there. There are no new routes or automatic machine actions.
 
 ### Controls
 
@@ -813,6 +857,7 @@ percent), and `needs_clearing`.
 | `job_path` | string | Optional backend relative live path |
 | `progress` | number or null | Fraction rounded down to a whole percent |
 | `needs_clearing` | boolean or null | Whether bed acknowledgement is needed |
+| `slots` | array of objects | Reported slot identities, material, color and occupancy bound to Start and Clear; remaining_percent and active are null. Stop, Cancel, Pause and Resume ignore slot changes |
 
 Action bodies and queries accept only the optional string `confirmation` field.
 See [Request refusal details](#request-refusal-details) for content types, limits,
@@ -1123,6 +1168,19 @@ For confirmations, printer Pause/Resume/Stop/Clear, job Start/Cancel and queue
 confirmation/dispatch, `"sent": false` in the reply is the only proof that nothing was sent.
 Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
+
+Filament-slot preparation refusals (no machine action is sent):
+
+| Message or template | What to do next |
+|---|---|
+| Use slot_map as filament=slot pairs, such as 1=3,2=0; use distinct filament numbers 1–64 and slots 0–15, within 256 bytes. | Correct the job option; malformed API maps return 400 |
+| The slot map names a filament outside the file's reported list. Map only filaments listed in the file, then prepare again. | Correct the job map; preparation returns 409 |
+| Slot mapping is not supported yet for this printer. Leave out slot_map and review the printer's own tool assignments. | Use the existing tool workflow; preparation returns 409 |
+
+Slot changes or damaged saved slot data use the existing refusal:
+"Prepared file or printer changed. Prepare and review again." Start refuses before
+sending. A mapping-related preparation error may append the advisory filament review.
+
 
 #### Something may have been sent: check the printer
 

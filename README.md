@@ -8,6 +8,10 @@ Not released yet. Tested against simulated printers.
 
 ## Features
 
+| Feature | Status |
+|---|---|
+| [Filament slots](docs/print.md#filament-slots), sliced-file matching and explicit per-job mapping | Synthetic tests written; Bambu telemetry needs a real try |
+
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and

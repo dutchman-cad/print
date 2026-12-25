@@ -833,6 +833,76 @@ not queued is removed after an hour.
 `--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
 list jobs that the `print` command prepared: those belong to the command line.
 
+## Filament slots
+
+`dutchman-print printers` and `dutchman-print printers --slots` show reported slots
+in words; `--json` adds a `slots` array to each printer. An empty array means
+**not reported**, not that every slot is empty. Tools reported by Moonraker and
+Snapmaker U1, OctoPrint temperature entries, and Duet tools show their numbers
+and active tool when available. These status answers do not report loaded material
+or color. PrusaLink's status shapes in this repository do not report tool-changer
+filaments: they remain not reported. Multiple-tool printing retains its existing
+backend restrictions; reading tools does not enable it.
+
+Bambu reports up to four AMS units with four trays each and the external spool.
+Unit numbers and absolute slot numbers start at zero: unit 2, tray 1 is slot 9.
+The external spool is slot 254 and is separate from AMS mapping. Material, hex
+color, remaining percent, and active state are shown only when reported. Names
+remain unknown where the backend supplies none. An id-only or empty tray object
+clears its previous attributes and is shown as empty; an invalid value is unknown.
+Partial reports retain unchanged trays, while cleared arrays remove their entries.
+Stale or offline Bambu status does not present cached slots as loaded filaments.
+Every Bambu slot field is marked **needs a real try**. AMS ids, tray ids and
+`tray_type` extend the existing material guard; `tray_color`, `remain` and
+`ams.tray_now` are remembered field shapes, unproven on hardware.
+
+Preparing a sliced job adds a filament slots review to `estimate.note` when
+requirements, observations, or an explicit mapping are available. It reads
+`filament_type` and `filament_colour` (also `filament_color`) from bounded
+`Metadata/project_settings.config` in 3MF, or matching G-code comment lists.
+Text comments are read from at most the first and last 4 MiB, 100,000 lines per
+region, with 4 KiB lines; JSON settings are at most 1 MiB and 64 filaments.
+Requirements beyond these bounds are not reported. Binary G-code on a real
+PrusaLink printer uses the existing bounded unpacked text.
+
+The review lists each file filament's material and color, empty slots, absent
+matches, and equally suitable slots. Matching compares reported material without
+case and normalized hex colors when the file names one (RGB and opaque RGBA
+are equivalent); an unknown color
+does not establish a color match. Missing material or color is not inferred from
+a temperature or a preset name. These are notes: existing Bambu material checks
+and existing tool restrictions still decide whether a job can be prepared or started.
+A damaged optional review value refuses that job's Start; it never prevents
+restoration, Stop or Cancel. No extra slot file or background task is created.
+
+For an unambiguous AMS match, the review shows a suggested `--slot-map` option
+and the corresponding `ams_mapping` entries. A suggestion is never applied.
+If an existing Bambu mapping refusal prevents preparation, its error includes the
+same advisory review. Inspect the printer, then prepare again with your choice:
+
+```sh
+dutchman-print print part.gcode.3mf --printer bambu --slot-map 1=3,2=0 --json
+```
+
+Filament numbers start at 1; AMS slots are 0–15. Use distinct filament numbers
+1–64 and a plain string of at most 256 bytes, without spaces or trailing commas.
+A map cannot name filaments outside a file's reported list.
+Different file filaments may explicitly share a slot. The job option replaces
+that job's configured `ams_mapping`; either explicit mapping takes priority over
+suggestions. The default with no map remains the external spool for one Bambu
+filament. Explicit external-spool mapping and mapping other backends are not
+supported yet. The simulator records the option for review without machine I/O.
+
+The API uses the same `slot_map=1=3,2=0` query value or multipart text field.
+The chosen job mapping is saved privately with the job, retained by copies, and
+shown in its saved estimate and Start question. The confirmation binds the
+saved review and file digest, and Start rechecks the saved mapping and observed
+slot identities, material, color and occupancy. Changed slots require preparation
+and review again; a change after confirmation invalidates it. Remaining percent
+and active-tool changes alone do not mean a spool changed. Stop and Cancel
+ignore slot changes and do not decode saved slot fields. Nothing starts as a
+result of reporting or suggesting slots.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -848,6 +918,7 @@ dutchman-print init
 dutchman-print --config config.toml config-check
 dutchman-print --config config.toml config-check --slicer
 dutchman-print --config config.toml printers
+dutchman-print --config config.toml printers --slots
 dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
 dutchman printers --config config.toml --json
@@ -2599,6 +2670,10 @@ restarts; the service uses the same confirmation and safety policy described in
 [the job API](print-api.md).
 
 ## Bambu Lab LAN control (experimental)
+
+See [Filament slots](#filament-slots) for AMS and external-spool reports, advisory
+matching, and a saved per-job `--slot-map` override of `ams_mapping`. All slot
+telemetry and matching remain unproven on real hardware.
 
 Controls: none by default; `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`
 with `lan_control = true`.

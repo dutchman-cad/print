@@ -740,6 +740,7 @@ impl Client {
                 .and_then(Value::as_f64)
                 .filter(|t| t.is_finite())
         };
+        printer.slots = crate::slots::duet(&tools, &state);
         let tool = state.get("currentTool").and_then(Value::as_i64);
         printer.nozzle_temperature = tool
             .filter(|t| *t >= 0)
@@ -870,6 +871,7 @@ impl Client {
             progress: None,
             seconds_left: None,
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

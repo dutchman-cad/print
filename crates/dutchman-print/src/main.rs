@@ -114,6 +114,9 @@ enum Command {
     },
     /// List printers.
     Printers {
+        /// Include the reported filament slots (also shown in the ordinary list).
+        #[arg(long)]
+        slots: bool,
         #[arg(long)]
         json: bool,
     },
@@ -134,6 +137,9 @@ enum Command {
         print_profile: Option<String>,
         #[arg(long)]
         filament_profile: Option<String>,
+        /// Explicit Bambu filament-to-slot pairs, for example 1=3,2=0.
+        #[arg(long)]
+        slot_map: Option<String>,
         /// The plate to print from an already sliced 3MF with several, for Bambu printers.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         plate: Option<u32>,
@@ -556,7 +562,7 @@ async fn run(args: Args) -> Result<(), CliError> {
     if config.backend.kind == "printers" {
         return real_commands(args.command, config, &data_dir, &path).await;
     }
-    if let Command::Printers { json } = args.command {
+    if let Command::Printers { json, .. } = args.command {
         let backend = Simulated::new(config, Arc::new(WallClock))?;
         // Listing also reflects jobs prepared by earlier CLI commands when storage exists.
         let state = state_path(&data_dir, &path)?;
@@ -850,6 +856,7 @@ async fn command(
                 printer_profile,
                 print_profile,
                 filament_profile,
+                slot_map,
                 plate,
                 bed_clear,
                 yes,
@@ -868,6 +875,7 @@ async fn command(
                     &file,
                     &printer,
                     Options {
+                        slot_map,
                         name: Some(name.clone()),
                         printer_profile,
                         print_profile,
@@ -1240,7 +1248,7 @@ async fn real_command(
     state: &Path,
     slicer_upload: dutchman_print::slicer_upload::Keys,
 ) -> Result<(), CliError> {
-    if let Command::Printers { json } = cmd {
+    if let Command::Printers { json, .. } = cmd {
         if data.exists() {
             dutchman_serve::prepare_data_dir(data).map_err(|_| data_dir_refusal(data))?;
         }
@@ -1503,7 +1511,10 @@ mod tests {
             let error = run(Args {
                 config: Some(config.clone()),
                 data_dir: Some(data),
-                command: Command::Printers { json: true },
+                command: Command::Printers {
+                    json: true,
+                    slots: false,
+                },
             })
             .await
             .unwrap_err();
@@ -1627,9 +1638,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "Run check through its read-only entry point.");
         // Commands dispatched before this point do nothing here.
-        command(Command::Printers { json: false }, &safety, root.path())
-            .await
-            .unwrap();
+        command(
+            Command::Printers {
+                json: false,
+                slots: false,
+            },
+            &safety,
+            root.path(),
+        )
+        .await
+        .unwrap();
         assert!(std::fs::read_dir(root.path()).unwrap().all(|entry| entry
             .unwrap()
             .file_name()

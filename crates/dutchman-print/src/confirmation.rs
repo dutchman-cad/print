@@ -14,6 +14,8 @@ pub struct Intent {
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Observation {
+    #[serde(default)]
+    pub slots: Vec<crate::slots::Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
     pub state: PrinterState,
@@ -44,6 +46,7 @@ impl Observation {
 impl From<Printer> for Observation {
     fn from(p: Printer) -> Self {
         Self {
+            slots: crate::slots::binding(p.slots),
             job_path: p.job_path,
             state: p.state,
             detail: p.detail,
@@ -300,7 +303,8 @@ impl Confirmations {
         safety
             .review_action(&intent.action, &intent.printer, intent.job.as_deref())
             .await?;
-        let digest = safety.review_digest(intent.job.as_deref()).await?;
+        let digest =
+            crate::slots::review_digest(safety, intent.job.as_deref(), &intent.action).await?;
         if intent.action == "start" && digest.is_none() {
             return Err(Error::Refused(
                 "This job has no saved review. Prepare and review the job again.".into(),
@@ -483,7 +487,8 @@ impl Confirmations {
         }
         .map_err(crate::printers::unsent_read)?
         .into();
-        let digest = safety.review_digest(intent.job.as_deref()).await?;
+        let digest =
+            crate::slots::review_digest(safety, intent.job.as_deref(), &intent.action).await?;
         if !observed.matches(&entry.challenge.observed, &intent.action)
             || digest != entry.digest
             || job_state != entry.job_state
