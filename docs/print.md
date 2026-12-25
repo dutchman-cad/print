@@ -3988,8 +3988,15 @@ codes or job outcomes in the API.
 
 ### Queue completion forecast
 
-`dutchman-print queue plan [--clear-minutes 10] [--away 22:00-07:00] [--suggest] [--json]`
-reads a snapshot without moving or starting jobs. Clearance is 0–1440 minutes.
+```sh
+dutchman-print queue plan
+dutchman-print queue plan --clear-minutes 10 --away 22:00-07:00 --suggest
+```
+
+`queue plan` reads a snapshot without moving or starting jobs. `--clear-minutes`
+is the time to clear a bed, 0 to 1440 minutes (10 if you leave it out). `--json`
+prints the same report for scripts. Jobs whose Start was already tried are left
+out of the forecast.
 Text dates use the client's local time; JSON dates use UTC. Away hours use the
 server's local time zone and must differ. The calendar horizon is 31 days.
 Unknown durations and paused or offline printers leave completion unknown.
