@@ -364,8 +364,10 @@ pub fn new(folder: &Path) -> Result<PathBuf, String> {
                 let entry = zip
                     .by_index(i)
                     .map_err(|_| "Cannot read a 3MF entry. Export the file again.")?;
-                if let Some(number) = entry
+                let name = entry
                     .name()
+                    .map_err(|_| "Cannot read a 3MF entry. Export the file again.")?;
+                if let Some(number) = name
                     .strip_prefix("Metadata/plate_")
                     .and_then(|s| s.strip_suffix(".gcode"))
                     .and_then(|s| s.parse::<u32>().ok())

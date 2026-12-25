@@ -29,6 +29,7 @@ fn empty() -> Printers {
         slicer_upload: Default::default(),
         printers: vec![],
         server: Default::default(),
+        projects: Default::default(),
     })
     .unwrap()
 }
