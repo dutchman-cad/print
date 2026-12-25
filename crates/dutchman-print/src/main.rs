@@ -627,6 +627,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let farm_page = config.server.farm_page;
+        let mqtt = config.mqtt.clone();
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -647,7 +648,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             clearance_interval: Duration::from_secs(clearance_interval_seconds),
             clearance_expiry: Duration::from_secs(clearance_expiry_minutes * 60),
             confirmation_ttl: Duration::from_secs(confirmation_seconds),
-            mqtt: config.mqtt.clone(),
+            mqtt,
             notify,
             slicer_upload,
             farm_page,
