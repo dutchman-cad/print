@@ -59,6 +59,7 @@ mod own_names;
 pub mod printers;
 mod private_write;
 mod progress;
+pub mod projects;
 mod proxy;
 pub mod prusalink;
 pub mod repetier;

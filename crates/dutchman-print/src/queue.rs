@@ -881,6 +881,9 @@ pub(super) async fn challenge(
         );
         new_id
     };
+    crate::projects::store::bind(&app.config.storage.data_dir, &entry.job, &bound)
+        .await
+        .map_err(bad)?;
     entry.prepared = Some(bound.clone());
     checkpoint(&app).await?;
     save(&app, &entries).await?;

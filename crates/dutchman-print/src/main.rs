@@ -99,6 +99,8 @@ enum Command {
     },
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// Track the parts of a project over several print jobs.
+    Project(project_cli::Flags),
     /// List the running server's jobs that are prepared and waiting.
     Jobs(queue_cli::JobsFlags),
     /// List the preset names installed for each configured slicer. Runs no slicer.
@@ -388,7 +390,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "check" | "config-check" | "find" | "history" | "printers" | "profiles"
-                | "fingerprint" | "queue",
+                | "fingerprint" | "queue" | "project",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -407,6 +409,9 @@ async fn run(args: Args) -> Result<(), CliError> {
             print!("{}", report.text());
         }
         return Ok(());
+    }
+    if let Command::Project(flags) = args.command {
+        return project_cli::run(flags).await;
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
@@ -989,6 +994,7 @@ async fn command(
             Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
+            | Command::Project(_)
             | Command::Queue(_)
             | Command::Jobs(_)
             | Command::Printers { .. }
@@ -1812,6 +1818,8 @@ mod tests {
     }
 }
 
+#[path = "projects/cli.rs"]
+mod project_cli;
 mod queue_cli;
 
 #[cfg(test)]

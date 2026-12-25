@@ -283,11 +283,34 @@ pub fn router_with_shutdown(
         saved: Mutex::new(HashMap::new()),
         queue: Mutex::new(Vec::new()),
     });
+    projects::watch(&app);
     spawn_expiry(&app);
     if announces {
         spawn_initialize(&app);
     }
     let router = Router::new()
+        .route(
+            "/api/v1/projects",
+            get(projects::list)
+                .post(projects::add)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/projects/check",
+            post(projects::check).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/projects/{id}",
+            get(projects::show).delete(projects::remove),
+        )
+        .route(
+            "/api/v1/projects/{id}/queue",
+            post(projects::queue).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/projects/{id}/parts/{part}/mark",
+            post(projects::mark).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/healthz", get(health))
         .route("/", get(crate::farm_page::page))
         .route("/farm", get(crate::farm_page::page))
@@ -1493,6 +1516,8 @@ async fn history_summary(
 
 #[path = "job_folders.rs"]
 mod job_folders;
+#[path = "projects/routes.rs"]
+mod projects;
 #[path = "queue.rs"]
 mod queue;
 #[path = "slicer_routes.rs"]

@@ -571,3 +571,71 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## Projects
+
+Use a project for an assembly that needs several different parts, materials, and copies.
+The project prepares ordinary queue entries; every Start still needs the usual review,
+fresh confirmation and bed-clear acknowledgement.
+
+For example, put `bracket.3mf` and `cover.3mf` in a folder and write `project.toml` beside them:
+
+```toml
+name = "Workbench camera"
+[[parts]]
+file = "bracket.3mf"
+count = 4
+material = "PETG"
+printer = "any"
+note = "Try one before making the other three."
+[parts.options]
+filament_profile = "My PETG"
+[[parts]]
+file = "cover.3mf"
+count = 2
+material = "PLA"
+printer = "workbench"
+[parts.options]
+filament_profile = "My PLA"
+```
+
+Alternatively, `dutchman-print project new FOLDER` inventories a folder of models into a
+new private project.toml. A sliced 3MF with several `Metadata/plate_N.gcode` entries produces
+one part per plate. Edit materials, counts and printer choices before checking it.
+
+```sh
+dutchman-print project check project.toml
+dutchman-print project add project.toml
+dutchman-print project list
+# Use the generated id from add:
+dutchman-print project show ID
+dutchman-print project queue ID --part 1 --count 1
+dutchman-print queue proposals
+# Review and dispatch the returned entry through the usual queue commands.
+dutchman-print project show ID
+# After the test piece fits, queue what remains:
+dutchman-print project queue ID
+```
+
+If the first bracket finishes successfully, part 1 shows wanted 4, printed 1, missing 3.
+A failed or stopped print leaves printed unchanged and makes that copy missing again.
+A paused print is printing; an uncertain execution is unresolved and must not be replaced
+until its outcome is established. Two projects using bracket.3mf have separate job IDs:
+finishing one project's bracket cannot count toward the other.
+
+If a bracket made elsewhere should count, run
+`dutchman-print project mark ID 1 --printed 2`. This sets the total to 2; later distinct
+successful project jobs still count. Counts and manual corrections survive a service restart.
+
+If bracket.3mf changes, show reports its current hash and how many completed jobs used
+other bytes. Review those old-version parts and the new model, then run
+`dutchman-print project queue ID --part 1 --accept-hash HASH` with that exact current hash.
+It approves only future copies; already prepared jobs keep their old bytes and hashes.
+A missing model must be restored before queueing more copies. For a changed parts list,
+add the revised manifest as a new project rather than editing imported state.
+
+`dutchman-print project remove ID` hides a project but leaves queued entries and running
+prints alone. Its saved accounting remains available by ID. Stop and Cancel stay available
+even if the project file is damaged or a project read is slow. List reports a damaged record
+without hiding valid projects. See the [project API](print-api.md#projects) for caps, partial
+queue failures and the exact revision approval request.

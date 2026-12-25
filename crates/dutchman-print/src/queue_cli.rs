@@ -523,6 +523,22 @@ pub(super) async fn health(server: &str) -> Result<Value, String> {
     .map_err(|error| error.message)
 }
 
+// Projects share the ordinary authenticated, capped service client.
+pub(super) async fn project_request(
+    server: &str,
+    user: &str,
+    method: Method,
+    path: &str,
+    body: Value,
+) -> Result<Value, CliError> {
+    Client {
+        server: server.into(),
+        user: user.into(),
+    }
+    .json(method, path, body, false)
+    .await
+}
+
 #[cfg(test)]
 mod coverage_tests {
     use super::*;

@@ -3985,3 +3985,78 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Projects
+
+The `project` group has `check`, `new`, `add`, `list`, `show`, `queue`, `mark`, and `remove`.
+
+A project is a TOML list of parts to make over several days. It records wanted, printed,
+printing, queued, failed and missing counts, plus unresolved jobs that must be reconciled
+before replacement. See [Projects in the farm guide](farm.md#projects) for a worked example.
+
+```toml
+name = "Camera mount"
+
+[[parts]]
+file = "models/bracket.3mf"
+count = 4
+material = "PETG"
+printer = "any"
+note = "Check the fit before making the remaining copies."
+[parts.options]
+filament_profile = "My PETG"
+
+[[parts]]
+file = "plates.gcode.3mf"
+count = 2
+material = "PLA"
+printer = "bambu"
+[parts.options]
+plate = 2
+```
+
+Name, file, count and material are required. Printer defaults to `any`, note to empty,
+and options to the ordinary job options (`printer_profile`, `print_profile`,
+`filament_profile`, `name`, `plate`). Text fields allow 1–256 plain bytes (note may be empty);
+counts allow 1–10000. Material is a label: choose the corresponding filament preset in
+options when slicing. Already sliced files retain their own settings. Several parts can
+refer to the same sliced 3MF with different plate numbers and independent counts.
+Plate support is exactly the ordinary job preparation support: sliced 3MF on Bambu.
+
+Paths resolve relative to the manifest. Files must be regular files, not symlinks or devices.
+Unknown fields are ignored. `project check` reports semantic errors together with their
+one-based source line numbers; fix syntax errors before later entries can be checked.
+Limits are 1 MiB of TOML, 500 parts, 200 MiB per model and 2 GiB of distinct model bytes.
+
+| Command | What it does |
+|---|---|
+| `project check FILE` | Check local TOML, paths, counts and options, without a server or printer |
+| `project new FOLDER` | Write private project.toml from models in that folder, sorted, without recursion or overwrite; each Metadata/plate_N.gcode entry of a sliced 3MF becomes one part |
+| `project add FILE` | Save the resolved manifest and file hashes in the running server's private data folder |
+| `project list` | List projects and per-part counts; damaged records report errors separately |
+| `project show ID` | Show counts, current and approved hashes, old-version print counts and job IDs |
+| `project queue ID [--part N] [--count N]` | Prepare and queue missing copies; never Starts; count requires part, and a request queues at most 100 copies |
+| `project queue ID --part N --accept-hash HASH` | Approve the exact reviewed current file hash for future copies and queue missing work |
+| `project mark ID PART --printed N` | Correct printed to 0–10000000; later completed jobs still count once |
+| `project remove ID` | Hide the saved project and refuse further queueing; keep its queued/running jobs and accounting |
+
+`--server URL`, `--user USER` and `--json` apply to every project command. The service
+commands use the same `DUTCHMAN_PRINT_PASSWORD` authentication as queue commands.
+Check and new work locally without config; add sends an absolute local path to the server,
+so both the manifest and its models must be readable on the server's computer. No new
+configuration key or dependency is needed. Generated files start with material `unspecified`,
+count 1 and printer `any`: edit these before adding a project.
+
+Saved projects use private atomic JSON files under `projects/` in the service data folder.
+They keep the imported specification, original and approved hashes, job links, terminal
+outcomes and manual corrections. Editing the original manifest does not edit an imported
+project: add the revised manifest as a new project. File content changes require an explicit
+current hash approval after project show; missing files cannot be approved. Completed
+old-version jobs remain visible, and manually corrected counts have no known file revision.
+
+Only successful tracked job IDs count, once; failed, stopped and cancelled jobs do not.
+Uncertain or missing outcomes remain unresolved and reserve their copy, never automatically
+resend Start. If queueing failed after preparation, read project show and explicitly Cancel
+its unresolved prepared job before queueing a replacement. Removing a project stops no job;
+its ID can still be shown and corrected. The limit of 100 saved projects includes removed
+ones; archive backups outside projects/. A damaged project never prevents Stop or Cancel.
