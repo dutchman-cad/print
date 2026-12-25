@@ -852,9 +852,8 @@ remain unknown where the backend supplies none. An id-only or empty tray object
 clears its previous attributes and is shown as empty; an invalid value is unknown.
 Partial reports retain unchanged trays, while cleared arrays remove their entries.
 Stale or offline Bambu status does not present cached slots as loaded filaments.
-Every Bambu slot field is marked **needs a real try**. AMS ids, tray ids and
-`tray_type` extend the existing material guard; `tray_color`, `remain` and
-`ams.tray_now` are remembered field shapes, unproven on hardware.
+None of this has been confirmed on a real Bambu printer yet, so compare the slots with the
+printer before you rely on them. The report's `source` field says so too.
 
 Preparing a sliced job adds a filament slots review to `estimate.note` when
 requirements, observations, or an explicit mapping are available. It reads
@@ -2675,8 +2674,8 @@ restarts; the service uses the same confirmation and safety policy described in
 ## Bambu Lab LAN control (experimental)
 
 See [Filament slots](#filament-slots) for AMS and external-spool reports, advisory
-matching, and a saved per-job `--slot-map` override of `ams_mapping`. All slot
-telemetry and matching remain unproven on real hardware.
+matching, and a saved per-job `--slot-map` override of `ams_mapping`. It has not
+been confirmed on a real printer yet.
 
 Controls: none by default; `start`, `pause`, `resume`, `cancel`, `stop`, and `clear`
 with `lan_control = true`.

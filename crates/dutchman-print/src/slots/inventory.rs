@@ -10,7 +10,7 @@ fn number(value: &Value) -> Option<u8> {
 }
 
 /// Bambu field shapes already used by the material guard, plus remembered tray_color,
-/// remain and tray_now fields. Every field needs a real try; none establishes readiness.
+/// remain and tray_now fields. No field is confirmed on a real printer, and none establishes readiness.
 #[derive(Clone, Default)]
 pub(crate) struct BambuSlots {
     trays: BTreeMap<u8, Slot>,
@@ -76,7 +76,7 @@ impl BambuSlots {
         let slot = self
             .trays
             .entry(id)
-            .or_insert_with(|| Slot::unknown(id, "Bambu report; needs a real try"));
+            .or_insert_with(|| Slot::unknown(id, "Bambu report; not confirmed on a real printer"));
         slot.unit = unit;
         // id alone is the existing material guard's empty/cleared shape. Do not
         // carry a previous color or percent over to a replacement or cleared spool.
@@ -84,7 +84,7 @@ impl BambuSlots {
             .as_object()
             .is_none_or(|o| o.is_empty() || (o.len() == 1 && o.contains_key("id")));
         if cleared {
-            *slot = Slot::unknown(id, "Bambu report; needs a real try");
+            *slot = Slot::unknown(id, "Bambu report; not confirmed on a real printer");
             slot.unit = unit;
             slot.empty = value.is_object().then_some(true);
             return;

@@ -272,7 +272,7 @@ Unavailable optional fields are omitted. An empty fleet is `[]`.
 | `remaining_percent` | integer or null | Reported remaining percent, 0–100 |
 | `active` | boolean or null | Reported selected tray/tool; null when unknown |
 | `empty` | boolean or null | Explicitly empty Bambu tray shape; unknown is null, not empty |
-| `source` | string | Provenance and limits of the observation; Bambu fields say "needs a real try" |
+| `source` | string | Provenance and limits of the observation; Bambu fields say "not confirmed on a real printer" |
 
 Bambu reads bounded deltas from its existing reports (four units, four trays each,
 plus external). Unknown or malformed values do not become loaded materials.
