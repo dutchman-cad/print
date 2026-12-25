@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Describe or compare sliced files without contacting a printer.
+    Inspect(dutchman_print::inspect::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -396,6 +398,9 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
     false
 }
 async fn run(args: Args) -> Result<(), CliError> {
+    if let Command::Inspect(flags) = &args.command {
+        return dutchman_print::inspect::run(flags).map_err(Into::into);
+    }
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
@@ -986,7 +991,8 @@ async fn command(
                 dutchman_print::log_action("resume", &job);
                 output(&job).map_err(dutchman_print::backend::Error::Failed)?;
             }
-            Command::Init(_)
+            Command::Inspect(_)
+            | Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)

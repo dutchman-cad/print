@@ -2084,3 +2084,45 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+### Read-only file inspection
+
+| Route | Request | Response |
+|---|---|---|
+| `POST /api/v1/inspect` | Raw UTF-8 text G-code, at most 8 MiB; no multipart | 200 inspection report; 413 body too large; 422 unreadable or over inspection limits; 503 inspection busy |
+
+This route needs no printer, creates no job, persists nothing and sends no machine
+commands. A separate single-worker admission limit rejects concurrent inspections
+without queuing them. Parsing runs on a blocking worker. Request body buffering
+is capped at 8 MiB. Line, warning and metadata limits match command-line
+inspection. Binary and archive requests are not supported yet on this route.
+The additive report fields are `settings`, `plates`, `preview_present`, `lines`,
+`layer_count`, `extruded_min`, `extruded_max`, `highest_speed_mm_s`, `acceleration`,
+`travel_mm`, `extrusion_mm`, `estimated_motion_seconds`, `events`, `warnings`,
+`start_commands`, `end_commands` and `limitations`. Events contain line, layer,
+estimated motion seconds and command; warnings contain line and message.
+Bounds are null until positive extrusion is observed. Estimates do not establish
+printer readiness, measured temperature, or permission to start.
+
+Inspection sends no machine action, including on refusal. Its refusal inventory:
+
+| Message | Next step |
+|---|---|
+| The inspection limit was reached. Export a smaller file and try again. | Reduce the input or its metadata, warnings or events |
+| Inspection took too long. Export a smaller file and try again. | Reduce the input; scanning checks a 120-second deadline every 10,000 lines |
+| Inspection is busy. Try again later. | Retry after the current inspection finishes |
+| Inspection failed. Try a smaller file. | Reduce the input and retry |
+| The print file is empty. Export it again. | Supply a nonempty export |
+| Inch units are not supported yet. Export in millimeters. | Export millimeter G-code |
+| The G-code is not UTF-8 text. Export the file again. | Export plain UTF-8 G-code |
+| Cannot read a command. Export the file again. | Export plain UTF-8 G-code |
+| Cannot read the print file. Check the file and try again. | Check the input |
+| Cannot open the print file. Check its path and permissions. | Correct the path or permissions |
+| Cannot read the file size. | Check the file permissions |
+| Cannot read binary G-code. | Export the binary file again |
+| Cannot read the 3MF archive. Export it again. | Export the archive again |
+| Cannot read a 3MF entry. | Export the archive again |
+| Inspection of zero or several sliced plates is not supported yet. Export one sliced plate. | Export exactly one sliced plate |
+| No sliced plate found. | Export a sliced plate |
+| Cannot read the sliced plate. | Export the archive again |
+| Use a .gcode, .bgcode or sliced .3mf file. | Choose one of those formats |

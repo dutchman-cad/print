@@ -3985,3 +3985,37 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Look into a print file
+
+`dutchman-print inspect FILE` reads text G-code, binary `.bgcode`, or a sliced
+3MF containing exactly one `Metadata/plate_N.gcode` entry. It contacts no printer
+and starts no slicer. Use `--json` for fields, `--layers` for streaming layer CSV,
+or `inspect A B` for a JSON map of changed report fields (including start and end
+command windows). No configuration is needed.
+
+For the synthetic file in `inspect/tests.rs`, the expected summary begins:
+
+```text
+Lines: 12
+Layers: 1
+Extrusion: 2.00 mm
+Travel: 0.20 mm
+Highest speed: 10.00 mm/s
+Preview: false
+```
+
+This sample is derived from the fixture; it has not been executed yet. Metadata
+comments with `=` or `:` appear as settings, without inventing missing values.
+Movement estimates cover linear moves, use nozzle targets rather than measured
+temperatures, and exclude acceleration, heating and pauses. Layer CSV columns
+are layer, height in mm, estimated motion seconds, positive extrusion in mm,
+nozzle target in Celsius, and fan setting on a 0–255 scale. The last observed Z
+is reported as height. Warnings have source line numbers. A heater left on can
+mean a cut-off file, or a printer macro that inspection cannot interpret.
+
+Limits are 512 MiB of text or input, 64 KiB per line, and 4096 metadata,
+warning, event or archive entries. Text and per-layer scanning use bounded
+memory; binary decoding retains the bounded decoded file. Several plates,
+printer compatibility (`--for`), full arc accounting, and normalized per-material
+metadata are not supported yet. Inspection never grants permission to print.
