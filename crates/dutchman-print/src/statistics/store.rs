@@ -114,7 +114,7 @@ async fn save(root: &Path, saved: &Saved) -> Result<(), Error> {
         .map_err(|_| storage_error())
 }
 /// Called only under the history lock, before removing its oldest record. On failure the
-/// history append remains retryable; machine actions never await this writer.
+/// history goes on without it and only this record is missing from the totals.
 pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
     let mut saved = load(root).await?;
     let mut canonical = record.clone();

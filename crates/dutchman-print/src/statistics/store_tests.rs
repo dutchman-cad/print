@@ -161,3 +161,20 @@ async fn recovery_marker_keeps_gap_visible_if_restart_interrupts_quarantine() {
     let report = query(dir.path(), &Filter::default(), now()).await.unwrap();
     assert!(report.notes.iter().any(|n| n.contains("incomplete")));
 }
+#[tokio::test]
+async fn a_new_print_is_recorded_when_statistics_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let records: Vec<_> = (0..10000).map(|i| record(i, "a", "done", 60)).collect();
+    journal(dir.path(), &records);
+    // A folder in the way can be neither read nor replaced.
+    std::fs::create_dir(dir.path().join("statistics.json")).unwrap();
+    crate::history::append(dir.path(), &record(10000, "a", "done", 60))
+        .await
+        .unwrap();
+    let kept = crate::history::journal(dir.path()).await.unwrap();
+    assert_eq!(kept.len(), 10000);
+    assert_eq!(
+        kept.last().unwrap().job_id,
+        record(10000, "a", "done", 60).job_id
+    );
+}

@@ -539,7 +539,10 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
     let path = root.join("history.jsonl");
     if records.len() >= KEEP {
         if let Some(oldest) = records.first() {
-            crate::statistics::archive(root, oldest).await?;
+            // Statistics only count old prints. A new print is recorded whether or not they save.
+            if let Err(error) = crate::statistics::archive(root, oldest).await {
+                log_line!("{error}");
+            }
         }
         let mut bytes = Vec::new();
         for old in records.into_iter().skip(1) {
