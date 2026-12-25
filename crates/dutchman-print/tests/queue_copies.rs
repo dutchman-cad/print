@@ -617,6 +617,9 @@ async fn a_projects_link_follows_the_job_prepared_for_another_printer() {
     assert_eq!(status, StatusCode::CREATED, "{asked}");
     assert!(!dir.path().join("projects").exists());
 
+    // The first entry already has the only free printer, so the part gets its own farm.
+    let dir = tempfile::tempdir().unwrap();
+    let farm = Farm::new(dir.path());
     let part = farm.add(1).await;
     let original = part[0]["job"].as_str().unwrap();
     let links = dir.path().join("projects/links");
