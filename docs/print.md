@@ -833,6 +833,28 @@ not queued is removed after an hour.
 `--json` prints the server's reply. It lists at most 100 jobs and says when more wait. It does not
 list jobs that the `print` command prepared: those belong to the command line.
 
+## Filament slots
+
+`dutchman-print printers --slots` shows reported slots
+in words; `--json` adds a `slots` array to each printer. An empty array means
+**not reported**, not that every slot is empty. Tools reported by Moonraker and
+Snapmaker U1, OctoPrint temperature entries, and Duet tools show their numbers
+and active tool when available. These status answers do not report loaded material
+or color. PrusaLink's status shapes in this repository do not report tool-changer
+filaments: they remain not reported. Multiple-tool printing retains its existing
+backend restrictions; reading tools does not enable it.
+
+Bambu reports up to four AMS units with four trays each and the external spool.
+Unit numbers and absolute slot numbers start at zero: unit 2, tray 1 is slot 9.
+The external spool is slot 254. Material, hex
+color, remaining percent, and active state are shown only when reported. Names
+remain unknown where the backend supplies none. An id-only or empty tray object
+clears its previous attributes and is shown as empty; an invalid value is unknown.
+Partial reports retain unchanged trays, while cleared arrays remove their entries.
+Stale or offline Bambu status does not present cached slots as loaded filaments.
+None of this has been confirmed on a real Bambu printer yet, so compare the slots with the
+printer before you rely on them. The report's `source` field says so too.
+
 ## Commands
 
 Use `--help` on the executable or any subcommand to see its commands and options.
@@ -848,6 +870,7 @@ dutchman-print init
 dutchman-print --config config.toml config-check
 dutchman-print --config config.toml config-check --slicer
 dutchman-print --config config.toml printers
+dutchman-print --config config.toml printers --slots
 dutchman-print --config config.toml profiles --kind filament
 dutchman-print --config config.toml clear workbench --yes
 dutchman printers --config config.toml --json

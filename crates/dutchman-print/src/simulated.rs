@@ -430,6 +430,7 @@ impl Backend for Simulated {
                         progress: active.and_then(|j| j.progress),
                         seconds_left: active.and_then(|j| j.seconds_left),
                         nozzle_temperature: active.map(|_| 210.0),
+                        slots: Vec::new(),
                         bed_temperature: active.map(|_| 60.0),
                     };
                     if p.offline {

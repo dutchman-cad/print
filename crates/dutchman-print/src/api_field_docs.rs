@@ -33,6 +33,7 @@ fn printer() -> crate::backend::Printer {
         progress: Some(0.5),
         seconds_left: Some(1),
         nozzle_temperature: Some(0.5),
+        slots: Vec::new(),
         bed_temperature: Some(0.5),
     }
 }

@@ -222,6 +222,7 @@ pub(crate) fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, St
 
 #[derive(Clone)]
 struct Telemetry {
+    slots: crate::slots::BambuSlots,
     fields: Map<String, Value>,
     received: Option<Instant>,
     state_received: Option<Instant>,
@@ -239,6 +240,7 @@ impl Default for Telemetry {
     fn default() -> Self {
         Self {
             fields: Map::new(),
+            slots: Default::default(),
             received: None,
             state_received: None,
             job_received: None,
@@ -316,6 +318,7 @@ impl Telemetry {
         let Some(print) = value.get("print").and_then(Value::as_object) else {
             return false;
         };
+        self.slots.update(print);
         let previous_state = self.fields.get("gcode_state").cloned();
         let previous_job = self.fields.get("subtask_name").cloned();
         if print
@@ -658,6 +661,7 @@ impl Telemetry {
             nozzle_temperature: number("nozzle_temper")
                 .or_else(|| number("nozzle_temperature_0"))
                 .or_else(|| number("nozzle_temperature_1")),
+            slots: if live { self.slots.slots() } else { Vec::new() },
             bed_temperature: number("bed_temper"),
         }
     }
@@ -1041,6 +1045,14 @@ impl Client {
             }
         }
         let mut printer = rx.borrow().printer(&self.config, self.fresh);
+        crate::slots::redact(
+            &mut printer.slots,
+            &[
+                self.config.access_code.as_deref(),
+                self.config.host.as_deref(),
+                self.config.serial.as_deref(),
+            ],
+        );
         if let Some(secret) = self.config.access_code.as_deref() {
             for value in [&mut printer.detail, &mut printer.job_name]
                 .into_iter()
@@ -1380,3 +1392,7 @@ pub fn fuzz_parse(data: &[u8]) {
         let _ = telemetry.report(frame);
     }
 }
+
+#[cfg(test)]
+#[path = "slots/bambu_tests.rs"]
+mod slot_report_tests;

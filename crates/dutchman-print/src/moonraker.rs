@@ -426,6 +426,7 @@ impl Client {
                     .and_then(Value::as_f64)
                     .filter(|p| (0.0..=1.0).contains(p))
             });
+        printer.slots = crate::slots::moonraker(&objects);
         let extruder = objects
             .pointer("/toolhead/extruder")
             .and_then(Value::as_str)
@@ -700,6 +701,7 @@ impl Client {
             progress: None,
             seconds_left: None,
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

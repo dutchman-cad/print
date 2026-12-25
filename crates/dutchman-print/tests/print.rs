@@ -1276,7 +1276,7 @@ fn cli_output_confirmation_and_json_prepare_only() {
     assert!(listed.status.success());
     assert_eq!(
         serde_json::from_slice::<Value>(&listed.stdout).unwrap(),
-        json!([{"id":"demo", "name":"Demo printer", "model":"Example model", "state":"idle", "needs_clearing":true, "controls":["start","pause","resume","cancel","stop","clear"]}])
+        json!([{"id":"demo", "name":"Demo printer", "model":"Example model", "state":"idle", "slots":[], "needs_clearing":true, "controls":["start","pause","resume","cancel","stop","clear"]}])
     );
     let input = dir.path().join("part.3mf");
     std::fs::write(&input, model()).unwrap();

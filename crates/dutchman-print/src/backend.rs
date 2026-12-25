@@ -71,6 +71,8 @@ pub enum JobState {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Printer {
+    #[serde(default)]
+    pub slots: Vec<crate::slots::Slot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_path: Option<String>,
     pub id: String,
@@ -600,6 +602,7 @@ pub(crate) mod coverage_tests {
             progress: Some(0.125),
             seconds_left: Some(42),
             nozzle_temperature: None,
+            slots: Vec::new(),
             bed_temperature: None,
         }
     }

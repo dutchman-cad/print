@@ -73,6 +73,7 @@ mod sliced_fit;
 mod sliced_model;
 pub mod slicer;
 pub mod slicer_upload;
+pub mod slots;
 pub mod snapmaker;
 mod status_detail;
 mod thumbnail;
@@ -161,6 +162,11 @@ pub fn terminal_json(json: &str) -> String {
 }
 
 pub fn text_report(reports: &[Printer]) -> String {
+    text_report_with(reports, false)
+}
+
+/// The same list, with the reported filament slots when they are asked for.
+pub fn text_report_with(reports: &[Printer], slots: bool) -> String {
     let mut text = String::new();
     for report in reports {
         text.push_str(&format!(
@@ -184,6 +190,10 @@ pub fn text_report(reports: &[Printer]) -> String {
             ));
         }
         text.push('\n');
+        if slots {
+            text.push_str(&terminal_text(&slots::words(&report.slots)));
+            text.push('\n');
+        }
     }
     text
 }
@@ -354,6 +364,10 @@ mod expiry_coverage_tests {
         assert_eq!(
             text_report(&[backend::coverage_tests::printer()]),
             "Printer: idle, 12.5%, 42s left\n"
+        );
+        assert_eq!(
+            text_report_with(&[backend::coverage_tests::printer()], true),
+            "Printer: idle, 12.5%, 42s left\nFilament slots: not reported.\n"
         );
     }
     #[cfg(unix)]

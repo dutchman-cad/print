@@ -233,7 +233,7 @@ cross-site check, are answered at once and the rest is not read.
 ## Printer JSON
 
 ```json
-[{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","controls":["start","pause","resume","cancel","stop","clear"]}]
+[{"id":"workbench","name":"Workbench","model":"Example printer","state":"idle","slots":[],"controls":["start","pause","resume","cancel","stop","clear"]}]
 ```
 
 | Field | Type | Presence |
@@ -241,6 +241,7 @@ cross-site check, are answered at once and the rest is not read.
 | `id` | string | Required |
 | `name` | string | Required |
 | `model` | string | Required |
+| `slots` | array of objects | Required in new reports; at most 64 entries. Empty means not reported; see Filament slot fields below |
 | `controls` | array of strings | Required; supported machine actions in this configuration |
 | `state` | string | Required: `idle`, `printing`, `paused`, `attention`, `busy`, `error`, or `offline` |
 | `job_id` | string | Optional; active job ID, the live file path for Duet, the queued job id for Repetier-Server, or the `TaskId` for Elegoo SDCP |
@@ -257,6 +258,28 @@ cross-site check, are answered at once and the rest is not read.
 | `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. The CLI printer listing displays this reason as plain text when a bed check is needed. |
 
 Unavailable optional fields are omitted. An empty fleet is `[]`.
+
+### Filament slot fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `unit` | integer or null | Zero-based AMS unit; null for tools and external spool |
+| `slot` | integer | Absolute zero-based AMS tray (`unit * 4 + tray`), tool number, or 254 for the external spool |
+| `material` | string or null | Reported material, at most 128 bytes; unknown stays null |
+| `color` | string or null | Reported hex RGB or RGBA, normalized to uppercase with a leading `#` |
+| `name` | string or null | Reported tool name where available; at most 128 bytes |
+| `remaining_percent` | integer or null | Reported remaining percent, 0–100 |
+| `active` | boolean or null | Reported selected tray/tool; null when unknown |
+| `empty` | boolean or null | Explicitly empty Bambu tray shape; unknown is null, not empty |
+| `source` | string | Provenance and limits of the observation; Bambu fields say "not confirmed on a real printer" |
+
+Bambu reads bounded deltas from its existing reports (four units, four trays each,
+plus external). Unknown or malformed values do not become loaded materials.
+Missing entries in a partial delta retain prior values; empty arrays clear their
+scope. Offline Bambu reports contain no cached slots. Moonraker (including U1),
+OctoPrint and Duet only report tools already present in status, with null filament
+attributes. PrusaLink tool-changer filament status is not reported by the shapes
+currently supported here. Tool reporting does not enable multi-tool Start.
 
 ### Controls
 

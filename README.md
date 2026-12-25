@@ -10,6 +10,7 @@ Not released yet. Tested against simulated printers.
 
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).
+- See the [filament slots](docs/print.md#filament-slots) a printer reports, such as AMS trays.
 - Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and
   start them with `dutchman-print jobs` and the queue. Off by default, and not tried with a real
   slicer yet.
