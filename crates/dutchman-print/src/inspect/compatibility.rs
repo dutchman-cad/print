@@ -1,4 +1,5 @@
-//! Offline facts, shared with preparation. Unknown facts never authorize printing.
+//! Compares a file with the configured printer, for people to read. Nothing here decides
+//! about a print: preparation and Start have their own checks.
 use crate::config::Printer;
 use crate::upload::ModelKind;
 use serde::{Deserialize, Serialize};
@@ -11,11 +12,6 @@ pub struct Setup {
     pub firmware_flavor: Option<String>,
 }
 impl Setup {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.nozzle_diameter.is_none()
-            && self.filament_types.is_none()
-            && self.firmware_flavor.is_none()
-    }
     pub(crate) fn validate(&self, printer: &Printer) -> Result<(), String> {
         let plain =
             |s: &str| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control);
@@ -178,7 +174,6 @@ fn names(value: &str) -> Option<Vec<String>> {
         .collect();
     (values.len() <= 64 && values.iter().all(|v| !v.is_empty() && v.len() <= 128)).then_some(values)
 }
-/// The same verdicts are used by inspection and preparation; only known mismatches refuse preparation.
 fn setting_checks(printer: &Printer, key: &str, value: &str, line: Option<u64>) -> Vec<Check> {
     let setup = &printer.file_setup;
     let pair = |point: &str, known: Option<bool>, fix: &str| {
@@ -197,45 +192,31 @@ fn setting_checks(printer: &Printer, key: &str, value: &str, line: Option<u64>) 
         "filament_type" | "filament type" | "material" => {
             let file = names(value);
             let configured = setup.filament_types.as_ref().map(|v| v.iter().map(|s| s.trim().to_ascii_lowercase()).collect::<Vec<_>>());
-            vec![pair("filament count", file.as_ref().zip(configured.as_ref()).map(|(a,b)| a.len() == b.len()), "Set file_setup.filament_types in the configuration, and export filament_type comments."),
-                pair("material", file.zip(configured).map(|(a,b)| a == b), "Set file_setup.filament_types in the configuration, and export filament_type comments.")]
+            let fix = "Set file_setup.filament_types in the configuration, and export filament_type comments.";
+            let Some((file, configured)) = file.zip(configured) else {
+                return vec![pair("filament count", None, fix), pair("material", None, fix)];
+            };
+            // A file can use fewer filaments than the printer holds.
+            let count = pair("filament count", Some(file.len() <= configured.len()), fix);
+            let in_order = file.iter().zip(&configured).all(|(a, b)| a == b);
+            let material = if file.iter().any(|name| !configured.contains(name)) {
+                pair("material", Some(false), fix)
+            } else if in_order {
+                pair("material", Some(true), fix)
+            } else {
+                Check::new(
+                    "material",
+                    "unknown",
+                    line,
+                    "The printer has these materials, but in other positions. Check which filament each part of the print uses.",
+                )
+            };
+            vec![count, material]
         }
         "gcode_flavor" | "FLAVOR" => vec![pair("firmware flavor", setup.firmware_flavor.as_ref().map(|f| f.eq_ignore_ascii_case(value.trim())), "Set file_setup.firmware_flavor in the configuration and export a gcode_flavor or FLAVOR comment.")],
         _ => Vec::new(),
     }
 }
-pub(crate) fn preparation_line(
-    printer: &Printer,
-    bytes: &[u8],
-    line: u64,
-) -> Result<(), crate::backend::Error> {
-    if printer.file_setup.is_empty() && printer.nozzle_diameter.is_none() {
-        return Ok(());
-    }
-    for (key, value) in comments(bytes) {
-        preparation_setting(printer, key, value, Some(line))?;
-    }
-    Ok(())
-}
-pub(crate) fn preparation_setting(
-    printer: &Printer,
-    key: &str,
-    value: &str,
-    line: Option<u64>,
-) -> Result<(), crate::backend::Error> {
-    for check in setting_checks(printer, key, value, line) {
-        if check.status == "doesn't fit" {
-            return Err(crate::backend::Error::Refused(format!(
-                "{}{} doesn't fit. {}",
-                line.map(|n| format!("Line {n}: ")).unwrap_or_default(),
-                check.point,
-                check.detail
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Only scalar slicer metadata is read; unknown project fields are ignored.
 pub(crate) fn project_values(
     value: &serde_json::Value,

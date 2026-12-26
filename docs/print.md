@@ -3999,7 +3999,7 @@ printer `workbench`. Use `--config` to select the private configuration as usual
 Every point says **fits**, **doesn't fit**, or **unknown**, with a source line for
 a conflicting G-code setting or movement and advice for missing settings.
 It checks the build volume (bed and height), nozzle diameter, declared filament
-count and materials in order, firmware flavor, and accepted file kind.
+count and materials, firmware flavor, and accepted file kind.
 File-kind conflicts apply to the container rather than a G-code line. Settings
 read from a 3MF's project settings likewise have no G-code line.
 
@@ -4038,10 +4038,10 @@ materials in tool order; each name and the firmware flavor must be plain text of
 1–128 bytes. Comparisons ignore material and firmware letter case. Export a
 `nozzle_diameter`, `filament_type`, and `gcode_flavor` (or Cura `FLAVOR`) comment
 for the file's corresponding facts. Multiple nozzle diameters are not supported
-yet by this offline check. Missing facts stay unknown. Known conflicts use the
-same checks in preparation; these settings never replace live tooling, loaded
-material, firmware, readiness, bed-clearance, or confirmation checks.
-Inspection never grants permission to print.
+yet by this offline check. A file may use fewer filaments than the
+printer holds; materials the printer has in other positions are **unknown**. Missing
+facts stay unknown. `file_setup` is only for this comparison: it changes nothing about
+preparing or starting a print, and inspection never grants permission to print.
 
 A sliced 3MF can hold several `Metadata/plate_N.gcode` entries. Without a choice,
 inspection refuses ambiguity and lists plate numbers, just as preparation does.

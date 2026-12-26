@@ -2168,7 +2168,7 @@ it neither reads printer status nor creates a job or a confirmation.
 | `checks[].detail` | string | Explanation, configuration advice, or how to export the missing file setting |
 
 Build-volume and file-kind checks reuse preparation checks. Optional configured
-`printers.file_setup` facts add the same known-mismatch checks to preparation.
+`printers.file_setup` facts are only for this comparison and change nothing in preparation.
 Missing facts never bypass existing preparation, live tooling or Start checks.
 A later matching setting cannot hide an earlier conflicting setting.
 See [inspection in the guide](print.md#look-into-a-print-file) for configuration,

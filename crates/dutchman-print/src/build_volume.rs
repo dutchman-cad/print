@@ -812,12 +812,7 @@ impl Arc {
         };
         let start = (from.0 - center.0, from.1 - center.1);
         let end = (to.0 - center.0, to.1 - center.1);
-        let start_radius = start.0.hypot(start.1);
-        let end_radius = end.0.hypot(end.1);
-        if (start_radius - end_radius).abs() > 0.01 {
-            return Err(Unread);
-        }
-        let radius = start_radius.max(end_radius);
+        let radius = start.0.hypot(start.1).max(end.0.hypot(end.1));
         if radius <= 0.0 {
             return Err(Unread);
         }
@@ -866,6 +861,13 @@ pub(crate) fn arc_motion(
 ) -> Option<(f64, [f64; 3], [f64; 3])> {
     let [x0, y0, z0] = from;
     let [x1, y1, z1] = to;
+    // Only a remark for the reader: preparation accepts such an arc and takes the larger radius.
+    if radius.is_none() {
+        let (x, y) = (x0 + center.0.unwrap_or(0.0), y0 + center.1.unwrap_or(0.0));
+        if ((x0 - x).hypot(y0 - y) - (x1 - x).hypot(y1 - y)).abs() > 0.01 {
+            return None;
+        }
+    }
     let (x, y, length) = Arc {
         clockwise,
         center,

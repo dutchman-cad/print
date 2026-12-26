@@ -208,13 +208,18 @@ fn each_printer_comparison_has_fits_mismatch_and_unknown_states() {
                 .any(|c| c.point == point && c.status == "doesn't fit" && c.line == Some(line)),
             "{point}"
         );
-        // Preparation uses these very checks and cannot silently accept a known mismatch.
-        let mut estimate = crate::backend::Estimate::default();
-        assert!(
-            crate::sliced_model::check(&configured(), text.as_bytes(), None, &mut estimate)
-                .is_err(),
-            "{point}"
-        );
+    }
+    let mut four = configured();
+    four.file_setup.filament_types = Some(["PLA", "PETG", "ABS", "TPU"].map(String::from).to_vec());
+    for (file, material) in [("PLA", "fits"), ("PETG", "unknown"), ("PC", "doesn't fit")] {
+        let text = FITS.replace("PLA", file);
+        let checks = for_printer(&text, &four, Gcode)
+            .compatibility
+            .unwrap()
+            .checks;
+        let status = |point: &str| &checks.iter().find(|c| c.point == point).unwrap().status;
+        assert_eq!(status("filament count"), "fits", "{file}");
+        assert_eq!(status("material"), material, "{file}");
     }
     let bad_kind = for_printer(FITS, &configured(), ThreeMf);
     assert!(bad_kind
@@ -308,9 +313,7 @@ fn differences_name_settings_and_cap_long_lists_with_counts() {
 
 fn archive(plates: &[(u32, &str)]) -> (tempfile::TempDir, PathBuf) {
     use std::io::Write;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
-    std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plates.3mf");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
     for (number, text) in plates {
@@ -401,6 +404,7 @@ fn archive_project_settings_supply_missing_summary_and_comparison_facts() {
         .checks
         .iter()
         .any(|c| c.point == "material" && c.status == "doesn't fit"));
+    // Only shown: what preparation accepts stays the same.
     let bytes = std::fs::read(path).unwrap();
     assert!(crate::sliced_model::check(
         &printer,
@@ -408,7 +412,7 @@ fn archive_project_settings_supply_missing_summary_and_comparison_facts() {
         Some(1),
         &mut crate::backend::Estimate::default()
     )
-    .is_err());
+    .is_ok());
     drop(dir);
 }
 #[test]

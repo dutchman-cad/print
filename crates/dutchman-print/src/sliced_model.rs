@@ -187,7 +187,6 @@ impl<'a> Comparison<'a> {
     }
 
     fn line(&mut self, line: &[u8], number: u64) -> Result<(), Error> {
-        crate::inspect::compatibility::preparation_line(self.printer, line, number)?;
         if self.names {
             self.comment(line)?;
         }
@@ -239,6 +238,9 @@ impl<'a> Comparison<'a> {
             .by_name(&format!("Metadata/plate_{plate}.gcode"))
             .map_err(unreadable)?;
         self.gcode(BufReader::new(gcode.take(MAX_GCODE)))?;
+        if !self.names {
+            return Ok(());
+        }
         let mut settings = Vec::new();
         match zip.by_name("Metadata/project_settings.config") {
             Ok(file) => {
@@ -254,12 +256,6 @@ impl<'a> Comparison<'a> {
         }
         let settings: serde_json::Value =
             serde_json::from_slice(&settings).map_err(|_| refused(SETTINGS))?;
-        for (key, value) in crate::inspect::compatibility::project_values(&settings) {
-            crate::inspect::compatibility::preparation_setting(self.printer, &key, &value, None)?;
-        }
-        if !self.names {
-            return Ok(());
-        }
         if let Some(name) = settings.get(PLATE_KEY).and_then(serde_json::Value::as_str) {
             self.plate_type(name);
         }
@@ -340,7 +336,7 @@ pub(crate) async fn check_file(
     plate: Option<u32>,
     estimate: &mut Estimate,
 ) -> Result<(), Error> {
-    if !estimate.sliced && printer.build_volume.is_none() && printer.file_setup.is_empty() {
+    if !estimate.sliced && printer.build_volume.is_none() {
         return Ok(());
     }
     let (printer, bytes, mut checked) = (printer.clone(), bytes.clone(), estimate.clone());
