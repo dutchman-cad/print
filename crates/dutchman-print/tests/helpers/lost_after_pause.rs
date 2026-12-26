@@ -28,11 +28,12 @@ impl Relay {
             printer,
         }
     }
-    /// Waits until the relay refuses connections, then accepts them again for good.
+    /// Waits until the relay refuses connections, then accepts them again for good. Panics if
+    /// no pause was confirmed.
     pub async fn reconnect(&mut self) {
         tokio::time::timeout(Duration::from_secs(30), &mut self.task)
             .await
-            .expect("the pause was never confirmed")
+            .unwrap()
             .unwrap();
         let listener = TcpListener::bind(self.address).await.unwrap();
         self.task = tokio::spawn(relay(listener, self.printer.clone(), false));
