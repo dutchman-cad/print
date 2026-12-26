@@ -4009,8 +4009,8 @@ unreadable retention index never blocks Start, Stop, or Cancel. Incomplete copie
 never offered for repeat; a restart retries recorded interrupted copies from their
 original job inputs when these are still available. Retention is best effort: leave the
 service running until history says `can_repeat: true`. It cannot recover an original
-input that has already expired. The index is capped at 10,000 recipes and content
-entries and 16 MiB; inputs have the ordinary 200 MiB limit.
+input that has already expired. The index holds 10,000 prepared jobs (the
+oldest are forgotten first) and 16 MiB; inputs have the ordinary 200 MiB limit.
 
 Find a finished print and use its `job_id` as `HISTORY_ID`:
 
@@ -4040,11 +4040,11 @@ installed preset or slicer program are not compared; always review the new estim
 and current slicer settings. Changing printers still applies every current compatibility
 check, and already sliced files must fit the selected printer.
 
-History JSON and ordinary history text give `can_repeat` and `repeat_reason`, including
-file not kept, file removed for space, damaged file, and printer no longer configured.
-A removed printer can be overridden with `--printer`. CSV export keeps its existing
-columns. Checking a large history has a bounded hash-read budget; an unchecked or
-unreadable cache reports that repetition is unavailable until it can be checked.
+History JSON gives `can_repeat` and `repeat_reason`: file not kept, removed for space,
+damaged, or printer no longer configured. While files are kept, `history` as text ends each
+print's line with its ID and the same answer. A removed printer can be overridden with
+`--printer`. CSV export keeps its existing columns. The history only checks that a file is
+there with the right size; its content is checked when you print it again.
 
 List or remove the retained models locally, without connecting to a printer:
 

@@ -42,6 +42,9 @@ pub struct Recipe {
     snapshot: Snapshot,
     #[serde(default)]
     started: bool,
+    /// When the job was prepared, to forget the oldest first.
+    #[serde(default)]
+    prepared: u64,
 }
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 struct Snapshot {
@@ -77,6 +80,22 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+/// Forgets the oldest preparations when the list is full: first those that never started.
+fn make_room(index: &mut Index, wanted: usize) {
+    let over = (index.recipes.len().saturating_add(wanted)).saturating_sub(MAX_ITEMS);
+    if over == 0 {
+        return;
+    }
+    let mut oldest: Vec<_> = index
+        .recipes
+        .iter()
+        .map(|(id, r)| (r.started, r.prepared, id.clone()))
+        .collect();
+    oldest.sort();
+    for (_, _, id) in oldest.into_iter().take(over) {
+        index.recipes.remove(&id);
+    }
 }
 fn valid_hash(hash: &str) -> bool {
     hash.len() == 64
@@ -204,8 +223,18 @@ impl Store {
         }
         let _lock = options.open(lock).map_err(|_| error())?;
         #[cfg(unix)]
-        rustix::fs::flock(&_lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| error())?;
+        {
+            // The command line and the service can meet here. Each holds the lock only briefly.
+            let began = std::time::Instant::now();
+            while rustix::fs::flock(&_lock, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .is_err()
+            {
+                if began.elapsed() > std::time::Duration::from_secs(5) {
+                    return Err(error());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         let path = self.root.join("index.json");
         if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
             return Err(error());
@@ -300,14 +329,13 @@ impl Store {
             ending: model.file_name().rsplit('.').next().unwrap_or("3mf").into(),
             snapshot,
             started: false,
+            prepared: now(),
         };
         let id = id.to_owned();
         let _ = self
             .run(move |s| {
                 s.access(true, |index| {
-                    if index.recipes.len() >= MAX_ITEMS {
-                        return Err(error());
-                    }
+                    make_room(index, 1);
                     index.recipes.insert(id, recipe);
                     Ok(())
                 })
@@ -377,7 +405,12 @@ impl Store {
             // All preparations own independent job inputs. The cache is held only while
             // materializing a new input, under this same transaction lock.
             if let Some(file) = index.files.get_mut(&hash) {
-                std::fs::remove_file(self.root.join(&hash)).map_err(|_| error())?;
+                match std::fs::remove_file(self.root.join(&hash)) {
+                    Ok(()) => (),
+                    // Someone deleted it already.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => return Err(error()),
+                }
                 total = total.saturating_sub(file.size);
                 file.removed = true;
                 file.removed_for_space = true;
@@ -459,9 +492,7 @@ impl Store {
             .run(move |s| {
                 s.access(true, |index| {
                     let recipe = index.recipes.get(&source).cloned().ok_or_else(error)?;
-                    if index.recipes.len().saturating_add(ids.len()) > MAX_ITEMS {
-                        return Err(error());
-                    }
+                    make_room(index, ids.len());
                     for id in ids {
                         index.recipes.insert(id, recipe.clone());
                     }
@@ -501,8 +532,9 @@ impl Store {
         let fallback = records.clone();
         self.run(move |s| {
             s.access(false, |index| {
+                // The history is read often, so this only looks at the files' sizes. The content
+                // is checked when a file is used.
                 let mut checked = BTreeMap::new();
-                let began = std::time::Instant::now();
                 Ok(records
                     .into_iter()
                     .map(|record| {
@@ -525,21 +557,11 @@ impl Store {
                                         } else {
                                             REMOVED_BY_USER
                                         }),
-                                        Some(_)
-                                            if began.elapsed()
-                                                > std::time::Duration::from_secs(2) =>
-                                        {
-                                            Some(STORAGE)
-                                        }
-                                        Some(_) => {
-                                            verify(&s.root.join(&r.hash), &r.hash).err().map(|e| {
-                                                if e.to_string() == MISSING {
-                                                    MISSING
-                                                } else {
-                                                    DAMAGED
-                                                }
-                                            })
-                                        }
+                                        Some(f) => match s.root.join(&r.hash).symlink_metadata() {
+                                            Ok(m) if m.is_file() && m.len() == f.size => None,
+                                            Ok(m) if m.is_file() => Some(DAMAGED),
+                                            _ => Some(MISSING),
+                                        },
                                     }
                                 }),
                             };
@@ -718,6 +740,53 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn kept_files_full_list_forgets_the_oldest_job_that_never_started() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path(), config());
+        let first = "a".repeat(32);
+        recipe(&store, data.path(), &first, b"G1 X1\n").await;
+        store
+            .access(true, |index| {
+                let mut printed = index.recipes.remove(&first).unwrap();
+                printed.prepared = 1;
+                let mut waiting = printed.clone();
+                printed.started = true;
+                index.recipes.insert(first.clone(), printed);
+                for number in 1..MAX_ITEMS {
+                    waiting.prepared = number as u64 + 1;
+                    index
+                        .recipes
+                        .insert(format!("{number:032x}"), waiting.clone());
+                }
+                Ok(())
+            })
+            .unwrap();
+        let new = "b".repeat(32);
+        recipe(&store, data.path(), &new, b"G1 X1\n").await;
+        store
+            .access(false, |index| {
+                assert_eq!(index.recipes.len(), MAX_ITEMS);
+                assert!(index.recipes.contains_key(&first));
+                assert!(index.recipes.contains_key(&new));
+                assert!(!index.recipes.contains_key(&format!("{:032x}", 1)));
+                assert!(index.recipes.contains_key(&format!("{:032x}", 2)));
+                Ok(())
+            })
+            .unwrap();
+    }
+    #[tokio::test]
+    async fn kept_files_deleted_by_hand_still_make_room() {
+        let data = tempfile::tempdir().unwrap();
+        let store = Store::new(data.path(), config());
+        let id = "a".repeat(32);
+        let bytes = b"G1 X1\n";
+        recipe(&store, data.path(), &id, bytes).await;
+        store.keep(&id).unwrap();
+        std::fs::remove_file(store.root.join(crate::safety::hash(bytes))).unwrap();
+        store.access(true, |index| store.evict(index, 0)).unwrap();
+        assert!(store.list().await.unwrap().is_empty());
+    }
+    #[tokio::test]
     async fn kept_files_limit_never_removes_materialized_job_inputs() {
         let data = tempfile::tempdir().unwrap();
         let store = Store::new(data.path(), config());
@@ -891,7 +960,6 @@ mod full_disk_tests {
 mod control_tests {
     use super::*;
     use crate::backend::Backend as _;
-    use std::io::Write as _;
     #[tokio::test]
     async fn kept_files_stalled_copy_never_holds_start_stop_or_cancel() {
         for action in ["stop", "cancel"] {

@@ -851,10 +851,15 @@ async fn command(
                 if csv {
                     print!("{}", dutchman_print::history::csv(&records));
                 } else if json { output(&backend.history_reports(records).await).map_err(dutchman_print::backend::Error::Failed)?; } else {
+                    let keeps = backend.kept_files().is_some_and(|store| store.enabled());
                     for entry in backend.history_reports(records).await {
                         let record = entry.record;
-                        println!("{}", terminal_line(&format!("{} {} {} {} | {} can_repeat={} {}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
-                            record.job_name.as_deref().unwrap_or("Bed clear"), record.job_id.as_deref().unwrap_or("-"), entry.can_repeat, entry.repeat_reason.as_deref().unwrap_or("Ready to repeat"))));
+                        let mut line = format!("{} {} {} {}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
+                            record.job_name.as_deref().unwrap_or("Bed clear"));
+                        if let Some(id) = record.job_id.as_deref().filter(|_| keeps) {
+                            line.push_str(&format!(" | {id}: {}", entry.repeat_reason.as_deref().unwrap_or("Can be printed again.")));
+                        }
+                        println!("{}", terminal_line(&line));
                     }
                 }
                 }

@@ -114,7 +114,7 @@ pub(super) async fn prepare(
             serde_json::json!({"job": new_id, "target": recipe.printer, "copies": copies}),
         )
         .map_err(internal)?;
-        return queue::add(State(app), Json(add)).await;
+        return queue::add(State(app.clone()), Json(add)).await;
     }
     let job = app.backend.job(&new_id).await.map_err(backend_error)?;
     Ok((StatusCode::CREATED, Json(job)).into_response())

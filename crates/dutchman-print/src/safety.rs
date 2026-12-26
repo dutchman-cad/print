@@ -444,6 +444,24 @@ impl Safety {
     pub fn kept_files(&self) -> Option<&crate::kept_files::Store> {
         self.kept.as_ref()
     }
+    /// Adds what changed since the job was first printed. Cancel looks its job up this way, so
+    /// this never waits: a Start can hold the state for as long as its save takes. Without the
+    /// state or its snapshot the job goes out without the note.
+    fn add_repeat_note(&self, job: &mut Job) {
+        let note = match self.state.try_lock() {
+            Ok(state) => state.reviews.get(&job.id).and_then(|r| r.note.clone()),
+            Err(_) => self
+                .checkpoint_reviews
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|reviews| reviews.get(&job.id))
+                .and_then(|r| r.note.clone()),
+        };
+        if let Some(note) = note {
+            crate::kept_files::add_note(job, &note);
+        }
+    }
     pub async fn repeat_note(&self, id: &str, note: String) {
         if let Some(review) = self.state.lock().await.reviews.get_mut(id) {
             review.note = Some(note);
@@ -1763,11 +1781,8 @@ impl Backend for Safety {
     fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
         Box::pin(async move {
             let mut jobs = self.inner.waiting_jobs(ids).await?;
-            let state = self.state.lock().await;
-            for (id, job) in &mut jobs {
-                if let Some(note) = state.reviews.get(id).and_then(|r| r.note.as_deref()) {
-                    crate::kept_files::add_note(job, note);
-                }
+            for job in jobs.values_mut() {
+                self.add_repeat_note(job);
             }
             Ok(jobs)
         })
@@ -1786,16 +1801,7 @@ impl Backend for Safety {
                 return Ok(job);
             }
             let mut job = job;
-            if let Some(note) = self
-                .state
-                .lock()
-                .await
-                .reviews
-                .get(id)
-                .and_then(|r| r.note.as_deref())
-            {
-                crate::kept_files::add_note(&mut job, note);
-            }
+            self.add_repeat_note(&mut job);
             self.record_job_best_effort(&job);
             Ok(job)
         })
