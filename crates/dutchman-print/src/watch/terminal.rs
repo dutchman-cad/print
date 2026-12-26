@@ -102,11 +102,7 @@ impl Screen {
     pub fn draw(&mut self, lines: &[String], size: Size) -> Result<(), String> {
         let reset = DIRTY.swap(false, Ordering::SeqCst) || self.size != Some(size);
         let mut out = io::stdout().lock();
-        if reset {
-            out.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J")
-                .map_err(output_error)?;
-        }
-        let bytes = changed_lines(if reset { &[] } else { &self.previous }, lines, self.color);
+        let bytes = redraw(&self.previous, lines, self.color, reset);
         out.write_all(&bytes)
             .and_then(|()| out.flush())
             .map_err(output_error)?;
@@ -126,6 +122,20 @@ impl Drop for Screen {
         }
         ACTIVE.store(false, Ordering::SeqCst);
     }
+}
+// A resize or resume discards the old layout and clears the entire display, including
+// rows and trailing wide cells no longer covered by the new frame.
+pub(super) fn redraw(previous: &[String], lines: &[String], color: bool, reset: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if reset {
+        bytes.extend_from_slice(b"\x1b[?1049h\x1b[?25l\x1b[2J");
+    }
+    bytes.extend(changed_lines(
+        if reset { &[] } else { previous },
+        lines,
+        color,
+    ));
+    bytes
 }
 /// Changed rows only; a shrinking view clears rows that disappeared.
 pub(super) fn changed_lines(previous: &[String], lines: &[String], color: bool) -> Vec<u8> {

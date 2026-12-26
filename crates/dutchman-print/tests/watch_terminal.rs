@@ -173,6 +173,7 @@ fn terminal_modes_and_display_restore_on_quit_interrupt_and_error() {
         "error",
         "suspend",
         "no-color",
+        "resize",
     ] {
         let root = tempfile::tempdir().unwrap();
         let output = Command::new("python3")

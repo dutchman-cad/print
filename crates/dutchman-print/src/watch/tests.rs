@@ -1,6 +1,17 @@
 use super::*;
 use events::{Decoder, Event, View};
-use render::{draw, Size};
+use render::Size;
+
+fn draw(
+    data: &Snapshot,
+    size: Size,
+    view: &View,
+    config: Option<&Path>,
+    data_dir: Option<&Path>,
+    plain: bool,
+) -> Vec<String> {
+    render::draw(data, size, view, config, data_dir, plain, true)
+}
 use serde_json::json;
 
 fn fixture() -> Snapshot {
@@ -74,7 +85,8 @@ fn every_size_and_selection_fits_with_64_hostile_printers() {
                 assert_eq!(lines.len(), rows);
                 assert!(lines
                     .iter()
-                    .all(|s| s.len() < columns && s.is_ascii() && !s.contains(char::is_control)));
+                    .all(|s| crate::terminal_cells::columns(s) < columns
+                        && !s.contains(char::is_control)));
                 let wanted = selected.min(63);
                 assert!(lines
                     .iter()
@@ -468,4 +480,197 @@ fn bell_identity_ignores_bed_clear_and_distinguishes_repeated_jobs() {
     assert_eq!(keys.len(), 1);
     assert_eq!(keys, ending_keys(&[first]));
     assert_ne!(keys, ending_keys(&[second]));
+}
+
+const NAMES: [&str; 7] = [
+    "Drucker Süd",
+    "Εκτυπωτής",
+    "Принтер 3",
+    "プリンター",
+    "打印机",
+    "😀 🖨️",
+    "Cafe\u{301}",
+];
+
+fn named_snapshot(name: &str) -> Snapshot {
+    let mut data = fixture();
+    data.printers[0]["name"] = json!(name);
+    data.printers[0]["job_name"] = json!(format!("{name}.gcode"));
+    data.queue = vec![json!({"name": format!("{name}.3mf"), "target":"any", "id":"entry"})];
+    data.history =
+        vec![json!({"printer":"workbench", "job_name":format!("{name}.gcode"), "outcome":"done"})];
+    data
+}
+
+#[test]
+fn unicode_pictures_at_both_sizes_keep_every_script_and_whole_names() {
+    for (columns, rows, expected) in [
+        (40, 10, include_str!("pictures/unicode-40x10.txt")),
+        (80, 16, include_str!("pictures/unicode-80x16.txt")),
+    ] {
+        let mut picture = String::new();
+        for name in NAMES {
+            let data = named_snapshot(name);
+            let lines = draw(
+                &data,
+                Size { columns, rows },
+                &View::default(),
+                None,
+                None,
+                false,
+            );
+            assert!(lines
+                .iter()
+                .all(|s| crate::terminal_cells::columns(s) < columns));
+            assert!(lines.iter().any(|s| s == &format!("> {name}: printing")));
+            picture.push_str(&format!("--- {name} ---\n{}\n", lines.join("\n")));
+            let details = draw(
+                &data,
+                Size { columns, rows },
+                &View {
+                    details: true,
+                    ..View::default()
+                },
+                None,
+                None,
+                false,
+            );
+            assert!(details.iter().any(|s| s == &format!("File: {name}.gcode")));
+        }
+        assert_eq!(picture, expected);
+    }
+}
+
+#[test]
+fn unicode_farm_selection_and_plain_output_keep_names_and_fallback() {
+    let mut data = named_snapshot("Drucker Süd");
+    data.printers = NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| json!({"id":format!("p{i}"), "name":name, "state":"idle"}))
+        .collect();
+    for selected in 0..NAMES.len() {
+        for (columns, rows) in [(40, 10), (80, 16)] {
+            let lines = draw(
+                &data,
+                Size { columns, rows },
+                &View {
+                    selected,
+                    ..View::default()
+                },
+                None,
+                None,
+                false,
+            );
+            assert!(lines.iter().any(|s| s
+                == &format!(
+                    "> {}: idle",
+                    crate::terminal_cells::pad(NAMES[selected], 11)
+                )));
+        }
+    }
+    let size = Size {
+        columns: 80,
+        rows: 1000,
+    };
+    let plain = draw(&data, size, &View::default(), None, None, true).join("\n");
+    for name in NAMES {
+        assert!(plain.contains(name));
+    }
+    for plain in [false, true] {
+        let fallback = render::draw(&data, size, &View::default(), None, None, plain, false);
+        assert!(fallback.iter().all(|line| line.is_ascii()));
+        assert!(fallback.join("\n").contains("Drucker S?d"));
+        assert!(fallback.join("\n").contains("?????"));
+        let state_columns: Vec<_> = fallback
+            .iter()
+            .filter_map(|line| line.split_once(": idle"))
+            .map(|(name, _)| crate::terminal_cells::columns(name))
+            .collect();
+        assert_eq!(state_columns.len(), NAMES.len());
+        if !plain {
+            assert!(state_columns.iter().all(|width| *width == 13));
+        }
+    }
+}
+
+#[test]
+fn hostile_unicode_is_neutralized_in_every_view_and_section() {
+    let bad = "\u{301}bad\u{1b}[2J\u{202e}file\u{2066}hidden\u{200b}\u{200d}\u{feff}";
+    let mut data = named_snapshot(bad);
+    data.printers[0]["detail"] = json!(bad);
+    data.printers[0]["notes"] = json!([bad]);
+    data.messages = vec![bad.into()];
+    for view in [
+        View::default(),
+        View {
+            details: true,
+            ..View::default()
+        },
+    ] {
+        for plain in [false, true] {
+            let lines = draw(
+                &data,
+                Size {
+                    columns: 80,
+                    rows: 16,
+                },
+                &view,
+                None,
+                None,
+                plain,
+            );
+            let text = lines.join("\n");
+            for c in [
+                '\u{301}', '\u{1b}', '\u{202e}', '\u{2066}', '\u{200b}', '\u{200d}', '\u{feff}',
+            ] {
+                assert!(!text.contains(c), "{text:?}");
+            }
+            assert!(text.lines().all(|s| !s.contains(char::is_control)));
+        }
+    }
+}
+
+#[test]
+fn resize_clears_old_rows_and_wide_cells_when_entering_and_leaving_small_view() {
+    let data = named_snapshot("プリンター");
+    let large = draw(
+        &data,
+        Size {
+            columns: 80,
+            rows: 16,
+        },
+        &View::default(),
+        None,
+        None,
+        false,
+    );
+    for size in [
+        Size {
+            columns: 39,
+            rows: 16,
+        },
+        Size {
+            columns: 80,
+            rows: 9,
+        },
+        Size {
+            columns: 1,
+            rows: 1,
+        },
+    ] {
+        let small = draw(&data, size, &View::default(), None, None, false);
+        assert_eq!(small.len(), 1);
+        assert!(crate::terminal_cells::columns(&small[0]) <= size.columns);
+        for (before, after) in [(&large, &small), (&small, &large)] {
+            let bytes = terminal::redraw(before, after, false, true);
+            assert!(bytes.starts_with(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[1;1H\x1b[2K"));
+        }
+    }
+    let old = vec!["プリンター 😀".into(), "Drucker Süd".into()];
+    let new = vec!["短い".into()];
+    assert_eq!(
+        terminal::redraw(&old, &new, false, false),
+        "\x1b[1;1H\x1b[2K短い\x1b[2;1H\x1b[2K".as_bytes()
+    );
 }

@@ -60,6 +60,13 @@ try:
         assert termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ICANON) == 0
         if case in ('quit', 'no-color'):
             os.write(master, b'q')
+        elif case == 'resize':
+            for rows, columns, token in [(9, 39, b'Resize'), (16, 80, b'Dutchman Print'), (10, 40, b'Dutchman Print')]:
+                seen.clear()
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+                read_until(token)
+                assert b'\x1b[2J' in seen, ('Resize left the previous screen', bytes(seen))
+            os.write(master, b'q')
         elif case == 'interrupt':
             child.send_signal(signal.SIGINT)
         elif case == 'terminate':
@@ -85,7 +92,7 @@ try:
             assert termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ICANON) == 0
             os.write(master, b'q')
     status = child.wait(timeout=10)
-    assert status == {'quit': 0, 'interrupt': 130, 'terminate': 143, 'hangup': 129, 'error': 1, 'suspend': 0, 'no-color': 0}[case], (case, status, bytes(seen))
+    assert status == {'quit': 0, 'interrupt': 130, 'terminate': 143, 'hangup': 129, 'error': 1, 'suspend': 0, 'no-color': 0, 'resize': 0}[case], (case, status, bytes(seen))
     assert termios.tcgetattr(slave) == before, case
     # Collect the flushed screen restoration sequence after the child exits.
     while select.select([master], [], [], 0.1)[0]:

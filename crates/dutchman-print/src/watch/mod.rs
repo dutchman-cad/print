@@ -197,6 +197,7 @@ pub async fn run(
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut snapshot = Snapshot::default();
     let mut last_plain = Vec::new();
+    let utf8 = crate::terminal_cells::Text::detect().utf8();
     let mut exit = None;
     let mut unread = 0u8;
     let mut known_endings: Option<Vec<String>> = None;
@@ -229,7 +230,7 @@ pub async fn run(
             }
             _ = tick.tick() => {
                 let size = if interactive { terminal::size() } else { render::Size { columns: 120, rows: 1000 } };
-                let lines = render::draw(&snapshot, size, &view, config, data_dir, !interactive);
+                let lines = render::draw(&snapshot, size, &view, config, data_dir, !interactive, utf8);
                 if interactive { screen.draw(&lines, size)?; }
                 else if lines != last_plain {
                     let mut out = io::stdout().lock();

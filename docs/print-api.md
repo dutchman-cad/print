@@ -2094,5 +2094,8 @@ adds machine actions, routes, or schema fields. Status reads follow the farm pag
 five-second active / thirty-second quiet pace, with no overlapping snapshot reads.
 Unknown fields are ignored. Failed sections are labeled stale; scripts require
 fresh printer/queue reports for idle and a reported terminal job state for done.
+Terminal text displays visible Unicode names with cell-aware clipping and neutralizes
+controls and hidden formatting. Locale and Windows output-code-page fallback affect
+text only; JSON names and all v1 fields are unchanged.
 Local shell completion reads bounded local files only and adds no API routes.
 See [terminal watch and shell tools](print.md#terminal-watch-and-shell-tools).

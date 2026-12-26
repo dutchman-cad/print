@@ -1,0 +1,119 @@
+--- Drucker Süd ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> Drucker Süd: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): Drucker Süd.3mf -> any (waiting) entry
+Last ended: workbench: done Drucker Süd.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q
+--- Εκτυπωτής ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> Εκτυπωτής: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): Εκτυπωτής.3mf -> any (waiting) entry
+Last ended: workbench: done Εκτυπωτής.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q
+--- Принтер 3 ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> Принтер 3: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): Принтер 3.3mf -> any (waiting) entry
+Last ended: workbench: done Принтер 3.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q
+--- プリンター ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> プリンター: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): プリンター.3mf -> any (waiting) entry
+Last ended: workbench: done プリンター.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q
+--- 打印机 ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> 打印机: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): 打印机.3mf -> any (waiting) entry
+Last ended: workbench: done 打印机.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q
+--- 😀 🖨️ ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> 😀 🖨️: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): 😀 🖨️.3mf -> any (waiting) entry
+Last ended: workbench: done 😀 🖨️.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q
+--- Café ---
+Dutchman Print | live | UTC
+Printers 1-1 of 1
+> Café: printing
+  [##--------]  25% 2m left; end 00:02Z
+Queue (1): Café.3mf -> any (waiting) entry
+Last ended: workbench: done Café.gcode
+Messages: none
+
+
+
+
+
+
+
+
+Tab/arrows choose; Enter details; ? s q

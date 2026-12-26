@@ -12,12 +12,7 @@ pub fn word<'a>(value: &'a Value, field: &str) -> &'a str {
     value.get(field).and_then(Value::as_str).unwrap_or("")
 }
 fn text(value: &str) -> String {
-    // ASCII cells have predictable width even for combining marks, wide glyphs and bidi.
-    let bounded: String = value.chars().take(512).collect();
-    crate::terminal_line(&bounded)
-        .chars()
-        .map(|c| if c.is_ascii() { c } else { '?' })
-        .collect()
+    crate::terminal_cells::Text::new(true).line(value)
 }
 fn field(value: &Value, name: &str) -> String {
     match value.get(name) {
@@ -151,7 +146,9 @@ pub fn draw(
     config: Option<&Path>,
     data_dir: Option<&Path>,
     plain: bool,
+    utf8: bool,
 ) -> Vec<String> {
+    let display = crate::terminal_cells::Text::new(utf8);
     let columns = if plain {
         512
     } else {
@@ -248,6 +245,14 @@ pub fn draw(
         if count == 0 {
             lines.push("No printers. Add one with init --add.".into());
         }
+        let name_width = data
+            .printers
+            .iter()
+            .take(64)
+            .map(|p| crate::terminal_cells::columns(&display.line(word(p, "name"))))
+            .max()
+            .unwrap_or(0)
+            .min(columns.saturating_sub(20).min(24));
         for (index, p) in data
             .printers
             .iter()
@@ -263,7 +268,14 @@ pub fn draw(
                 } else {
                     " "
                 },
-                text(word(p, "name")),
+                if plain {
+                    text(word(p, "name"))
+                } else {
+                    crate::terminal_cells::pad(
+                        &display.cut(&display.line(word(p, "name")), name_width),
+                        name_width,
+                    )
+                },
                 text(word(p, "state")),
                 if p.get("needs_clearing").and_then(Value::as_bool) == Some(true) {
                     "; bed check"
@@ -367,7 +379,7 @@ pub fn draw(
     lines
         .into_iter()
         .take(rows)
-        .map(|line| text(&line).chars().take(columns).collect())
+        .map(|line| display.cut(&display.line(&line), columns))
         .collect()
 }
 

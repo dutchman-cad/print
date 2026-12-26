@@ -26,6 +26,9 @@ toml = "1.1"
 thiserror.workspace = true
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset"] }
 getrandom.workspace = true
+# Terminal cell widths and whole displayed characters (MIT OR Apache-2.0).
+unicode-width = "0.2.2"
+unicode-segmentation = "=1.12.0"
 
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }

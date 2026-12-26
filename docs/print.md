@@ -4040,8 +4040,18 @@ A slow watch or broken output pipe does not stop the service or block Stop or Ca
 Invalid arguments exit 2; output errors exit 1. Ctrl+C exits 130. Watch never starts,
 stops, cancels, pauses, resumes, or acknowledges anything. It writes no saved state.
 Terminal control characters from printers and files are neutralized with the same
-terminal text protection as other commands. Non-ASCII characters display as `?` so
-wide or invisible characters cannot corrupt the fixed-width layout. Uncatchable
+terminal text protection as other commands. Names keep their accents, Greek, Cyrillic,
+CJK characters and emoji. Columns count terminal cells; long lines end with `…`
+without splitting a wide character or a combining sequence. Controls, bidirectional
+overrides and isolates, hidden formatting, and combining marks without a base are
+replaced with spaces. `printers`, `queue` and `history` text output use the same name
+protection and cell widths where columns are aligned.
+
+On Unix, watch uses the first nonempty setting among `LC_ALL`, `LC_CTYPE` and `LANG`.
+It must name UTF-8 (such as `C.UTF-8`). Otherwise watch names fall back to ASCII question marks.
+On Windows the output code page must also be 65001; an unknown code page uses the
+same fallback. Below 40 columns or 10 rows, watch shows a one-line resize notice.
+Resizing clears the old picture before drawing the new one. Uncatchable
 SIGKILL and SIGSTOP cannot restore a terminal; use `reset` after a forced kill.
 
 The `completions` command writes the setup for `bash`, `zsh`, `fish` or `powershell`.
