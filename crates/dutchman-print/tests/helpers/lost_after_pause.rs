@@ -16,11 +16,13 @@ pub struct Relay {
 impl Relay {
     /// Relays to `printer`, an `http://` address, until a pause that went through here is confirmed.
     pub async fn new(printer: &str) -> Self {
-        let printer = printer.trim_start_matches("http://").to_owned();
+        let printer = printer.trim_start_matches("http://");
+        let (printer, path) = printer.split_once('/').unwrap_or((printer, ""));
+        let printer = printer.to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         Self {
-            url: format!("http://{address}"),
+            url: format!("http://{address}/{path}"),
             address,
             task: tokio::spawn(relay(listener, printer.clone(), true)),
             printer,
