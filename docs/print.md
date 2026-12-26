@@ -1382,6 +1382,9 @@ the pending Start from being sent.
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
 | `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
+| `results.jsonl` | One line per saved answer about a finished print | None without an answer |
+| `result-context.jsonl` | One line per prepared job: known piece count and filament preset | None without a new preparation |
+| `results.lock`, `result-context.lock` | Open/create for exclusive access | No periodic content writes |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
 | `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
