@@ -1464,6 +1464,652 @@ does not say so, it adds “Nothing happened at the printer.”
 | Waiting for fresh Elegoo status. | Check `sent` |
 
 
+<!-- not-sent-boundaries
+backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
+backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
+backend.rs 5dd14acc96d896411b9c1957e90bc40b546f61fde86f28c175bce926d786d8e8
+backend.rs 65f8e20484e326b225479673b188b4ebe494b11e8dd7acc505661d7dd9085716
+backend.rs 6b6b346d257d068b784072bf6c6cb948794c37ccf0b59df01ae59b46a746a47a
+backend.rs 96de41ddb35495fe35803e0911c7181e254dca16aa848a282bc94ddae52c808f
+backend.rs 9f47d2a0c81981e4242441e52a6883a1ce303e90e4f37161e9d05b61ceb48da0
+backend.rs ac666a0cf9a9b4d5fe221806302e1d744b71afc129e9aac2b3521210e1df8b16
+backend.rs c493038b05118257194551abbbca1c8e1b83beb1cb7b8b7e020bc51a6ea0093e
+backend.rs cde62a3e94275795c83759b18fdba9eeecec9fdbcb4774c86c620071aef958cd
+backend.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
+bambu.rs 1628b72b25203162bf31429610b650f6e0a957ba2b3092e0d3e38f1f80c7a71e
+bambu.rs 22148d3a3dfcd23afce996cb24c202248127d1de42d77ccbe78c4abc4bf0990e
+bambu.rs 36135b4c892e4c13feb6be6cbca4cce6ab5a39e2abc4b030df8120d8f50c07dc
+bambu.rs 6a55ef14a0690a3f070a0057d993aa57f58c15f01720ad0aa3bc455ef7128664
+bambu_control.rs 16f49e433fdd32186e53fe57ad70d721613b7cefd41a9fd632e58b109ec15349
+bambu_control.rs 21f22ca562a4c1cef60b39841ae509bef1a4ef6faae9ae89a5e8f2c6bd02564d
+bambu_control.rs 2360aed4a90982a6dec86540ad16dc3ed97f50970efbf6e40c926984e976d8ef
+bambu_control.rs 29b6ad1f683264a833fb9c5c3251a2e03992f8f0b0d83f986e79d530ace606b5
+bambu_control.rs 2e74e151a2ef5ee2507a58683fe4bf9695e4ea7c3b87bbab341081cd1bcecdbc
+bambu_control.rs 3f2488de6adc5421e6aa48dbc65fea185bc75a1bb25ef1862997ff27d259a54f
+bambu_control.rs 53b5af13bdd86bc37bf61f0fb9f3760638d70bea40b157f17da4f7b8afdd2dad
+bambu_control.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+bambu_control.rs 734768b21b2badd2f0c815dcc627c22a7501f7e0502da41d0d18c655b1e29e88
+bambu_control.rs 73a27c3398706a695d0544256cfb8134644faaa626006443f41aa454ad824f85
+bambu_control.rs 807221b6e2dba2ec29ede3c7552d41d60cde39797cb4932254e9f7a55149cb4b
+bambu_control.rs 9fc1442c65e8c4f536178e5c566c6c148b51f85d8efaeaaf44479b090edfecc1
+bambu_control.rs ac6c6de4683255bdeea0a61c83fc332c85fe18ed1863c54740ad7bffd47eee39
+bambu_control.rs b549575313539eb7f572845b026b6ce7f934bc58cef67ae64e80cd9c85cddb7e
+bambu_control.rs b87759d31a94fa6a357277f22c5efa126f27699857ed5210f468d3a360ced1ab
+bambu_control.rs d661d4bf22bac2593068bf3638f9e9e217438d2443af07a1b1880ed908bdfc9d
+bambu_control.rs decfdcd591859e3edf4fd69c749dc3c99f10213a6b71aab64e6a4c4f8ebeb222
+bambu_control.rs e907d64c3853220494b92d615125d780aef4d5c5e4846cba2f71853de379bb58
+bambu_control.rs eb1618200b1eef5e98106269aef3c581a171c7f48d61eed3df3da8d8154f63c6
+bambu_control.rs fbaa0532afa1331c306fb6acaa59b8ec4687166c865ccaefe05bca6402cc4842
+bambu_ftps.rs 0ce82cb53313230dc324800752512438ec2753baa3a95f8f0df8f4c76004969c
+bambu_ftps.rs 5a8da17b39da7bc4b8e9730098e5a4d22efd484273ed39efe76516d14ba97bc2
+bambu_ftps.rs 7668f4b7862251efec1bac5ffeb53ba2463a1e075842faf78dca3bb9d79ae789
+bambu_ftps.rs 8791be4223834a92c1bfea5d17c35c685ca8a6ccbc2d5c70ed05f5f3e7fa99f3
+bambu_ftps.rs a545e07260d001ed1be1a201cf312a33dfbc49f20c467d80e8f7b7e22662d3ba
+bambu_ftps.rs a589cd2ed0ec90d3eeba18c23062c24deb644c67e1b2b978a406cb0de1c2e4c0
+bambu_ftps.rs b33b52b4ec90bd11fa247142e06f6a4b6d98e3878495d91051b97fb2eab44e2f
+bambu_ftps.rs db8f1f5fb210af3f48d46481469aa1712ead271e2e1f3c1dddc95e316758b342
+bambu_ftps.rs e37523a1b0e3db8a47f44a360fa8ff071bd41e3dc38eff22e6183d04b931c723
+bambu_ftps.rs e6507e0ad34758d7f11d72fe6685a05dd7afd14bc4992c29edbe593dc9904d65
+bambu_ftps.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
+bambu_ftps.rs fec6d95dc68fcfb3e5f4324efb255287a7a256ba1fbcbb10f5f5012492ad048c
+confirmation.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
+confirmation.rs 458f7ad60b0054a8038e21172dd4ed12d44f8d99850633db42e72fb381219e72
+confirmation.rs a723aaf9a565c131bcaca64bcf9481a3ec70c5ddeb428c888508d274aaa6a77f
+confirmation.rs f68fc5345a35bd6328c8b8c60c152d89c6f4332bfae1206e697bab9f22c448e4
+duet.rs 113be0e7003398a62e3790bddf8f6f91319d7698a11c93089f3da636cadc676d
+duet.rs 4b7d58ac66e2d2b023322609f9392c8b3d79e0f821283c2ed54c21d88a1ff877
+duet.rs 4ecfb6c4e338204225f4211280beef2c3395f351d31f9e1dff0fd645d2dd786d
+duet.rs 51cadf2bc15db0efef71a79ea9da3321a3533df1d8a7a128310ed2db0adec02c
+duet.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+duet.rs 5ebf808fe2399ed30c9fb5526f59eafbd458b4470c3eb0a52cfe0ae95591843b
+duet.rs 61427e3faf9e936a0e44da18e80bea3c88b53b7530b3776c1a53a6c41fb26c32
+duet.rs 97186d30902c63c69a530445014e8013a70a5422030bb96ee9144c81ec02b7ac
+duet.rs e039cf7a2d528ce7ee5cb474d55eccf7466c134661cb9e96c394a61547a06792
+duet.rs e58093dbb0df00f6eabfb964f91b81df83f3b642c52ed833752f9f88217b0ece
+elegoo_sdcp.rs 08613954d0b882f0dc4ade10491520ab4896161a84a7decc204dae15f5a30df1
+elegoo_sdcp.rs 14fb073bd97201f1639c8157bd26cf9a70f6816d6a21398ce4ec63fefbef03b0
+elegoo_sdcp.rs 239ee3bdedadcbf10fa9971731f241d0ab236b622a6790228db93e8e57d971da
+elegoo_sdcp.rs 45a79940a408d8b215e591a6bb260fc265ea5f20b364f260451b9636d0f1fca5
+elegoo_sdcp.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
+elegoo_sdcp.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+elegoo_sdcp.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
+elegoo_sdcp.rs 7ec3f2331fec072e6ebdccaf8f07928ba146914a93845de9f9527c5dd9ba0db9
+elegoo_sdcp.rs 819ed696419b929eb5178f1f228598f732086fec7f2abde7b0fcb13354fe24a8
+elegoo_sdcp.rs 94b499615f4742024167af38cf9878525f94948d8dac0bb151ad78cf26a2ce55
+elegoo_sdcp.rs a1e55f05fcd1a9f607fc8d7c51b036b6c039d28083f8fa55f56b38ba4d50739e
+elegoo_sdcp.rs b02fd11948385f05e360c7be5fa17ed14cc8fa8052480ad43fcdea0bc82fae47
+elegoo_sdcp.rs c556d32398e31ace35e27cab9ba2aab7bff2e9e853121a7b5dd5f612ad6bd7b7
+elegoo_sdcp.rs c7a99c0b706f87f6a796ad6843723343dad633a678237dedad149844c8b8603d
+elegoo_sdcp.rs e4858eb50641992c5d07a67aa23aaad3d9a084ada9bece6cb6927a738273dbb7
+elegoo_sdcp.rs f2ef92394d465c33f041ce11a1ae0c6d89b8ee8918b86db0ec6049d5174c6dca
+error_reply.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+moonraker.rs 1027ad564d3a9b2d878fa5171af55067b4c1fbec1cd13e0a27b2f353257347e8
+moonraker.rs 15906f0b3d763ed871bf422b59f04f6bf7d43cdc090443f37eb8085fd148c99d
+moonraker.rs 23bf23fc423272e282698e17e8c66106fa69a1d8619e7904d368c8fc2d4939e0
+moonraker.rs 3363157e8620dcc24ef938b8cad59c4d98d1a167f11c3044aa2b5e5d6500e19c
+moonraker.rs 4559e7937619b28b59f90e653c342dea0cdb984dbaed2b54a251ae776e827c60
+moonraker.rs 4fe54596a8c0fd9d7643891292a40a68348cd8f9d3c42a0d9b7d9ea8c912cabe
+moonraker.rs 511ebfa916c65e6c06b659f24a629561efaef6f3434f78a252d0f60a8df48c00
+moonraker.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+moonraker.rs 79bbf5b34ba6d9bb677c84b417c49e4822b64280cf5ea994e62f6962453133a8
+moonraker.rs 7ed88659c3705222eb0d978027803332861a9f3cdcf07ce4e530dac7eddc4994
+moonraker.rs 9e2f65177bf77d95d7ad615080cd9692ec94ebdecc4c4c96132918378e8b1dbb
+moonraker.rs a6a224dde57db63f842d4e740e7c0c753f5b1f5f7bca4946b5891687e1046609
+moonraker.rs a979e7ba4d7614960984f0bbe1c2de4a25f25c27cad3855bb612806b894ba35a
+moonraker.rs b27a8ab054ef2aa48e9d76617b28946b16e5ad35b14f26d2c26c2bb5b57cfda0
+moonraker.rs eadc258474725401a33ebc0bd83132e5c42e2c21a8fd5086073b6be9b0ccb251
+moonraker.rs f674ed6009d8a8d664a320e98567412b26c09c2a7cbdde827b2d6efdee67d4d2
+octoprint.rs 0cab0eb26700a75c47a7f536103fd2560270bbcd61893295d12f089fb9d17842
+octoprint.rs 0cec382495114f0c073b7fee0d89b7d298af9e1157f392e777bc5fd10b7a3bc4
+octoprint.rs 4e848c25ec1665f94d88eba7ecc8bc900d85b8655da31fa3f91a67179c155595
+octoprint.rs 4f13c12f1968cf75b4024bae421eafe52a5316fda4ec0c35ddd5de975a3ed8e8
+octoprint.rs 59ab367cde79cccc6f1a1b3cc884b41bd6b796d6065fc56a09f0b98ee652173d
+octoprint.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+octoprint.rs 93f8267ff55352cd9c305829e44d7ff401d124d661bba43a3d2b67a6c7dae8ed
+octoprint.rs ecbdf18fa808706c1ff5784516abffb49850ff563f288ed04da2555da475fbb9
+octoprint.rs f785b1fbf723bac6cffa57a2b940240f9c1120b77c7e1aa833f1fe0a6be7d9a4
+printers.rs 02f9d1e4fb5d49deaf8a6bd70823899f83a34c98f4b6592340bfc89037805bff
+printers.rs 0ab24ce78ea780becab48745a26964a486f40761c2a28cafc2e4238b987fe3fb
+printers.rs 19cf0988e5e67017dcb645581af1047ab617c99ce17ffd37e58baef7ea7807a2
+printers.rs 1ae622c066f884acc4b1e2cef6a18b29aa9ea8c6222a2e3b04cd40a59c3b7a8d
+printers.rs 21346aef3f7df1b1f2b0c0a1e52b02678d217eeaa6df3a37e88f77e9b7d6b203
+printers.rs 213feb1d4e2bc592a5c0813fc6448d8bee8494e4688af2ba2bfa07c5fccc02aa
+printers.rs 22c0eb3a5ced6d0074fdca0cfa323c54abb5f4fe8f859319810c900fd18761a1
+printers.rs 24bcbe9ce64c3a5e8c6a3b7e885f6e82f953381488955a57b6a434092055dccf
+printers.rs 25baed8d33ad15dd6a43c8f91f2b812302eb18eda7e349ca0c2acac97b9eb0fb
+printers.rs 2668b31029c4e0d4dcf1be8c98cd7a153b7292aa48cc368b19e11418859775a0
+printers.rs 2914aa3fd2ceb73eb0cdb0c082df02a38f0af2ebeea3a57f5a83bd313ae9b762
+printers.rs 2b82cddaf5bcd706ca7bd03a533b8487ee157118a1d2b531f3b988bc93a08514
+printers.rs 2dc8b7de170250d2635fdf24a4753458424eff32f4931044296bd50d92a1dc15
+printers.rs 30680b68fd898aec2d4cffd9710b485c1600e032087644659b68f570f66b427f
+printers.rs 369a4dc9e547a393c5cef42d8c0028eec8e6c85e7e6200ee5a7cdbac38576afd
+printers.rs 3d0860aae1a688950cc611b7e8f94f006d77e0fac608674ad98f683773a87df9
+printers.rs 40796d3d2f22e88e9e1f6c548bd0a52923810bdc921e17a6ed2240f83b363d39
+printers.rs 426fcb4f710727560bfcdbd6836886ff3cd8284f1d3fafb0fb9648c104b0182d
+printers.rs 4c644b6ef17e624505eb0a280e6af7466cedc4050a219f234ebabdb69a558946
+printers.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
+printers.rs 4e1f429231938004d1baec35fe85db258a6ae588e08ee8787a32f50e2cf1c267
+printers.rs 511f85c4cd9a8bbdfdd1590d754633e382cd648f07301164a44d80fbb9603880
+printers.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
+printers.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+printers.rs 5b1c72dc73e116037b9e9cec7e4feccdc9f12ce7abd7206b15be86a768ff4393
+printers.rs 5c8ed23fcb9509dff7c3760f328550b2a6a76858ef77d18ea2a46d559c0433e5
+printers.rs 5f37364deef4aa945a25a5f0b1ddfcbd9eeec343698e62f6c3624b5aadefb083
+printers.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
+printers.rs 66e9864feff7db238fd078299971ac2d32bd0fe51ea1b88fc1bf5e8cc612e6b3
+printers.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db
+printers.rs 6bf3d45b3025bc9f8c61bcbf6988c58947328e23a4a0432caed7493ab8b69283
+printers.rs 6c085ea0fbd621cfe91fd5861bad675f39689a7afe593a7800e4fa4009b8aae6
+printers.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
+printers.rs 6cc8481895a5599e81d42cf461a4425344a46982c6c2527a9c2723a0316e1d55
+printers.rs 6d24534560283f369d01b9cbbadb45175fbe50cbb5303886e8fedafd9d9c10a8
+printers.rs 720896b964f0aaef24e0941c85a0134a12583cffafb137950d68fc0577190e57
+printers.rs 728bf12f1b10c6234185dfd16bdd1e2fb2dfc6ce0182aad41ab2d22b0997ae1a
+printers.rs 72a7c25ad8b3baaf29124d60e027499d2bf6d62c5f536960aae18296fa7067a6
+printers.rs 75da4d23397e04688ee7b6cbd7ff57684c2e7cb17ae62a961765837baad84bea
+printers.rs 786ac08ee45106e5ddb236af29307658713469ab8adb9c29a466ed6776ed0e82
+printers.rs 79304cba03b966f23331e2432568a47ccf5245ad62d5568b9d11ba2858b52f8a
+printers.rs 8520c721e710f364f854312098386c24e0439b9a99822a54d6895e73858ae367
+printers.rs 86cdfb1f9cc91710bced6f99d1c3f22efabd16a4d20fcb81e2adb6613a0349fd
+printers.rs 8a5beb59a41902f9696fadc03188b5565eb58077f6e6cd20304ed60448396498
+printers.rs 8f0ef858aa1a0b70d2ae9f701c7879be7f5051d5111b81b5f0940f86716ca0b5
+printers.rs 9f1878478be909c756e86051bc419b7c959781ae62ad980bc47826b22ff7e230
+printers.rs aa7c539860e5f00b3fd8ca872f21f5955e1248330df553e1c5010ef8d34e0cb1
+printers.rs aba6927181f633f1e71bd06a5bcf4682fbc2fdbc92daa4fdb75dca52a991a5e0
+printers.rs adcf83157c06a456c2b633f90c33e3b6f3da992048f2a4952922dc5a586360bc
+printers.rs b0f72f7dca32a3491388e0c6742b97d551e63f45e52bde331cab2e369be5ad9e
+printers.rs b465b7afbd58dbe388e52858a09be06ba6c8f8ad97faf16ce2c2aa70064c6205
+printers.rs b61d61887ddfdbb7fa3a6a492509cfac78e9b0703f0872fe2c5990badc4767a3
+printers.rs b992ec3fbb0d93d1afe9a554b57006f42a0edf3a0f9232f1d80443b3b6d8f91f
+printers.rs bcbbee1654ed8ee48d1c2c288e5bac842327d05ba29eb331fb0f1c43685ed419
+printers.rs c3621e9ea1c089c3c12a3f8d71e1dbdeb014a137874ef7ccdd8162c2e9ac1e96
+printers.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
+printers.rs c477d44e3d0164b658088bf606a8eae191050eb03dc9f89e8cae232220c6df47
+printers.rs c4cb3c9e80cc46782ecb3f3fb377f89ab4e4b7a63e8c717a5c988aa1394c78b2
+printers.rs d1a31ee622dfddedb9d4dd089f2da2c756f277593831ce1e9fd481fd3a4197de
+printers.rs d31725c9efbe7ba3afeb6dacd6550a58b37afd88950808878807d663b0093b61
+printers.rs da140960744c1f967746d32f575b9c78f27f204d68ec928fe0689b598a5af950
+printers.rs dafce18c18650cf35010e91277b83308f4a35ed39510fefaf026557471f333f9
+printers.rs de337211104385b11b4dd8bae17a921141fbd4a15040d1efe005ce64ed521405
+printers.rs e020798a7a4427eeb3b903983085755de28c4ae1117ba504c8ac469faa58b21f
+printers.rs e4b8d4b3403c88558a41c4c31e99e9c616b4851042d30c45d34966d8eaa2c61e
+printers.rs e4f196a125859be21f75108d07bbd8be8126e7f9a2158849a8af4b3f847fd8b0
+printers.rs e822f808ac9a8be55ab79b0b678aad1ea17a50a6ac7582ce50c7ad5f0f1aa35d
+printers.rs ea4c78f5ba6fbbd388f19270c558e10bda8768f7381b587e40e094cf2639ae92
+printers.rs ea7bf2b6d35e8c500aca04decf8362a1d4008db40b18530e38b088881252f43e
+printers.rs eba356358a01718ca7913563b34e4579ed466cfa449cd6ce3bb0751cdd1661ae
+printers.rs ebcdf45fc4da85d172d30a25af470d23911ffe33955bf613da6ae7958cc29de3
+printers.rs ef8b40d1ae691ddaeafb502e43ab3c05995c25e9c60119bcb8192eef3c0c7bff
+printers.rs f552c31098676013457d303b544f10472ee21dc98f6419eaec01668cd666456c
+printers.rs f5c808aa04f298c03421f8ed0508eb206157ab5a2b6c639d43bf04ebb452ecf5
+printers.rs f8c84e3bc678027d6ba5746b7e7a4b46a5f8efcf7007125047e9983e00d52ec3
+printers.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+printers.rs ff77743ef70519324f9d320831ce2c4dd0eab0adc0ce9f4eab0175e53db55c6e
+printers_duet.rs 14fb073bd97201f1639c8157bd26cf9a70f6816d6a21398ce4ec63fefbef03b0
+printers_duet.rs 1f8a3ff9bd2564f0cc9c9125acc27e0da391eb78ee48d97ebe4ffb329564353e
+printers_duet.rs 2668b31029c4e0d4dcf1be8c98cd7a153b7292aa48cc368b19e11418859775a0
+printers_duet.rs 2c744ea352ab4f303cd6e7785da9ac506a22b4ad31eb8408720d79b4bd4de7fe
+printers_duet.rs 30680b68fd898aec2d4cffd9710b485c1600e032087644659b68f570f66b427f
+printers_duet.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
+printers_duet.rs 58c3e53f0bd5e39a0b99e6d98b36614a5b9c60930b3fb05f95162faf77ee29e9
+printers_duet.rs 6c085ea0fbd621cfe91fd5861bad675f39689a7afe593a7800e4fa4009b8aae6
+printers_duet.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
+printers_duet.rs 6d24534560283f369d01b9cbbadb45175fbe50cbb5303886e8fedafd9d9c10a8
+printers_duet.rs 6f4dd5a13de8d0301d49b2e147254fe5191cf4c8adf291b2653977d515413f27
+printers_duet.rs 72a7c25ad8b3baaf29124d60e027499d2bf6d62c5f536960aae18296fa7067a6
+printers_duet.rs 786ac08ee45106e5ddb236af29307658713469ab8adb9c29a466ed6776ed0e82
+printers_duet.rs 81f87023a15a4a8bdbf320c8d6cc99ee0714b24b28558d5ae91a62e570cb8827
+printers_duet.rs a6d9cfb5554c8dbcc85f9da6669a6e635f270e6c58ff14fc8ddab3141b90c2ae
+printers_duet.rs aa0286dba53d6166282f5551cb0ae3f7102aa4931f62631eb09129bb86ae2338
+printers_duet.rs b465b7afbd58dbe388e52858a09be06ba6c8f8ad97faf16ce2c2aa70064c6205
+printers_duet.rs ce0440634a78380e61fcee5efae08db8f10c70532cfb7d1582fefa5dc46f6d01
+printers_duet.rs db2c11bde596e43b936308b14f5dbe6ef865f53371cc7612daeaab75ce003599
+printers_duet.rs eb241deee9be76301093bbad0cf8ecd4004a7948ef9acd5f0b39a733f14d68e8
+printers_duet.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+printers_repetier.rs 0861b726353b66236c60e7a2a6792156a9490e64a67b321c6fdf89c50936b4c0
+printers_repetier.rs 1fcecbd229cf17838dd03689b72a658031920c860ff2322d2992816c232a9816
+printers_repetier.rs 2668b31029c4e0d4dcf1be8c98cd7a153b7292aa48cc368b19e11418859775a0
+printers_repetier.rs 2d5880b2c7bdc1b747e41832d7c1d256b9ea20a8c8ec513152c2f7be60cda2d6
+printers_repetier.rs 30680b68fd898aec2d4cffd9710b485c1600e032087644659b68f570f66b427f
+printers_repetier.rs 3bc82f84e358e78894d250251f5bb47ab2208c62f0055a298f991805b246c37b
+printers_repetier.rs 3ce712f8ec2db07cc470d2190f64b1917279946e505a74e2d49dcefceb97383f
+printers_repetier.rs 3f2f6a76d79d6d09e67c303fa628ef9f90f2b2cb71a0fe2b9d450bfcc8683c06
+printers_repetier.rs 4d996fa3fdb1090965fb024e652b724675155b6123cc7f39ba09feb2ca768404
+printers_repetier.rs 4dce18dd8907c55c7ec5c8c8f34da874793f1146e35d4bb21285ce013ae310fb
+printers_repetier.rs 6c085ea0fbd621cfe91fd5861bad675f39689a7afe593a7800e4fa4009b8aae6
+printers_repetier.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
+printers_repetier.rs 71a2452fdad0b0accda659b865858248960352c15d7095ccf4a80acbc9f6d2e1
+printers_repetier.rs 72a7c25ad8b3baaf29124d60e027499d2bf6d62c5f536960aae18296fa7067a6
+printers_repetier.rs 75da4d23397e04688ee7b6cbd7ff57684c2e7cb17ae62a961765837baad84bea
+printers_repetier.rs 786ac08ee45106e5ddb236af29307658713469ab8adb9c29a466ed6776ed0e82
+printers_repetier.rs 8e46530e3d44e5126d360465fe49cd3df8f45191f76f507fcdab6bae324a3788
+printers_repetier.rs a6d9cfb5554c8dbcc85f9da6669a6e635f270e6c58ff14fc8ddab3141b90c2ae
+printers_repetier.rs bb34dbe13667a7c68206859e8bfa7ce238388c17366a2a8d455c0079437a1dce
+printers_repetier.rs c2db93b8daf2ab635619faf9385a27f7a3344275985ebc84863a79ef812c38a0
+printers_repetier.rs c38905cd9f38e0bc281574b0512f31d2e1a1f5ff3d16118aa7cae0a5c04e142e
+printers_repetier.rs d972c8d3c42fdf910af6575e148e99c0664a5df967fccf6b245354057162cca0
+printers_repetier.rs f4ab54499abe259f83e3e8780b33427aa0f1c46c2a597d142b1ca5b1379958fb
+printers_sliced.rs c61f4ed4d84b6afeae530df843ce496058e8de9a6a68479a984c3407563dcea1
+printers_stop.rs 1f8a3ff9bd2564f0cc9c9125acc27e0da391eb78ee48d97ebe4ffb329564353e
+printers_stop.rs 624bfd567ffd57f3e1698840af897685eb88f19fcb3919e51a2542bb3203495d
+printers_stop.rs 6f4dd5a13de8d0301d49b2e147254fe5191cf4c8adf291b2653977d515413f27
+printers_stop.rs 9f49d67b775a04ae59453f24307cac0f21fc652ada9a7a634ad0aef464333643
+printers_stop.rs a80273bed5c4849cabc766fcae05de09d5cd6ba8ea5df5d077820fb53389ec60
+printers_stop.rs c443cf570b7c6f9fb71add6e4444520b2cddfaa4c4df827edd31cb18fdc1c41c
+printers_stop.rs ce0ee131c22644a26a7360c3b6d55ac38fc0975251a9a30c55f0c7a085a81f3f
+printers_stop.rs d29266b353bee21aaed9cdccc7a7b81b7828c65d6bc3b52430ae969295936e93
+printers_stop.rs ecd8b20bd8442d41f3b4d1ae1246382fa118248ce83cd6a8de3ae590b2dcd46c
+proxy.rs 1716fb91b8502d8ab63b56d85b062fc5e6173fdc6556f12d8a4ab3901b2a180b
+proxy.rs 353d3a6f85d391dedd3c3411595a71b8e16694235ab46a6f41e0b7f102ce84cb
+proxy.rs 5799c225d8776dc179c4cab48184ab27a1f60bf707d1bb1d07f00f72ef66e026
+proxy.rs 7f71466bd31bb02d071c4f6fab5f3b0f99d865be966e06c2eafd1f2e90f20b6b
+proxy.rs a8dff80f2b76d60bd01ab96bb2386510bcb891bb67082964cf48f757420e5a7f
+proxy.rs d1d24e676a8d7a0b8a41608d4f43665f5b18dd9310a6db6cb5e4751dbd3d6ce6
+proxy.rs f0fbdf5bacc84f45790a75c50f0c55ceab91e2135a7ca6a349a724bca8c12e33
+proxy.rs f4f0838c49aefbee5ccedadf70a1bf425295f3134d3b1000417fe9d74fe2dcb3
+proxy.rs fdd4288d5b91420bcaa13307f1f253296127579d310f0272c22de556c1c44b87
+prusalink.rs 05148ff8511da4a1951b3385a9e470196c2c7f889f8b57055e15d547c1f1d375
+prusalink.rs 2eae3128d246b96d660bb6e11a4551de6fda38053cfcc4477cf65d29499b10de
+prusalink.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
+prusalink.rs 629d91e47d06215854dc34fd20d45337a985a63cbccb5db9fd26342db2490981
+prusalink.rs 6ae7ad4ba935a2d4fd2a8f89f70e52804a5e3a75aa417560605d71e8b5122972
+prusalink.rs 6c1c8921064f56c6b2efab2e804a9f28ca5d6e516fe7a289379818e0749d3db3
+prusalink.rs 853d57a4b880f2322a1167813e60dd65c80cb0bd3e6b0cf4fbbb9789636982ba
+prusalink.rs 939f75f250995656ae92ea1aa03151f2f9b6b16cb8d470e14260d8f49e1f874b
+prusalink.rs a02352cb45c8612e1a45c9c12b5d3aee5de67380405b8101544e0dda796baf4b
+prusalink.rs c35b9c2b886238acf4a25eb8bd93ca373448e6c398423422f5712d2b42c43988
+prusalink.rs d925a257d4bfe3e5cf28277d7ac030fec38189d8e52fa4df2488e58f5fe2b0ff
+prusalink.rs e0fbed8f2838d3c252af9278ecf71c5b47083eb1cfcb66371ed8ddf0cba41bcc
+prusalink.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
+prusalink.rs fb81479f4c5d863a09b750ab401c4050f027b14459743b158c5b566cf4085924
+prusalink.rs fdb46877fea1cb1a68a9bbc94a52dc516e1ab27cb047462ed5a47922fb5bd268
+prusalink.rs fef9ea1e06520921b665cf65e25ad4d5957e956f286b93ba25599a50c495db6e
+queue.rs 05c0136e709a0451f774737d0d98039a7a96aaffe5b961a1201da6e31e895022
+queue.rs 0606adef6f00f618575c5ccbc45dde44312fc68829a16678f941ba3d93d74b96
+queue.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
+queue.rs 0dd391149471c3e35c09dd198a914142b8a08f3e5977892275358f2896dc00de
+queue.rs 388231475534e0245c0f96422cb3c69f9e7b860baf90276e6e8e01753e691b9c
+queue.rs 3c5bad077d56f4ca9d07aa88f59dbd49fedb0f3d452f4f4b5aed3aa66250654c
+queue.rs 8b61ca8e2a33a63c789961f9f7301a4ee484c6f3b6b820eb6c45577ab5c3406e
+queue.rs aa0b20c4a353faa24716efeca1accae9bb62e0cbc0eb53040200015f514efbf3
+queue.rs bd1e92831891ed41c7db9ad0da2b02cb61616a1f4af0e115ad215f86a46b3fad
+queue.rs ce1801a372c847173298e9c041005cb2e2710cbc4c82797e19efc82be8b25a24
+queue.rs eb4c2faf1414b55288398ea3f7d2b6828102475f66593f3a23b86f6cb917fe3b
+queue.rs ed27805831e1a0c573536119ceb2ea9ff5ec1a250e10614de494bc605ea02550
+queue.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
+queue.rs f83d71add102b387b2a5233ae77d7086ebf41c9ddaa0a419814cb09003771509
+queue.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+queue_sliced.rs 0ccf42b8fce1474e813dc7dc39aa37cc1092ac774af695605b61436489cce083
+queue_sliced.rs 820a1a8f93572d953215dbf78411b662566474a90f566890b915f3732c36fcb0
+repetier.rs 0025f6e01bbcba3463a9758bb7047ba68239c1d2a2b1698b282bf5c9aca23683
+repetier.rs 07dcb28f3d8ba8ad4c79c51d09c7082b3e0bab0ef6b61a06eb5ca1dc01b9161e
+repetier.rs 07f0b3c57293feb82bfb7670542c93479b9b0905b98282deecf4e523b8faf0e4
+repetier.rs 0e16fd23aa36ff0d42265a0240090ebb289bd692214adeedc7a30926f1f8105b
+repetier.rs 0ec846d045d10a0e79c5de8d9c07406215b1f92f71575acb68cd2acdb6e0a72b
+repetier.rs 113be0e7003398a62e3790bddf8f6f91319d7698a11c93089f3da636cadc676d
+repetier.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+repetier.rs 84b0a590bd8c94dfe623c4eeb510374cbbc86214f34fe4786f0ce64b9cbd1724
+repetier.rs b4baa36e46d667882e5341494bbb75df1350a9d785cdbc021ed6d4b4253c253d
+repetier.rs bdd089465a7ee98141b4e0120385bd33df11ff539b9499ced1a29015a032a27f
+repetier.rs ecbdf18fa808706c1ff5784516abffb49850ff563f288ed04da2555da475fbb9
+safety.rs 45a72f03f2eea0babc1d88c44ff373cdfa9ddaf2646fcde93ea87207da26369c
+safety.rs ed201c8c5f17dad23335bd7f0d14b0b6ba7778e79146316fe9e11b9d00f60370
+safety.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+server.rs 2d5880b2c7bdc1b747e41832d7c1d256b9ea20a8c8ec513152c2f7be60cda2d6
+server.rs 5791a013bb5ed94e9f1023c5a24d820ed0b1c19b564ba1a4b670e82790bb9ea1
+server.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+simulated.rs 0b24a30cfff5d11964a1c880d5818cb26f62a98f6c197a6adb64a66e55b0f87f
+simulated.rs 0dc2b02671c23e2691759de153352a6975c9e458dd21024553917ee66b9e0e07
+simulated.rs 12e427e7ce9c17752c0af1a983778a0985e3aaf32f44162a1903c20d7b072136
+simulated.rs 610c5a696abe85d94dc8861e22d65443a25d34ae26e90961279c8943ac45d315
+simulated.rs 648caa6a90d314bd4a8f0c601f3a115cda2b56a3854d9d6516849e2805db76b3
+simulated.rs 95f71387259f903c7b14bf2a06e66000c75a72b73f95d7ecc3a7475a25f7432c
+simulated.rs 9b21535bd3853c2fc24f217caf308498eff8ab09e4e793f43f41ec38f751fb1e
+simulated.rs f2ca601e47783528def15f63e68eb9a1e441f419872f09e2038256389dda4920
+sliced_model.rs 1e93407d0d49695ddb7b31e6f98ec4ce662f69d70933faa1e8c73d3f4ecbf15d
+sliced_model.rs 22394b67cb11d4a43d22bb72f300906983bcc584ecdb808af6f93ef140146a50
+sliced_model.rs c132f48e6b233a7e1e2d5b3a8ba56266f09cd1ec749b9bce0db295d1f4ffff3d
+sliced_model.rs d61962b1a7a9fd18a1fe8d231f577d1e72b451642d236f5b8cc80b5f548368a8
+snapmaker.rs 9432aca305390d9637a2f85055d432d5e23630e9d75a90cffedb8149a0ebccde
+stop_deadline.rs 5c1f21e548c74cf4c263bd2cf558acff431b5b42dfed09854649161c73a41f2d
+stop_deadline.rs 6add5b03dfe54add857c2cdff6d4372c93a32f27c668f8beea529ffc7890d9db
+stop_deadline.rs 78b927770f3feb341539e1503efd76ff5827cb3a48c18af2661dc1560247e0f3
+stop_deadline.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+end-not-sent-boundaries -->
+
+## Printer Stop and staged file cleanup
+
+`POST /api/v1/printers/{id}/stop` stops the freshly challenged live execution, including
+work started from a printer screen or another client. Request a `stop` challenge without
+`job`; show its summary including the live name, identity, state and progress. Stop is
+available in printing, paused, attention, busy and error when `job_id` names a live job. The
+summary says when the job's name is not known. An identity kept from a job that already ended
+is not a live job; on Moonraker, a busy or error state whose history record is no longer
+`in_progress` has `job ended` added to `detail`. A PrusaLink `ERROR` with a job id can still be
+stopped, because the printer may still hold that job.
+
+Stop is also refused, with `"sent": false` and nothing sent, while a Duet is `cancelling`,
+`simulating`, `starting` or `updating`, or OctoPrint is copying a file. The message says which:
+
+- `The printer is already cancelling this print. Nothing was sent; if it does not stop, use the printer's own controls.`
+- `The printer is simulating this file, not printing it. Nothing was sent; end the simulation with the printer's own controls.`
+- `The printer is starting up. Nothing was sent; read fresh status when it is ready, or use the printer's own controls.`
+- `The printer is updating its firmware. Nothing was sent; let the update finish, then read fresh status.`
+- `The printer is copying a file, not printing. Nothing was sent; cancel the transfer in OctoPrint if you need to.`
+
+Stop requires no bed acknowledgement, and withdraws
+clearance even if its result is [uncertain](print.md#words-used-here). Identity or name replacement refuses the
+command; progress changes are allowed. The backend rechecks the identity before sending.
+Success returns fresh Printer JSON and, where Print stops a tracked job through that job's own
+Cancel, updates it to its confirmed cancellation. On Duet, OctoPrint and Moonraker while busy
+or in error, Stop does not change the tracked job: a later read of the job records what the
+printer then reports (`ended` on Duet, `failed` on OctoPrint, `cancelled` on Moonraker). Reading
+a job never removes its staged file. External jobs are not added to the prepared-job list.
+
+PrusaLink addresses the live job ID; OctoPrint cancels only the same live origin/file path;
+Moonraker requires the same history execution and filename; Bambu requires the same
+subtask name and positive start time; Duet requires the same live file path and pauses a
+running job before sending `M0`; Repetier-Server refuses printer-level Stop because
+`stopJob` names no job (use Cancel for tracked work);
+Elegoo resin requires the same `TaskId` and `Filename`, sends
+command 130 once, waits up to 10 seconds for its `Ack`, and is confirmed by STOPPED for that
+task. OctoPrint cannot distinguish another execution of
+the same file. Stop waits up to 25 seconds, sends once, and returns 409 when unconfirmed.
+After confirmation, Stop, Cancel of a running job, Pause and Resume have four seconds
+to begin sending, including waiting for another command to the same printer and
+readiness and identity checks. For Pause and Resume this applies to PrusaLink,
+OctoPrint, Moonraker (including Snapmaker U1), Bambu and Duet (including DSF);
+unsupported controls remain unavailable. If it cannot go out in time,
+nothing is sent, even later after a reconnect; read fresh status and confirm again.
+Expiry returns HTTP 409 with [`"sent": false`](#how-the-service-knows-nothing-was-sent) and
+"Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again."
+Cancel, Pause and Resume use the same deadline refusal as Stop (HTTP 409).
+The service classifies refusals before sending independently of their message wording.
+Unsupported controls, missing tracked jobs, and identity or readiness changes detected
+before sending are also [not sent](print.md#words-used-here), including for Pause and Resume
+and in the simulated backend. A printer that refuses the connection, the login or a status check before the command is written also gets [`"sent": false`](#how-the-service-knows-nothing-was-sent); a failure after the command may have gone out does not. Duet Stop retains an uncertain outcome after its preliminary pause. This refusal uses up the confirmation but
+does not record a stopped job, save a Stop receipt, or require a new bed check; an existing
+bed-check requirement remains. A command already being sent is never cut off: Duet's pause before Stop may finish, but
+the Stop itself must still start within the original budget. Its outcome reconciliation
+is allowed to finish. Once dispatch
+returns, including a refusal before sending, saving the job state and cleaning up finish
+outside the four-second limit. PrusaLink staged-file DELETE requests are cleanup, so they remain allowed after dispatch returns.
+
+Requesting and using a Stop or Cancel confirmation each allow at most four seconds
+to read the live printer identity, regardless of the bed-clearance polling interval.
+If that read times out, no command is sent. After a send begins, a timeout can leave
+the outcome uncertain; read fresh status and never repeat the command automatically.
+
+The same per-printer command locking and pending-wait preemption apply as for cancel.
+
+Status and history reads, including startup reconciliation, retain staged files and
+only update local reports. Explicit Cancel, Stop, or forgetting a job may delete its
+recorded unique staged file once fresh status establishes that it is no longer live.
+External files are never removed. Unavailable status, a live file, or a deletion failure
+leaves a safe explanation in the job's optional `detail`; the terminal outcome is retained.
+Forget a completed job to request cleanup; later status reads do not retry deletion.
+GET and HEAD requests do not run expiry cleanup. The periodic expiry worker and
+mutating requests retain their existing cleanup behavior.
+
+Bambu commands share the monitoring MQTT connection. Replies are matched by `sequence_id`;
+a matching acknowledgement still requires fresh execution telemetry. Reconnect does not
+replay sent commands. Stop and Cancel use a separate bounded queue with deadline-limited
+backpressure instead of a full-queue refusal. The worker checks it before events and other
+commands, and it interrupts reconnect backoff. Fresh telemetry and execution identity
+checks still apply, on the same MQTT connection. Bambu upload refuses an explicit `sdcard: false` report. During PREPARE
+and RUNNING, `detail` adds the activity from `stg_cur`, with unknown codes shown numerically.
+If `nozzle_temper` is unavailable, the scalar nozzle temperature uses extruder 0, falling
+back to extruder 1; `detail` lists the available per-extruder temperatures. Packed temperatures
+use the low sixteen bits for current temperature. Bed leveling defaults on and can be
+disabled explicitly with `start_profile.bed_leveling = false`.
+
+## Print farm queue
+
+These additive v1 routes operate on the running service's private, durable FIFO queue.
+They use the same authentication and origin checks as job routes. Nothing starts
+without an explicit confirmed dispatch.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `GET /api/v1/queue` | No body | 200, entry array in FIFO order. With `?details=true`, each entry also has [details](#queue-details) |
+| `POST /api/v1/queue` | `{"job":"JOB_ID","target":"any","profile":null,"kind":null}`, optionally with `"copies":20` | 201, entry; with `copies`, an array of the new entries |
+| `DELETE /api/v1/queue/{id}` | No body | 204, membership removed; job records retained. With `?copies=unstarted`, 200 and an array of the removed entries |
+| `POST /api/v1/queue/{id}/move` | `{"position":0}` (zero-based, within queue) | 200, ordered entry array |
+| `GET /api/v1/queue/proposals` | No body | 200, proposal array in FIFO order. With `?details=true`, each proposal also has [details](#queue-details) |
+| `POST /api/v1/queue/{id}/confirmations` | `{"printer":"workbench"}` | 201, ordinary Start challenge |
+| `POST /api/v1/queue/{id}/dispatch` | Ordinary confirmation JSON or query, plus `Plugin-Confirmation` | 200, tracked job |
+
+`POST /api/v1/queue/{id}/confirmations` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+`POST /api/v1/queue/{id}/dispatch` delivery errors follow [How the service knows nothing was sent](#how-the-service-knows-nothing-was-sent).
+
+### Queue entry fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Queue entry id |
+| `job` | string | Original prepared job id |
+| `target` | string | Printer id or `any` |
+| `profile` | string or null | Optional profile filter |
+| `kind` | string or null | Optional backend kind filter |
+| `reason` | string or null | Safe refusal explanation |
+| `prepared` | string or null | Bound prepared job id |
+| `attempted` | boolean | Whether dispatch has been attempted; an attempted entry cannot dispatch again |
+| `copy` | object | Optional; present when one request queued several copies. See [Several copies](#several-copies) |
+| `file_model` | string | Optional; the first printer model that an already sliced file names. Present only when the entry may go to other printers than the job's. See [Already sliced jobs](#already-sliced-jobs) |
+
+### Already sliced jobs
+
+For a job with `estimate.sliced: true`, set `target` to the job's `printer` to keep the file on that
+printer. `any`, or the id of another printer, lets it go to other printers too, and the entry then has
+`file_model`. That needs a file that names a printer model; `POST /api/v1/queue` returns 409 for one
+that names none, and for a `profile`. Copies work as below.
+
+Such an entry is proposed to another printer only if the file passes that printer's checks and the
+two printers are identical: the same kind and configured model, nozzles, bed, filament, and
+firmware, and the plate type that the file names, as listed in
+[Sliced files on several printers](farm.md#sliced-files-on-several-printers). Anything unknown is
+refused, never assumed, and both printers must be readable. When a printer cannot be reached, the
+entry is not proposed. For a `target` other than `any`, the proposal's `reason` says what is missing
+or differs. The confirmation request compares both printers again, prepares the same bytes, and the
+same plate, as a new job for that printer and checks them; the new job has its own preview image,
+and a confirmation for the original job does not start it. Start checks that printer's setup once
+more. An entry whose original printer was removed from the configuration waits with a `reason`.
+
+### Several copies
+
+`copies` in `POST /api/v1/queue` queues a prepared job 1 to 100 times. Other numbers return 400.
+The first entry uses the given job. Each other entry gets a tracked job of its own, with its own
+job id, review, and history record; the jobs share one set of uploaded and sliced files. Every
+rule below applies to each entry on its own: it needs its own confirmation and bed check, and
+its job is started at most once. A copy for a different printer is prepared for that printer first.
+
+The reply is an array whenever `copies` is present, even for 1. Without `copies`, one entry is
+added and returned as an object.
+
+Either all copies are added or none. If the queue has too little room (503), too many jobs are
+saved (503), disk space is short (503), or a save fails (500), the queue stays as it was. After a
+restart in the middle, the queue holds all of the copies or none.
+
+With more than one copy, `copy` in each entry holds:
+
+- `number` (integer): which copy this is, from 1.
+- `of` (integer): how many copies were added together.
+- `batch` (string): an id shared by those copies.
+- `label` (string): job name and numbers, for example `bracket.3mf, 3 of 20`.
+
+The numbers do not change when other copies leave the queue.
+
+`DELETE /api/v1/queue/{id}?copies=unstarted` removes every copy from the same request as entry
+`{id}`, except entries with `attempted: true`. It returns 409 if only attempted copies are left,
+and 400 if the entry is not one of several copies. Shared files are deleted when the last job
+that uses them expires; queued, printing, and paused jobs do not expire.
+
+### Queue proposal fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Queue entry id |
+| `printer` | string or null | Proposed compatible printer id |
+| `reason` | string or null | Explanation when no printer is proposed |
+
+### Queue details
+
+`?details=true` on `GET /api/v1/queue` and `GET /api/v1/queue/proposals` adds these optional
+fields to each entry or proposal, so a list of 5,000 entries needs one request. Without it, or
+with `details=false`, the reply is unchanged. Any other value returns 400.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Job name; for one of several copies, the same text as `copy.label` |
+| `estimate_seconds` | integer | Estimated print time of the prepared job, in seconds |
+| `bed_check` | string | Printer id. Once this printer's bed is checked and acknowledged, the entry can be proposed for it |
+| `maybe_started` | boolean | Present only with the value `true`: dispatch was attempted, so the part may have been started |
+
+A field is left out when it is unknown, for example when the tracked job is gone. A missing
+job, or one that is slow to read, never fails the list.
+
+`bed_check` in the queue list comes from the last status read of each printer, because the list
+reads no printer. Proposals read every printer first. Each printer is named for one entry only:
+the one that would get it next. It is a hint for people; dispatch still makes every check itself.
+
+Reading queue proposals clears an unattempted entry's stored refusal reason when fresh
+matching selects a printer for it; the queue list itself only reads. Printer status
+reads during queue matching run outside the queue lock, including confirmation and
+dispatch matching. The full queue is rechecked before applying results; concurrent
+changes trigger fresh matching. Queue list and add remain available during these
+reads, and Stop and Cancel do not acquire the queue lock. Attempted entries retain their
+reasons and reservations. Confirmed dispatch clears the old reason before backend
+Start; a new failure records its own reason. Old reasons do not affect matching.
+Stored refusal reasons are limited to 1 KiB. Add accepts a ready job from `POST /api/v1/jobs` once; profile
+and kind are optional filters. Filters and fields are plain text of at most 256 bytes.
+Add, move, and queue challenge bodies are limited to 4 KiB. Capacity is 5,000 entries.
+Queue mutations share the service's state-write lock and use durable private state
+replacement. Entries and their job files survive restart and normal job expiry while
+queued. Remote bed acknowledgements are still withdrawn at restart.
+
+Each proposal has `id`, nullable `printer`, and nullable `reason`. Without a match,
+`reason` is the stored refusal, otherwise the first otherwise eligible, unreserved
+printer's `needs_clearing_reason` when `needs_clearing` is true, or
+`No compatible idle printer with a cleared bed is available.` if no such reason exists.
+This explains bed checks after Stop, cancellation of a started job, or service restart.
+Matching reads fresh
+printer status, requires `idle`, `needs_clearing: false`, and `start` in `controls`,
+and compares backend kind and resolved printer, print, and filament preset names
+against the original preparation. Absent presets must match absent presets. Printers using
+Cura must also share its engine path, definition, and ordered settings paths. Optional
+profile/kind filters must match too. Candidates use configured printer order; each
+printer is proposed at most once, assigned to its earliest compatible entry. Entries
+without a match do not prevent later entries matching different printers. Matching
+has a 30-second deadline (503 on expiry). Proposals themselves are advisory. Before
+matching, every attempted entry with a bound job reserves that job's printer while the
+entry remains queued, regardless of FIFO position or still-idle telemetry. Reservations
+also remain after [uncertain](print.md#words-used-here) failure and restart; reconcile the execution before removing its entry.
+If a bound printer lookup fails, matching returns an error without proposals. An attempted
+entry without a bound job reserves nothing.
+
+To dispatch, first request the queue entry's challenge for its current proposed printer.
+The server reuses the original job when it was prepared for that printer, or prepares
+a new job from the retained input for a different printer, applying all existing
+preparation checks. `prepared` records the binding. A reviewed entry remains bound
+to that printer; before any attempt, remove and re-add the original job to change it.
+The returned challenge is the existing observation- and digest-bound `start` challenge
+for that printer and the bound job. Show its summary verbatim and obtain approval.
+Clearance requires its own ordinary printer Clear challenge and action first.
+
+Send the challenge once to dispatch, with the ordinary unique 64-character lowercase
+hexadecimal `Plugin-Confirmation` header. Dispatch rechecks the proposal and consumes
+the confirmation under the ordinary single-use rules. It checks controls and bed
+readiness, then starts the job under the same rules as direct Start. Direct job Start refuses queued source or bound jobs; use queue
+dispatch. Invalid/missing confirmations, changed observations, missing clearance, and
+backend refusals retain the entry and record a safe `reason`. Dispatch uses the normal
+403/409 errors, or backend/storage error codes. Success removes membership and returns
+the bound tracked job. The original prepared record remains available.
+
+Before calling backend Start, the entry is durably marked `attempted: true`. This
+marker is cleared only when backend Start explicitly reports that nothing was sent
+([`sent: false`](#how-the-service-knows-nothing-was-sent) in the API and queue CLI JSON error). The entry stays queued with its
+reason and releases its printer reservation; dispatch requires a fresh confirmation.
+If saving the cleared marker fails, restart conservatively retains the reservation.
+Otherwise the entry can never dispatch again, including after an uncertain result, storage failure,
+or restart; a crash after success may leave this blocked entry in the queue. Read
+`GET /api/v1/jobs/{prepared}` to reconcile the outcome. No queue request or background
+work automatically retries Start. Normal tracked-job controls remain available with
+their own fresh challenges. Removing an entry never cancels or retries its execution.
+
+### Service id validation
+
+Service job and queue entry ids contain exactly 32 lowercase hexadecimal characters.
+A malformed job id in a queue addition returns 400; other job routes only look ids up and
+answer 404 for an unknown id.
+Queue and saved-job state loaded from disk must also contain valid ids; invalid state
+returns a generic 500 error before filesystem operations can use those ids. This does not
+change printer ids or backend-reported job identities. Preview paths are derived from the
+validated service job id and the fixed filename `preview.png`; stored preview paths are
+not followed. The JSON schemas are unchanged.
+
+Cura slicers use configuration-only `definition` and ordered `settings` JSON paths.
+Their G-code TIME seconds and filament metres populate the existing estimate seconds
+and filament_mm fields; FLAVOR adds no report field. A job for a Cura printer that sets
+`printer_profile`, `print_profile`, or `filament_profile` is refused with 409. On a real printer,
+Start is refused after a change to the Cura files. See [the guide](print.md#slicer).
+
+The standalone `check <printer>` command uses fresh backend printer reports twice and
+optional local preparation without any machine action or upload. The [HTTP checklist route](#read-only-checklist) returns the same status report,
+without local preparation. Its diagnostic JSON and saved normalized reads are documented in
+[the command guide](print.md#read-only-checklist-command).
+
+REST printer transports can use a configured HTTPS CONNECT proxy for HTTP or HTTPS
+printers, or an HTTP CONNECT proxy for HTTPS printers (PrusaLink also permits HTTP printers). Proxy TLS verifies the proxy
+hostname using system trust before sending credentials or CONNECT. This does
+not change job API fields or machine confirmation requirements. Proxy refusals
+return credential-free transport errors and never authorize an automatic start retry.
+
+Profile names beginning with a hyphen are refused with "Profile names can't start with '-'. Choose a name without a leading hyphen." The same correction applies to CLI and configured profiles.
+
+Network printer status reads have a four-second deadline even when a peer accepts a
+connection but leaves its reply incomplete. A failed HTTP read maps to an offline
+printer report; telemetry monitors report offline when no fresh report is available.
+Bambu one-shot cleanup uses the same read budget. No schema fields change.
+
+PrusaLink backend addresses accept HTTP or HTTPS, including HTTPS reverse proxies.
+HTTPS verifies system certificate trust and the hostname; redirects are refused.
+Authentication, confirmation requirements, and request deadlines are unchanged.
+
+Credential privacy applies to printer status and refused commands as well as
+connection and reply errors. API responses must never repeat configured printer
+credentials or authentication values obtained from a printer.
+
+## Standalone command line JSON
+
+See [Commands](print.md#commands) for JSON command selection, success and error
+output, declined confirmations, and the result retained after a post-action save
+failure. [Exit codes](print.md#exit-codes) defines process status codes.
+
+## Service shutdown
+
+See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
+pending requests, history writes, reconciliation after restart, and service-manager
+settings that allow at least ten seconds before forced termination.
+
+### Read-only file inspection
+
+| Route | Request | Response |
+|---|---|---|
+| `POST /api/v1/inspect` | Raw UTF-8 text G-code, at most 8 MiB; no multipart | 200 inspection report; 413 body too large; 422 unreadable or over inspection limits; 503 inspection busy |
+
+This route needs no printer, creates no job, persists nothing and sends no machine
+commands. A separate single-worker admission limit rejects concurrent inspections
+without queuing them. Parsing runs on a blocking worker. Request body buffering
+is capped at 8 MiB. Line, warning and metadata limits match command-line
+inspection. Binary and archive requests are not supported yet on this route.
+The additive report fields are `settings`, `plates`, `preview_present`, `lines`,
+`layer_count`, `extruded_min`, `extruded_max`, `highest_speed_mm_s`, `acceleration`,
+`travel_mm`, `extrusion_mm`, `estimated_motion_seconds`, `events`, `warnings`,
+`start_commands`, `end_commands` and `limitations`. Events contain line, layer,
+estimated motion seconds and command; warnings contain the first line, the count of lines and the message.
+Bounds are null until positive extrusion is observed. Estimates do not establish
+printer readiness, measured temperature, or permission to start.
+
 ### Inspection report fields
 
 Command-line JSON and `POST /api/v1/inspect` use the same report. The HTTP route
