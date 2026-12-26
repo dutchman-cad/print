@@ -5,8 +5,9 @@ Start with [Install](https://github.com/dutchman-cad/print/blob/main/README.md#i
 [guide](https://github.com/dutchman-cad/print/blob/main/docs/print.md).
 
 **Printer control is new and hasn't been proven on real printers yet.** It has been tested
-against simulated printers. Stay beside the printer,
-and work through the [hardware checklist](https://github.com/dutchman-cad/print/blob/main/docs/hardware-checklist.md) before you rely on it.
+against simulated printers. Stay beside the printer, and work through the
+[hardware checklist](https://github.com/dutchman-cad/print/blob/main/docs/hardware-checklist.md)
+before you rely on it.
 
 | Printer or system | Monitor | Start | Pause and resume | Stop | Notes |
 | --- | --- | --- | --- | --- | --- |
