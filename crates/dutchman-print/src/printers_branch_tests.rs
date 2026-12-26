@@ -1946,6 +1946,40 @@ async fn duet_dispatch_review_pause_resume_and_replaced_stop_bounded() {
     task.abort();
 }
 
+#[path = "../tests/helpers/lost_after_pause.rs"]
+mod lost_after_pause;
+
+#[tokio::test]
+async fn duet_stop_that_loses_the_printer_after_its_pause_says_the_pause_was_sent() {
+    let (backend, m, task) = duet_dispatch_mock().await;
+    let identity = "0:/gcodes/external.gcode";
+    {
+        let mut model = m.model.lock().await;
+        model["state"]["status"] = json!("processing");
+        model["job"] = json!({"file":{"fileName":identity}});
+    }
+    let mut config = backend.configs[0].clone();
+    let mut relay = lost_after_pause::Relay::new(config.url.as_deref().unwrap()).await;
+    config.url = Some(relay.url.clone());
+    let client = crate::duet::Client::new(config).unwrap();
+    // Called without the Stop budget, which would give the same answer by itself.
+    refused(
+        backend.stop_duet(&client, identity, "external.gcode").await,
+        crate::stop_deadline::PAUSE_SENT,
+    );
+    relay.reconnect().await;
+    let commands = m.requests.lock().await;
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|(_, p)| p == "/machine/code")
+            .count(),
+        1
+    );
+    drop(commands);
+    task.abort();
+}
+
 #[tokio::test]
 async fn octoprint_dispatch_cleanup_rejects_a_different_staged_name() {
     tokio::time::timeout(
