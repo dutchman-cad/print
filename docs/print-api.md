@@ -1454,6 +1454,10 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
+| Cannot read or write the backup. Check permissions and available space, then try again. | Nothing was sent |
+| The backup is damaged, unsupported, or exceeds its limits. Use another backup. | Nothing was sent |
+| The data folder changed during backup. Stop the service and other Print commands, then try again. | Nothing was sent |
+| The saved records refer to missing jobs or print files. Stop the service, check the data folder, then make a new backup. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |

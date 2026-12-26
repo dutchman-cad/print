@@ -87,7 +87,7 @@ impl References {
                 return Err(INCOMPLETE.into());
             }
             let folder = self.folders.get(job).unwrap_or(job);
-            crate::valid_job_id(folder).map_err(|_| INVALID)?;
+            crate::validate_job_id(folder).map_err(|_| INVALID)?;
             if !["input.3mf", "input.stl", "input.gcode", "input.bgcode"]
                 .iter()
                 .any(|name| names.contains(format!("{folder}/{name}").as_str()))

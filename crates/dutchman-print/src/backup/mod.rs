@@ -177,7 +177,7 @@ fn kind(name: &str) -> &'static str {
         if name
             .split('/')
             .next()
-            .is_some_and(|s| crate::valid_job_id(s).is_ok())
+            .is_some_and(|s| crate::validate_job_id(s).is_ok())
         {
             "job files"
         } else {
