@@ -25,9 +25,11 @@ pub(super) async fn get(
     State(app): State<Shared>,
     Query(options): Query<Options>,
 ) -> Result<Json<serde_json::Value>, Problem> {
-    tokio::time::timeout(Duration::from_secs(2), snapshot(&app, options))
+    // A printer that is switched off takes about four seconds to be reported offline, and the
+    // forecast still has to come back for the others.
+    tokio::time::timeout(Duration::from_secs(10), snapshot(&app, options))
         .await
-        .map_err(|_| bad("Plan timed out. Try again with fewer entries."))?
+        .map_err(|_| bad("Plan timed out while reading the printers and the queue. Check slow or unreachable printers, then try again."))?
 }
 async fn snapshot(app: &App, options: Options) -> Result<Json<serde_json::Value>, Problem> {
     if options.clear_minutes > 1440 {

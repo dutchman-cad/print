@@ -4010,7 +4010,7 @@ an uninterrupted `--clear-minutes` interval before the next start. Away hours fo
 local daylight saving changes: a repeated hour occurs twice and a skipped hour does
 not occur. The forecast accepts at most 1,000 entries, 1,000 printers, and 10,000
 entry-printer combinations; a larger farm is refused before matching. Forecast reads
-have a two-second deadline, release the queue lock before matching, and run the
+have a ten-second deadline, release the queue lock before matching, and run the
 schedule calculation separately from machine actions.
 Suggestions group filament profiles and put longer prints first, and show existing
 `queue move ID POSITION` commands only when their calculated result is no worse.

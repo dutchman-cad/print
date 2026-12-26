@@ -22,6 +22,7 @@ impl Clock for TestClock {
 pub struct Probe {
     inner: Simulated,
     pub offline: AtomicBool,
+    pub slow_status: AtomicBool,
     pub held_job: std::sync::Mutex<Option<String>>,
     pub entered: Notify,
     pub release: Semaphore,
@@ -36,6 +37,9 @@ impl Backend for Probe {
     }
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {
+            if self.slow_status.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
             let mut printers = self.inner.printers().await?;
             if self.offline.load(Ordering::SeqCst) {
                 for p in &mut printers {
@@ -145,6 +149,7 @@ impl Farm {
         let probe = Arc::new(Probe {
             inner: Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap(),
             offline: AtomicBool::new(false),
+            slow_status: AtomicBool::new(false),
             held_job: Default::default(),
             entered: Notify::new(),
             release: Semaphore::new(0),

@@ -1128,7 +1128,7 @@ Forecast refusals always leave the machines alone:
 
 | Message or template | What was sent |
 |---|---|
-| Plan timed out. Try again with fewer entries. | Nothing was sent |
+| Plan timed out while reading the printers and the queue. Check slow or unreachable printers, then try again. | Nothing was sent |
 | Plan capacity exceeded. Use at most 1,000 entries. | Nothing was sent |
 | Plan capacity exceeded. Use at most 1,000 printers. | Nothing was sent |
 | Plan capacity exceeded. Use at most 1,000 entries and printers and 1,440 clear minutes. | Nothing was sent |
@@ -2115,7 +2115,7 @@ Prints can finish during away hours;
 bed clearing starts when attendance resumes and must fit entirely in attended time.
 Repeated local minutes are included twice; skipped minutes are absent. Equal choices
 keep queue order and printer configuration order. Forecasts use the service clock and
-have a two-second deadline. Matching and calculation do not hold the queue lock.
+have a ten-second deadline. Matching and calculation do not hold the queue lock.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -2128,7 +2128,7 @@ Plan refusals (nothing is sent):
 
 | Message | Next step |
 |---|---|
-| Plan timed out. Try again with fewer entries. | Reduce the queue snapshot. |
+| Plan timed out while reading the printers and the queue. Check slow or unreachable printers, then try again. | Look for a slow or unreachable printer. |
 | Plan capacity exceeded. Use at most 10,000 entry-printer combinations. | Reduce the queue or printer list. |
 | Use clear minutes from 0 to 1,440. | Correct the clearing time. |
 | Plan time is out of range. Check the server clock. | Correct the server clock. |
