@@ -14,6 +14,8 @@ pub const MAX_PRINTERS: usize = 64;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub backend: Backend,
+    #[serde(default)]
+    pub folders: Vec<crate::inbox::Folder>,
     pub slicer: Option<crate::slicer::Config>,
     #[serde(default)]
     pub slicers: BTreeMap<String, crate::slicer::Config>,
@@ -628,6 +630,7 @@ impl Config {
     }
 
     fn validate_mode(&self, enrollment: Option<&str>) -> Result<(), String> {
+        crate::inbox::validate(self)?;
         if self.printers.len() > MAX_PRINTERS {
             return Err("Use at most 64 printers in the config.".into());
         }

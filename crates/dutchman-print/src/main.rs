@@ -101,6 +101,8 @@ enum Command {
     Queue(queue_cli::Flags),
     /// List the running server's jobs that are prepared and waiting.
     Jobs(queue_cli::JobsFlags),
+    /// Show the running service's watched folders without changing them.
+    Folders(queue_cli::FoldersFlags),
     /// List the preset names installed for each configured slicer. Runs no slicer.
     Profiles {
         /// List only this slicer from [slicers.<name>]; [slicer] is named `slicer`.
@@ -408,6 +410,9 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
+    if let Command::Folders(flags) = args.command {
+        return queue_cli::folders(flags).await;
+    }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
     }
@@ -614,6 +619,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let farm_page = config.server.farm_page;
+        let folders = config.folders.clone();
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -637,6 +643,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             notify,
             slicer_upload,
             farm_page,
+            folders,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -991,6 +998,7 @@ async fn command(
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
             | Command::Jobs(_)
+            | Command::Folders(_)
             | Command::Printers { .. }
             | Command::Profiles { .. }
             | Command::Serve { .. }
@@ -1311,6 +1319,7 @@ async fn real_command(
             notify,
             slicer_upload,
             farm_page,
+            folders: config.folders.clone(),
             ..Default::default()
         };
         settings.storage.data_dir = data.into();

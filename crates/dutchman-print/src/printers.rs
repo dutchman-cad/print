@@ -2891,6 +2891,7 @@ mod locking_tests {
             slicer: None,
             slicers: BTreeMap::new(),
             notify: None,
+            folders: Vec::new(),
             slicer_upload: Default::default(),
             printers: Vec::new(),
             server: Default::default(),

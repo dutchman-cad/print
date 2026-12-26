@@ -118,6 +118,7 @@ async fn read(kind: &str, partial: bool) {
             slicer: None,
             slicers: Default::default(),
             notify: None,
+            folders: Vec::new(),
             slicer_upload: Default::default(),
             printers: vec![p.clone()],
             server: Default::default(),

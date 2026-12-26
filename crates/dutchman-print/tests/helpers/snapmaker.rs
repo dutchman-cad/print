@@ -132,6 +132,7 @@ pub fn config(printer: dutchman_print::config::Printer) -> dutchman_print::confi
         slicer: None,
         slicers: Default::default(),
         notify: None,
+        folders: Vec::new(),
         slicer_upload: Default::default(),
         printers: vec![printer],
         server: Default::default(),

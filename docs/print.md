@@ -3986,3 +3986,31 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Watched folders
+
+`serve` can add exports to the queue from up to eight configured `[[folders]]` tables.
+It is off without those tables. Each table has an existing absolute `path`, a configured
+`printer` id or `"any"`, optional `printer_profile`, `print_profile`, `filament_profile`
+and `copies` (1 to 100), and `done = "move"` (default) or `"keep"`.
+Run `config-check` to check folder paths, duplicates and access permissions. It checks
+against `DUTCHMAN_PRINT_DATA` or the default data folder; `serve` also checks the actual
+`--data-dir`. Shared-folder access produces a clear warning: anyone who can write there
+can add jobs, but cannot start them. Every print still requires a bed check and Start.
+See [Watched folders](farm.md#watched-folders) for a complete config, settling limits,
+duplicate rules, recovery, and permission guidance.
+
+`folders` reads the running service's folder report and changes nothing. It takes
+`--server` (default `http://127.0.0.1:8730`), `--user` (default `dutchman`), and `--json`;
+it uses `DUTCHMAN_PRINT_PASSWORD` like `queue` and `jobs` and needs no config file:
+
+```sh
+dutchman-print folders
+dutchman-print folders --json
+```
+
+The report lists each folder number and name, its last successful look as Unix seconds,
+files waiting to settle, recent queued files, refused names and reasons, and any folder
+problem. HTTP returns names only, never full folder paths. A queued report means a file
+was accepted, not that it has started or is still in the queue; use `queue list` for the
+current queue. A stalled folder or damaged inbox record does not hold up controls or shutdown.
