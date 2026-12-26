@@ -264,7 +264,6 @@ impl FakeJ1 {
                 .map(|id| (*id, "v1.0.2".to_owned()))
                 .collect(),
             model: 4,
-            file_setup: Default::default(),
             requests: Vec::new(),
             connections: 0,
             closed: 0,
