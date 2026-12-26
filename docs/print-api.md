@@ -2099,7 +2099,8 @@ is configured. This does not add an HTTP route. The object contains `currency`,
 `notes`. Each monetary value is an integer millionth of the currency; missing
 parts are null. `total` is exactly the sum of non-null parts and can be partial.
 `missing` names unavailable prices and measurements. `notes` explains assumptions such as an unknown material split. Without `[cost]`,
-the field is omitted. Prepared jobs also include it as `estimate.cost`; history
+the field is omitted. Prepared jobs also include it as `estimate.cost`; while
+the history is being written, a reply can leave it out. History
 records include a saved `cost` loaded independently of the journal. Saved costs
 are never recalculated at read time. Non-successful outcomes scale known parts
 by the last observed progress, marked `estimated`; unknown progress is named.

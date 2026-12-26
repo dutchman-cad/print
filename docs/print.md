@@ -4032,7 +4032,7 @@ When a tracked job ends, Print saves its cost using the prices configured at
 that observation. The private `cost-<hash>.json` file beside history is separate
 from the history journal. Later price changes never change that saved cost.
 For failed, stopped, cancelled or unresolved work, cost uses the last known
-progress and is marked as an estimate. Without progress, the missing measurement
+progress, to about one percent, and is marked as an estimate. Without progress, the missing measurement
 is named and the total is incomplete. A job cancelled before Start has zero cost.
 A damaged, oversized or unavailable cost file leaves cost absent; Stop, Cancel
 and history remain available. Restore a valid cost backup if needed.

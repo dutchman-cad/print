@@ -86,15 +86,22 @@ pub(crate) async fn observe(root: &Path, record: &Record, job: &Job, backend: &d
         if saved.cost.is_some() {
             return Ok::<_, ()>(());
         }
+        let known = saved.progress;
+        // Some printers report 0 again once a print was stopped.
         saved.progress = job
             .progress
             .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
             .map(|p| (p * 1_000_000.0).round() as u64)
-            .or(saved.progress);
-        if matches!(
+            .max(known);
+        let ended = matches!(
             job.state,
             JobState::Done | JobState::Failed | JobState::Cancelled | JobState::Ended
-        ) {
+        );
+        // Status is read every few seconds; a write for each percent is enough.
+        if !ended && known.is_some_and(|k| saved.progress.unwrap_or(0) < k + 10_000) {
+            return Ok(());
+        }
+        if ended {
             if let Some(settings) = backend.cost_settings(&record.printer) {
                 let estimate = record.estimate.as_ref().unwrap_or(&job.estimate);
                 let mut cost = settings.estimate(estimate).map_err(|_| ())?;
@@ -134,19 +141,31 @@ pub(crate) async fn observe(root: &Path, record: &Record, job: &Job, backend: &d
         log_line!("Cannot save print cost. Check cost files in the private data folder; printer actions and history are unaffected.");
     }
 }
-/// Failure affects only optional cost fields, never a history response.
-pub(crate) async fn attach(root: &Path, records: &mut [Record]) {
+/// Failure affects only optional cost fields, never a history response. False when the time
+/// was not enough to look at every record.
+pub(crate) async fn attach(root: &Path, records: &mut [Record], limit: Duration) -> bool {
     let work = async {
         use futures_util::StreamExt as _;
+        // One look at the folder: without saved costs there is nothing to open.
+        let mut saved = std::collections::HashSet::new();
+        let Ok(mut folder) = tokio::fs::read_dir(root).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = folder.next_entry().await {
+            if entry.file_name().to_string_lossy().starts_with("cost-") {
+                saved.insert(entry.path());
+            }
+        }
+        let saved = &saved;
         futures_util::stream::iter(records.iter_mut())
             .for_each_concurrent(16, |r| async move {
-                if r.job_id.is_some() {
+                if r.job_id.is_some() && r.cost.is_none() && saved.contains(&path(root, r)) {
                     r.cost = read(root, r).await.ok().and_then(|s| s.cost);
                 }
             })
             .await;
     };
-    let _ = tokio::time::timeout(Duration::from_secs(1), work).await;
+    tokio::time::timeout(limit, work).await.is_ok()
 }
 /// Preserve the selected profile in measurement metadata, without inventing a split.
 pub(crate) fn profile(estimate: &mut Estimate, selected: Option<&str>) {
@@ -315,6 +334,58 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn a_busy_history_holds_up_no_job_read_and_no_cancel() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input.3mf");
+        tokio::fs::write(&input, b"local test input").await.unwrap();
+        let backend =
+            Arc::new(Simulated::new(config(), Arc::new(TestClock(AtomicU64::new(0)))).unwrap());
+        let safety = Safety::new(backend).with_history(root.path().to_owned());
+        safety
+            .prepare("job", &input, "p", Options::default())
+            .await
+            .unwrap();
+        safety.clear("p").await.unwrap();
+        safety.start("job").await.unwrap();
+        safety.flush_history().await;
+        let busy = safety.hold_history_records().await;
+        let job = tokio::time::timeout(Duration::from_secs(5), safety.job("job"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(job.estimate.cost.is_none());
+        drop(busy);
+        assert!(safety.job("job").await.unwrap().estimate.cost.is_some());
+        assert!(safety.cancel("job").await.is_ok());
+    }
+    #[tokio::test]
+    async fn without_prices_nothing_about_filaments_or_cost_is_shown_or_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input.3mf");
+        tokio::fs::write(&input, b"local test input").await.unwrap();
+        let mut config = config();
+        config.cost = None;
+        let clock = Arc::new(TestClock(AtomicU64::new(0)));
+        let safety = Safety::new(Arc::new(Simulated::new(config, clock.clone()).unwrap()))
+            .with_history(root.path().to_owned());
+        let estimate = safety
+            .prepare("job", &input, "p", Options::default())
+            .await
+            .unwrap();
+        assert!(estimate.filaments.is_empty() && estimate.cost.is_none());
+        safety.clear("p").await.unwrap();
+        safety.start("job").await.unwrap();
+        clock.0.store(3600, Ordering::SeqCst);
+        let job = safety.job("job").await.unwrap();
+        assert!(job.estimate.filaments.is_empty() && job.estimate.cost.is_none());
+        safety.flush_history().await;
+        assert!(std::fs::read_dir(root.path()).unwrap().all(|f| !f
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("cost-")));
+    }
+    #[tokio::test]
     async fn cost_stopped_print_uses_last_progress_and_csv_guards_cost_cells() {
         let root = tempfile::tempdir().unwrap();
         let backend = Simulated::new(config(), Arc::new(TestClock(AtomicU64::new(0)))).unwrap();
@@ -331,7 +402,7 @@ mod tests {
         };
         observe(root.path(), &record, &job, &backend).await;
         job.state = JobState::Cancelled;
-        job.progress = None;
+        job.progress = Some(0.0);
         observe(root.path(), &record, &job, &backend).await;
         let mut cost = read(root.path(), &record).await.unwrap().cost.unwrap();
         assert_eq!(cost.filament, Some(500_000));
@@ -375,7 +446,7 @@ mod file_limit_tests {
             .unwrap();
         assert!(read(root.path(), &record).await.is_err());
         let mut records = vec![record];
-        attach(root.path(), &mut records).await;
+        assert!(attach(root.path(), &mut records, Duration::from_secs(30)).await);
         assert!(records[0].cost.is_none());
     }
 }

@@ -540,7 +540,7 @@ async fn run(args: Args) -> Result<(), CliError> {
                 )
                 .await;
                 let _ = tokio::fs::remove_dir_all(&dir).await;
-                let estimate = estimate.map_err(|e| e.to_string())?;
+                let mut estimate = estimate.map_err(|e| e.to_string())?;
                 report.estimate_present = Some(
                     estimate.seconds.is_some()
                         || estimate.filament_mm.is_some()
@@ -549,6 +549,8 @@ async fn run(args: Args) -> Result<(), CliError> {
                 );
                 if let Some(settings) = backend.cost_settings(&printer) {
                     report.cost = Some(settings.estimate(&estimate)?);
+                } else {
+                    estimate.filaments.clear();
                 }
                 report.estimate = Some(estimate);
             }

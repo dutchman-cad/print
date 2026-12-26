@@ -335,10 +335,20 @@ pub async fn run(flags: Flags, config: &crate::config::Config, root: &Path) -> R
     )
     .await
     .map_err(|e| e.to_string())?;
+    let cut_off = records.len() >= 10_000;
+    // The history answers within a second; a sum of money waits until every file was read.
+    if !crate::cost_history::attach(root, &mut records, std::time::Duration::from_secs(60)).await {
+        return Err(
+            "Reading the saved costs took too long. Narrow the date range with --since.".into(),
+        );
+    }
     records.retain(|r| {
         until.is_none_or(|u| crate::history::parse_time(&r.ended_at).is_ok_and(|t| t <= u))
     });
-    let report = summarize(&records, config, flags.by, flags.with_current_prices)?;
+    let mut report = summarize(&records, config, flags.by, flags.with_current_prices)?;
+    if cut_off {
+        report.notes.push("Only the newest 10000 history entries are counted. Narrow the date range with --since.".into());
+    }
     if flags.json {
         output(&report)?;
     } else {

@@ -228,7 +228,7 @@ async fn save_stopped(root: &Path, entries: &[usize]) -> Result<(), Error> {
 }
 pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
     filter.validate().map_err(Error::Refused)?;
-    let _lock = lock(root).await?;
+    let lock = lock(root).await?;
     let (mut records, _, _) = read(root).await?;
     let before: Vec<bool> = records.iter().map(|r| r.outcome == "cancelled").collect();
     crate::safety::reconcile_stop_receipts(root, &mut records).await;
@@ -249,14 +249,13 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
             log_error();
         }
     }
-    crate::cost_history::attach(root, &mut records).await;
     let since = filter
         .since
         .as_deref()
         .map(parse_time)
         .transpose()
         .map_err(Error::Refused)?;
-    Ok(records
+    let mut records: Vec<Record> = records
         .into_iter()
         .rev()
         .filter(|r| {
@@ -268,7 +267,11 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
                 && since.is_none_or(|s| parse_time(&r.ended_at).is_ok_and(|t| t >= s))
         })
         .take(filter.limit.unwrap_or(100))
-        .collect())
+        .collect();
+    // Only the records in the answer, and without holding up whoever writes the history.
+    drop(lock);
+    crate::cost_history::attach(root, &mut records, std::time::Duration::from_secs(1)).await;
+    Ok(records)
 }
 /// Counts and times for one printer, or for the whole farm.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]

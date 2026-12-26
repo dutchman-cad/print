@@ -432,21 +432,25 @@ impl Safety {
             expiry: std::time::Duration::from_secs(900),
         }
     }
-    async fn review_cost(&self, job: &mut Job) {
-        if let Some(settings) = self.inner.cost_settings(&job.printer) {
-            let selected = self
-                .history_pending
-                .records
-                .lock()
-                .await
-                .get(&job.id)
-                .and_then(|r| r.estimate.as_ref())
-                .cloned();
-            if let Some(estimate) = selected {
-                job.estimate.filaments = estimate.filaments;
-            }
-            job.estimate.cost = settings.estimate(&job.estimate).ok();
+    #[cfg(test)]
+    pub(crate) async fn hold_history_records(&self) -> impl Sized + '_ {
+        self.history_pending.records.lock().await
+    }
+    /// Cancel reads a job through here, so this never waits: while the history is busy, the
+    /// answer simply has no cost.
+    fn review_cost(&self, job: &mut Job) {
+        let Some(settings) = self.inner.cost_settings(&job.printer) else {
+            job.estimate.filaments.clear();
+            return;
+        };
+        let Ok(records) = self.history_pending.records.try_lock() else {
+            return;
+        };
+        if let Some(estimate) = records.get(&job.id).and_then(|r| r.estimate.as_ref()) {
+            job.estimate.filaments.clone_from(&estimate.filaments);
         }
+        drop(records);
+        job.estimate.cost = settings.estimate(&job.estimate).ok();
     }
     pub fn with_history(mut self, root: std::path::PathBuf) -> Self {
         self.history_root = Some(root);
@@ -588,7 +592,14 @@ impl Safety {
         result
     }
     fn record_job_best_effort(&self, job: &Job) {
-        self.queue_history(HistoryTask::Job(job.clone(), None));
+        // A running job matters only for the cost of a print that is stopped later.
+        if matches!(
+            job.state,
+            JobState::Done | JobState::Cancelled | JobState::Failed | JobState::Ended
+        ) || (job.progress.is_some() && self.inner.cost_settings(&job.printer).is_some())
+        {
+            self.queue_history(HistoryTask::Job(job.clone(), None));
+        }
     }
     pub async fn poll_history_best_effort(&self, restarting: bool) {
         self.retry_history();
@@ -1314,9 +1325,11 @@ impl Backend for Safety {
                 .clone()
                 .or_else(|| self.inner.cost_settings(printer).and_then(|s| s.profile));
             let mut estimate = self.inner.prepare(id, path, printer, options).await?;
-            crate::cost_history::profile(&mut estimate, selected.as_deref());
             if let Some(settings) = self.inner.cost_settings(printer) {
+                crate::cost_history::profile(&mut estimate, selected.as_deref());
                 estimate.cost = settings.estimate(&estimate).ok();
+            } else {
+                estimate.filaments.clear();
             }
             let record = if self.history_root.is_some() {
                 let record = async {
@@ -1733,7 +1746,7 @@ impl Backend for Safety {
         Box::pin(async move {
             let mut jobs = self.inner.waiting_jobs(ids).await?;
             for job in jobs.values_mut() {
-                self.review_cost(job).await;
+                self.review_cost(job);
             }
             Ok(jobs)
         })
@@ -1744,7 +1757,7 @@ impl Backend for Safety {
     fn job<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         Box::pin(async move {
             let mut job = self.inner.job(id).await?;
-            self.review_cost(&mut job).await;
+            self.review_cost(&mut job);
             if matches!(job.state, JobState::Printing | JobState::Paused)
                 && self.stops.lock().await.contains_key(id)
             {
