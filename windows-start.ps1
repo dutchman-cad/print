@@ -61,13 +61,41 @@ Start-Process $edge '--no-first-run', '--new-window', 'http://127.0.0.1:8730/'
 Start-Sleep 12
 Shot '3-farm-page'
 
-# Close the window as a person would.
-$service.Refresh()
-"window: '$($service.MainWindowTitle)' handle $($service.MainWindowHandle) close sent: $($service.CloseMainWindow())"
-if ($service.WaitForExit(20000)) { "serve ended with exit code $($service.ExitCode)" } else {
-    'serve still runs after closing its window'
+# Close the window as a person would. Windows 11 shows it in the Terminal app, which owns it.
+Add-Type @"
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class Win {
+  delegate bool Each(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static Dictionary<IntPtr, string> Titles() {
+    var all = new Dictionary<IntPtr, string>();
+    EnumWindows((h, p) => { var s = new StringBuilder(512); GetWindowText(h, s, 512);
+      if (IsWindowVisible(h) && s.Length > 0) all[h] = s.ToString(); return true; }, IntPtr.Zero);
+    return all;
+  }
+}
+"@
+$titles = [Win]::Titles()
+$titles.Values | ForEach-Object { "window: $_" }
+$own = @($titles.Keys | Where-Object { $titles[$_] -like '*dutchman-print*' })
+if ($own.Count -ne 1) { Shot '4-window-not-found'; throw "$($own.Count) windows of Print found" }
+[void][Win]::PostMessage($own[0], 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+if (-not $service.WaitForExit(20000)) {
     Shot '4-still-running'
     Stop-Process -Id $service.Id
-    exit 1
+    throw 'serve still runs after closing its window'
 }
+"serve ended after closing its window, exit code $($service.ExitCode)"
+Start-Sleep 1
+Shot '4-closed'
 Get-ChildItem $data | Select-Object Name, Length | Format-Table | Out-String
+
+# The same folder again: nothing may be left locked.
+$again = Start-Process $exe -ArgumentList '--config', 'config.toml', 'serve', '--data-dir', "`"$data`"" -PassThru
+Start-Sleep 5
+if ($again.HasExited) { throw "the second start ended with $($again.ExitCode)" }
+"second start answers: $(Invoke-RestMethod http://127.0.0.1:8730/healthz -TimeoutSec 5 | ConvertTo-Json -Compress)"
+Stop-Process -Id $again.Id
