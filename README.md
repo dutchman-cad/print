@@ -141,8 +141,8 @@ Open a new PowerShell window and run `dutchman-print --version`.
   `Unblock-File "$env:LOCALAPPDATA\Programs\dutchman-print\dutchman-print.exe"`.
 - **Smart App Control:** on Windows 11 PCs where it is on, it can block unsigned programs and
   cannot allow a single file. Leave it on and run Print on another computer.
-- **`VCRUNTIME140.dll` was not found:** install the x64 Microsoft Visual C++ Redistributable
-  from Microsoft, then try again.
+- **A window opens and closes at once:** Print is a command-line program, so a double-click shows
+  nothing. Run it from PowerShell as above.
 
 ### With Dutchman
 
