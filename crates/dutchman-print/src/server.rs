@@ -20,6 +20,8 @@ use crate::confirmation::{Confirmations, Intent};
 use crate::simulated::{Clock, WallClock};
 use crate::slicer_upload::{self, Gate};
 use crate::upload::ModelKind;
+#[path = "again.rs"]
+mod again;
 
 /// Upload, storage, expiry, and preparation limits.
 #[derive(Clone, Debug)]
@@ -68,6 +70,7 @@ pub struct ServerConfig {
     pub slicer_upload: crate::slicer_upload::Keys,
     /// Serve the read-only farm page at `/` and `/farm`.
     pub farm_page: bool,
+    pub kept_files: Option<crate::kept_files::Store>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -83,6 +86,7 @@ impl Default for ServerConfig {
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
+            kept_files: None,
         }
     }
 }
@@ -237,20 +241,22 @@ pub fn router_with_shutdown(
     let limit = usize::try_from(config.storage.max_upload)
         .unwrap_or(usize::MAX)
         .saturating_add(1 << 20);
-    let safety = Arc::new(
-        crate::safety::Safety::new(backend.clone())
-            .with_store(config.storage.data_dir.join("safety.json"))
-            .with_history(config.storage.data_dir.clone())
-            .timing(
-                config.clock.clone(),
-                config
-                    .clearance_interval
-                    .clamp(Duration::from_secs(2), Duration::from_secs(30)),
-                config
-                    .clearance_expiry
-                    .clamp(Duration::from_secs(60), Duration::from_secs(7200)),
-            ),
-    );
+    let safety = crate::safety::Safety::new(backend.clone())
+        .with_store(config.storage.data_dir.join("safety.json"))
+        .with_history(config.storage.data_dir.clone())
+        .timing(
+            config.clock.clone(),
+            config
+                .clearance_interval
+                .clamp(Duration::from_secs(2), Duration::from_secs(30)),
+            config
+                .clearance_expiry
+                .clamp(Duration::from_secs(60), Duration::from_secs(7200)),
+        );
+    let safety = Arc::new(match config.kept_files.clone() {
+        Some(store) => safety.with_kept_files(store),
+        None => safety,
+    });
     safety.monitor();
     let announces = config.notify.is_some();
     if let Some(settings) = config.notify.clone() {
@@ -317,6 +323,10 @@ pub fn router_with_shutdown(
         .route("/api/v1/printers/{id}/check", get(checklist))
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
+        .route(
+            "/api/v1/history/{id}/again",
+            post(again::prepare).layer(DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/api/v1/confirmations",
             post(challenge).layer(DefaultBodyLimit::max(4096)),
@@ -1473,7 +1483,7 @@ async fn history(
         let headers = [(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")];
         return Ok((headers, crate::history::csv(&records)).into_response());
     }
-    Ok(Json(records).into_response())
+    Ok(Json(app.backend.history_reports(records).await).into_response())
 }
 
 async fn history_summary(

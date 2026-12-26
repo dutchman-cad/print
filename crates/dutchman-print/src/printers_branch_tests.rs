@@ -19,6 +19,7 @@ fn target() -> Prepared {
 }
 fn empty() -> Printers {
     Printers::new(crate::config::Config {
+        history: Default::default(),
         backend: crate::config::Backend {
             kind: "printers".into(),
             slice: false,

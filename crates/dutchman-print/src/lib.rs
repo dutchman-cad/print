@@ -49,6 +49,7 @@ mod history_export;
 mod history_pending;
 mod identical;
 pub mod init;
+pub mod kept_files;
 mod klipper_settings;
 pub mod log_file;
 mod log_limit;

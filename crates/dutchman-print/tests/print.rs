@@ -908,6 +908,7 @@ async fn remaining_routes_require_login_before_processing_requests() {
         ("POST", "/api/v1/queue/missing/dispatch"),
         ("GET", "/api/v1/history"),
         ("GET", "/api/v1/history/summary"),
+        ("POST", "/api/v1/history/missing/again"),
         ("POST", "/api/v1/confirmations"),
         ("POST", "/api/v1/jobs/missing/start"),
         ("POST", "/api/v1/jobs/missing/cancel"),

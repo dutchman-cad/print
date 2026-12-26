@@ -20,6 +20,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
+| `POST /api/v1/history/{id}/again` | Optional JSON `printer`, `copies` (1–100), and `queue` (default false); 4 KiB maximum | 201, new ready job, or new queue-entry array when `queue: true`; never starts printing |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
@@ -723,13 +724,38 @@ For example, plain-text `history` output for two unresolved records is:
 2026-10-02T01:00:00Z bench unresolved Gear
 ```
 
+### Prepare from history
+
+`POST /api/v1/history/{id}/again` takes the history record's `job_id` and an optional
+JSON object, for example `{"printer":"workbench","copies":3,"queue":true}`.
+Send `{}` for one ready job on the original printer. Unknown fields are refused.
+The route uses ordinary authentication, origin checks and preparation limits.
+`copies` defaults to 1; several copies require `queue: true`. A successful queue request
+returns the ordinary queue-copy entry array, including for one copy. A non-queue request
+returns the ordinary ready job. Configuration changes are described in `estimate.note`
+and therefore the new Start summary; the service retains original preparation options.
+The returned ids, reviews and confirmations are new. The route neither starts printing
+nor copies previous confirmation or bed-clearance state. An old confirmation cannot
+start these jobs. Normal preparation and queue dispatch checks still apply.
+
+The retained input hash is checked while making an independent private input for the
+new job, before all ordinary upload validation, preparation, profile and printer checks.
+A missing, evicted, damaged or unavailable cache returns 409 with a safe message.
+An unknown history id returns 404; malformed ids and invalid copy options return 400.
+A removed original printer returns 409 unless `printer` selects a configured replacement.
+Retention failures do not affect printer controls or service startup. See
+[Print something again](print.md#print-something-again) for retention, privacy, bounds,
+configuration comparison limits and removal. CSV columns are unchanged.
+
 ### History record fields
 
 | Record field | Type | Meaning |
 |---|---|---|
 | `printer` | string | Configured printer id |
 | `printer_kind` | string | Configured backend kind, or `simulated` |
-| `job_id` | string or null | Tracked job id; null for bed clearance |
+| `job_id` | string or null | Tracked job id and repeat history id; null for bed clearance |
+| `can_repeat` | boolean | Retained input is available and hash checked, and the original printer remains configured |
+| `repeat_reason` | string or null | Safe explanation when repetition is unavailable; null when available |
 | `job_name` | string or null | Safe job label; null for bed clearance |
 | `file_name` | string or null | Prepared basename (input for simulation); null for bed clearance |
 | `file_size` | nonnegative integer or null | Prepared bytes (input for simulation); null for bed clearance |
@@ -1458,6 +1484,23 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
 
+#### Retained-file preparation refusals
+
+These local preparation errors send no machine command. They do not authorize retrying
+any previous Start. They use ordinary preparation errors, without a delivery marker.
+
+| Message or template | What to do next |
+|---|---|
+| File not kept. Choose the original file and prepare it again. | Prepare the original file. |
+| Kept file is missing. Choose the original file and prepare it again. | Prepare the original file. |
+| Kept file is damaged or its hash changed. Choose the original file and prepare it again. | Prepare the original file. |
+| File removed for space. Choose the original file and prepare it again. | Prepare the original file. |
+| Kept file removed by request. Choose the original file and prepare it again. | Prepare the original file. |
+| Printer no longer configured. Choose a configured printer with --printer. | Select a configured replacement. |
+| Cannot use kept files. Check free space, permissions and kept-files/index.json in the private data folder. Printer controls are unaffected. | Correct private storage, then prepare again. |
+| Use a kept file's 64-character lowercase hash, or --all. | List kept files and copy a hash. |
+| Use --queue to prepare several copies. | Add `queue: true` or choose one copy. |
+
 <!-- not-sent-boundaries
 backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
@@ -1537,6 +1580,13 @@ elegoo_sdcp.rs c7a99c0b706f87f6a796ad6843723343dad633a678237dedad149844c8b8603d
 elegoo_sdcp.rs e4858eb50641992c5d07a67aa23aaad3d9a084ada9bece6cb6927a738273dbb7
 elegoo_sdcp.rs f2ef92394d465c33f041ce11a1ae0c6d89b8ee8918b86db0ec6049d5174c6dca
 error_reply.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
+kept_files.rs 2e4f229ea8928db1d8f62f257cc4f3dde94d11e3d74ac4bb21b48914090c8ee4
+kept_files.rs 42539caebadbc5697692724a6f7cf7f6ae1956fd3f3df3090f38335ebdc2d738
+kept_files.rs 4ad3bc664d7a90adef967d08859166bd1b6616f2021934e51430754e3dcf17f2
+kept_files.rs a0800c1fba602c342a6bb6ed3274f312e55c0844a9f0fafce01b72e213cf7217
+kept_files.rs a6f6bc06e1fc63f7a30016ad82f0a6cfcc134ebfe04dc53d3230c19d1f27dac2
+kept_files.rs a9bb6d1411d2dd86c8496d9199596993be1b722715362d001e59fd23e2b591fb
+kept_files.rs b8b7fb3f1b2dde68a3c3a7dd9f7737146ab22b62f53d3e9ae3d69efe71edea37
 moonraker.rs 1027ad564d3a9b2d878fa5171af55067b4c1fbec1cd13e0a27b2f353257347e8
 moonraker.rs 15906f0b3d763ed871bf422b59f04f6bf7d43cdc090443f37eb8085fd148c99d
 moonraker.rs 23bf23fc423272e282698e17e8c66106fa69a1d8619e7904d368c8fc2d4939e0

@@ -56,6 +56,8 @@ struct Review {
     printer: String,
     path: std::path::PathBuf,
     hash: String,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Clone)]
@@ -90,6 +92,7 @@ pub struct Safety {
     checkpoint_hook: Arc<crate::history_pending::WriteHook>,
     store: Option<std::path::PathBuf>,
     history_root: Option<std::path::PathBuf>,
+    kept: Option<crate::kept_files::Store>,
     history_log: Arc<crate::log_limit::LogLimit>,
     clock: Arc<dyn crate::simulated::Clock>,
     interval: std::time::Duration,
@@ -289,7 +292,7 @@ fn put_in_place(
     rename()
 }
 
-fn replace_file(
+pub(crate) fn replace_file(
     path: &Path,
     bytes: &[u8],
     claimed: &std::sync::atomic::AtomicBool,
@@ -426,10 +429,40 @@ impl Safety {
             checkpoint_hook: Arc::default(),
             store: None,
             history_root: None,
+            kept: None,
             history_log: Arc::default(),
             clock: Arc::new(crate::simulated::SystemClock::default()),
             interval: std::time::Duration::from_secs(5),
             expiry: std::time::Duration::from_secs(900),
+        }
+    }
+    pub fn with_kept_files(mut self, store: crate::kept_files::Store) -> Self {
+        store.recover();
+        self.kept = Some(store);
+        self
+    }
+    pub fn kept_files(&self) -> Option<&crate::kept_files::Store> {
+        self.kept.as_ref()
+    }
+    pub async fn repeat_note(&self, id: &str, note: String) {
+        if let Some(review) = self.state.lock().await.reviews.get_mut(id) {
+            review.note = Some(note);
+        }
+    }
+    pub async fn history_reports(
+        &self,
+        records: Vec<crate::history::Record>,
+    ) -> Vec<crate::kept_files::History> {
+        match &self.kept {
+            Some(store) => store.reports(records).await,
+            None => records
+                .into_iter()
+                .map(|record| crate::kept_files::History {
+                    record,
+                    can_repeat: false,
+                    repeat_reason: Some(crate::kept_files::NOT_KEPT.into()),
+                })
+                .collect(),
         }
     }
     pub fn with_history(mut self, root: std::path::PathBuf) -> Self {
@@ -1176,7 +1209,12 @@ impl Backend for Safety {
     }
     fn shutdown(&self) -> Reply<'_, ()> {
         Box::pin(async move {
-            let (result, ()) = tokio::join!(self.inner.shutdown(), self.flush_history());
+            let kept = async {
+                if let Some(store) = &self.kept {
+                    store.flush().await;
+                }
+            };
+            let (result, (), ()) = tokio::join!(self.inner.shutdown(), self.flush_history(), kept);
             result
         })
     }
@@ -1292,7 +1330,24 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
+            let saved_options = options.clone();
             let estimate = self.inner.prepare(id, path, printer, options).await?;
+            if let Some(store) = &self.kept {
+                let mut options = saved_options;
+                if !estimate.sliced {
+                    if let Some((_, defaults)) = self.inner.queue_profile(printer) {
+                        options.printer_profile =
+                            options.printer_profile.or(defaults.printer_profile);
+                        options.print_profile = options.print_profile.or(defaults.print_profile);
+                        options.filament_profile =
+                            options.filament_profile.or(defaults.filament_profile);
+                    }
+                }
+                options.name = self.inner.job(id).await.ok().map(|job| job.name);
+                store
+                    .remember(id, path, printer, options, digest.clone())
+                    .await;
+            }
             let record = if self.history_root.is_some() {
                 let record = async {
                     let name = crate::history::label(&self.inner.job(id).await?.name);
@@ -1342,6 +1397,7 @@ impl Backend for Safety {
                     printer: printer.into(),
                     path: path.into(),
                     hash: digest,
+                    note: None,
                 },
             );
             drop(state);
@@ -1464,6 +1520,11 @@ impl Backend for Safety {
             }
             let time = crate::history::now();
             let result = self.inner.start(id).await;
+            if result.is_ok() {
+                if let Some(store) = &self.kept {
+                    store.started(id);
+                }
+            }
             if matches!(&result, Err(Error::NotSent(_))) {
                 let mut state = self.state.lock().await;
                 // Never restore over a concurrent Stop, a new acknowledgement,
@@ -1700,7 +1761,16 @@ impl Backend for Safety {
         self.inner.job_summaries(ids)
     }
     fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
-        self.inner.waiting_jobs(ids)
+        Box::pin(async move {
+            let mut jobs = self.inner.waiting_jobs(ids).await?;
+            let state = self.state.lock().await;
+            for (id, job) in &mut jobs {
+                if let Some(note) = state.reviews.get(id).and_then(|r| r.note.as_deref()) {
+                    crate::kept_files::add_note(job, note);
+                }
+            }
+            Ok(jobs)
+        })
     }
     fn job_printer<'a>(&'a self, id: &'a str) -> Reply<'a, String> {
         self.inner.job_printer(id)
@@ -1715,6 +1785,17 @@ impl Backend for Safety {
                 self.record_job_best_effort(&job);
                 return Ok(job);
             }
+            let mut job = job;
+            if let Some(note) = self
+                .state
+                .lock()
+                .await
+                .reviews
+                .get(id)
+                .and_then(|r| r.note.as_deref())
+            {
+                crate::kept_files::add_note(&mut job, note);
+            }
             self.record_job_best_effort(&job);
             Ok(job)
         })
@@ -1728,6 +1809,9 @@ impl Backend for Safety {
                 )
             })?;
             self.inner.copy_job(id, ids).await?;
+            if let Some(store) = &self.kept {
+                store.copy_recipes(id, ids).await;
+            }
             {
                 let mut state = self.state.lock().await;
                 for id in ids {

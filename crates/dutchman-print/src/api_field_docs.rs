@@ -212,7 +212,14 @@ fn job_fields_are_documented() {
 
 #[test]
 fn record_fields_are_documented() {
-    assert_fields(&record(), "### History record fields");
+    assert_fields(
+        &crate::kept_files::History {
+            record: record(),
+            can_repeat: false,
+            repeat_reason: Some("File not kept.".into()),
+        },
+        "### History record fields",
+    );
 }
 
 #[test]

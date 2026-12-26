@@ -605,3 +605,40 @@ mod tests {
         assert_eq!(job_name(Path::new("a\tb.GCODE")), "a_b.GCODE");
     }
 }
+
+#[derive(Args)]
+pub(super) struct AgainFlags {
+    id: String,
+    #[arg(long)]
+    printer: Option<String>,
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
+    copies: u8,
+    #[arg(long)]
+    queue: bool,
+    #[arg(long, default_value = SERVER)]
+    server: String,
+    #[arg(long, default_value = USER)]
+    user: String,
+    #[arg(long)]
+    json: bool,
+}
+pub(super) async fn again(flags: AgainFlags) -> Result<(), CliError> {
+    let client = Client {
+        server: flags.server,
+        user: flags.user,
+    };
+    let result = client
+        .json(
+            Method::POST,
+            &format!("/api/v1/history/{}/again", segment(&flags.id)),
+            json!({"printer": flags.printer, "copies": flags.copies, "queue": flags.queue}),
+            false,
+        )
+        .await?;
+    if flags.json {
+        output(&result)?;
+    } else {
+        show(&format!("{}\nPrepared from history. Review the new job, then queue and dispatch it with fresh confirmations.\n", dutchman_print::terminal_json(&serde_json::to_string_pretty(&result).map_err(|_| "Cannot write the prepared job.")?)))?;
+    }
+    Ok(())
+}

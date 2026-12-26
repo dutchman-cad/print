@@ -3985,3 +3985,78 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Print something again
+
+Retention is off by default. To keep the inputs and preparation options of prints that
+start, add this to the private configuration, then restart the service:
+
+```toml
+[history]
+keep_files_gb = 5
+```
+
+`keep_files_gb` is a whole number of decimal gigabytes; `0` turns new retention off.
+**This keeps copies of models on this computer**, in the private data folder's
+`kept-files/` directory. Inputs are named by SHA-256 content hash, with one copy per
+content, separate from the bounded options index. Files and metadata are private like
+job storage (0700 directories and 0600 files on Unix). Do not enable this on a computer
+where models must not remain after a print.
+
+Copying starts in background work after Start succeeds. A copy failure, full disk, or
+unreadable retention index never blocks Start, Stop, or Cancel. Incomplete copies are
+never offered for repeat; a restart retries recorded interrupted copies from their
+original job inputs when these are still available. Retention is best effort: leave the
+service running until history says `can_repeat: true`. It cannot recover an original
+input that has already expired. The index is capped at 10,000 recipes and content
+entries and 16 MiB; inputs have the ordinary 200 MiB limit.
+
+Find a finished print and use its `job_id` as `HISTORY_ID`:
+
+```sh
+dutchman-print history --json
+dutchman-print again HISTORY_ID
+dutchman-print again HISTORY_ID --printer workbench
+dutchman-print again HISTORY_ID --printer workbench --copies 3 --queue
+```
+
+`again` talks to the running service, like `jobs` and `queue`: it accepts `--server`,
+`--user`, `DUTCHMAN_PRINT_PASSWORD`, and `--json`. Run it against the service using the
+same private data folder as history. Without `--queue`, it returns a new ready job;
+several copies require `--queue` (1–100). With `--queue`, it returns new queue entries
+bound to the selected printer. It prepares only: it never starts or dispatches a job.
+Queue a ready job with `queue add --job JOB_ID`, then use `queue proposals` and
+`queue dispatch` as usual. Every copy has a new id and review, needs fresh confirmation
+and the ordinary bed check, and goes through all current file and printer checks.
+Old confirmations do not authorize the new jobs.
+
+The exact retained input is hash checked while copying into a new job's own input
+folder, before ordinary preparation. Missing, damaged, or evicted files are refused;
+choose the original file and prepare again. The previous preparation's options, name,
+and plate are retained. The new review names changed printer/model/bed configuration,
+nozzle configuration, and configured slicer or preset selection. Changes inside an
+installed preset or slicer program are not compared; always review the new estimate
+and current slicer settings. Changing printers still applies every current compatibility
+check, and already sliced files must fit the selected printer.
+
+History JSON and ordinary history text give `can_repeat` and `repeat_reason`, including
+file not kept, file removed for space, damaged file, and printer no longer configured.
+A removed printer can be overridden with `--printer`. CSV export keeps its existing
+columns. Checking a large history has a bounded hash-read budget; an unchecked or
+unreadable cache reports that repetition is unavailable until it can be checked.
+
+List or remove the retained models locally, without connecting to a printer:
+
+```sh
+dutchman-print kept-files
+dutchman-print kept-files --json
+dutchman-print kept-files remove HASH
+dutchman-print kept-files remove --all --yes
+```
+
+The list gives content hash, byte size, and last use (Unix seconds). Removal asks first
+on a terminal; `--yes` confirms it for scripts. Removing retained models does not remove
+history or prepared job inputs. The least recently used retained files go first when the
+limit is reached. A new preparation copies its verified bytes under the retention lock;
+then queued and running jobs use their independent private job inputs, which retention
+never removes. Disabling retention does not erase old copies: use `kept-files remove`.

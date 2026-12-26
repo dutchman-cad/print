@@ -13,6 +13,8 @@ pub const MAX_PRINTERS: usize = 64;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub history: crate::kept_files::Config,
     pub backend: Backend,
     pub slicer: Option<crate::slicer::Config>,
     #[serde(default)]
