@@ -6,11 +6,6 @@ use clap::Parser;
 /// why it is not a whole configuration. Every other TOML example must be a valid configuration.
 const FRAGMENTS: &[(&str, &str, &str)] = &[
     (
-        "[mqtt]",
-        r#"topic_prefix = "my_print_farm""#,
-        "MQTT status is added to a configuration that has the printers",
-    ),
-    (
         "[slicer]",
         r#"definition = "/path/to/printer.def.json""#,
         "Cura example names definition and settings files that must exist",

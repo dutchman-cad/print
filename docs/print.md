@@ -3993,6 +3993,15 @@ commands. Start, Stop, Cancel and shutdown do not wait for the broker. Broker fa
 retry with waits growing from one second to at most one minute.
 
 ```toml
+[backend]
+kind = "simulated"
+slice = false
+
+[[printers]]
+id = "demo"
+name = "Demo"
+model = "Example"
+
 [mqtt]
 host = "broker.example"
 port = 8883
@@ -4017,13 +4026,33 @@ seconds; an interrupted check may leave that test value to clear at the broker.
 
 Retained `<prefix>/printer/<hex-encoded-id>/status` JSON contains state, detail,
 progress (%), seconds_left (s), expected_end (RFC 3339), job_name, nozzle_temperature
-and bed_temperature (°C), and needs_clearing. Unavailable values are null.
+and bed_temperature (°C), and needs_clearing. `last_read_at` is the RFC 3339 time of
+that printer's last good read; it is omitted until a good read exists. Other unavailable
+values are null. Expected finish times are based on that reading, so they do not drift
+forward while a printer cannot be read.
 `<prefix>/queue_length` and `<prefix>/last_ended` describe the farm. Changed payloads
 publish at most once every two seconds; reconnect republishes current values.
 `<prefix>/availability` is online while connected; the retained last will is offline.
-Home Assistant discovery uses stable prefix/printer/field identifiers and device entries.
+Each printer also has a retained `<prefix>/printer/<hex-encoded-id>/availability` topic:
+`offline` until its first good read and after 60 seconds without one, then `online` on its
+next good read. Changes appear on the next publication; broker delays can delay delivery.
+Home Assistant discovery requires both farm and printer availability, with stable prefix/printer/field identifiers
+and device entries. Retained status values remain the last observation while offline;
+do not treat them as current measurements.
+
+MQTT reuses good status reads made by the service for other requests, bed checks and
+notifications. Notification reads do not extend a bed acknowledgement; their
+`needs_clearing` is null until the shared safety policy reads status again.
+It adds at most one startup read and, only when any printer has no current reading, at most one
+refresh per minute. It never rereads printers at the two-second publication cadence.
+History contents are read once at startup and only again when the history file changes;
+the publication timer checks file metadata without opening the history contents.
+
 A private `mqtt-discovery.json` manifest enables retained discovery removal after printers
-leave the config on restart; a damaged manifest is ignored and may require manual cleanup.
+leave the config on restart. A damaged manifest is kept beside it as
+`mqtt-discovery.damaged-<number>.json`, with one log message per service run; it may require
+manual cleanup of retained discovery topics. If a damaged copy cannot be kept, the
+original is left untouched and manifest saving is disabled for that service run.
 Keep the same prefix and broker when removing printers. Prefix/broker migrations and
 turning MQTT off require manual removal of the old retained topics.
 

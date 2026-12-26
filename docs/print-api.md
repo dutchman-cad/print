@@ -2092,3 +2092,25 @@ The read-only publisher described in [Home Assistant and MQTT](print.md#home-ass
 exports printer reports, queue length and the latest history record independently of HTTP
 requests. Incoming MQTT packets never authorize or dispatch actions. MQTT delivery is
 best effort and must not be used as fresh machine confirmation or bed-clear acknowledgement.
+
+MQTT printer status fields (these do not change HTTP API v1):
+
+| Field | Value |
+| --- | --- |
+| `state` | Last observed printer state. |
+| `detail` | Last observed state detail, or null. |
+| `progress` | Last observed percentage, or null. |
+| `seconds_left` | Last observed remaining seconds, or null. |
+| `expected_end` | RFC 3339 finish estimate based on the last good read, or null. |
+| `job_name` | Job filename without directories, or null. |
+| `nozzle_temperature` | Last observed nozzle temperature in °C, or null. |
+| `bed_temperature` | Last observed bed temperature in °C, or null. |
+| `needs_clearing` | Last observed bed-clearance requirement, or null. |
+| `last_read_at` | RFC 3339 time of this printer's last good read; omitted until known. |
+
+The retained per-printer `availability` topic is `offline` until the first good read and
+after 60 seconds without one, then `online` at the next good read. Changes appear on the
+next publication; broker delays can delay delivery. Discovery requires both this topic
+and the farm's existing last-will availability topic. Last observed values stay retained while unavailable. The MQTT feed
+shares service reads, with at most one startup read and at most one refresh per minute when a
+printer lacks a current reading. History contents are reread only after a file change.

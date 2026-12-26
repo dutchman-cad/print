@@ -120,17 +120,17 @@ fn sixty_four_printers_have_stable_discovery_and_removal_topics() {
     let mut snapshot = Snapshot::default();
     for n in 0..64 {
         let printer = serde_json::from_value(json!({"id": format!("printer-{n}"), "name": "Synthetic", "model": "Test", "state": "idle", "controls": [], "job_id": null, "job_name": null, "progress": null, "seconds_left": null, "nozzle_temperature": null, "bed_temperature": null})).unwrap();
-        snapshot.printers.push(printer);
+        snapshot.printers.push(Reading::new(printer));
     }
     let cfg = config(1883);
     let first = messages(&cfg, &snapshot);
-    assert_eq!(first.len(), 5 + 64 * (1 + FIELDS.len()));
+    assert_eq!(first.len(), 5 + 64 * (2 + FIELDS.len()));
     assert_eq!(first, messages(&cfg, &snapshot));
     snapshot.printers.pop();
     let next = messages(&cfg, &snapshot);
     assert_eq!(
         first.keys().filter(|t| !next.contains_key(*t)).count(),
-        1 + FIELDS.len()
+        2 + FIELDS.len()
     );
 }
 #[tokio::test]
@@ -151,14 +151,31 @@ fn damaged_manifest_does_not_block_telemetry() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("mqtt-discovery.json");
     std::fs::write(&path, b"{broken").unwrap();
-    assert!(load_manifest(Some(path), "test_farm").is_empty());
+    let (topics, writable) = load_manifest(Some(path.clone()), "test_farm");
+    assert!(topics.is_empty());
+    assert!(writable);
+    save_manifest(
+        Some(path.clone()),
+        vec!["homeassistant/sensor/test_farm_state/config".into()],
+    );
+    assert_eq!(
+        std::fs::read(path.with_extension("damaged-0.json")).unwrap(),
+        b"{broken"
+    );
+    assert_ne!(std::fs::read(&path).unwrap(), b"{broken");
     assert_eq!(messages(&config(1883), &Snapshot::default()).len(), 5);
 }
 
 #[tokio::test]
 async fn disconnected_broker_reconnects_after_a_wait() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let tx = start(config(listener.local_addr().unwrap().port()));
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = directory.path().join("mqtt-discovery.json");
+    std::fs::write(&manifest, b"{broken").unwrap();
+    let tx = start_saved(
+        config(listener.local_addr().unwrap().port()),
+        Some(manifest.clone()),
+    );
     tx.send_replace(Snapshot::default());
     let broker = async {
         let (mut first, _) = listener.accept().await.unwrap();
@@ -174,4 +191,175 @@ async fn disconnected_broker_reconnects_after_a_wait() {
         .await
         .unwrap();
     drop(tx);
+    // Recovery is done once per publisher, rather than once per connection attempt.
+    assert!(manifest.with_extension("damaged-0.json").exists());
+    assert!(!manifest.with_extension("damaged-1.json").exists());
+}
+
+fn printer(id: &str, state: &str) -> crate::backend::Printer {
+    serde_json::from_value(json!({"id": id, "name": "Test", "model": "Test", "state": state, "controls": [], "job_name": "part.gcode", "seconds_left": 120})).unwrap()
+}
+#[tokio::test(start_paused = true)]
+async fn last_good_read_and_estimate_stay_fixed_until_printer_recovers() {
+    let readings = Readings::default();
+    let cfg = config(1883);
+    readings.observe(&printer("one", "printing"));
+    readings.observe(&printer("two", "offline"));
+    let snapshot = || Snapshot {
+        printers: readings.snapshot(),
+        ..Default::default()
+    };
+    let first = messages(&cfg, &snapshot());
+    let status = "test_farm/printer/6f6e65/status";
+    let availability = "test_farm/printer/6f6e65/availability";
+    let never_read: Value =
+        serde_json::from_str(&first["test_farm/printer/74776f/status"]).unwrap();
+    assert!(never_read.get("last_read_at").is_none());
+    assert_eq!(first["test_farm/printer/74776f/availability"], "offline");
+    let report: Value = serde_json::from_str(&first[status]).unwrap();
+    assert!(report["last_read_at"].as_str().is_some());
+    tokio::time::advance(Duration::from_secs(59)).await;
+    readings.observe(&printer("one", "offline"));
+    let before = messages(&cfg, &snapshot());
+    assert_eq!(before[availability], "online");
+    assert_eq!(before[status], first[status]);
+    // Another printer stays fresh independently.
+    readings.observe(&printer("two", "idle"));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let stale = messages(&cfg, &snapshot());
+    assert_eq!(stale[availability], "offline");
+    assert_eq!(stale["test_farm/printer/74776f/availability"], "online");
+    assert_eq!(stale[status], first[status]);
+    let discovery: Value =
+        serde_json::from_str(&stale["homeassistant/sensor/test_farm_6f6e65_progress/config"])
+            .unwrap();
+    assert_eq!(discovery["availability_mode"], "all");
+    assert_eq!(
+        discovery["availability"][0]["topic"],
+        "test_farm/availability"
+    );
+    assert_eq!(discovery["availability"][1]["topic"], availability);
+    readings.observe(&printer("one", "printing"));
+    assert_eq!(messages(&cfg, &snapshot())[availability], "online");
+}
+
+#[tokio::test]
+async fn publisher_exits_promptly_for_each_broker_failure() {
+    for mode in ["silent", "partial", "close", "absent", "no_ack"] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = config(listener.local_addr().unwrap().port());
+        let (tx, task) = spawn(cfg, None);
+        tx.send_replace(Snapshot::default());
+        if mode == "absent" {
+            drop(listener);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        } else {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            packet(&mut stream).await;
+            match mode {
+                "partial" => stream.write_all(&[0x20, 2, 0]).await.unwrap(),
+                "close" => {
+                    drop(stream);
+                    drop(tx);
+                    tokio::time::timeout(Duration::from_secs(1), task)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    continue;
+                }
+                "no_ack" => {
+                    stream.write_all(&[0x20, 2, 0, 0]).await.unwrap();
+                    // The worker is now waiting for a QoS 1 acknowledgement.
+                    tokio::time::timeout(Duration::from_secs(4), packet(&mut stream))
+                        .await
+                        .unwrap();
+                }
+                _ => {}
+            }
+            drop(tx);
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            continue;
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[test]
+fn manifest_backup_never_overwrites_an_earlier_damaged_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("mqtt-discovery.json");
+    std::fs::write(path.with_extension("damaged-0.json"), b"older damage").unwrap();
+    std::fs::write(&path, b"new damage").unwrap();
+    assert!(load_manifest(Some(path.clone()), "test_farm").1);
+    assert_eq!(
+        std::fs::read(path.with_extension("damaged-0.json")).unwrap(),
+        b"older damage"
+    );
+    assert_eq!(
+        std::fs::read(path.with_extension("damaged-1.json")).unwrap(),
+        b"new damage"
+    );
+}
+
+#[test]
+fn mqtt_reconnect_marks_retained_printers_offline_before_their_first_read() {
+    let cfg = config(1883);
+    let previous = BTreeMap::from([(
+        "homeassistant/sensor/test_farm_6f6e65_state/config".into(),
+        String::new(),
+    )]);
+    let current = current_messages(&cfg, &Snapshot::default(), &previous);
+    assert_eq!(current["test_farm/printer/6f6e65/availability"], "offline");
+    // Keep it offline on later publications too, without restoring retired sensors.
+    let next = current_messages(&cfg, &Snapshot::default(), &current);
+    assert_eq!(next, current);
+    assert!(!next.contains_key("homeassistant/sensor/test_farm_6f6e65_state/config"));
+}
+
+#[test]
+fn mqtt_keeps_the_original_manifest_when_all_backup_names_are_taken() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("mqtt-discovery.json");
+    std::fs::write(&path, b"damage").unwrap();
+    for n in 0..100 {
+        std::fs::write(
+            path.with_extension(format!("damaged-{n}.json")),
+            b"older damage",
+        )
+        .unwrap();
+    }
+    let (topics, writable) = load_manifest(Some(path.clone()), "test_farm");
+    assert!(topics.is_empty());
+    assert!(!writable);
+    assert_eq!(std::fs::read(&path).unwrap(), b"damage");
+    assert_eq!(
+        std::fs::read(path.with_extension("damaged-99.json")).unwrap(),
+        b"older damage"
+    );
+}
+
+#[tokio::test]
+async fn mqtt_notification_observations_never_claim_shared_bed_clearance() {
+    let readings = Readings::default();
+    let mut report = printer("one", "idle");
+    report.needs_clearing = Some(false);
+    readings.observe_raw(&report);
+    let snapshot = Snapshot {
+        printers: readings.snapshot(),
+        ..Default::default()
+    };
+    let current = messages(&config(1883), &snapshot);
+    let status: Value = serde_json::from_str(&current["test_farm/printer/6f6e65/status"]).unwrap();
+    assert!(status["needs_clearing"].is_null());
+    assert_eq!(current["test_farm/printer/6f6e65/availability"], "online");
 }

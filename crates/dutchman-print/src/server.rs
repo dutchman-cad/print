@@ -260,11 +260,12 @@ pub fn router_with_shutdown(
         let interval = config
             .clearance_interval
             .clamp(Duration::from_secs(2), Duration::from_secs(30));
-        crate::notify::start(
+        crate::notify::start_observed(
             settings,
             config.storage.data_dir.clone(),
             &backend,
             interval,
+            safety.telemetry.clone(),
         );
     }
     let confirmations =

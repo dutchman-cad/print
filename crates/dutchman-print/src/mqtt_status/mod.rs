@@ -142,11 +142,90 @@ fn read(path: &std::path::Path, cap: usize) -> std::io::Result<Vec<u8>> {
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
-    pub printers: Vec<crate::backend::Printer>,
+    pub printers: Vec<Reading>,
     pub queue_length: usize,
     pub last_ended: Value,
 }
+/// Last successful observation, with a monotonic age independent of clock changes.
+#[derive(Clone)]
+pub struct Reading {
+    pub printer: crate::backend::Printer,
+    read_at: Option<tokio::time::Instant>,
+    unix_seconds: Option<u64>,
+}
+impl Reading {
+    fn available(&self) -> bool {
+        self.read_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+    }
+    fn new(printer: crate::backend::Printer) -> Self {
+        let good = !matches!(printer.state, crate::backend::PrinterState::Offline);
+        Self {
+            printer,
+            read_at: good.then(tokio::time::Instant::now),
+            unix_seconds: good.then(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs()
+            }),
+        }
+    }
+}
+/// Observations only: this never reads a backend or grants permission for an action.
+#[derive(Default)]
+pub(crate) struct Readings(std::sync::Mutex<BTreeMap<String, Reading>>);
+impl Readings {
+    pub(crate) fn observe_raw(&self, printer: &crate::backend::Printer) {
+        // Notification polling must not extend a bed acknowledgement. It can supply
+        // measurements, but cannot say whether the shared safety policy needs clearing.
+        let mut printer = printer.clone();
+        printer.needs_clearing = None;
+        printer.needs_clearing_reason = None;
+        self.observe(&printer);
+    }
+    pub(crate) fn observe(&self, printer: &crate::backend::Printer) {
+        let mut readings = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if (readings.len() < 64 || readings.contains_key(&printer.id))
+            && printer.id.len() <= 256
+            && printer.name.len() <= 256
+        {
+            let reading = Reading::new(printer.clone());
+            if reading.read_at.is_some() || !readings.contains_key(&printer.id) {
+                readings.insert(printer.id.clone(), reading);
+            }
+        }
+    }
+    pub(crate) fn needs_refresh(&self) -> bool {
+        let readings = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        readings.is_empty() || readings.values().any(|reading| !reading.available())
+    }
+    pub(crate) fn snapshot(&self) -> Vec<Reading> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+fn timestamp(seconds: u64) -> Option<String> {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
+        .and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+}
 const FIELDS: &[(&str, Option<&str>)] = &[
+    ("last_read_at", None),
     ("state", None),
     ("detail", None),
     ("progress", Some("%")),
@@ -199,29 +278,32 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
             );
         }
     }
-    for printer in snapshot.printers.iter().take(64) {
+    for reading in snapshot.printers.iter().take(64) {
+        let printer = &reading.printer;
         if printer.id.len() > 256 || printer.name.len() > 256 {
             continue;
         }
         let key = id(&printer.id);
         let mut value = json!({"state": printer.state, "detail": printer.detail, "progress": printer.progress.map(|p| p * 100.0), "seconds_left": printer.seconds_left, "job_name": printer.job_name.as_deref().and_then(|name| name.rsplit(['/', '\\']).next()), "nozzle_temperature": printer.nozzle_temperature, "bed_temperature": printer.bed_temperature, "needs_clearing": printer.needs_clearing});
-        // Unix seconds, rounded to the publication cadence to avoid updates every clock tick.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            / 2
-            * 2;
+        // A retained estimate must not move forward while the printer is unreadable.
+        if let Some(at) = reading.unix_seconds.and_then(timestamp) {
+            set(&mut value, "last_read_at", json!(at));
+        }
         let expected_end = printer
             .seconds_left
-            .and_then(|s| now.checked_add(s))
-            .and_then(|s| i64::try_from(s).ok())
-            .and_then(|s| time::OffsetDateTime::from_unix_timestamp(s).ok())
-            .and_then(|t| {
-                t.format(&time::format_description::well_known::Rfc3339)
-                    .ok()
-            })
+            .and_then(|s| reading.unix_seconds?.checked_add(s))
+            .and_then(timestamp)
             .map_or(Value::Null, Value::from);
+        let availability = format!("{base}/printer/{key}/availability");
+        out.insert(
+            availability.clone(),
+            if reading.available() {
+                "online"
+            } else {
+                "offline"
+            }
+            .into(),
+        );
         set(&mut value, "expected_end", expected_end);
         let topic = format!("{base}/printer/{key}/status");
         let payload = value.to_string();
@@ -232,8 +314,8 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
         if config.discovery {
             for (field, unit) in FIELDS {
                 let unique = format!("{base}_{key}_{field}");
-                let mut discovery = json!({"name": field, "unique_id": unique, "state_topic": topic, "value_template": format!("{{{{ value_json.{field} }}}}"), "availability_topic": format!("{base}/availability"), "device": {"identifiers": [format!("{base}_{key}")], "name": printer.name, "manufacturer": "Dutchman Print"}});
-                if *field == "expected_end" {
+                let mut discovery = json!({"name": field, "unique_id": unique, "state_topic": topic, "value_template": format!("{{{{ value_json.{field} }}}}"), "availability": [{"topic": format!("{base}/availability")}, {"topic": availability}], "availability_mode": "all", "device": {"identifiers": [format!("{base}_{key}")], "name": printer.name, "manufacturer": "Dutchman Print"}});
+                if matches!(*field, "expected_end" | "last_read_at") {
                     set(&mut discovery, "device_class", json!("timestamp"));
                 }
                 if let Some(unit) = unit {
@@ -249,16 +331,51 @@ fn messages(config: &Config, snapshot: &Snapshot) -> BTreeMap<String, String> {
     out
 }
 
+fn current_messages(
+    config: &Config,
+    snapshot: &Snapshot,
+    previous: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut current = messages(config, snapshot);
+    let discovery_prefix = format!("homeassistant/sensor/{}_", config.topic_prefix);
+    let printer_prefix = format!("{}/printer/", config.topic_prefix);
+    for topic in previous.keys() {
+        let retired = if topic.starts_with(&printer_prefix) && topic.ends_with("/availability") {
+            Some(topic.clone())
+        } else {
+            topic
+                .strip_prefix(&discovery_prefix)
+                .and_then(|t| t.strip_suffix("_state/config"))
+                .filter(|key| key.len() <= 512 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(|key| format!("{printer_prefix}{key}/availability"))
+        };
+        if let Some(topic) = retired {
+            current.entry(topic).or_insert_with(|| "offline".into());
+        }
+    }
+    current
+}
+
 /// A single latest-value slot; the broker never backpressures a caller.
 pub fn start(config: Config) -> watch::Sender<Snapshot> {
     start_saved(config, None)
 }
 pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::Sender<Snapshot> {
+    spawn(config, manifest).0
+}
+fn spawn(
+    config: Config,
+    manifest: Option<PathBuf>,
+) -> (watch::Sender<Snapshot>, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = watch::channel(Snapshot::default());
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         if rx.changed().await.is_err() {
             return;
         }
+        let saved = manifest.clone();
+        let owned_prefix = config.topic_prefix.clone();
+        let loaded = tokio::task::spawn_blocking(move || load_manifest(saved, &owned_prefix)).await;
+        let (mut previous, writable) = loaded.unwrap_or_default();
         let mut delay = 1;
         while rx.has_changed().is_ok() {
             // File reads and TLS setup never run on an action's executor thread.
@@ -269,12 +386,6 @@ pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::S
                 return;
             };
             let (client, mut events) = AsyncClient::new(options, 8);
-            let saved = manifest.clone();
-            let owned_prefix = config.topic_prefix.clone();
-            let mut previous =
-                tokio::task::spawn_blocking(move || load_manifest(saved, &owned_prefix))
-                    .await
-                    .unwrap_or_default();
             let mut tick = tokio::time::interval_at(
                 tokio::time::Instant::now() + Duration::from_secs(2),
                 Duration::from_secs(2),
@@ -290,7 +401,7 @@ pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::S
                         Err(_) => break,
                     },
                     _ = tick.tick(), if connected => {
-                        let current = messages(&config, &rx.borrow_and_update());
+                        let current = current_messages(&config, &rx.borrow_and_update(), &previous);
                         let mut pending = Vec::new();
                         for (topic, payload) in &current { if previous.get(topic) != Some(payload) { pending.push((topic.clone(), payload.clone())); } }
                         for topic in previous.keys() { if !current.contains_key(topic) { pending.push((topic.clone(), String::new())); } }
@@ -305,6 +416,7 @@ pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::S
                         let deadline = tokio::time::sleep(Duration::from_secs(10));
                         tokio::pin!(deadline);
                         let sent = loop { tokio::select! {
+                            changed = rx.changed() => { if changed.is_err() { return; } },
                             result = &mut sending => break result.is_ok(),
                             event = events.poll() => { match event { Ok(Event::Incoming(Incoming::PubAck(_))) => acknowledgements += 1, Err(_) => break false, _ => {} } },
                             _ = &mut deadline => break false,
@@ -312,12 +424,13 @@ pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::S
                         if !sent { break; }
                         while acknowledgements < expected_acks {
                             tokio::select! {
+                                changed = rx.changed() => { if changed.is_err() { return; } },
                                 event = events.poll() => match event { Ok(Event::Incoming(Incoming::PubAck(_))) => acknowledgements += 1, Err(_) => break, _ => {} },
                                 _ = &mut deadline => break,
                             }
                         }
                         if acknowledgements != expected_acks { break; }
-                        if previous != current {
+                        if writable && previous.keys().filter(|t| t.starts_with("homeassistant/")).ne(current.keys().filter(|t| t.starts_with("homeassistant/"))) {
                             let saved = manifest.clone();
                             let topics: Vec<_> = current.keys().filter(|t| t.starts_with("homeassistant/")).cloned().collect();
                             let _ = tokio::task::spawn_blocking(move || save_manifest(saved, topics)).await;
@@ -327,11 +440,14 @@ pub(crate) fn start_saved(config: Config, manifest: Option<PathBuf>) -> watch::S
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+            tokio::select! {
+                _ = async { while rx.changed().await.is_ok() {} } => return,
+                _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
+            }
             delay = (delay * 2).min(60);
         }
     });
-    tx
+    (tx, task)
 }
 
 #[derive(clap::Args)]
@@ -371,25 +487,44 @@ pub async fn check(config: Config) -> Result<(), String> {
         })?
 }
 
-fn load_manifest(path: Option<PathBuf>, prefix: &str) -> BTreeMap<String, String> {
+fn load_manifest(path: Option<PathBuf>, prefix: &str) -> (BTreeMap<String, String>, bool) {
     let Some(path) = path else {
-        return BTreeMap::new();
+        return (BTreeMap::new(), true);
     };
-    let parsed = read(&path, 1 << 20)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-        .unwrap_or_default();
-    parsed
-        .into_iter()
-        .take(1024)
-        .filter(|t| {
-            t.len() <= 1024
-                && t.starts_with(&format!("homeassistant/sensor/{prefix}_"))
-                && t.ends_with("/config")
-                && !t.contains(['#', '+'])
-        })
-        .map(|t| (t, String::new()))
-        .collect()
+    let parsed = match read(&path, 1 << 20) {
+        Ok(bytes) => serde_json::from_slice::<Vec<String>>(&bytes)
+            .ok()
+            .filter(|topics| topics.len() <= 1024),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    };
+    let Some(parsed) = parsed else {
+        // Hard-link creation never overwrites a previous backup. Keep the original until
+        // a later private save replaces it; both names still refer to the damaged bytes.
+        let kept = (0..100).any(|n| {
+            let backup = path.with_extension(format!("damaged-{n}.json"));
+            std::fs::hard_link(&path, backup).is_ok()
+        });
+        if kept {
+            log_line!("Cannot read mqtt-discovery.json. Kept a damaged copy beside it; check retained discovery topics at the broker.");
+        } else {
+            log_line!("Cannot read mqtt-discovery.json or keep a damaged copy. The original will not be replaced; check the private data folder and retained discovery topics at the broker.");
+        }
+        return (BTreeMap::new(), kept);
+    };
+    (
+        parsed
+            .into_iter()
+            .filter(|t| {
+                t.len() <= 1024
+                    && t.starts_with(&format!("homeassistant/sensor/{prefix}_"))
+                    && t.ends_with("/config")
+                    && !t.contains(['#', '+'])
+            })
+            .map(|t| (t, String::new()))
+            .collect(),
+        true,
+    )
 }
 fn save_manifest(path: Option<PathBuf>, topics: Vec<String>) {
     let Some(path) = path else {
@@ -405,3 +540,27 @@ fn save_manifest(path: Option<PathBuf>, topics: Vec<String>) {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+fn history_counts() -> &'static std::sync::Mutex<BTreeMap<PathBuf, usize>> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<BTreeMap<PathBuf, usize>>> =
+        std::sync::OnceLock::new();
+    COUNTS.get_or_init(Default::default)
+}
+#[cfg(test)]
+pub(crate) fn count_history_read(root: &std::path::Path) {
+    *history_counts()
+        .lock()
+        .unwrap()
+        .entry(root.to_owned())
+        .or_default() += 1;
+}
+#[cfg(test)]
+pub(crate) fn history_read_count(root: &std::path::Path) -> usize {
+    history_counts()
+        .lock()
+        .unwrap()
+        .get(root)
+        .copied()
+        .unwrap_or_default()
+}

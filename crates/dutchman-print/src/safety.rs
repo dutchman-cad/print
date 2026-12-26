@@ -71,6 +71,7 @@ enum HistoryTask {
 #[derive(Clone)]
 pub struct Safety {
     inner: Arc<dyn Backend>,
+    pub(crate) telemetry: Arc<crate::mqtt_status::Readings>,
     state: Arc<Mutex<State>>,
     stops: Arc<Mutex<HashMap<String, usize>>>,
     checkpoint_reviews: Arc<std::sync::Mutex<Option<HashMap<String, Review>>>>,
@@ -411,6 +412,7 @@ impl Safety {
     pub fn new(inner: Arc<dyn Backend>) -> Self {
         Self {
             inner,
+            telemetry: Arc::default(),
             state: Arc::new(Mutex::new(State::default())),
             stops: Arc::new(Mutex::new(HashMap::new())),
             checkpoint_reviews: Arc::default(),
@@ -1097,6 +1099,7 @@ impl Safety {
                 .needs_clearing
                 .filter(|_| printer.state == PrinterState::Idle);
             state.note_bed(&printer.id, bed);
+            self.telemetry.observe(printer);
         }
     }
     /// Which printers need a bed check (`true`) or can take a job (`false`), as last seen and in
