@@ -8,6 +8,9 @@ mod orca;
 pub mod output;
 mod pair;
 mod parents;
+#[path = "results/pieces.rs"]
+mod result_piece_count;
+pub(crate) use result_piece_count::read as result_pieces;
 mod parts;
 mod placement;
 mod plates;

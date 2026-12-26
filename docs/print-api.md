@@ -2084,3 +2084,114 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+## Human print results
+
+These additive v1 routes record a person's inspection of a resolved, ended execution.
+They send no printer command and never change history outcomes, queue membership or bed
+clearance. They inherit the other API routes' Basic login, no-store responses, request
+handling limits, own-host checks and write-origin checks. POST requires JSON (not a form),
+is capped at 4096 bytes, and rejects unknown request fields. A result is not a machine
+action and needs no machine confirmation. These routes do not run expiry or cleanup.
+
+| Method and path | Request | Success |
+|---|---|---|
+| `GET /api/v1/results` | Optional `printer`, `since`, `limit` query fields | 200, unjudged prints response |
+| `GET /api/v1/results/summary` | Optional `printer`, `since` query fields; no limit | 200, quality summary |
+| `GET /api/v1/results/{job}` | No body | 200, history record and all answers for its execution |
+| `POST /api/v1/results/{job}` | Judgment JSON below | 201, saved answer |
+
+`printer` matches the exact id; `since` is inclusive RFC 3339 end time. Encode `+` as
+`%2B`. List is newest end time first; `limit` is 1–10,000, default 100. Invalid queries
+or judgments are refused (400 for malformed queries/JSON, 422 for mismatched JSON types,
+409 for invalid values). A job without an ended record, without a recorded start, or
+with an unresolved outcome returns 409 with advice to wait and reconcile. Only `done`,
+`failed`, `stopped` and `cancelled` executions with a start can be judged. Existing
+history retention still applies. A job id selects its newest history execution; stored
+answers match printer id, job id and exact start time together.
+
+### Result judgment request fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `verdict` | string | Required: `good` or `bad` |
+| `count` | integer | Optional number of good pieces, 0–100000, no more than the known plate count |
+| `reason` | string | Optional for bad: `didnt_stick`, `warped`, `layer_shift`, `stringing`, `wrong_size`, `poor_surface`, `nozzle_clog`, `ran_out_of_filament`, `damaged_while_removing`, `other` |
+| `note` | string | Optional plain text, at most 1024 UTF-8 bytes, no control characters |
+
+A good verdict means every piece is good; a reason or a partial count is refused.
+Bad with a count equal to a known plate count is refused. Without `count`, good uses the
+known plate count, otherwise leaves count unknown; bad uses zero. Unknown fields in
+saved lines are ignored, allowing future additions. POST always appends, including
+corrections. No idempotent retry is implied; a lost reply can be checked with GET.
+
+### Result answer fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `printer` | string | Printer id of the history record |
+| `job_id` | string | Job id of the history record |
+| `started_at` | string | Exact execution start time from history |
+| `recorded_at` | string | Time this answer was saved, UTC RFC 3339 |
+| `verdict` | string | `good` or `bad` |
+| `count` | integer | Optional good-piece count; absent when unknown |
+| `reason` | string | Optional reason code from the request table |
+| `note` | string | Optional person's note |
+| `pieces` | integer | Optional known total plate count; absent when unknown |
+| `filament_preset` | string | Optional chosen filament preset; absent when unknown |
+
+### Unjudged prints response fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `prints` | array of history records | Matching resolved prints without any readable answer |
+| `warning` | string | Optional results-file damage or capacity warning |
+
+### Result show response fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `history` | object | Matching history record, with its original printer outcome |
+| `answers` | array of result answers | Every readable answer, oldest first; last one counts |
+| `warning` | string | Optional results-file damage or capacity warning |
+
+### Result quality summary fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `total` | object | Quality counts across matching resolved prints |
+| `printers` | object | Printer id to quality counts |
+| `filament_presets` | object | Filament preset to quality counts; `Unknown` when unavailable |
+| `files` | object | Saved file name to quality counts; `Unknown` when unavailable |
+| `warning` | string | Optional results-file damage or capacity warning |
+
+### Result quality counts fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `answered` | integer | Prints with a readable answer; corrections count once |
+| `unanswered` | integer | Resolved prints without an answer |
+| `good_pieces` | integer | Sum of known good-piece counts from newest answers |
+| `bad_pieces` | integer | Known plate count minus good count, when both are known |
+| `unknown_piece_counts` | integer | Answered prints without both counts; totals are incomplete |
+| `reasons` | object | Reason code to number of prints with that newest reason, not pieces |
+
+### Result added to history reports
+
+JSON history records optionally gain `result`, the newest result-answer object. Text
+history appends its description; CSV appends a `result` column containing quoted answer
+JSON only when at least one returned row has an answer (other rows have an empty cell).
+Without any answers, text, JSON and CSV remain byte for byte unchanged. Stored
+`history.jsonl` records never gain this field. The farm page reads the same JSON history
+route and shows the result without adding any write control.
+
+The journal and recovery limits are in [Judge finished parts](print.md#judge-finished-parts).
+A corrupt or partial result line stops parsing there; prior readable answers remain
+available with `warning`, and no later line is trusted. Capacity also adds a warning.
+A save to a damaged/full/unwritable file returns 500. Oversized/unreadable files return
+500 on result reads; history still returns its original records and logs the problem.
+Unknown preparation metadata stays unknown. A quality summary reads up to 50,000 history
+records and 10,000 answers with byte and line caps and no machine or history-write lock.
+It counts only retained resolved prints, with no inferred success percentage. At most
+two result disk readers run concurrently; a busy reader returns 409 and can be retried.
+Stop, Cancel, history saves and service startup never read the results journal.

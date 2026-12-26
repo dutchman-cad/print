@@ -3986,3 +3986,72 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+## Judge finished parts
+
+The printer's `done` outcome means it finished, not that the parts are good.
+Use `result` against the running service to record what you inspected:
+
+```sh
+dutchman-print result JOB_ID good
+dutchman-print result JOB_ID bad --count 2 --reason layer-shift --note 'Two pieces shifted near the top'
+dutchman-print result list --printer workbench --since 2026-10-01T00:00:00Z --limit 20
+dutchman-print result show JOB_ID
+dutchman-print result summary --printer workbench
+```
+
+`result JOB_ID good` says every piece is good. `result JOB_ID bad` says the plate has
+bad pieces; `--count` is the number of good pieces, and defaults to zero for bad.
+A known plate count limits `--count`. A partial plate uses `bad`; `good` requires
+all the pieces when their count is known. When the piece count is not known, a good
+answer without `--count` does not invent a number. Piece counts are limited to 100,000.
+The prepared file's part metadata supplies the plate count when available; it is
+left unknown for files without usable counts. Per-plate G-code metadata is used
+for archives; a whole-archive count is used only when it has one plate.
+
+`--reason` accepts `didnt-stick` (didn't stick), `warped`, `layer-shift`, `stringing`,
+`wrong-size`, `poor-surface`, `nozzle-clog`, `ran-out-of-filament`,
+`damaged-while-removing`, or `other`. A reason is optional for bad and refused for good.
+`--note` allows at most 1024 UTF-8 bytes with no control characters, including tabs
+and line breaks. Notes are private saved text visible to people who can read the service.
+
+Only a print with a recorded start and a resolved ended history record (`done`, `failed`,
+`stopped`, or `cancelled`) can be judged. A stopped print may have good pieces.
+For a still-running, unknown or unresolved job, wait and read its status to reconcile it.
+A result sends no printer command, repeats no Start, and changes no outcome, queue
+entry, bed check, or printer state.
+
+`result list` lists resolved prints without an answer, newest first. It accepts
+`--printer`, `--since` (inclusive RFC 3339 time), and `--limit` (1–10,000, default 100).
+Correct a judgment by running `result JOB_ID good` or `result JOB_ID bad` again.
+The newest answer counts; `result show JOB_ID` lists every saved answer oldest first.
+`result summary` counts good and bad pieces, reasons, unanswered prints and answers
+with unknown piece counts, for the farm and by printer, filament preset and file name.
+It accepts `--printer` and `--since`, but no limit. Reasons count prints, not pieces.
+Unknown plate counts leave bad-piece totals incomplete; unanswered prints are never
+assumed good. Unknown filament presets are grouped as `Unknown`. Files are grouped
+by saved name, not by their contents. No percentage is inferred from a few answers.
+
+All `result` commands accept `--server`, `--user`, and `--json`, with the same defaults
+and `DUTCHMAN_PRINT_PASSWORD` login as queue commands. They use the service rather
+than opening printer connections. `history` adds a result only when it has one, in text,
+JSON and CSV; the farm page shows it in its last history entries and stays read only.
+`history --summary` still describes printer outcomes; use `result summary` for quality.
+
+Answers live in private `results.jsonl` in the service's data folder, separately from
+`history.jsonl`. Corrections append lines without rewriting earlier answers.
+The journal allows 10,000 answers (including corrections), 32 MiB, and 4096 bytes per
+line. Preparation metadata lives separately in `result-context.jsonl`; it contains only
+the job id, known piece count and chosen filament preset, not file contents or credentials.
+It has a 32 MiB size limit, 4096-byte lines and a 50,000-record read limit. It is kept
+past job-file expiry so unanswered prints can still be grouped by preset. For already
+sliced files, the filament preset is unknown. Missing older metadata stays unknown.
+
+If results are damaged or full, readable earlier answers remain visible with a warning,
+and saving another answer is refused. Even a damaged last line is preserved for recovery;
+back up the file and restore a valid journal with available space. Result problems never
+stop the service, history saves, Stop or Cancel. History display remains available if
+results cannot be read, with the problem logged. Result queries read capped snapshots
+without taking machine, queue, state-write or history-write locks. They accept at most
+50,000 history records and two concurrent disk reads; another reader gets a busy reply
+and can try again. The history journal's existing retention policy is unchanged.

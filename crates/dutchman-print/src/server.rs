@@ -315,6 +315,14 @@ pub fn router_with_shutdown(
         .route("/api/v1/queue/{id}/dispatch", post(queue::dispatch))
         .route("/api/v1/printers", get(printers))
         .route("/api/v1/printers/{id}/check", get(checklist))
+        .route("/api/v1/results", get(result_routes::list))
+        .route("/api/v1/results/summary", get(result_routes::summary))
+        .route(
+            "/api/v1/results/{job}",
+            get(result_routes::show)
+                .post(result_routes::save)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -468,7 +476,9 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         }
         // Expiry can forget a job and delete its staged printer file. Reads must
         // leave that work to the periodic worker or an explicit mutation.
-        if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        if !matches!(*request.method(), Method::GET | Method::HEAD)
+            && !request.uri().path().starts_with("/api/v1/results")
+        {
             if let Err(problem) = expire(app).await {
                 return problem.into_response();
             }
@@ -1469,9 +1479,10 @@ async fn history(
     let records = crate::history::query(&app.config.storage.data_dir, &filter)
         .await
         .map_err(backend_error)?;
+    let records = crate::results::decorate(&app.config.storage.data_dir, records).await;
     if csv {
         let headers = [(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")];
-        return Ok((headers, crate::history::csv(&records)).into_response());
+        return Ok((headers, crate::results::csv(&records)).into_response());
     }
     Ok(Json(records).into_response())
 }
@@ -1490,6 +1501,9 @@ async fn history_summary(
             .map_err(backend_error)?,
     ))
 }
+
+#[path = "results/routes.rs"]
+mod result_routes;
 
 #[path = "job_folders.rs"]
 mod job_folders;

@@ -571,3 +571,19 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## Inspect the finished parts
+
+After a print ends, inspect the parts before judging the batch. Record a result with
+`dutchman-print result JOB_ID good`, or use
+`dutchman-print result JOB_ID bad --count 2 --reason warped` when two pieces were good.
+A stopped print may still have usable pieces. A printer reporting done does not make
+its parts good automatically.
+
+Use `dutchman-print result list` for prints still waiting for inspection and
+`dutchman-print result summary` for quality counts, including prints with no answer.
+To correct an answer, record another result; `dutchman-print result show JOB_ID`
+keeps the earlier answers visible. Results survive a service restart in their own private
+journal, leave the printer's history outcome and bed checks alone, and appear alongside
+the last history entries on the read-only farm page. The [result guide](print.md#judge-finished-parts)
+explains piece counts, reasons, filters, login, unknowns and damaged-file recovery.

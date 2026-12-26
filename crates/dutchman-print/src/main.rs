@@ -65,6 +65,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Judge a finished print, or list, show and summarize judgments.
+    Result(dutchman_print::results::cli::Flags),
     /// List persistent finished-job and bed-clear history.
     History {
         #[command(flatten)]
@@ -388,7 +390,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "check" | "config-check" | "find" | "history" | "printers" | "profiles"
-                | "fingerprint" | "queue",
+                | "fingerprint" | "queue" | "result",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -407,6 +409,9 @@ async fn run(args: Args) -> Result<(), CliError> {
             print!("{}", report.text());
         }
         return Ok(());
+    }
+    if let Command::Result(flags) = args.command {
+        return result_cli::run(flags).await;
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
@@ -833,13 +838,14 @@ async fn command(
                     let summary = dutchman_print::history::summary(data, &filter).await?;
                     if json { output(&summary).map_err(dutchman_print::backend::Error::Failed)?; } else { println!("{}", terminal_text(&summary.table())); }
                 } else {
-                let records = dutchman_print::history::query(data, &filter).await?;
+                let records = dutchman_print::results::decorate(data, dutchman_print::history::query(data, &filter).await?).await;
                 if csv {
-                    print!("{}", dutchman_print::history::csv(&records));
+                    print!("{}", dutchman_print::results::csv(&records));
                 } else if json { output(&records).map_err(dutchman_print::backend::Error::Failed)?; } else {
-                    for record in records {
-                        println!("{}", terminal_line(&format!("{} {} {} {}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
-                            record.job_name.as_deref().unwrap_or("Bed clear"))));
+                    for row in records {
+                        let record = row.record;
+                        println!("{}", terminal_line(&format!("{} {} {} {}{}", record.ended_at, record.printer, dutchman_print::history::outcome_label(&record.outcome),
+                            record.job_name.as_deref().unwrap_or("Bed clear"), row.result.as_ref().map_or(String::new(), |r| format!("; result: {}", r.text())))));
                     }
                 }
                 }
@@ -989,6 +995,7 @@ async fn command(
             Command::Init(_)
             | Command::Find(_)
             | Command::ConfigCheck { .. }
+            | Command::Result(_)
             | Command::Queue(_)
             | Command::Jobs(_)
             | Command::Printers { .. }
@@ -1813,6 +1820,7 @@ mod tests {
 }
 
 mod queue_cli;
+mod result_cli;
 
 #[cfg(test)]
 #[path = "../tests/helpers/docs_examples.rs"]

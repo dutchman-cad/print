@@ -1292,7 +1292,22 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
+            let filament = options.filament_profile.clone().or_else(|| {
+                self.inner
+                    .queue_profile(printer)
+                    .and_then(|(_, o)| o.filament_profile)
+            });
             let estimate = self.inner.prepare(id, path, printer, options).await?;
+            if let Some(root) = &self.history_root {
+                crate::results::context::prepared(
+                    root,
+                    id,
+                    filament,
+                    estimate.sliced,
+                    self.inner.as_ref(),
+                )
+                .await;
+            }
             let record = if self.history_root.is_some() {
                 let record = async {
                     let name = crate::history::label(&self.inner.job(id).await?.name);

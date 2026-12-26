@@ -62,6 +62,7 @@ mod progress;
 mod proxy;
 pub mod prusalink;
 pub mod repetier;
+pub mod results;
 pub mod safety;
 #[doc(hidden)]
 pub mod save_health;

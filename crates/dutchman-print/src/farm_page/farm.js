@@ -231,10 +231,18 @@ function historyRow(record, printers, now, locale) {
   const printer = printers.find((candidate) => candidate.id === record.printer);
   const file = text(record.job_name) || text(record.file_name);
   const words = outcomeWords(record.outcome);
+  const result = record.result;
+  const main = file ? [{ name: file }, `: ${words}`] : [words];
+  if (result && (result.verdict === "good" || result.verdict === "bad")) {
+    main.push(`; result: ${result.verdict}`);
+    if (Number.isInteger(result.count) && result.count >= 0) main.push(`, ${result.count} good pieces`);
+    if (text(result.reason)) main.push(", ", { name: text(result.reason).replaceAll("_", " ") });
+    if (text(result.note)) main.push(": ", { name: text(result.note) });
+  }
   const ended = typeof record.ended_at === "string" ? clock(Date.parse(record.ended_at), now, locale) : null;
   const took = duration(record.duration_seconds);
   return [
-    { part: "main", pieces: file ? [{ name: file }, `: ${words}`] : [words] },
+    { part: "main", pieces: main },
     {
       part: "quiet",
       pieces: [

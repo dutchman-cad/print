@@ -304,6 +304,10 @@ pub trait Backend: Send + Sync {
     fn sliced_fit(&self, _files: &str, _printer: &str) -> Option<Result<(), String>> {
         None
     }
+    /// Known number of pieces in the prepared plate; reads local metadata only.
+    fn result_pieces<'a>(&'a self, _id: &'a str) -> Reply<'a, Option<u32>> {
+        Box::pin(async { Ok(None) })
+    }
     fn printer_kind(&self, _printer: &str) -> &str {
         "simulated"
     }

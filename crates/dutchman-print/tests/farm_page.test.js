@@ -439,3 +439,13 @@ test("an empty farm and a long queue are shown calmly", async (t) => {
   assert.equal(view.requests.filter((request) => request.url.includes("/jobs/")).length, 10);
   assert.deepEqual(view.waits(), [30000]);
 });
+
+test("history shows the newest human result without changing the printer outcome", () => {
+  const note = '<img src=x onerror="alert(1)">';
+  const row = page.historyRow({ printer: "mini", job_name: "Bracket", outcome: "done", result: {
+    verdict: "bad", count: 2, reason: "layer_shift", note,
+  } }, [], NOW, "en-GB");
+  assert.equal(say(row[0].pieces), `Bracket: Done; result: bad, 2 good pieces, layer shift: ${note}`);
+  assert.ok(row[0].pieces.some((piece) => piece.name === note));
+  assert.ok(row[0].pieces.every((piece) => typeof piece !== "string" || !piece.includes("<")));
+});
