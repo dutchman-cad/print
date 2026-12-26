@@ -60,8 +60,8 @@ struct Review {
 
 #[derive(Clone)]
 enum HistoryTask {
-    Job(Job, Option<&'static str>),
-    Clear(crate::history::Record),
+    Job(Box<Job>, Option<&'static str>),
+    Clear(Box<crate::history::Record>),
     /// The jobs a Stop ended, and whether the printer took it.
     Stop(Vec<String>, bool),
     Poll(bool, Vec<crate::history::Record>),
@@ -462,6 +462,13 @@ impl Safety {
         if matches!(task, HistoryTask::Poll(..)) {
             return;
         }
+        // Progress comes again with the next read, and must never replace a finished print here.
+        if matches!(&task, HistoryTask::Job(job, _) if !matches!(
+            job.state,
+            JobState::Done | JobState::Cancelled | JobState::Failed | JobState::Ended
+        )) {
+            return;
+        }
         let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = retry.iter_mut().find(|existing| match (&task, existing) {
             (HistoryTask::Job(job, _), HistoryTask::Job(old, _)) => job.id == old.id,
@@ -598,7 +605,7 @@ impl Safety {
             JobState::Done | JobState::Cancelled | JobState::Failed | JobState::Ended
         ) || (job.progress.is_some() && self.inner.cost_settings(&job.printer).is_some())
         {
-            self.queue_history(HistoryTask::Job(job.clone(), None));
+            self.queue_history(HistoryTask::Job(Box::new(job.clone()), None));
         }
     }
     pub async fn poll_history_best_effort(&self, restarting: bool) {
@@ -1293,7 +1300,7 @@ impl Backend for Safety {
                 .insert(id.into(), (self.clock.now(), self.clock.now()));
             self.checkpoint(&state).await?;
             drop(state);
-            self.queue_history(HistoryTask::Clear(crate::history::Record {
+            self.queue_history(HistoryTask::Clear(Box::new(crate::history::Record {
                 cost: None,
                 printer: id.into(),
                 printer_kind: self.inner.printer_kind(id).into(),
@@ -1307,7 +1314,7 @@ impl Backend for Safety {
                 ended_at: crate::history::now(),
                 duration_seconds: None,
                 estimate: None,
-            }));
+            })));
             Ok(())
         })
     }
@@ -3302,7 +3309,7 @@ mod tests {
         clear.job_id = None;
         clear.outcome = "bed_clear".into();
         clear.ended_at = crate::history::now();
-        safety.queue_history(HistoryTask::Clear(clear));
+        safety.queue_history(HistoryTask::Clear(Box::new(clear)));
         drop(permits);
         safety.poll_history(false).await.unwrap();
         safety.flush_history().await;
@@ -3355,7 +3362,7 @@ mod tests {
             .acquire_many_owned(64)
             .await
             .unwrap();
-        safety.queue_history(HistoryTask::Clear(record));
+        safety.queue_history(HistoryTask::Clear(Box::new(record)));
         assert!(!dir.path().join("history.jsonl").exists());
         drop(permit);
         safety.flush_history().await;
