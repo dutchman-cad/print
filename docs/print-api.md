@@ -2112,5 +2112,5 @@ The retained per-printer `availability` topic is `offline` until the first good 
 after 60 seconds without one, then `online` at the next good read. Changes appear on the
 next publication; broker delays can delay delivery. Discovery requires both this topic
 and the farm's existing last-will availability topic. Last observed values stay retained while unavailable. The MQTT feed
-shares service reads, with at most one startup read and at most one refresh per minute when a
+shares service reads, with at most one startup read and at most four refreshes a minute when a
 printer lacks a current reading. History contents are reread only after a file change.
