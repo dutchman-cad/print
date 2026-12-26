@@ -2084,3 +2084,32 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+## Local backup and restore
+
+`backup create`, `backup check`, and `backup restore` are local commands, with no HTTP
+routes. See [Back up](print.md#back-up) for container limits and config redaction.
+Restoring a data folder counts as a service restart: bed clearance is lost, confirmations
+must be issued again, and queue `attempted` marks remain. Restoring never sends Start,
+Stop, or another printer action. Clients must reconcile tracked jobs using fresh status.
+
+The local `backup check --json` report has the following fields. These are not additions
+to job API v1 responses.
+
+| Field | Meaning |
+|---|---|
+| `format_version` | Backup container version, currently 1 |
+| `print_version` | Print version that created the backup |
+| `created_at` | UTC RFC 3339 creation time |
+| `source_data_dir` | Original data-folder path for relocating saved local job paths |
+| `files` | Array of index entries: relative `name`, byte `size`, SHA-256 `hash`, and `kind` |
+| `reenter` | Config setting names that must be entered again; no credential values |
+| `jobs` | Number of tracked service jobs |
+| `queue_entries` | Number of service queue entries |
+| `history_records` | Number of history records |
+| `history_from`, `history_to` | Earliest and latest history end times; omitted when empty |
+
+File kinds are `state`, `job files`, `configuration`, and `unrecognized`. Unknown fields
+in the index are ignored. Absolute paths, traversal, links, duplicate names (including
+case differences), unsupported container versions, oversized payloads, trailing bytes,
+and wrong hashes are refused before restore writes any file.

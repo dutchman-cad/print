@@ -2171,32 +2171,99 @@ Print keeps everything in two places:
 
 ### Back up
 
-1. Stop the service and wait until it has exited; see [Service shutdown](#service-shutdown).
-   Stopping it doesn't stop a print that is running on the printer. Let any other Print command
-   finish too. A copy made while Print runs can mix old and new files.
-2. Copy the config file and the whole data folder.
-3. Copy the slicer profiles, certificates and keys that your config file names, if they are stored
-   somewhere else. A service password set through the environment isn't in the config
-   file or data folder, even if you keep it in `serve.env` or the plist from the
-   [background examples](#run-the-service-in-the-background).
-4. Keep the backup where only you can read it.
+The `backup` command has three subcommands: `create`, `check`, and `restore`.
+Use `backup create`, `backup check`, and `backup restore` to keep the data folder in one
+private file. These commands contact no printer and run no slicer. Choose a backup file
+outside the data folder, with a name that does not already exist:
+
+```sh
+dutchman-print --data-dir "$HOME/print-data" backup create farm.print-backup
+dutchman-print backup check farm.print-backup
+dutchman-print backup check farm.print-backup --json
+```
+
+`backup create` includes queue entries, tracked jobs, history, safety checkpoints,
+confirmation records, Stop receipts, and staged print files, including the files queued jobs
+still need. The active config is excluded from the data copy even when stored inside that folder.
+It includes other regular files too and labels unfamiliar files `unrecognized`
+in the index and check output. It omits operating-system lock files and Print's atomic
+replacement scratch files. It reads the folder without taking printer-action or save locks,
+checks that every file and the file list stayed unchanged, and retries up to three times.
+If the folder keeps changing, stop the service and let other Print commands finish, then
+try again. Stopping the service does not stop a running print on the printer.
+
+`backup check` reads every payload, compares its size and SHA-256 hash, and reports the file
+index, tracked-job and queue counts, and history count and date range. It also checks that queued jobs and their staged files
+are present together. It writes nothing.
+A hash detects damage; it does not prove who made the backup. Keep a trusted copy private.
+
+The config is omitted unless you use `--with-config`:
+
+```sh
+dutchman-print --config config.toml --data-dir "$HOME/print-data" backup create farm-with-config.print-backup --with-config
+```
+
+That option includes `backup-config.toml`, with printer API keys, passwords, access codes,
+endpoint URLs and proxy URLs removed. URLs are omitted entirely so credentials and keys in
+URL paths or query strings cannot survive. Slicer upload keys are removed and upload is
+turned off. Notification programs and arguments are omitted because they may hold secrets.
+Any other value containing a URL is cleared. The command and index list the settings to
+enter again. Review this config before using it; missing credentials can prevent it from
+passing `config-check` until you enter them.
+
+A backup does **not** include printer storage, firmware, the installed slicer, external slicer
+profiles, certificates or keys named by the config, or files outside the data folder. It does
+not include service-manager settings or a password supplied through the environment (even
+if kept in a separate `serve.env` or plist). Copy those separately and keep them private.
+A restored config's paths to external files still need review.
+
+Limits are 8,192 files and folders, 16 path components, 64 MiB per file, 1 GiB total payload,
+and a 4 MiB index. Interpreted JSON records are limited to 16 MiB, 100,000 structural
+tokens and 1 MiB per string to bound memory. Links, special files, and names that cannot be restored portably are
+refused. A backup is written privately beside the destination, then published atomically
+without replacing an existing file. Linux uses a no-replace rename; other systems require hard links for publication.
+On Unix its mode is 600. No compression or new dependencies are used.
+
+The documented container version 1 is eight bytes `DPRINT1\n`, an unsigned little-endian
+64-bit JSON-index length, that many UTF-8 JSON bytes, then each file's raw bytes in index
+order. The index has `format_version`, `print_version`, `created_at`, `source_data_dir`,
+`files` (each with `name`, `size`, SHA-256 `hash`, and `kind`), and `reenter` setting names.
+No padding or trailing bytes are allowed. This is a local command report, not a job API change.
+
+As a manual fallback, stop the service and let other Print commands finish, then copy the
+whole data folder and private config. Copy external profiles and credentials separately.
+Keep both kinds of backup where only you can read them.
 
 ### Move to another computer
 
-1. Make a backup as above. On the old computer, also turn off
-   [automatic starting](#turn-off-automatic-starting). Never let two
-   computers control the same printer.
-2. Install Print and your slicer on the new computer.
-3. Copy the files to the same folder paths if you can, readable only by you. Otherwise, correct the
-   paths in the config file. The command line finds its jobs by the config file's path, so with a new
-   path it starts with an empty job list. If a prepared job can't be used after the move, prepare it
-   again.
-4. Start Print and read the status of each printer.
-5. Look at each bed, then confirm that it is clear. Print asks again after every restart.
+1. Make and check a backup as above. On the old computer, turn off
+   [automatic starting](#turn-off-automatic-starting). Never let two computers control the
+   same printer. Stopping the service leaves a running print running on the printer.
+2. Install Print and your slicer on the new computer. Copy external profiles, certificates,
+   service settings and credentials separately.
+3. Restore into a new or empty folder. A folder with any contents, including a service lock,
+   is refused. `--data-dir` is required (or set `DUTCHMAN_PRINT_DATA`):
 
-A move counts as a restart: Print never sends Start again by itself, and confirmations you asked
-for before the move no longer work. [Run the service in the background](#run-the-service-in-the-background)
-says what else to expect after a restart.
+   ```sh
+   dutchman-print backup restore farm.print-backup --data-dir "$HOME/restored-print-data"
+   ```
+
+   Restore verifies the entire backup before writing any files, then builds the restored
+   folder privately beside its destination. Failure leaves no half-restored data folder.
+   Parent folders must already exist. Saved paths inside the old data folder move to the new
+   folder. External file paths and CLI state names tied to a config path do not move; with a
+   different config path, CLI commands can show an empty job list. Prepare a job again if needed.
+4. If included, review `backup-config.toml` in the restored folder, enter the listed settings
+   again, and copy it to your usual private config location. Otherwise supply your separate
+   config. Correct paths, then start Print using the restored data folder.
+5. Read each printer's status. Look at each bed, then confirm that it is clear.
+
+A restore counts as a restart: Print never sends Start again by itself. Bed acknowledgements
+are gone. A queue entry whose Start might have been sent retains its attempt mark and needs
+reconciliation. Pending Stop confirmations are not sent again, and old confirmations no
+longer work. Tracked running prints remain tracked; restoring does not restart their motors
+or stop them. [Run the service in the background](#run-the-service-in-the-background) explains
+what else to expect after a restart.
 
 ### Go back to an older version
 

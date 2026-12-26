@@ -571,3 +571,13 @@ Angle brackets stand for names, ids, or numbers.
 | `<action> was sent. Cannot keep the job files. Check the private data folder and the printer's status.` | Check the printer before any further action; free disk space and check data folder permissions; never retry Start automatically. |
 | `Cannot write print history. Check the private data folder; printer actions are unaffected.` | Free disk space and check data folder permissions; Stop remains available. |
 | `Another CLI command is using simulated jobs. Wait for it to finish.` | Run the command again when the other one has finished. A `.lock` file left by a crash blocks nothing. |
+
+## Back up and move a farm
+
+Use [`backup create`, `backup check`, and `backup restore`](print.md#back-up) to save and
+restore the queue, tracked jobs, history, safety records and staged print files. A backup
+can be made while the service runs if the saved files stay unchanged during the copy;
+otherwise stop the service and try again. Config inclusion is optional and removes
+credentials. Keep external slicer profiles and service credentials separately. Restore
+into a new or empty data folder, turn off the old service before moving, and check every
+bed again. Restore sends no printer commands and never retries an uncertain Start.

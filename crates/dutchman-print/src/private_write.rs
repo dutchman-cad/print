@@ -64,6 +64,23 @@ impl Pending {
         self.done = true;
     }
 
+    /// Publishes a new target while keeping interruption reporting consistent.
+    pub(crate) fn publish_new(
+        mut self,
+        target: &Path,
+        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut state = state();
+        let result = publish(&self.path, target);
+        if result.is_ok() {
+            state.unfinished = None;
+            state.written = Some(target.to_owned());
+            self.done = true;
+        }
+        drop(state);
+        result
+    }
+
     /// Puts the file in place of `target`.
     pub(crate) fn rename(mut self, target: &Path) -> io::Result<()> {
         let mut state = state();

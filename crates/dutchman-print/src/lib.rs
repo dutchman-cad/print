@@ -29,6 +29,7 @@ macro_rules! log_line {
 }
 
 pub mod backend;
+pub mod backup;
 pub mod bambu;
 mod build_volume;
 pub mod check;
