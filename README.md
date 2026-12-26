@@ -62,7 +62,7 @@ The programs are built on Debian 12 and need glibc 2.36 or newer. Check yours wi
 
 - New enough: Debian 12, Ubuntu 24.04, Fedora 37, RHEL 10, and anything newer.
 - Too old: Debian 11, Ubuntu 22.04, and RHEL 9. Print may stop there with
-  ``version `GLIBC_…' not found``.
+  "version GLIBC_… not found".
 - Alpine and other musl systems have no glibc, so the program does not start.
 
 If your glibc is too old, [build from source](#build-from-source) instead.
