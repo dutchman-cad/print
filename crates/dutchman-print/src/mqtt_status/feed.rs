@@ -47,16 +47,20 @@ impl Latest {
     }
 }
 
+/// Well below the 60 seconds after which a printer counts as unavailable: a reading is at most
+/// two of these old, so a printer that answers stays available also when nobody else reads it.
+const REFRESH: Duration = Duration::from_secs(15);
+
 async fn refresh(backend: std::sync::Weak<crate::safety::Safety>) {
     loop {
         let Some(backend) = backend.upgrade() else {
             return;
         };
-        if backend.telemetry.needs_refresh() {
+        if backend.telemetry.needs_refresh(REFRESH) {
             let _ = tokio::time::timeout(Duration::from_secs(5), backend.printers()).await;
         }
         drop(backend);
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(REFRESH).await;
     }
 }
 
@@ -67,7 +71,7 @@ pub(super) fn start(config: Config, app: &Shared) {
     );
     let weak = Arc::downgrade(app);
     let backend = Arc::downgrade(&app.backend);
-    // One bootstrap read, then at most one idle refresh per minute. Regular service
+    // One bootstrap read, then a refresh only when a reading gets old. Regular service
     // readers keep the cache fresh without any additional printer requests.
     tokio::spawn(refresh(backend));
     tokio::spawn(async move {

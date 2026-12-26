@@ -4043,8 +4043,8 @@ do not treat them as current measurements.
 MQTT reuses good status reads made by the service for other requests, bed checks and
 notifications. Notification reads do not extend a bed acknowledgement; their
 `needs_clearing` is null until the shared safety policy reads status again.
-It adds at most one startup read and, only when any printer has no current reading, at most one
-refresh per minute. It never rereads printers at the two-second publication cadence.
+It adds one read at startup and, only when a printer's last reading is older than 15 seconds,
+at most four a minute. It never rereads printers at the two-second publication cadence.
 History contents are read once at startup and only again when the history file changes;
 the publication timer checks file metadata without opening the history contents.
 

@@ -154,9 +154,12 @@ pub struct Reading {
     unix_seconds: Option<u64>,
 }
 impl Reading {
-    fn available(&self) -> bool {
+    pub(crate) fn available(&self) -> bool {
         self.read_at
             .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+    }
+    fn older_than(&self, age: Duration) -> bool {
+        self.read_at.is_none_or(|at| at.elapsed() >= age)
     }
     fn new(printer: crate::backend::Printer) -> Self {
         let good = !matches!(printer.state, crate::backend::PrinterState::Offline);
@@ -199,12 +202,12 @@ impl Readings {
             }
         }
     }
-    pub(crate) fn needs_refresh(&self) -> bool {
+    pub(crate) fn needs_refresh(&self, age: Duration) -> bool {
         let readings = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        readings.is_empty() || readings.values().any(|reading| !reading.available())
+        readings.is_empty() || readings.values().any(|reading| reading.older_than(age))
     }
     pub(crate) fn snapshot(&self) -> Vec<Reading> {
         self.0

@@ -98,17 +98,22 @@ async fn history_contents_are_read_only_at_startup_or_after_a_file_change() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn mqtt_shares_active_reads_and_caps_idle_refreshes_at_one_per_minute() {
+async fn mqtt_shares_active_reads_and_keeps_a_quiet_printer_available() {
+    async fn settle() {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
     let backend = Arc::new(Counting::default());
     let safety = Arc::new(crate::safety::Safety::new(backend.clone()));
     let worker = tokio::spawn(refresh(Arc::downgrade(&safety)));
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(backend.0.load(Ordering::SeqCst), 1);
-    for expected in 2..=4 {
-        tokio::time::advance(Duration::from_secs(55)).await;
-        if expected == 3 {
+    settle().await;
+    let mut expected = 1;
+    assert_eq!(backend.0.load(Ordering::SeqCst), expected);
+    // While the service reads anyway, MQTT adds nothing.
+    for round in 0..8 {
+        tokio::time::advance(Duration::from_secs(14)).await;
+        if round % 2 == 0 {
             // Notification polling uses the raw backend and only shares measurements.
             for printer in backend.printers().await.unwrap() {
                 safety.telemetry.observe_raw(&printer);
@@ -116,20 +121,20 @@ async fn mqtt_shares_active_reads_and_caps_idle_refreshes_at_one_per_minute() {
         } else {
             safety.printers().await.unwrap();
         }
-        tokio::time::advance(Duration::from_secs(5)).await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        // Without MQTT these three service reads cost three reads. MQTT adds one.
+        expected += 1;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
         assert_eq!(backend.0.load(Ordering::SeqCst), expected);
     }
-    for expected in 5..=6 {
-        tokio::time::advance(Duration::from_secs(60)).await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(backend.0.load(Ordering::SeqCst), expected);
+    // With nobody else reading, it reads at most four times a minute, and that is enough for
+    // a printer that answers to stay available the whole time.
+    for _ in 0..300 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
+        assert!(safety.telemetry.snapshot().iter().all(|r| r.available()));
     }
+    let added = backend.0.load(Ordering::SeqCst) - expected;
+    assert!((10..=20).contains(&added), "{added}");
     worker.abort();
     assert!(worker.await.unwrap_err().is_cancelled());
 }
