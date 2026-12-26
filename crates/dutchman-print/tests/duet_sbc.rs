@@ -547,10 +547,12 @@ async fn a_printer_lost_between_pause_and_m0_is_said_and_the_next_stop_or_cancel
             }
         };
         let error = end().await.unwrap_err();
-        // The pause went out, so this is never reported as "nothing was sent".
+        // The pause went out and was confirmed, so neither "nothing was sent" nor "the pause
+        // was not confirmed" may be said.
         assert!(
             matches!(error, Error::Refused(ref m)
-                if m.starts_with("A pause was sent to the printer, but the command that ends the print was not")),
+                if m.starts_with("A pause was sent to the printer, but the command that ends the print was not. ")
+                    && !m.contains("not confirmed")),
             "external {external}: {error}"
         );
         sent.push("M25".into());
