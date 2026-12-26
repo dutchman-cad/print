@@ -19,7 +19,7 @@ impl Text {
     pub fn detect() -> Self {
         static UTF8: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         Self::new(*UTF8.get_or_init(|| {
-            let locale = ["LC_ALL", "LC_CTYPE", "LANG"].map(|key| std::env::var_os(key));
+            let locale = ["LC_ALL", "LC_CTYPE", "LANG"].map(std::env::var_os);
             let locale = locale
                 .each_ref()
                 .map(|value| value.as_ref().map(|s| s.to_str().unwrap_or("C")));

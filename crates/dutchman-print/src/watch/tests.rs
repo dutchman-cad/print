@@ -549,7 +549,7 @@ fn unicode_farm_selection_and_plain_output_keep_names_and_fallback() {
         .enumerate()
         .map(|(i, name)| json!({"id":format!("p{i}"), "name":name, "state":"idle"}))
         .collect();
-    for selected in 0..NAMES.len() {
+    for (selected, name) in NAMES.iter().enumerate() {
         for (columns, rows) in [(40, 10), (80, 16)] {
             let lines = draw(
                 &data,
@@ -562,11 +562,9 @@ fn unicode_farm_selection_and_plain_output_keep_names_and_fallback() {
                 None,
                 false,
             );
-            assert!(lines.iter().any(|s| s
-                == &format!(
-                    "> {}: idle",
-                    crate::terminal_cells::pad(NAMES[selected], 11)
-                )));
+            assert!(lines
+                .iter()
+                .any(|s| s == &format!("> {}: idle", crate::terminal_cells::pad(name, 11))));
         }
     }
     let size = Size {
