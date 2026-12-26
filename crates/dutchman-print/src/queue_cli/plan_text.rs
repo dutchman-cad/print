@@ -27,7 +27,13 @@ pub(super) fn render(reply: &Value) -> String {
             for row in rows {
                 let id = row.get("id").and_then(Value::as_str).unwrap_or("unknown");
                 let printer = row.get("printer").and_then(Value::as_str).unwrap_or("none");
-                let reason = row.get("reason").and_then(Value::as_str).unwrap_or("");
+                let reason = row
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 text.push_str(&format!(
                     "{id}: {printer}, {} to {}. {reason}\n",
                     date(row.get("start")),
@@ -72,4 +78,29 @@ pub(super) fn render(reply: &Value) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plan_text_keeps_queue_reason_on_one_line() {
+        let reply = serde_json::json!({"current": {
+            "entries": [
+                {"id":"material", "reason":"Needs PETG\non workbench."},
+                {"id":"unknown", "reason":"No estimate."},
+                {"id":"refused", "reason":"Nothing was sent. Review again."}
+            ], "at_least_until":"2026-01-01T00:00:00Z"
+        }});
+        let text = render(&reply);
+        for (id, reason) in [
+            ("material", "Needs PETG on workbench."),
+            ("unknown", "No estimate."),
+            ("refused", "Nothing was sent. Review again."),
+        ] {
+            assert!(text
+                .lines()
+                .any(|line| line.starts_with(id) && line.ends_with(reason)));
+        }
+    }
 }

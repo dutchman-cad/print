@@ -1124,6 +1124,20 @@ confirmation/dispatch, `"sent": false` in the reply is the only proof that nothi
 Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
 
+Forecast refusals always leave the machines alone:
+
+| Message or template | What was sent |
+|---|---|
+| Plan timed out. Try again with fewer entries. | Nothing was sent |
+| Plan capacity exceeded. Use at most 1,000 entries. | Nothing was sent |
+| Plan capacity exceeded. Use at most 1,000 printers. | Nothing was sent |
+| Plan capacity exceeded. Use at most 1,000 entries and printers and 1,440 clear minutes. | Nothing was sent |
+| Plan capacity exceeded. Use at most 10,000 entry-printer combinations. | Nothing was sent |
+| Use clear minutes from 0 to 1,440. | Nothing was sent |
+| Plan time is out of range. Check the server clock. | Nothing was sent |
+| Use an away window HH:MM-HH:MM with different times. | Nothing was sent |
+| Cannot read the server time zone. Configure its local time zone and try again. | Nothing was sent |
+
 #### Something may have been sent: check the printer
 
 These messages can come after a command or a file has already reached the printer. **Look at
@@ -2097,12 +2111,27 @@ The snapshot includes waiting entries only. Attempted entries are never reordere
 A suggestion is offered only when both totals are known and it finishes no later.
 Away windows use the server local time zone, over a bounded 31-day horizon; beyond
 that horizon starts are unknown. Calendar lookup failure refuses only the plan.
+Prints can finish during away hours;
+bed clearing starts when attendance resumes and must fit entirely in attended time.
+Repeated local minutes are included twice; skipped minutes are absent. Equal choices
+keep queue order and printer configuration order. Forecasts use the service clock and
+have a two-second deadline. Matching and calculation do not hold the queue lock.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `entries[].reason` | string or null | Queue's saved refusal when no printer fits, otherwise a material mismatch or unavailable time explanation; `No estimate.` for a missing duration |
+
+At most 1,000 entries, 1,000 printers, and 10,000 entry-printer combinations
+are accepted. The combination limit is checked before per-printer compatibility reads.
 
 Plan refusals (nothing is sent):
 
 | Message | Next step |
 |---|---|
 | Plan timed out. Try again with fewer entries. | Reduce the queue snapshot. |
+| Plan capacity exceeded. Use at most 10,000 entry-printer combinations. | Reduce the queue or printer list. |
+| Use clear minutes from 0 to 1,440. | Correct the clearing time. |
+| Plan time is out of range. Check the server clock. | Correct the server clock. |
 | Plan capacity exceeded. Use at most 1,000 entries. | Reduce the queue. |
 | Plan capacity exceeded. Use at most 1,000 printers. | Reduce the printer list. |
 | Plan capacity exceeded. Use at most 1,000 entries and printers and 1,440 clear minutes. | Reduce the inputs. |

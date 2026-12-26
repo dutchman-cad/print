@@ -7,6 +7,7 @@ pub struct Entry {
     pub seconds: Option<u64>,
     pub material: Option<String>,
     pub fits: Vec<String>,
+    pub reason: Option<String>,
 }
 #[derive(Clone, Serialize)]
 pub struct Printer {
@@ -42,6 +43,15 @@ pub fn calculate(
     if entries.len() > 1000 || printers.len() > 1000 || away.len() > 3000 || clear > 1440 {
         return Err("Plan capacity exceeded. Use at most 1,000 entries and printers and 1,440 clear minutes.");
     }
+    if entries.len().saturating_mul(printers.len()) > 10_000
+        || entries
+            .iter()
+            .map(|entry| entry.fits.len())
+            .try_fold(0usize, |sum, n| sum.checked_add(n))
+            .is_none_or(|n| n > 10_000)
+    {
+        return Err("Plan capacity exceeded. Use at most 10,000 entry-printer combinations.");
+    }
     let mut printers = printers.to_vec();
     let mut materials = vec![None; printers.len()];
     let mut rows = Vec::new();
@@ -63,7 +73,13 @@ pub fn calculate(
                 printer: None,
                 start: None,
                 end: None,
-                reason: Some("No printer fits.".into()),
+                reason: Some(entry.reason.clone().unwrap_or_else(|| {
+                    if entry.seconds.is_none() {
+                        "No estimate.".into()
+                    } else {
+                        "No printer fits.".into()
+                    }
+                })),
             });
             continue;
         };
@@ -84,13 +100,17 @@ pub fn calculate(
         } else {
             complete = false;
         }
-        let reason = if start.is_none() || entry.seconds.is_none() {
+        let reason = if entry.seconds.is_none() {
+            Some("No estimate.".into())
+        } else if start.is_none() {
             Some(
                 printer
                     .reason
                     .clone()
                     .unwrap_or_else(|| "Time unknown.".into()),
             )
+        } else if end.is_none() {
+            Some("Time unknown.".into())
         } else if start.is_some_and(|t| t > now) {
             Some(
                 printer
@@ -114,7 +134,7 @@ pub fn calculate(
             end,
             reason,
         });
-        printer.free_from = end.and_then(|t| t.checked_add(i64::from(clear) * 60));
+        printer.free_from = end.and_then(|t| cleared_at(t, clear, away));
     }
     Ok(Plan {
         entries: rows,
@@ -123,6 +143,21 @@ pub fn calculate(
         at_least_until: lower,
         changes,
     })
+}
+
+/// Clearing needs an attended, uninterrupted interval before the next Start.
+pub(super) fn cleared_at(mut end: i64, clear: u32, away: &[(i64, i64)]) -> Option<i64> {
+    let seconds = i64::from(clear) * 60;
+    for &(begin, until) in away {
+        let ready = end.checked_add(seconds)?;
+        if end < until && (ready > begin || end >= begin) {
+            if until == i64::MAX {
+                return None;
+            }
+            end = until;
+        }
+    }
+    end.checked_add(seconds)
 }
 
 #[cfg(test)]
@@ -139,6 +174,7 @@ mod tests {
         Entry {
             id: id.into(),
             seconds,
+            reason: None,
             material: None,
             fits: vec!["p".into()],
         }
@@ -164,7 +200,7 @@ mod tests {
             &[(600, 1000)],
         )
         .unwrap();
-        assert_eq!(result.entries[1].start, Some(1000));
+        assert_eq!(result.entries[1].start, Some(1600));
         let entries = vec![entry("a", Some(60)); 1000];
         assert_eq!(
             calculate(&entries, &[printer()], 0, 10, &[])
@@ -183,6 +219,7 @@ mod scheduling_tests {
         Entry {
             id: id.into(),
             seconds,
+            reason: None,
             material: Some("PLA".into()),
             fits: fits.iter().map(|s| (*s).into()).collect(),
         }
@@ -268,5 +305,120 @@ mod scheduling_tests {
         for row in suggested.entries {
             assert!(["a", "b", "c"].contains(&row.printer.as_deref().unwrap()));
         }
+    }
+}
+
+#[cfg(test)]
+mod rounding_tests {
+    use super::*;
+    #[test]
+    fn plan_ties_keep_fifo_and_calls_are_identical() {
+        let printers: Vec<_> = ["alpha", "beta", "workbench"]
+            .into_iter()
+            .map(|id| Printer {
+                id: id.into(),
+                free_from: Some(0),
+                reason: None,
+            })
+            .collect();
+        let entries: Vec<_> = (0..9)
+            .map(|n| Entry {
+                id: n.to_string(),
+                seconds: Some(60),
+                material: None,
+                fits: printers.iter().map(|p| p.id.clone()).collect(),
+                reason: None,
+            })
+            .collect();
+        let first = calculate(&entries, &printers, 0, 1, &[]).unwrap();
+        let second = calculate(&entries, &printers, 0, 1, &[]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            serde_json::to_value(second).unwrap()
+        );
+        for (n, row) in first.entries.iter().enumerate() {
+            assert_eq!(row.id, n.to_string());
+            assert_eq!(row.printer, Some(printers[n % 3].id.clone()));
+            assert_eq!(row.start, Some((n / 3) as i64 * 120));
+        }
+    }
+    #[test]
+    fn plan_reuses_queue_refusal_and_explains_unknown_duration() {
+        let entries = [
+            Entry {
+                id: "material".into(),
+                seconds: Some(60),
+                material: Some("PETG".into()),
+                fits: vec![],
+                reason: Some("Needs PETG on workbench.".into()),
+            },
+            Entry {
+                id: "unknown".into(),
+                seconds: None,
+                material: None,
+                fits: vec!["p".into()],
+                reason: None,
+            },
+        ];
+        let result = calculate(
+            &entries,
+            &[Printer {
+                id: "p".into(),
+                free_from: Some(0),
+                reason: Some("Bed must be cleared.".into()),
+            }],
+            0,
+            1,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(result.entries[0].reason, entries[0].reason);
+        assert_eq!(result.entries[1].reason.as_deref(), Some("No estimate."));
+        assert!(result.entries[1].end.is_none());
+    }
+    #[test]
+    fn plan_clearing_cannot_cross_away_hours_or_overflow() {
+        let away = [(600, 1000)];
+        assert_eq!(cleared_at(500, 1, &away), Some(560));
+        assert_eq!(cleared_at(540, 1, &away), Some(600));
+        assert_eq!(cleared_at(541, 1, &away), Some(1060));
+        assert_eq!(cleared_at(600, 1, &away), Some(1060));
+        assert_eq!(cleared_at(900, 1, &away), Some(1060));
+        assert_eq!(cleared_at(i64::MAX, 1, &[]), None);
+        assert_eq!(cleared_at(1, 0, &[(0, i64::MAX)]), None);
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn plan_bounded_debug_work_and_pair_limit() {
+        let printers: Vec<_> = (0..100)
+            .map(|n| Printer {
+                id: n.to_string(),
+                free_from: Some(0),
+                reason: None,
+            })
+            .collect();
+        let fits: Vec<_> = printers.iter().take(10).map(|p| p.id.clone()).collect();
+        let entries: Vec<_> = (0..1000)
+            .map(|n| Entry {
+                id: n.to_string(),
+                seconds: Some(60),
+                material: None,
+                fits: fits.clone(),
+                reason: None,
+            })
+            .collect();
+        let began = std::time::Instant::now();
+        let plan = calculate(&entries, &printers[..10], 0, 1, &[]).unwrap();
+        assert_eq!(plan.entries.len(), 1000);
+        assert_eq!(plan.done, Some(11_940));
+        assert!(began.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(
+            calculate(&entries, &printers, 0, 1, &[]).err(),
+            Some("Plan capacity exceeded. Use at most 10,000 entry-printer combinations.")
+        );
     }
 }
