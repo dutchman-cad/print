@@ -202,6 +202,11 @@ fn check_toml(
                     match fragment.and_then(|at| found.get_mut(at)) {
                         Some(seen) => *seen += 1,
                         None => {
+                            // The watched-folder guide uses a Unix absolute path. Validate
+                            // that example with its documented Windows equivalent there.
+                            #[cfg(windows)]
+                            let block =
+                                block.replace("/home/operator/print-exports", "C:/PrintExports");
                             dutchman_print::config::Config::from_text(&block, None)
                                 .map_err(|e| format!("{source} TOML {count}: {e}"))?;
                         }

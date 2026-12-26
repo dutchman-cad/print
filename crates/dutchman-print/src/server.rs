@@ -68,6 +68,7 @@ pub struct ServerConfig {
     pub slicer_upload: crate::slicer_upload::Keys,
     /// Serve the read-only farm page at `/` and `/farm`.
     pub farm_page: bool,
+    pub folders: Vec<crate::inbox::Folder>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -83,6 +84,7 @@ impl Default for ServerConfig {
             notify: None,
             slicer_upload: Default::default(),
             farm_page: true,
+            folders: Vec::new(),
         }
     }
 }
@@ -117,6 +119,7 @@ struct App {
     confirmations: Confirmations,
     saved: Mutex<HashMap<String, Saved>>,
     queue: Mutex<Vec<queue::Entry>>,
+    inbox: Mutex<Vec<crate::inbox::Report>>,
     uploads: Semaphore,
     runs: Semaphore,
 }
@@ -278,17 +281,23 @@ pub fn router_with_shutdown(
         uploads: Semaphore::new(config.storage.uploads.clamp(1, Semaphore::MAX_PERMITS)),
         runs: Semaphore::new(config.storage.runs.clamp(1, Semaphore::MAX_PERMITS)),
         save_health: crate::save_health::SaveHealth::register(&config.storage.data_dir),
+        inbox: Mutex::new(vec![
+            crate::inbox::Report::default();
+            config.folders.len().min(crate::inbox::MAX_FOLDERS)
+        ]),
         config,
         confirmations,
         saved: Mutex::new(HashMap::new()),
         queue: Mutex::new(Vec::new()),
     });
+    inbox::spawn(&app);
     spawn_expiry(&app);
     if announces {
         spawn_initialize(&app);
     }
     let router = Router::new()
         .route("/healthz", get(health))
+        .route("/api/v1/folders", get(inbox::list))
         .route("/", get(crate::farm_page::page))
         .route("/farm", get(crate::farm_page::page))
         .route("/farm.js", get(crate::farm_page::script))
@@ -459,6 +468,9 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             Some(response) => response,
             None => next.run(request).await,
         };
+    }
+    if request.method() == Method::GET && request.uri().path() == "/api/v1/folders" {
+        return next.run(request).await;
     }
     let unreadable = if stop_needs(&request) {
         prepare_for_stop(app).await.err()
@@ -1491,6 +1503,8 @@ async fn history_summary(
     ))
 }
 
+#[path = "inbox/worker.rs"]
+mod inbox;
 #[path = "job_folders.rs"]
 mod job_folders;
 #[path = "queue.rs"]
@@ -1561,6 +1575,7 @@ mod coverage_tests {
             confirmations: Confirmations::new(None),
             saved: Mutex::new(HashMap::new()),
             queue: Mutex::new(Vec::new()),
+            inbox: Mutex::new(Vec::new()),
             uploads: Semaphore::new(1),
             runs: Semaphore::new(1),
         })

@@ -324,6 +324,7 @@ fn copy_config(config: &Config) -> Config {
         slicer: config.slicer.clone(),
         slicers: config.slicers.clone(),
         notify: config.notify.clone(),
+        folders: Vec::new(),
         slicer_upload: Default::default(),
         printers: config.printers.clone(),
         server: Default::default(),
@@ -415,6 +416,7 @@ impl Control {
             ),
             slicers: Default::default(),
             notify: None,
+            folders: Vec::new(),
             slicer_upload: Default::default(),
             server: Default::default(),
             printers: vec![dutchman_print::config::Printer {
@@ -1309,6 +1311,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
         }),
         slicers: Default::default(),
         notify: None,
+        folders: Vec::new(),
         slicer_upload: Default::default(),
         server: Default::default(),
         printers: vec![dutchman_print::config::Printer {

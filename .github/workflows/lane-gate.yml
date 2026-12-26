@@ -1,0 +1,462 @@
+name: lane-gate (scratch, not a PR)
+# Pushed by server-setup scripts/lane-gate onto scratch/lane-gate-* branches of a fork only. .lane-gate holds the `-p crate` list
+# (validated here: crate names only), "all" to run every test target instead of the unit tests (--lib, plus --bins for a package with no lib),
+# and `test <filter>` lines (libtest filters, run with
+# --nocapture --test-threads=1; no -p then means --workspace).
+on:
+  push:
+    branches: ['scratch/lane-gate-*']
+permissions:
+  contents: read
+  actions: read   # scripts/pick-runners.sh counts the jobs on our own runners
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  # Our own runners first, GitHub's as overflow (solidcraft 12-20): on dutchman-cad/dutchman, the one repo they are registered to, ask the picker
+  # its CI uses. flyer_spare leaves a place for the merge queue and main. Any failure there picks GitHub-hosted.
+  pick:
+    runs-on: ${{ github.repository == 'dutchman-cad/dutchman' && vars.FLYER_LIGHT == '1' && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    outputs:
+      own: ${{ steps.runners.outputs.flyer }}   # one idle runner of ours is enough (solidcraft 12-21); flyer_spare wanted two
+    steps:
+      - if: github.repository == 'dutchman-cad/dutchman'
+        uses: actions/checkout@v4
+      - id: runners
+        if: github.repository == 'dutchman-cad/dutchman'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
+        run: if [ -f scripts/pick-runners.sh ]; then bash scripts/pick-runners.sh; fi
+  gate:
+    needs: pick
+    if: ${{ !cancelled() }}   # a failed picker means GitHub-hosted, never a skipped gate
+    runs-on: ${{ needs.pick.outputs.own == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 150
+    steps:
+      # Our runners are shared and keep their disk: cap cargo, start a corrupt or partial reused clone clean (as ci.yml does).
+      - name: Prepare our own runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+          echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
+          if [ -d "$GITHUB_WORKSPACE/.git" ]; then
+            if git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then git -C "$GITHUB_WORKSPACE" config --local --unset-all core.sparseCheckout || true
+            else echo "::warning::corrupt git workspace; clearing it"; find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +; fi
+          fi
+      # solidcraft upstream 12-15 (run 49425358697): the hosted runner was lost right after the tests step (all later steps skipped, no summary):
+      # the usual out-of-disk on GitHub's standard runner (sc-fork-ci frees the same paths). ~25 GB back before the build.
+      - name: Free disk
+        if: runner.environment == 'github-hosted'   # NEVER on our own machines
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+      # 12-15 (runs 49427982783, 49463990252, solidcraft engine+smlib): still lost ~40 min into the tests step with the disk freed: exit 143,
+      # even the always() steps skipped. That is the runner itself killed, the out-of-memory pattern on the 16 GB standard runner. 16 GB more
+      # swap on /mnt (the runner's spare disk) lets the build and test peaks page instead.
+      - name: More swap
+        if: runner.environment == 'github-hosted'   # NEVER on our own machines
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l 20G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile >/dev/null && sudo swapon /mnt/swapfile || true
+          free -g | tail -2
+      - uses: actions/checkout@v4
+      # solidcraft worker 12-21 (#33226, #33079, #27935, run 50883214072): the solidcraft-engine part kept losing the hosted runner ("starves it for
+      # CPU/Memory"). Fewer compiles and test threads beside it there; a kernel or --workspace request builds it too.
+      - name: Spare the hosted runner for solidcraft-engine
+        if: runner.environment == 'github-hosted'
+        run: |
+          if grep -q -- '-p solidcraft-engine' .lane-gate || ! grep -q -- '-p ' .lane-gate; then
+            { echo "CARGO_BUILD_JOBS=2"; echo "RUST_TEST_THREADS=2"; echo "NEXTEST_TEST_THREADS=2"; } >> "$GITHUB_ENV"
+          fi
+      # plugins builds against bridge and dutchman in the folders beside it (path dependencies), at the revisions its own ci.yml names
+      - name: Neighbour repositories
+        if: github.repository == 'dutchman-cad/plugins'
+        run: |
+          rev() { sed -nE "s/^ *$1: *([0-9a-f]{40}) *$/\1/p" .github/workflows/ci.yml | head -1; }
+          get() { git init -q "../$2"; git -C "../$2" fetch -q --depth 1 "https://github.com/dutchman-cad/$1" "$3"; git -C "../$2" checkout -q FETCH_HEAD; echo "$1 at $3"; }
+          get bridge dutchman-bridge "$(rev BRIDGE_REV)"
+          get dutchman dutchman "$(rev DUTCHMAN_REV)"
+      - if: runner.environment == 'github-hosted'
+        run: rustup show active-toolchain || rustup toolchain install
+      # Our runners: the toolchain their owner keeps current (checked, never installed), and a build kept outside the cleaned checkout.
+      - name: Keep the build on our own runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          # aurora's containers set their own target dir (their clean-up hook caps it) and have 32 GB: fewer compiles beside solidcraft-engine's 19 GB one
+          case "$RUNNER_NAME" in
+            aurora-sc-*) jobs=4; if grep -q -- '-p solidcraft-engine' .lane-gate || ! grep -q -- '-p ' .lane-gate; then jobs=2; fi; echo "CARGO_BUILD_JOBS=$jobs" >> "$GITHUB_ENV" ;;
+            *) echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-lane-gate-rust$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV" ;;
+          esac
+          # A hung cache server holds every compile until the job's time limit (dagger 12-24, 2.5 h, no output): one new file goes through it first,
+          # with 20 s to answer; without an answer this run compiles without the cache
+          cache=
+          if command -v sccache >/dev/null; then
+            printf 'pub fn probe() -> u64 { %s }\n' "$(date +%s%N)" > "$RUNNER_TEMP/cacheprobe.rs"
+            if timeout -k 5 20 sccache "$(command -v rustc)" --crate-type lib --crate-name cacheprobe --emit=metadata --out-dir "$RUNNER_TEMP" "$RUNNER_TEMP/cacheprobe.rs"; then
+              cache=1; echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
+            else echo "::warning::the compiler cache server does not answer: this run compiles without it"; echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"; fi
+          fi
+          echo "LANE_SCCACHE=$cache" >> "$GITHUB_ENV"
+          # Compiling dutchman or dutchman_mcp takes 8.5 GB each and a gate does both at once: four gates went over dagger's memory and two runners
+          # were killed (12-22). On our own machines at most four of these compile at a time, all runners together; the rest wait for a lock.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            w="$RUNNER_TEMP/rustc-big"
+            cat > "$w" <<'WRAP'
+          #!/bin/bash
+          real=()
+          [ -n "${LANE_SCCACHE:-}" ] && real=(sccache)
+          case " $* " in *" --crate-name dutchman "*|*" --crate-name dutchman_mcp "*)
+            mkdir -p "$HOME/.big-rustc"
+            while :; do
+              for n in 1 2 3 4; do exec 9>"$HOME/.big-rustc/$n"; flock -n 9 && exec "${real[@]}" "$@"; done
+              sleep 3
+            done;;
+          esac
+          exec "${real[@]}" "$@"
+          WRAP
+            chmod +x "$w"; echo "RUSTC_WRAPPER=$w" >> "$GITHUB_ENV"
+          fi
+          if [ -f scripts/ci-runner-toolchain.sh ]; then bash scripts/ci-runner-toolchain.sh clippy rustfmt
+          else rustup show active-toolchain || rustup toolchain install; rustup component add clippy rustfmt; fi
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          # solidcore/.cargo/config.toml builds into bin
+          workspaces: |
+            . -> target
+            ${{ hashFiles('solidcore/Cargo.toml') != '' && 'solidcore -> bin' || '' }}
+      # tangency-labs/solidcraft grades its test run against tests/KNOWN_FAILING_TESTS (`cargo xtask known-failing` on nextest's junit report); the gate does the same (solidcraft 12-18)
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        if: hashFiles('xtask/src/known_failing.rs') != '' && hashFiles('tests/KNOWN_FAILING_TESTS') != ''
+        with:
+          tool: cargo-nextest
+      - name: crates
+        id: crates
+        run: |
+          # One line per workspace: folder, -p list, target switch. SolidCraft's solidcore/ is a workspace of its own (12-16: cargo refused the whole
+          # list from the root, so nothing was tested). A name in both (xtask) runs in both; a name in neither stays at the root, where cargo says so.
+          # --lib fails on a bin-only package ("no library targets found", xtask, solidcraft upstream 12-15) and with mixed packages silently skips
+          # the bin-only one: --lib when every named package has a lib, else --lib --bins (both kinds) or --bins (none has a lib).
+          python3 - <<'PY' > groups.txt
+          import json, os, re, subprocess
+          spec = open(".lane-gate").read().splitlines()
+          names, everything = re.findall(r"-p ([A-Za-z0-9_-]+)", spec[0] if spec else ""), "all" in spec
+          filters = any(re.fullmatch(r"test [A-Za-z0-9_:]+", l) for l in spec)
+          def packages(d):
+              r = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=d, stdout=subprocess.PIPE, text=True)
+              return {p["name"]: p for p in json.loads(r.stdout)["packages"]} if r.returncode == 0 else {}
+          have = {d: packages(d) for d in (".", "solidcore") if os.path.isfile(d + "/Cargo.toml")} if names else {}
+          for d in have or {".": {}}:
+              mine = [n for n in names if n in have[d] or (d == "." and not any(n in h for h in have.values()))] if have else []
+              if not mine and (names or not filters): continue
+              lib = [any(k in ("lib", "rlib", "proc-macro") for t in have[d][n]["targets"] for k in t["kind"]) for n in mine if n in have[d]]
+              switch = "--all-targets" if everything else "--lib" if all(lib) else "--lib --bins" if any(lib) else "--bins"
+              print(d, " ".join("-p " + n for n in mine), switch, sep="|")
+          PY
+          cat groups.txt
+          echo "p=$(cut -d'|' -f2 groups.txt | tr '\n' ' ' | xargs)" >> "$GITHUB_OUTPUT"
+          echo "run=$(wc -l < groups.txt)" >> "$GITHUB_OUTPUT"
+          f=$(grep -E '^test [A-Za-z0-9_:]+$' .lane-gate | cut -d' ' -f2 | tr '\n' ' ' || true)
+          echo "f=$f" >> "$GITHUB_OUTPUT"
+      # a request's `solidcraft:` line: that release's solidcraft-cli for the tests that replay in SolidCraft, fetched as ci.yml's roundtrip job does
+      - name: Fetch SolidCraft
+        id: solidcraft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -nE 's/^solidcraft (newest|[0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p' .lane-gate | head -1)
+          [ -n "$v" ] || exit 0
+          if [ "$v" = newest ]; then
+            v=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
+            [[ $v =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
+          fi
+          sha=""
+          if [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then   # the script wants a full version's checksum: the release's own list
+            sha=$(curl -fsSL --retry 3 "https://github.com/tangency-labs/solidcraft/releases/download/v$v/SHA256SUMS.txt" | awk -v f="solidcraft-$v-linux-x86_64.tar.gz" '$2==f || $2=="*"f {print $1}')
+          fi
+          v=$(bash scripts/solidcraft-window.sh --fetch "$v" $sha)
+          cli="$PWD/solidcraft-$v-linux-x86_64/bin/solidcraft-cli"
+          test -x "$cli"
+          echo "SOLIDCRAFT_CLI=$cli" >> "$GITHUB_ENV"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: fmt
+        id: fmt
+        continue-on-error: true
+        run: |
+          set -o pipefail; rc=0; : > fmt.log
+          for d in . solidcore; do
+            [ -f "$d/Cargo.toml" ] || continue
+            (cd "$d" && cargo fmt --all --check) 2>&1 | tee -a fmt.log | head -80 || rc=1
+          done
+          exit $rc
+      - name: tests
+        id: tests
+        if: steps.crates.outputs.run != '0'
+        continue-on-error: true
+        run: |
+          set -o pipefail; rc=0; : > tests.log; : > filters.txt
+          f="${{ steps.crates.outputs.f }}"
+          while IFS='|' read -r d p t <&3; do
+            echo "== $d: cargo test ${p:---workspace} $t"
+            if [ -n "$f" ]; then
+              (cd "$d" && cargo test --no-fail-fast ${p:---workspace} $t -- --nocapture --test-threads=1 $f) 2>&1 | tee -a tests.log | tail -5 || rc=1
+            elif [ "$d" = . ] && [ -f xtask/src/known_failing.rs ] && [ -f tests/KNOWN_FAILING_TESTS ] && command -v cargo-nextest >/dev/null; then
+              # a listed failure is expected, an unlisted one fails, a listed test that now passes is reported (the way upstream CI grades it)
+              st=0
+              (cd "$d" && cargo nextest run --no-fail-fast --no-tests=pass --profile ci ${p:---workspace} $t) > nextest.log 2>&1 || st=$?
+              tail -5 nextest.log; cat nextest.log >> tests.log
+              if [ "$st" -ne 0 ] && [ "$st" -ne 100 ]; then echo "nextest exited $st (not a test result)"; rc=1
+              else (cd "$d" && cargo xtask known-failing --junit target/nextest/ci/junit.xml --nextest-exit "$st") 2>&1 | tee -a known-failing.log | tee -a tests.log | tail -8 || rc=1; fi
+            else
+              (cd "$d" && cargo test -q --no-fail-fast $p $t) 2>&1 | tee -a tests.log | tail -5 || rc=1
+            fi
+          done 3< groups.txt
+          # a filter that names no test passes in cargo (solidcraft worker 12-16: a test under tests/ is not in the unit tests)
+          if [ -n "$f" ] && ! grep -qE '^test result:.* ([1-9][0-9]* passed|[1-9][0-9]* failed)' tests.log; then
+            echo "0 tests matched: $f(a test under tests/ needs the line \`tests: all\`; a test of another crate needs \`-p <crate>\`)" | tee filters.txt; rc=1
+          fi
+          exit $rc
+      - name: clippy
+        id: clippy
+        if: steps.crates.outputs.p != ''
+        continue-on-error: true
+        run: |
+          set -o pipefail; rc=0; : > clippy.log
+          while IFS='|' read -r d p t <&3; do
+            (cd "$d" && cargo clippy -q $p --all-targets -- -D warnings) 2>&1 | tee -a clippy.log | tail -5 || rc=1
+          done 3< groups.txt
+          exit $rc
+      # `kernel-cases:` lines of the request (.lane-gate: `kernel-area <name>` / `kernel-ladder`): the rig as kernel-rig.yml runs it, on the same build
+      - name: kernel cases
+        id: kernel
+        continue-on-error: true
+        run: |
+          areas=$(sed -n 's/^kernel-area //p' .lane-gate | tr '\n' ' '); ladder=$(grep -c '^kernel-ladder$' .lane-gate || true)
+          [ -n "$areas" ] || [ "${ladder:-0}" != 0 ] || exit 0
+          test -d tests/kernel-cases || { echo "no tests/kernel-cases in this repository" | tee kernel.log; exit 1; }
+          set -o pipefail; : > kernel.log; rc=0; T="${CARGO_TARGET_DIR:-target}"
+          { cargo build --profile profiling --locked -p solidcraft-cli && cargo build --locked -p xtask; } 2>&1 | tail -20 | tee -a kernel.log || exit 1
+          for area in $areas; do
+            echo "== area $area" | tee -a kernel.log
+            "$T/debug/xtask" kernel-cases --area "$area" --known-failing "tests/kernel-cases/$area/KNOWN_FAILING" --cli "$T/profiling/solidcraft-cli" --out "$RUNNER_TEMP/kernel-rig/$area" 2>&1 | tee -a kernel.log | tail -15 || rc=1
+          done
+          if [ "${ladder:-0}" != 0 ]; then
+            echo "== ladder" | tee -a kernel.log
+            "$T/debug/xtask" kernel-cases --ladder --gate --cli "$T/profiling/solidcraft-cli" --out "$RUNNER_TEMP/kernel-rig/ladder" 2>&1 | tee -a kernel.log | tail -15 || rc=1
+          fi
+          exit $rc
+      # `binary: <name>` of the request: the release program, for private probes that must not compile it again
+      - name: binary
+        id: binary
+        continue-on-error: true
+        run: |
+          b=$(sed -n 's/^binary \([a-z]*\)$/\1/p' .lane-gate | head -1)
+          [ -n "$b" ] || exit 0
+          # pipefail and no old program: without them a failed build passed (`| tail`) and uploaded the program another branch had left in the shared
+          # target (12-22: counts were made with somebody else's code)
+          set -o pipefail; rm -f "${CARGO_TARGET_DIR:-target}/release/$b"
+          # the branch's commit (this run's commit is the gate's scratch one on top of it); Dutchman writes it into the program, which is then checked
+          c=$(git cat-file -p HEAD | sed -n 's/^parent //p' | head -1)
+          export DUTCHMAN_COMMIT="$c"
+          cargo build --release --locked -p "$b" 2>&1 | tail -5
+          if [ "$b" = dutchman ] && grep -q DUTCHMAN_COMMIT crates/dutchman/build.rs && ! grep -aq "$c" "${CARGO_TARGET_DIR:-target}/release/$b"; then
+            echo "the program does not name commit $c: not handed out"; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/bin-out" && cp "${CARGO_TARGET_DIR:-target}/release/$b" "$RUNNER_TEMP/bin-out/$b"
+          echo "name=$b" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.binary.outputs.name != ''
+        with:
+          name: bin-${{ steps.binary.outputs.name }}
+          path: ${{ runner.temp }}/bin-out/${{ steps.binary.outputs.name }}
+          retention-days: 3
+      # `checks: ci` (.lane-gate: `checks ci`): the rest of what the fork's CI runs. No continue-on-error: GitHub then reports each step's true
+      # conclusion, which `lane-gate checks` reads by these names. GitHub-hosted only (they install toolchains and tools).
+      - name: parity
+        id: parity
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        run: |
+          grep -qx 'checks ci' .lane-gate || exit 0
+          echo "on=1" >> "$GITHUB_OUTPUT"
+          # the checks must see the branch's own tree, without the gate's files and leftovers
+          mv fmt.log "$RUNNER_TEMP/fmt.log" 2>/dev/null || true
+          rm -f groups.txt
+          git rm -q --cached .lane-gate .github/workflows/lane-gate.yml && rm .lane-gate .github/workflows/lane-gate.yml
+          cat > "$RUNNER_TEMP/ci-job.py" <<'CIJOB'
+          # Runs the `run:` steps of one job of the repo's own ci.yml as a full gate, so the commands are CI's and do not drift from it here.
+          # ci-job.py JOB [STEP NAME...]   (no names: every run step). Anything it cannot read the same way CI would is a failure, never a skip.
+          import os, re, subprocess, sys, tempfile, yaml
+          KNOWN = {"changes", "static", "lint", "test-shards", "test", "features", "fuzz", "msrv", "wasm32", "cross-platform", "audit", "schedule-alert"}
+          # test-shards steps that only reuse a cache
+          CACHE_ONLY = {"Require valid gate selection", "Record cache and queue telemetry", "Key the crates below the codec", "Mark the files of the restored crates as unchanged"}
+          job_id, names = sys.argv[1], sys.argv[2:]
+          jobs = yaml.safe_load(open(".github/workflows/ci.yml"))["jobs"]
+          if set(jobs) - KNOWN:
+              sys.exit(f"ci.yml has jobs this gate does not run: {sorted(set(jobs) - KNOWN)}; tell server-setup")
+          if job_id not in jobs:
+              sys.exit(f"ci.yml has no job {job_id}: merge current main into the branch")
+          job = jobs[job_id]
+          runs = [s for s in job["steps"] if "run" in s and s.get("name") not in CACHE_ONLY]
+          if names:
+              other = [s.get("name") for s in runs if s.get("name") not in names]
+              missing = [n for n in names if n not in [s.get("name") for s in runs]]
+              # the Fusion fixtures and the two CLI gates came after some branches' ci.yml; the tests themselves must be there
+              if other or "Unit and integration tests" in missing:
+                  sys.exit(f"ci.yml job {job_id} differs from what this gate runs (unknown steps {other}, missing {missing}); tell server-setup")
+          if not runs:
+              sys.exit(f"ci.yml job {job_id} has no run step")
+          temp = os.environ["RUNNER_TEMP"]
+          # GitHub reads expressions inside run: blocks too: the two marks never stand together in this file's Python (12-23: the whole file was refused)
+          mark = "$" + "{" * 2
+          def expand(text):
+              text = str(text).replace(mark + " runner.temp }}", temp)
+              return None if mark in text else text
+          env = dict(os.environ, CI_PACKAGES="[]", CI_FULL="true", CI_CODEC_FEATURES="[]", CI_FUZZ_CODECS="[]", CI_TEST_SHARD="workspace", PROSE_ONLY="false")
+          if job_id == "static":
+              del env["CI_CODEC_FEATURES"]   # CI leaves it unset there; set, ci_crate_reuse.py `key` prints nothing and its own test fails
+          env.update({k: v for k, v in ((k, expand(v)) for k, v in (job.get("env") or {}).items()) if v is not None and k not in env})
+          for step in runs:
+              cond = str(step.get("if", ""))
+              if "prose_only == 'true'" in cond or "runner.os == 'macOS'" in cond:
+                  continue
+              script = expand(step["run"])
+              if script is None:
+                  sys.exit(f"step {step.get('name')!r} of {job_id} uses an expression this gate does not know; tell server-setup")
+              extra = {k: expand(v) for k, v in (step.get("env") or {}).items()}
+              one = dict(env, **{k: v for k, v in extra.items() if v is not None})
+              one["GITHUB_ENV"], one["GITHUB_OUTPUT"] = tempfile.mkstemp(dir=temp)[1], tempfile.mkstemp(dir=temp)[1]
+              toolchain = one.get("RUSTUP_TOOLCHAIN")
+              if toolchain and subprocess.run(["rustup", "toolchain", "install", toolchain, "--profile", "minimal"]).returncode:
+                  sys.exit(f"could not install toolchain {toolchain}")
+              print(f"== {job_id}: {step.get('name')}", flush=True)
+              code = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=one).returncode
+              if code and not step.get("continue-on-error"):
+                  sys.exit(code)
+              env.update(l.split("=", 1) for l in open(one["GITHUB_ENV"]).read().splitlines() if "=" in l)
+          CIJOB
+      - uses: ./.github/actions/cargo-job-count
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        with:
+          tool: cargo-nextest,cargo-audit
+      - name: "ci: static"
+        id: ci_static
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" static > "$RUNNER_TEMP/parity/ci-static.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-static.log"; exit $rc
+      - name: "ci: audit"
+        id: ci_audit
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" audit > "$RUNNER_TEMP/parity/ci-audit.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-audit.log"; exit $rc
+      - name: "ci: features"
+        id: ci_features
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" features > "$RUNNER_TEMP/parity/ci-features.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-features.log"; exit $rc
+      - name: "ci: fuzz"
+        id: ci_fuzz
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" fuzz > "$RUNNER_TEMP/parity/ci-fuzz.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-fuzz.log"; exit $rc
+      - name: "ci: wasm32"
+        id: ci_wasm32
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          rm -rf target crates/cadmpeg-fuzz/target
+          rustup target add wasm32-unknown-unknown
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" wasm32 > "$RUNNER_TEMP/parity/ci-wasm32.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-wasm32.log"; exit $rc
+      - name: "ci: msrv"
+        id: ci_msrv
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          rm -rf target
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" msrv > "$RUNNER_TEMP/parity/ci-msrv.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-msrv.log"; exit $rc
+      - name: "ci: clippy"
+        id: ci_clippy
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          rm -rf target
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" lint > "$RUNNER_TEMP/parity/ci-clippy.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-clippy.log"; exit $rc
+      - name: "ci: tests"
+        id: ci_tests
+        if: ${{ !cancelled() && steps.parity.outputs.on == '1' }}
+        run: |
+          rm -rf target
+          mkdir -p "$RUNNER_TEMP/parity"; rc=0
+          python3 "$RUNNER_TEMP/ci-job.py" test-shards "Fetch external Fusion history fixtures" "Unit and integration tests" "Inventor CLI evidence tests" "Bounded IGES decode and round-trip gate" "Documentation tests" "Layout tables" > "$RUNNER_TEMP/parity/ci-tests.log" 2>&1 || rc=$?
+          tail -40 "$RUNNER_TEMP/parity/ci-tests.log"; exit $rc
+      - name: summary
+        if: always()
+        run: |
+          set +e   # a grep with no match (no `test result:` line after a compile error) must not end the step before it prints (12-14)
+          cp "$RUNNER_TEMP/fmt.log" "$RUNNER_TEMP"/parity/ci-*.log . 2>/dev/null
+          {
+            echo "fmt=${{ steps.fmt.outcome }} tests=${{ steps.tests.outcome || 'skipped' }} clippy=${{ steps.clippy.outcome || 'skipped' }} kernel=${{ steps.kernel.outcome || 'skipped' }}"
+            cat filters.txt 2>/dev/null
+            if [ "${{ steps.parity.outputs.on }}" = 1 ]; then
+              echo "checks ci: static=${{ steps.ci_static.outcome }} features=${{ steps.ci_features.outcome }} fuzz=${{ steps.ci_fuzz.outcome }} msrv=${{ steps.ci_msrv.outcome }} wasm32=${{ steps.ci_wasm32.outcome }} audit=${{ steps.ci_audit.outcome }} clippy=${{ steps.ci_clippy.outcome }} tests=${{ steps.ci_tests.outcome }}"
+              for n in static audit features fuzz wasm32 msrv clippy tests; do
+                id="ci-$n.log"; [ -f "$id" ] && grep -qE '(^error|FAIL|panicked)' "$id" && { echo "--- $id (last 30 lines)"; tail -30 "$id"; }
+              done
+            fi
+            if grep -q '^solidcraft ' .lane-gate 2>/dev/null; then echo "solidcraft: ${{ steps.solidcraft.outputs.version || 'FETCH FAILED, so the tests did not run' }}"; fi
+            if grep -q '^kernel-' .lane-gate 2>/dev/null; then echo "--- kernel cases (requested: $(grep '^kernel-' .lane-gate | tr '\n' ',' ))"; grep -vE '^\s*(Compiling|Downloaded|Downloading)' kernel.log 2>/dev/null | tail -60; fi
+            echo "--- fmt (first 40 lines)"; head -40 fmt.log 2>/dev/null
+            echo "--- compile errors (first 80 lines)"; grep -A12 -E '^error(\[|:)' tests.log 2>/dev/null | head -80
+            echo "--- test results"; grep -E '^test result:' tests.log 2>/dev/null
+            echo "--- known-failing (expected failures, regressions, fixed)"; cat known-failing.log 2>/dev/null | head -40
+            echo "--- failed tests"; grep -E '^    [A-Za-z_0-9:]+$' tests.log 2>/dev/null | sort -u | head -200
+            echo "--- panics (first 60 lines)"; grep -A4 -E "panicked at" tests.log 2>/dev/null | head -60
+            echo "--- clippy (first 80 lines)"; grep -A10 -E '^(error|warning)' clippy.log 2>/dev/null | head -80
+          } > gate-summary.txt
+          printf '%s-%s\n' GATE BEGIN; cat gate-summary.txt; printf '%s-%s\n' GATE END
+          # Full failure output for the relay's .lane/gate-failures.txt (convert lead 12-14: 131 failures, the summary kept ~12 panics). Each failed
+          # test's `---- name stdout ----` block; a filtered run (--nocapture: nothing captured) gives its whole log. Capped: first 300 KB + last 100 KB.
+          if [ -s tests.log ] && [ "${{ steps.tests.outcome }}" != success ]; then
+            if [ -n "${{ steps.crates.outputs.f }}" ]; then cat tests.log; else awk '/^---- .* stdout ----$/{on=1} on&&/^failures:$/{on=0} on' tests.log; fi > failures.full
+            if [ "$(wc -c < failures.full)" -gt 409600 ]; then { head -c 307200 failures.full; printf '\n... cut to 400 KB: the whole log is the run artifact gate-logs ...\n'; tail -c 102400 failures.full; } > failures.txt; else cp failures.full failures.txt; fi
+            if [ -s failures.txt ]; then printf '%s-%s\n' GATE-FAILURES BEGIN; cat failures.txt; printf '\n%s-%s\n' GATE-FAILURES END; fi
+          fi
+      - name: logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-logs
+          path: |
+            tests.log
+            clippy.log
+            fmt.log
+            known-failing.log
+            kernel.log
+            ci-*.log
+          retention-days: 7
+          if-no-files-found: ignore
+      # One verdict a publisher can check (lane-publish --ready, Ray 2026-12-14 via solidcraft): the job passes only when fmt, tests and clippy all
+      # passed. The three steps continue on error so the summary always prints; without this the run's conclusion was success even when they failed.
+      - name: verdict
+        if: always()
+        run: |
+          echo "fmt=${{ steps.fmt.outcome }} tests=${{ steps.tests.outcome || 'skipped' }} clippy=${{ steps.clippy.outcome || 'skipped' }} kernel=${{ steps.kernel.outcome || 'skipped' }}"
+          # tests and clippy are skipped when the request names nothing for them (a kernel-only or fmt-only request): that is not a failure
+          [ "${{ steps.fmt.outcome }}" = success ] && [ "${{ steps.tests.outcome }}" != failure ] && [ "${{ steps.clippy.outcome }}" != failure ] && [ "${{ steps.kernel.outcome }}" = success ] && [ "${{ steps.binary.outcome }}" = success ]
