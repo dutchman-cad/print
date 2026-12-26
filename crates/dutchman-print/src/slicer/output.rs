@@ -281,6 +281,21 @@ fn parse(text: &str) -> Estimate {
     let mut weights = None;
     let mut materials = Vec::new();
     let mut profiles = Vec::new();
+    // These lists use `;` between filaments, which separates comments everywhere else.
+    for line in text.lines() {
+        let Some((key, value)) = line
+            .trim()
+            .strip_prefix(';')
+            .and_then(|line| line.split_once('='))
+        else {
+            continue;
+        };
+        match key.trim() {
+            "filament_type" => materials = filament_labels(value),
+            "filament_settings_id" => profiles = filament_labels(value),
+            _ => (),
+        }
+    }
     for (key, value) in comments(text) {
         match key {
             "TIME" => estimate.seconds = value.parse().ok(),
@@ -310,8 +325,6 @@ fn parse(text: &str) -> Estimate {
                     weights = separate_weights(value);
                 }
             }
-            "filament_type" => materials = filament_labels(value),
-            "filament_settings_id" => profiles = filament_labels(value),
             "total layers count" | "total layer number" | "layer_count" => {
                 estimate.layers = value.parse().ok()
             }
@@ -337,8 +350,13 @@ fn parse(text: &str) -> Estimate {
     estimate
 }
 fn filament_labels(value: &str) -> Vec<String> {
+    // A quoted profile name can hold a separator itself.
+    let mut quoted = false;
     let labels: Vec<_> = value
-        .split([';', ','])
+        .split(|c| {
+            quoted ^= c == '"';
+            !quoted && matches!(c, ';' | ',')
+        })
         .take(65)
         .map(|s| s.trim().trim_matches('"').to_owned())
         .collect();
@@ -1021,6 +1039,12 @@ mod cost_tests {
         assert_eq!(e.filaments[1].milligrams, 20_500);
         assert_eq!(e.filaments[0].profile.as_deref(), Some("Premium PLA"));
         assert_eq!(e.filaments[1].material.as_deref(), Some("PETG"));
+        let e = parse("; filament used [g] = 1, 2\n; filament_settings_id = \"Matte; black, 1.75\";\"Basic\"\n");
+        assert_eq!(
+            e.filaments[0].profile.as_deref(),
+            Some("Matte; black, 1.75")
+        );
+        assert_eq!(e.filaments[1].profile.as_deref(), Some("Basic"));
         assert!(parse("; total filament weight [g] = 120.75")
             .filaments
             .is_empty());

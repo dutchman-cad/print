@@ -436,6 +436,10 @@ impl Safety {
     pub(crate) async fn hold_history_records(&self) -> impl Sized + '_ {
         self.history_pending.records.lock().await
     }
+    fn reviewed(&self, mut job: Job) -> Job {
+        self.review_cost(&mut job);
+        job
+    }
     /// Cancel reads a job through here, so this never waits: while the history is busy, the
     /// answer simply has no cost.
     fn review_cost(&self, job: &mut Job) {
@@ -1551,17 +1555,17 @@ impl Backend for Safety {
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
                         self.record_job_best_effort(&job);
-                        return Ok(job);
+                        return Ok(self.reviewed(job));
                     }
                 }
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
-                return Ok(job);
+                return Ok(self.reviewed(job));
             }
             if let Ok(job) = &result {
                 self.record_job_best_effort(job);
             }
-            result
+            result.map(|job| self.reviewed(job))
         })
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
@@ -1588,7 +1592,7 @@ impl Backend for Safety {
             };
             if before.state == JobState::Cancelled {
                 self.record_job_best_effort(&before);
-                return Ok(before);
+                return Ok(self.reviewed(before));
             }
             // Sent before any state lock, which a Start can hold while saving.
             let result = self.inner.cancel(id).await;
@@ -1614,7 +1618,7 @@ impl Backend for Safety {
             drop(pending);
             let job = result?;
             self.record_job_best_effort(&job);
-            Ok(job)
+            Ok(self.reviewed(job))
         })
     }
     fn stop<'a>(
@@ -1722,7 +1726,7 @@ impl Backend for Safety {
                     "Printer is not printing. Read fresh status.".into(),
                 ));
             }
-            self.inner.pause(printer).await
+            Ok(self.reviewed(self.inner.pause(printer).await?))
         }))
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
@@ -1743,7 +1747,7 @@ impl Backend for Safety {
             {
                 return Err(Error::NotSent("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
             }
-            self.inner.resume(printer).await
+            Ok(self.reviewed(self.inner.resume(printer).await?))
         }))
     }
     fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
@@ -1770,7 +1774,7 @@ impl Backend for Safety {
             {
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
-                return Ok(job);
+                return Ok(self.reviewed(job));
             }
             self.record_job_best_effort(&job);
             Ok(job)
