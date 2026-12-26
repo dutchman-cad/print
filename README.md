@@ -9,9 +9,15 @@ Arch Linux come with a later release.
 
 ## Features
 
-- Prepare and estimate jobs with separately installed slicers.
+- Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
+  [files that are already sliced](docs/print.md#already-sliced-files).
+- Take files from a slicer's own [Upload button](docs/print.md#upload-from-a-slicer), then find and
+  start them with `dutchman-print jobs` and the queue. Off by default, and not tried with a real
+  slicer yet.
 - Review and confirm each machine action, with a bed check before every start.
   Only one Start per printer runs at a time; Stop never waits for it.
+- Watch the whole farm in a browser on a phone, a tablet, or a wide screen: the read-only
+  [farm page](docs/print.md#farm-page) shows printers, progress, the queue, and recent history.
 - Keep persistent print history and bed-clear acknowledgements; filter them through
   `dutchman-print history` or the [history API](docs/print-api.md#print-history).
   History failures are logged, and slow history writes never hold up printer actions.
@@ -19,14 +25,26 @@ Arch Linux come with a later release.
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.
-2. Write a config for your printer. `init` asks for the printer type, its address, and any
-   key, password, or access code, then writes a private config file. It contacts nothing.
+2. Write a config for your printer. `init` asks for the printer type, its address, any
+   key, password, or access code, and the slicer (PrusaSlicer, OrcaSlicer, CuraEngine, or
+   none if you only add files that are already sliced), then writes a private config file.
+   It contacts nothing unless you ask it to look for printers on your network, or to read a
+   Bambu printer's certificate.
 
    ```sh
    dutchman-print init
    ```
 
-3. Check that Print can read the printer:
+   For each further printer, run `dutchman-print init --add`.
+
+   Don't know the address? Answer yes when `init` offers to look for printers, or run
+   `dutchman-print find` first: it lists OctoPrint and Moonraker printers that
+   [announce themselves](docs/print.md#find-printers-on-your-network), with the `init` command
+   for each. `find --identify` also looks for PrusaLink and Duet printers (tested with simulated
+   devices only). For other printers, use the address on the printer's screen.
+
+3. Run `dutchman-print config-check` to check the file without contacting anything, then check
+   that Print can read the printer:
 
    ```sh
    dutchman-print printers
@@ -37,6 +55,9 @@ Arch Linux come with a later release.
    ```sh
    dutchman-print serve
    ```
+
+   To keep it running in the background, `dutchman-print service-file` writes a
+   [service file](docs/print.md#background-service-file) for Linux, macOS, or Windows.
 
 Choose `simulated` in step 2 to try Print without a printer.
 
@@ -71,12 +92,21 @@ When a command fails, Print says whether nothing reached the printer or the outc
 uncertain, and never resends it; [Stop: read this first](docs/print.md#stop-read-this-first)
 says what to do in each case.
 
+Tried it on a real printer, or hit a problem? [Open an issue](https://github.com/dutchman-cad/print/issues/new/choose) using one of the forms.
+
+`dutchman-print jobs` lists the files the running service has prepared and not started; see
+[Find and start a waiting job](docs/print.md#find-and-start-a-waiting-job).
+
 Print farms can keep a persistent FIFO job queue, review suitable idle printers,
-and dispatch each job with a fresh human confirmation. Queue commands support adding,
-listing, moving, removing, proposing, and dispatching jobs. Attempted dispatches
+and dispatch each job with a fresh human confirmation. One upload can queue up to
+100 copies of a part. Queue commands support adding,
+listing, moving, removing, proposing, and dispatching jobs, as readable text or `--json`. Attempted dispatches
 reserve their printers until their entries leave the queue. See
 [Print farm queue](docs/print.md#print-farm-queue), or follow the
 [print farm guide](docs/farm.md).
+
+The service can also run a program of yours when a print ends or a printer needs
+attention; see [Notifications](docs/print.md#notifications).
 
 ## Build from source
 

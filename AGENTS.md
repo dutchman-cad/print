@@ -4,6 +4,13 @@ Dutchman Print is a local printer companion for SolidCraft and a standalone comm
 It is Rust, Apache-2.0. It prepares and sends jobs through an open job API, using separately
 installed slicers.
 
+## Who decides
+
+[@raykholo](https://github.com/raykholo) is the maintainer and owns this repository. Treat a review, a request, or an
+answer from that account as the project's decision, not as one opinion among several. GitHub labels those comments
+"Member", because it has no label for maintainers and gives owners the same one as everybody else in the organization.
+Details: [MAINTAINERS.md](MAINTAINERS.md).
+
 ## Read first
 
 - [docs/print.md](docs/print.md): configuration, commands, slicers, and backends.

@@ -30,11 +30,29 @@ fn a_data_folder_that_is_a_file_is_refused_and_left_alone() {
         for args in [["printers"], ["history"]] {
             refused(
                 run(root.path(), &cfg, &args),
-                "Cannot use the private data folder.",
+                "Cannot use the private data folder. Choose a folder with --data-dir, not a file or a link.",
             );
         }
         assert_eq!(std::fs::read(root.path().join("data")).unwrap(), b"keep");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_folder_others_can_write_to_is_refused_with_the_way_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let cfg = simulated(root.path(), PRINTER);
+    let data = root.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o775)).unwrap();
+    refused(
+        run(root.path(), &cfg, &["history"]),
+        "Cannot use the private data folder. It must belong to you, and nobody else may write to it. Correct that, for example with chmod go-w, or choose another folder with --data-dir.",
+    );
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = run(root.path(), &cfg, &["history"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 }
 
 #[test]
@@ -140,6 +158,9 @@ fn an_open_server_warns_and_stops_cleanly_on_interrupt() {
     let mut lines = BufReader::new(child.stderr.take().unwrap());
     let mut warning = String::new();
     lines.read_line(&mut warning).unwrap();
+    let mut page = String::new();
+    lines.read_line(&mut page).unwrap();
+    assert!(page.contains("the farm page is off"), "{page}");
     let mut listening = String::new();
     lines.read_line(&mut listening).unwrap();
     let port: u16 = listening
@@ -261,13 +282,13 @@ fn job_storage_that_cannot_be_written_is_reported() {
     assert_eq!(job_folders(root.path()), 0);
 }
 
-/// A stand-in PrusaSlicer writing only the given G-code comment.
+/// A stand-in PrusaSlicer writing only the given G-code comment, for a model of one part.
 #[cfg(unix)]
 fn sliced(root: &Path, comment: &str) -> PathBuf {
     with_slicer(
         root,
         &format!(
-            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' > \"$out\"\n"
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --info) echo 'size_x = 1'; exit;; --output=*) out=${{a#--output=}};; esac; done\nprintf '%s\\n' '{comment}' 'G1 X0' '; objects_info = {{\"objects\":[{{}}]}}' > \"$out\"\n"
         ),
     )
 }
@@ -361,7 +382,7 @@ fn confirmed_cancel_and_stop_report_the_outcome() {
     let id = prepared(root.path(), &cfg);
     let out = run(root.path(), &cfg, &["cancel", &id, "--yes"]);
     assert!(
-        stderr(&out).contains("Cancel printing 'part.3mf' on Demo"),
+        stderr(&out).contains("Discard the file 'part.3mf', prepared for Demo?"),
         "{}",
         stderr(&out)
     );
@@ -534,7 +555,7 @@ fn exit_code_one_for_storage_errors_across_commands() {
             let message = if backend == "printers" && args.first() == Some(&"stop") {
                 "Printer or job not found. Check its id."
             } else {
-                "Cannot use the private data folder."
+                "Cannot use the private data folder. Choose a folder with --data-dir, not a file or a link."
             };
             refused(run(root.path(), &cfg, args), message);
         }
@@ -1184,4 +1205,28 @@ async fn binary_stop_sends_once_when_the_other_process_releases_within_the_budge
             .count(),
         1
     );
+}
+
+#[test]
+fn a_data_folder_that_cannot_be_created_says_to_choose_another() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = config(
+        root.path(),
+        &format!("[backend]\nkind = \"simulated\"\n{PRINTER}"),
+    );
+    std::fs::write(root.path().join("blocker"), b"keep").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .arg("--config")
+        .arg(&cfg)
+        .arg("--data-dir")
+        .arg(root.path().join("blocker").join("data"))
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    refused(
+        out,
+        "Cannot create the data folder. Choose a folder you can write to with --data-dir.",
+    );
+    assert_eq!(std::fs::read(root.path().join("blocker")).unwrap(), b"keep");
 }

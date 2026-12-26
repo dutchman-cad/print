@@ -117,7 +117,10 @@ async fn read(kind: &str, partial: bool) {
             },
             slicer: None,
             slicers: Default::default(),
+            notify: None,
+            slicer_upload: Default::default(),
             printers: vec![p.clone()],
+            server: Default::default(),
         };
         let backend = dutchman_print::printers::Printers::new(config).unwrap();
         let expected = if kind == "snapmaker-2" {

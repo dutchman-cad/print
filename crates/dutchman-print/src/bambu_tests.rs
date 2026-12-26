@@ -115,7 +115,7 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
     c.snapshot().await;
     // The fixture's first report omits print_error, so readiness is unknown.
     assert!(c
-        .upload("test.gcode.3mf", b"x")
+        .upload("test.gcode.3mf", b"x", 1)
         .await
         .unwrap_err()
         .to_string()
@@ -132,7 +132,7 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
         };
         state(&c, expected, wire).await;
         assert!(c
-            .upload("test.gcode.3mf", b"x")
+            .upload("test.gcode.3mf", b"x", 1)
             .await
             .unwrap_err()
             .to_string()
@@ -143,14 +143,14 @@ async fn upload_refuses_unknown_errors_busy_unknown_and_stale_status() {
         .unwrap();
     state(&c, PrinterState::Error, "IDLE").await;
     assert!(c
-        .upload("test.gcode.3mf", b"x")
+        .upload("test.gcode.3mf", b"x", 1)
         .await
         .unwrap_err()
         .to_string()
         .contains("readiness"));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(c
-        .upload("test.gcode.3mf", b"x")
+        .upload("test.gcode.3mf", b"x", 1)
         .await
         .unwrap_err()
         .to_string()
@@ -1018,8 +1018,12 @@ async fn fingerprint_refuses_an_unusable_serial_and_unreadable_certificate() {
     // TLS reads only the key from the certificate; the details report parses its dates.
     let key = rcgen::generate_simple_self_signed(vec!["TESTSERIAL".into()]).unwrap();
     let mut der = key.cert.der().to_vec();
-    // Put a letter into the first validity date (a 13-byte UTCTime).
-    let date = der.windows(2).position(|w| w == [0x17, 0x0d]).unwrap();
+    // Put a letter into the first validity date, a 13-byte UTCTime for 1975. The random serial
+    // number comes earlier and can hold the first two bytes, so the year is matched too.
+    let date = der
+        .windows(4)
+        .position(|w| w == [0x17, 0x0d, b'7', b'5'])
+        .unwrap();
     der[date + 2] = b'X';
     let server = rustls::ServerConfig::builder_with_provider(crate::tls_provider())
         .with_safe_default_protocol_versions()

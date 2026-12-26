@@ -18,6 +18,8 @@ pub(crate) struct Budget {
     intermediate_written: Arc<AtomicBool>,
 }
 tokio::task_local! { static CURRENT: Budget; }
+/// The only preliminary command under a Stop or Cancel budget is Duet's pause.
+pub(crate) const PAUSE_SENT: &str = "A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls.";
 const EXPIRED: &str = "Nothing was sent because the printer could not take it within four seconds. Read fresh status and confirm again.";
 fn expired() -> Error {
     Error::NotSent(EXPIRED.into())
@@ -169,9 +171,9 @@ async fn run_with<T>(
         }
     }).await;
     match result {
-        Err(Error::NotSent(_)) if written.load(Ordering::SeqCst) => Err(Error::Refused(
-            "A preliminary command may have reached the printer. Read fresh status before another action.".into(),
-        )),
+        Err(Error::NotSent(_)) if written.load(Ordering::SeqCst) => {
+            Err(Error::Refused(PAUSE_SENT.into()))
+        }
         other => other,
     }
 }

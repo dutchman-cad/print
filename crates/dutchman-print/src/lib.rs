@@ -19,20 +19,45 @@
     )
 )]
 
+/// Writes one line to standard error and to the log file, if `serve` has one. Unlike
+/// `eprintln!`, a failed write is ignored, so a closed log pipe cannot stop an action, a Stop
+/// or the service.
+macro_rules! log_line {
+    ($($arg:tt)*) => {
+        $crate::log_file::say(&format!($($arg)*))
+    };
+}
+
 pub mod backend;
 pub mod bambu;
+mod build_volume;
 pub mod check;
 pub mod config;
+pub mod config_check;
 pub mod confirmation;
+#[cfg(any(windows, test))]
+mod console_echo;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;
+mod farm_page;
+pub mod find;
+mod gcode_lines;
+mod heaters;
 pub mod history;
+mod history_export;
 mod history_pending;
+mod identical;
 pub mod init;
+mod klipper_settings;
+pub mod log_file;
+mod log_limit;
 pub mod moonraker;
+pub mod notify;
 pub mod octoprint;
+mod own_names;
 pub mod printers;
+mod private_write;
 mod progress;
 mod proxy;
 pub mod prusalink;
@@ -41,10 +66,16 @@ pub mod safety;
 #[doc(hidden)]
 pub mod save_health;
 mod server;
+pub mod service_file;
 pub mod simulated;
+mod sliced;
+mod sliced_fit;
+mod sliced_model;
 pub mod slicer;
+pub mod slicer_upload;
 pub mod snapmaker;
 mod status_detail;
+mod thumbnail;
 pub mod upload;
 
 pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};
@@ -163,9 +194,10 @@ pub fn log_action(action: &str, job: &backend::Job) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    eprintln!(
+    log_line!(
         "time={time} printer={} job={} action={action}",
-        job.printer, job.id
+        job.printer,
+        job.id
     );
 }
 
@@ -202,13 +234,30 @@ fn remove_older_than(data_dir: &std::path::Path, keep: std::time::Duration) {
     }
 }
 
+/// Audit a printer Stop after it was sent, or tried. A window that does not take the line, such
+/// as a paused console, holds the caller up only for a moment, so another Stop still goes out.
+pub(crate) async fn log_stop(printer: &str, confirmed: bool) {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let action = if confirmed {
+        "stop"
+    } else {
+        "stop-not-confirmed"
+    };
+    let line = format!("time={time} printer={printer} job=- action={action}");
+    let written = tokio::task::spawn_blocking(move || log_line!("{line}"));
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), written).await;
+}
+
 /// Audit a bed clearance without credentials.
 pub fn log_clear(printer: &str) {
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    eprintln!("time={time} printer={printer} job=- action=clear");
+    log_line!("time={time} printer={printer} job=- action=clear");
 }
 
 #[doc(hidden)]
@@ -374,6 +423,8 @@ pub mod service;
 mod api_field_docs;
 
 mod stop_deadline;
+#[cfg(unix)]
+mod terminal_echo;
 
 #[cfg(test)]
 extern crate self as dutchman_print;

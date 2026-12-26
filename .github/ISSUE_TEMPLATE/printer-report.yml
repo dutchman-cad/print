@@ -1,0 +1,95 @@
+name: I tried it on a real printer
+description: Report which read-only checks worked on your printer. Working results are as useful as failures.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste API keys, passwords, access codes or your config file. Issues are public.**
+
+        Safe to paste after reading it through:
+
+        - `dutchman-print --version`
+        - `dutchman-print check <printer>`, with or without `--json`: Print leaves out keys, passwords, the printer's address and serial number, and job names. It shows your printer `id` (`--json` also `name` and `model`) as written in your config, and may repeat status text from the printer.
+        - `dutchman-print printers`: the same, showing each printer's `name`. With `--json` it also shows the current job's file name and ID; remove them if private.
+
+        Edit or leave out:
+
+        - `dutchman-print fingerprint <printer>`: the certificate's `Subject` or `Issuer` can contain the serial number. Remove those lines.
+        - `dutchman-print init`, its command line and your shell history: they can contain the address, serial number and keys.
+        - `dutchman-print serve` output: shows the address it listens on.
+        - `history`, `status` and error messages: can contain file names, or folder paths with your user name.
+  - type: markdown
+    attributes:
+      value: |
+        This form asks only about read-only checks. Nothing here needs the printer to move or heat. Anything beyond that has conditions: see the [hardware checklist](https://github.com/dutchman-cad/print/blob/main/docs/hardware-checklist.md).
+  - type: input
+    id: model
+    attributes:
+      label: Printer model
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: "As shown on the printer or its web page."
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Printer kind
+      description: "The `kind` in your config."
+      options:
+        - "prusalink"
+        - "octoprint"
+        - "moonraker"
+        - "snapmaker-u1"
+        - "snapmaker-2"
+        - "snapmaker-j1"
+        - "duet"
+        - "duet-sbc"
+        - "repetier"
+        - "bambu"
+        - "elegoo-sdcp"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Dutchman Print version
+      description: "Output of `dutchman-print --version`."
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: "For example Windows 11, macOS 15 or Ubuntu 24.04."
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Read-only checks that worked
+      description: "Tick only what you ran and saw pass. Some checks do not apply to every kind."
+      options:
+        - label: "`dutchman-print check <printer>` completed both reads"
+        - label: "The state matched the printer's screen"
+        - label: "Nozzle and bed temperatures were reported and matched the screen"
+        - label: "Both reads were `within budget` and `Stable state mapping` was `true`"
+        - label: "`dutchman-print printers` listed the printer with the right state"
+        - label: "A wrong key, password or access code was reported as an authentication failure (then put back)"
+        - label: "`dutchman-print check <printer> --prepare model.3mf` reported `estimate present: true`"
+        - label: "Bambu only: `dutchman-print fingerprint <printer>` read the certificate"
+  - type: textarea
+    id: failed
+    attributes:
+      label: What failed or did not match?
+      description: "Include the exact message, what the screen showed, and checks you could not run."
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `check`
+      description: "Paste `dutchman-print check <printer> --json` after reading it through."
+      render: text

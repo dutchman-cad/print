@@ -1,0 +1,4 @@
+; printer_model = Prüf ‮MK9
+; filament = PLA Weiß 🔥 210 °C
+M117 "a;b" (c) ; é
+G1 X0

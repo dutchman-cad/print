@@ -2,31 +2,52 @@
 use super::Args;
 use clap::Parser;
 
-// Ordinals count TOML fences in print.md, and the signature guards against drift.
-const FRAGMENTS: &[(usize, &str, &str)] = &[
+/// The partial TOML examples of print.md: how one starts, a line or table that only it has, and
+/// why it is not a whole configuration. Every other TOML example must be a valid configuration.
+const FRAGMENTS: &[(&str, &str, &str)] = &[
     (
-        3,
         "[slicer]",
-        "Cura table replaces the slicer in a complete configuration",
+        r#"definition = "/path/to/printer.def.json""#,
+        "Cura example names definition and settings files that must exist",
     ),
     (
-        4,
+        "build_volume = ",
+        "build_volume = [250, 210, 220]",
+        "A build volume belongs inside a printer entry",
+    ),
+    (
+        "build_volume = ",
+        "build_volume_origin = ",
+        "A build volume with its origin belongs inside a printer entry",
+    ),
+    (
+        r#"model = "Original Prusa MINI+""#,
+        "sliced_for = ",
+        "Names for already sliced files belong inside a printer entry",
+    ),
+    (
+        "[slicer_upload]",
+        "[slicer_upload.keys]",
+        "Slicer upload is added to a configuration that has the printers",
+    ),
+    (
         "[[printers]]",
+        r#"id = "sim-error""#,
         "Simulation scenarios are appended to the simulated configuration",
     ),
     (
-        6,
         "[[printers]]",
+        r#"id = "mk3s""#,
         "MK3S entry is appended to the PrusaLink configuration",
     ),
     (
-        9,
         "# Map every project filament",
+        "[printers.start_profile]",
         "Start profile belongs inside a Bambu printer entry",
     ),
     (
-        11,
         "[[printers]]",
+        r#"id = "u1""#,
         "U1 entry is appended to the Moonraker configuration",
     ),
 ];
@@ -123,7 +144,11 @@ fn command_examples(markdown: &str) -> Vec<(usize, String)> {
 }
 
 fn check_command(source: &str, line: usize, command: &str) -> bool {
-    let command = command.trim();
+    // The shell takes `< file` away before the program sees its arguments.
+    let command = match command.trim().rsplit_once(" < ") {
+        Some((command, file)) if !file.contains([' ', '"', '\'']) => command,
+        _ => command.trim(),
+    };
     if !command.starts_with("dutchman-print ") {
         return false; // Binary names, paths and commands belonging to other programs.
     }
@@ -152,10 +177,61 @@ fn check_command(source: &str, line: usize, command: &str) -> bool {
     true
 }
 
+/// Checks every TOML example. Each fragment must be found exactly once, and every other example
+/// must be a valid configuration. Returns how many examples there are.
+fn check_toml(
+    source: &str,
+    markdown: &str,
+    fragments: &[(&str, &str, &str)],
+) -> Result<usize, String> {
+    let mut found = vec![0_usize; fragments.len()];
+    let mut fence = None;
+    let mut block = String::new();
+    let mut count = 0;
+    for line in markdown.lines() {
+        if let Some(language) = line.trim().strip_prefix("```") {
+            if let Some(language) = fence.take() {
+                if language == "toml" {
+                    count += 1;
+                    let _: toml::Value = toml::from_str(&block)
+                        .map_err(|e| format!("{source} TOML {count}: {e}"))?;
+                    let fragment = fragments.iter().position(|(start, only, _)| {
+                        block.trim_start().starts_with(start)
+                            && block.lines().any(|line| line.trim().starts_with(only))
+                    });
+                    match fragment.and_then(|at| found.get_mut(at)) {
+                        Some(seen) => *seen += 1,
+                        None => {
+                            dutchman_print::config::Config::from_text(&block, None)
+                                .map_err(|e| format!("{source} TOML {count}: {e}"))?;
+                        }
+                    }
+                }
+                block.clear();
+            } else {
+                fence = Some(language);
+            }
+        } else if fence.is_some() {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    if fence.is_some() {
+        return Err(format!("{source}: unclosed fence"));
+    }
+    for ((_, only, reason), seen) in fragments.iter().zip(found) {
+        if seen != 1 {
+            return Err(format!(
+                "{source}: the fragment with {only} was found {seen} times, not once: {reason}"
+            ));
+        }
+    }
+    Ok(count)
+}
+
 #[test]
 fn documentation_toml_and_command_examples_parse() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut fragments_seen = Vec::new();
     for source in [
         "README.md",
         "docs/print.md",
@@ -163,51 +239,43 @@ fn documentation_toml_and_command_examples_parse() {
         "docs/print-api.md",
     ] {
         let markdown = std::fs::read_to_string(root.join(source)).unwrap();
-        let mut fence = None;
-        let mut block = String::new();
-        let mut toml_count = 0;
         let mut commands = 0;
         for (line, command) in command_examples(&markdown) {
             commands += usize::from(check_command(source, line, &command));
         }
-        for line in markdown.lines() {
-            let trimmed = line.trim();
-            if let Some(language) = trimmed.strip_prefix("```") {
-                if let Some(language) = fence.take() {
-                    if language == "toml" {
-                        toml_count += 1;
-                        let _: toml::Value = toml::from_str(&block)
-                            .unwrap_or_else(|e| panic!("{source} TOML {toml_count}: {e}"));
-                        if let Some((ordinal, signature, reason)) = FRAGMENTS
-                            .iter()
-                            .find(|(n, _, _)| source == "docs/print.md" && *n == toml_count)
-                        {
-                            assert!(block.starts_with(signature), "Fragment moved: {reason}");
-                            fragments_seen.push(*ordinal);
-                        } else {
-                            dutchman_print::config::Config::from_text(&block, None)
-                                .unwrap_or_else(|e| panic!("{source} TOML {toml_count}: {e}"));
-                        }
-                    }
-                    block.clear();
-                } else {
-                    fence = Some(language);
-                }
-            } else if fence.is_some() {
-                block.push_str(line);
-                block.push('\n');
-            }
-        }
-        assert!(fence.is_none(), "{source}: unclosed fence");
         assert!(commands > 0, "{source}: no command examples found");
+        let fragments = if source == "docs/print.md" {
+            FRAGMENTS
+        } else {
+            &[]
+        };
+        let toml_count = check_toml(source, &markdown, fragments).unwrap_or_else(|e| panic!("{e}"));
         if source != "docs/print-api.md" {
             assert!(toml_count > 0, "{source}: no TOML examples found");
         }
     }
-    assert_eq!(
-        fragments_seen,
-        FRAGMENTS.iter().map(|(n, _, _)| *n).collect::<Vec<_>>()
-    );
+}
+
+#[test]
+fn the_toml_check_catches_a_missing_fragment_and_a_wrong_key() {
+    let whole = "```toml\n[backend]\nkind = \"simulated\"\n\n[[printers]]\nid = \"a\"\nname = \"A\"\nmodel = \"Example\"\n```\n";
+    let part = "```toml\n[[printers]]\nid = \"extra\"\n```\n";
+    let fragments = [("[[printers]]", "id = \"extra\"", "It is added to another.")];
+    // In either order, so that a new example before a fragment changes nothing.
+    for markdown in [format!("{whole}{part}"), format!("{part}{whole}")] {
+        assert_eq!(check_toml("x.md", &markdown, &fragments), Ok(2));
+    }
+    for (markdown, expected) in [
+        (whole.to_owned(), "found 0 times"),
+        (format!("{part}{part}"), "found 2 times"),
+        (
+            format!("{}{part}", whole.replace("model =", "modle =")),
+            "x.md TOML 1:",
+        ),
+    ] {
+        let error = check_toml("x.md", &markdown, &fragments).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]
