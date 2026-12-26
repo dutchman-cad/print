@@ -334,6 +334,18 @@ mod save_tests {
     use super::*;
 
     #[test]
+    fn file_locks_are_kept_only_while_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (used, unused) = (dir.path().join("used"), dir.path().join("unused"));
+        let held = file_lock(&used, FileUse::Save);
+        let dropped = Arc::downgrade(&file_lock(&unused, FileUse::Save));
+        // The next request for any file forgets the locks nobody holds.
+        assert!(Arc::ptr_eq(&held, &file_lock(&used, FileUse::Save)));
+        assert!(dropped.upgrade().is_none());
+        assert!(!Arc::ptr_eq(&held, &file_lock(&used, FileUse::Read)));
+    }
+
+    #[test]
     fn a_file_in_use_for_a_moment_is_still_replaced() {
         for code in [5, 32] {
             let mut tries = 0;
@@ -2592,6 +2604,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stopped_job_gone_from_the_printer_is_archived_by_an_ordinary_poll() {
+        let (dir, safety, _backend) = prepared(&["one"]).await;
+        let safety = safety.with_history(dir.path().into());
+        let mut record = pending_record("one", "missing", true);
+        record.outcome = "stopped".into();
+        safety
+            .history_pending
+            .records
+            .lock()
+            .await
+            .insert("missing".into(), record);
+        // No restart: only the recorded Stop says how the job ended.
+        safety.poll_history(false).await.unwrap();
+        safety.flush_history().await;
+        crate::history::tests::assert_outcome_exports(dir.path(), "stopped", 1).await;
+    }
+
+    #[tokio::test]
     async fn sent_stop_cancelled_job_exports_as_stopped_once() {
         let (dir, safety, backend) = prepared(&["one"]).await;
         let safety = safety.with_history(dir.path().into());
@@ -3570,6 +3600,27 @@ mod tests {
             JobState::Printing
         );
         assert!(backend.controls.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn each_withdrawn_cancel_removes_one_mark() {
+        let (_dir, safety, _backend) = prepared(&["one"]).await;
+        safety.stops.lock().await.insert("job0".into(), 3);
+        for left in [Some(2), Some(1), None] {
+            safety.withdraw_cancel("job0").await;
+            let marks = safety.stops.lock().await.get("job0").copied();
+            assert_eq!(marks, left);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finished_save_leaves_no_old_reviews_behind() {
+        let (dir, safety, _backend) = prepared(&["one"]).await;
+        let safety = safety.with_store(dir.path().join("safety.json"));
+        let state = safety.state.lock().await;
+        assert!(state.reviews.contains_key("job0"));
+        safety.checkpoint(&state).await.unwrap();
+        assert!(safety.checkpoint_reviews.lock().unwrap().is_none());
     }
 
     #[tokio::test]

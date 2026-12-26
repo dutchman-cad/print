@@ -11,6 +11,15 @@ const SECRET: &str = "init-test-secret-7f3a";
 const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// Runs `dutchman-print init` without a terminal, with every config folder inside `dir`.
+/// Where PrusaSlicer's folder can be under the home folder that `init` below sets: on Linux,
+/// Windows, and macOS, and for a computer that has the Flatpak installed.
+const PRUSASLICER_HOMES: [&str; 4] = [
+    "xdg",
+    "appdata",
+    "Library/Application Support",
+    ".var/app/com.prusa3d.PrusaSlicer/config",
+];
+
 fn init(dir: &Path, args: &[&str]) -> Output {
     let home = dir.join("home");
     Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
@@ -1030,7 +1039,7 @@ fn installed_presets_change_nothing_without_a_terminal() {
         )
     };
     let before = run();
-    for base in ["xdg", "appdata", "Library/Application Support"] {
+    for base in PRUSASLICER_HOMES {
         for kind in ["printer", "print", "filament"] {
             let folder = home.join(base).join("PrusaSlicer").join(kind);
             std::fs::create_dir_all(&folder).unwrap();
@@ -1047,7 +1056,7 @@ fn installed_presets_change_nothing_without_a_terminal() {
 fn a_named_presets_model_lets_its_sliced_files_in_also_with_add() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
-    for base in ["xdg", "appdata", "Library/Application Support"] {
+    for base in PRUSASLICER_HOMES {
         let vendor = home.join(base).join("PrusaSlicer/vendor");
         std::fs::create_dir_all(&vendor).unwrap();
         std::fs::write(
