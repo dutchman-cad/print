@@ -6,6 +6,8 @@ mod controls;
 mod fake;
 #[path = "helpers/ipv6.rs"]
 mod ipv6;
+#[path = "helpers/lost_after_pause.rs"]
+mod lost_after_pause;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
 use axum::{
@@ -507,6 +509,62 @@ async fn unconfirmed_pause_never_sends_m0_for_cancel_or_external_stop() {
         assert!(!commands.iter().any(|c| c == "M0"));
     };
     tokio::join!(case(false), case(true));
+}
+
+#[tokio::test]
+async fn a_printer_lost_between_pause_and_m0_is_said_and_the_next_stop_or_cancel_sends_m0() {
+    for external in [true, false] {
+        let f = Fake::new().await;
+        let mut relay = lost_after_pause::Relay::new(&f.url).await;
+        let mut config = f.config();
+        config.printers[0].url = Some(relay.url.clone());
+        let b = Safety::new(Arc::new(Printers::new(config).unwrap()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut sent = vec![];
+        if external {
+            f.external("processing").await;
+        } else {
+            b.prepare("one", &input(dir.path()), "test", Options::default())
+                .await
+                .unwrap();
+            b.clear("test").await.unwrap();
+            b.start("one").await.unwrap();
+            sent.push(start_command());
+        }
+        let live = b.printer("test").await.unwrap();
+        let end = || async {
+            if external {
+                b.stop(
+                    "test",
+                    live.job_id.as_deref().unwrap(),
+                    live.job_name.as_deref().unwrap(),
+                    live.job_path.as_deref(),
+                )
+                .await
+                .map(|_| ())
+            } else {
+                b.cancel("one").await.map(|_| ())
+            }
+        };
+        let error = end().await.unwrap_err();
+        // The pause went out and was confirmed, so neither "nothing was sent" nor "the pause
+        // was not confirmed" may be said.
+        assert!(
+            matches!(error, Error::Refused(ref m)
+                if m.starts_with("A pause was sent to the printer, but the command that ends the print was not. ")
+                    && !m.contains("not confirmed")),
+            "external {external}: {error}"
+        );
+        sent.push("M25".into());
+        assert_eq!(f.commands().await, sent, "external {external}");
+        assert_eq!(f.shared.machine.lock().await.status, "paused");
+
+        relay.reconnect().await;
+        end().await.unwrap();
+        sent.push("M0".into());
+        assert_eq!(f.commands().await, sent, "external {external}");
+        assert_eq!(b.printer("test").await.unwrap().state, PrinterState::Idle);
+    }
 }
 
 #[tokio::test]
