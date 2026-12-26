@@ -4008,7 +4008,7 @@ Equal choices keep queue order and printer configuration order.
 Prints may finish while you are away. Clearing waits until someone is back and needs
 an uninterrupted `--clear-minutes` interval before the next start. Away hours follow
 local daylight saving changes: a repeated hour occurs twice and a skipped hour does
-not occur. The forecast accepts at most 1,000 entries, 1,000 printers, and 10,000
+not occur. The forecast accepts at most 1,000 entries and 10,000
 entry-printer combinations; a larger farm is refused before matching. Forecast reads
 have a ten-second deadline, release the queue lock before matching, and run the
 schedule calculation separately from machine actions.

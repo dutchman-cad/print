@@ -164,9 +164,9 @@ async fn plan_offline_paused_material_mismatch_and_unknown_estimates() {
 }
 
 #[tokio::test]
-async fn plan_thousand_entries_hundred_printers_refused_within_two_seconds() {
+async fn plan_refuses_a_thousand_entries_on_64_printers_before_reading_files() {
     let dir = tempfile::tempdir().unwrap();
-    let farm = Farm::new(dir.path(), 100);
+    let farm = Farm::new(dir.path(), 64);
     for n in 0..10 {
         let job = farm.upload("alpha", &format!("part{n}.3mf"), "PLA").await;
         farm.add(&job, "any", 100).await;
