@@ -91,6 +91,8 @@ pub struct Printer {
     pub password: Option<String>,
     /// Commissioned nozzle size for printers that do not report one (PrusaLink, Duet, Repetier-Server).
     pub nozzle_diameter: Option<f64>,
+    #[serde(default)]
+    pub file_setup: crate::inspect::compatibility::Setup,
     /// Width, depth, and height that the printer can print, in mm. Sliced files are compared with it.
     pub build_volume: Option<Vec<f64>>,
     /// The lowest X and Y of the bed, when that is not 0, 0: negative halves for a centered origin.
@@ -684,6 +686,7 @@ impl Config {
                     printer.id
                 ));
             }
+            printer.file_setup.validate(printer)?;
             if self.backend.kind == "printers" {
                 if !printer
                     .kind

@@ -51,9 +51,9 @@ fn the_move_after_an_arc_starts_where_the_arc_ended() {
     let report =
         inspect("G28\nM109 S200\nM82\nG2 X10 Y0 I5 J0 E3 F600\nG1 X12 E4\nG0 X15\nM104 S0\n");
     assert_eq!(report.travel_mm, 3.0);
-    assert_eq!(report.extrusion_mm, 1.0);
-    assert_eq!(report.extruded_min, Some([10.0, 0.0, 0.0]));
-    assert!(report.limitations.iter().any(|l| l.contains("Arc")));
+    assert_eq!(report.extrusion_mm, 4.0);
+    assert_eq!(report.extruded_min, Some([0.0, 0.0, 0.0]));
+    assert!((report.distance_mm - (5.0 * std::f64::consts::PI + 5.0)).abs() < 1e-6);
 }
 #[test]
 fn hostile_lines_and_unusual_breaks_fail() {
@@ -88,4 +88,338 @@ fn hundred_megabytes_are_streamed_without_a_file_sized_buffer() {
     assert!(start.elapsed() < std::time::Duration::from_secs(120));
     assert!(report.settings.is_empty());
     assert!(report.events.is_empty());
+}
+
+#[test]
+fn arcs_have_known_lengths_bounds_time_and_extrusion() {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    for (arc, want) in [
+        ("G3 X0 Y10 I-10 J0", 10.0 * FRAC_PI_2),
+        ("G2 X0 Y-10 I-10 J0", 10.0 * FRAC_PI_2),
+        ("G3 X-10 Y0 R10", 10.0 * PI),
+        ("G2 X-10 Y0 R10", 10.0 * PI),
+        ("G3 X0 Y10 R-10", 30.0 * FRAC_PI_2),
+        ("G2 I-10 J0", 10.0 * TAU),
+        ("G3 I-10 J0 Z12", (10.0 * TAU).hypot(12.0)),
+    ] {
+        let text = format!("G28\nG90\nM83\nM109 S200\nG1 X10 Y0 Z0\n{arc} E2 F600\nM104 S0\n");
+        let mut rows = Vec::new();
+        let report = scan(std::io::Cursor::new(format!(";LAYER:0\n{text}")), |l| {
+            rows.push((l.seconds, l.extrusion_mm));
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            (report.distance_mm - 10.0 - want).abs() < 1e-6,
+            "{arc}: {report:?}"
+        );
+        assert!(
+            (report.estimated_motion_seconds - want / 10.0).abs() < 1e-6,
+            "{arc}"
+        );
+        assert_eq!(report.extrusion_mm, 2.0);
+        assert_eq!(rows, vec![(report.estimated_motion_seconds, 2.0)]);
+        assert!(
+            !report.warnings.iter().any(|w| w.message.contains("arc")),
+            "{arc}"
+        );
+    }
+    let circle = inspect("G28\nM83\nG1 X10 Y0\nG2 I-10 E1 F600\n");
+    assert_eq!(circle.extruded_min, Some([-10.0, -10.0, 0.0]));
+    assert_eq!(circle.extruded_max, Some([10.0, 10.0, 0.0]));
+}
+#[test]
+fn relative_arc_endpoints_and_plane_changes_are_followed() {
+    let report = inspect("G28\nM83\nG1 X10\nG91\nG3 X-10 Y10 I-10 E1 F600\nG18\nG2 X4 Z2 I2 E1\nG19\nG3 Y1 Z1 J1 E1\nG17\nG90\nG1 X0 Y0 Z0\nG2 X100 R1 E1\nG2 X1 I1 J0 E1\n");
+    for word in ["G18", "G19", "Impossible arc radius"] {
+        assert!(
+            report.warnings.iter().any(|w| w.message.contains(word)),
+            "{word}: {report:?}"
+        );
+    }
+    assert_eq!(report.extrusion_mm, 5.0);
+}
+
+fn configured() -> crate::config::Printer {
+    crate::config::Printer {
+        id: "bench".into(),
+        kind: Some("prusalink".into()),
+        model: "Test".into(),
+        build_volume: Some(vec![100.0, 100.0, 100.0]),
+        file_setup: compatibility::Setup {
+            nozzle_diameter: Some(0.4),
+            filament_types: Some(vec!["PLA".into()]),
+            firmware_flavor: Some("marlin".into()),
+        },
+        ..Default::default()
+    }
+}
+fn for_printer(
+    text: &str,
+    printer: &crate::config::Printer,
+    kind: crate::upload::ModelKind,
+) -> Report {
+    scan_for(
+        std::io::Cursor::new(text),
+        |_| Ok(()),
+        Some(printer),
+        Some(kind),
+    )
+    .unwrap()
+}
+const FITS: &str = "; nozzle_diameter = 0.4\n; filament_type = PLA\n; gcode_flavor = marlin\nG28\nG90\nM83\nG1 X1 Y1 Z5\nG1 X9 E1\n";
+#[test]
+fn each_printer_comparison_has_fits_mismatch_and_unknown_states() {
+    use crate::upload::ModelKind::{Gcode, ThreeMf};
+    let fits = for_printer(FITS, &configured(), Gcode);
+    assert!(
+        fits.compatibility
+            .as_ref()
+            .unwrap()
+            .checks
+            .iter()
+            .all(|c| c.status == "fits"),
+        "{fits:?}"
+    );
+    let mut shifted = configured();
+    shifted.build_volume_origin = Some(vec![-100.0, -100.0]);
+    let outside = for_printer(FITS, &shifted, Gcode);
+    assert!(outside
+        .compatibility
+        .unwrap()
+        .checks
+        .iter()
+        .any(|c| c.point == "build volume" && c.status == "doesn't fit" && c.line == Some(8)));
+    for (from, to, point, line) in [
+        ("0.4", "0.6", "nozzle diameter", 1),
+        ("PLA", "PLA;PETG", "filament count", 2),
+        ("PLA", "PETG", "material", 2),
+        ("marlin", "klipper", "firmware flavor", 3),
+        ("X9 E1", "X9 Z105 E1", "build volume", 8),
+    ] {
+        let text = FITS.replace(from, to);
+        let report = for_printer(&text, &configured(), Gcode);
+        assert!(
+            report
+                .compatibility
+                .unwrap()
+                .checks
+                .iter()
+                .any(|c| c.point == point && c.status == "doesn't fit" && c.line == Some(line)),
+            "{point}"
+        );
+        // Preparation uses these very checks and cannot silently accept a known mismatch.
+        let mut estimate = crate::backend::Estimate::default();
+        assert!(
+            crate::sliced_model::check(&configured(), text.as_bytes(), None, &mut estimate)
+                .is_err(),
+            "{point}"
+        );
+    }
+    let bad_kind = for_printer(FITS, &configured(), ThreeMf);
+    assert!(bad_kind
+        .compatibility
+        .unwrap()
+        .checks
+        .iter()
+        .any(|c| c.point == "file kind" && c.status == "doesn't fit"));
+    let unknown = for_printer(FITS, &crate::config::Printer::default(), Gcode);
+    assert!(unknown
+        .compatibility
+        .unwrap()
+        .checks
+        .iter()
+        .all(|c| c.status == "unknown" && c.detail.contains("Set")));
+    let unknown = for_printer("G1 X1 E1\n", &configured(), Gcode);
+    assert!(unknown
+        .compatibility
+        .unwrap()
+        .checks
+        .iter()
+        .filter(|c| c.point != "file kind")
+        .all(|c| c.status == "unknown"));
+}
+#[test]
+fn later_metadata_never_hides_a_mismatch() {
+    let text = format!("; nozzle_diameter = 0.6\n{FITS}");
+    let report = for_printer(&text, &configured(), crate::upload::ModelKind::Gcode);
+    assert!(report
+        .compatibility
+        .unwrap()
+        .checks
+        .iter()
+        .any(|c| c.point == "nozzle diameter" && c.status == "doesn't fit" && c.line == Some(1)));
+}
+#[test]
+fn summary_keeps_per_material_values_and_does_not_guess_totals() {
+    let report = inspect("; generated by ExampleSlicer 2.3\n; filament_type = PLA;PETG\n; filament used [mm] = 10,20\n; filament used [g] = 1,2\n; layer_height = 0.2\n; first_layer_height = 0.3\n; printing object bracket id:0 copy 0\n; total estimated time: 1h 2m 3s\nG1 X1\n");
+    let summary = report.summary.as_ref().unwrap();
+    assert_eq!(summary.slicer.as_deref(), Some("ExampleSlicer"));
+    assert_eq!(summary.slicer_version.as_deref(), Some("2.3"));
+    assert_eq!(summary.materials[1].length_mm, Some(20.0));
+    assert_eq!(summary.materials[1].weight_g, Some(2.0));
+    assert_eq!(summary.layer_height_mm, Some(0.2));
+    assert_eq!(summary.first_layer_height_mm, Some(0.3));
+    assert_eq!(summary.objects, ["bracket"]);
+    assert_eq!(summary.slicer_seconds, Some(3723));
+    let json = serde_json::to_value(&report).unwrap();
+    assert!(report.text().contains("Slicer's time: 3723 s"));
+    for key in json.as_object().unwrap().keys() {
+        assert!(
+            report.text().contains(key)
+                || [
+                    "lines",
+                    "layer_count",
+                    "extrusion_mm",
+                    "travel_mm",
+                    "highest_speed_mm_s",
+                    "preview_present",
+                    "distance_mm",
+                    "estimated_motion_seconds"
+                ]
+                .contains(&key.as_str()),
+            "{key}"
+        );
+    }
+    let report = inspect("; filament_type = PLA;PETG\n; filament used [g] = 10\n");
+    assert!(report
+        .summary
+        .unwrap()
+        .materials
+        .iter()
+        .all(|m| m.weight_g.is_none()));
+}
+#[test]
+fn differences_name_settings_and_cap_long_lists_with_counts() {
+    let a = inspect("; layer_height = 0.2\nG1 X1\n");
+    let b = inspect("; layer_height = 0.3\nG1 X1\n");
+    let diff = comparison::compare(&a, &b).unwrap();
+    assert!(comparison::text(&diff).contains("settings.layer_height"));
+    let a = Report::default();
+    let mut b = Report::default();
+    for i in 0..100 {
+        b.settings.insert(format!("setting{i}"), "value".into());
+    }
+    let diff = serde_json::to_value(comparison::compare(&a, &b).unwrap()).unwrap();
+    assert_eq!(diff["count"], 100);
+    assert_eq!(diff["omitted"], 80);
+    assert_eq!(diff["changes"].as_array().unwrap().len(), 20);
+}
+
+fn archive(plates: &[(u32, &str)]) -> (tempfile::TempDir, PathBuf) {
+    use std::io::Write;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
+    std::fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
+    let path = dir.path().join("plates.3mf");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for (number, text) in plates {
+        zip.start_file(
+            format!("Metadata/plate_{number}.gcode"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    (dir, path)
+}
+#[test]
+fn sliced_plates_are_listed_and_selection_is_shared_with_preparation() {
+    let (_dir, path) = archive(&[(1, "G1 X1 E1\n"), (3, "G1 X3 E3\n")]);
+    let error = file(&path, |_| Ok(())).unwrap_err();
+    assert!(error.contains("--plate") && error.contains("1, 3"));
+    let report = file_for(&path, |_| Ok(()), Some(3), None).unwrap();
+    assert_eq!(
+        report.plates,
+        ["Metadata/plate_1.gcode", "Metadata/plate_3.gcode"]
+    );
+    assert_eq!(report.extrusion_mm, 3.0);
+    assert!(file_for(&path, |_| Ok(()), Some(2), None)
+        .unwrap_err()
+        .contains("no sliced plate 2"));
+    let (_dir, path) = archive(&[(7, "G1 X7\n")]);
+    assert_eq!(
+        file(&path, |_| Ok(())).unwrap().plates,
+        ["Metadata/plate_7.gcode"]
+    );
+}
+#[test]
+fn damaged_archives_and_cut_off_text_are_safe_to_inspect() {
+    let (dir, path) = archive(&[(1, "M104 S200\nG1 X1 E1")]);
+    assert!(file(&path, |_| Ok(()))
+        .unwrap()
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("complete end")));
+    assert!(file(&path, |_| Ok(()))
+        .unwrap()
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("cut off")));
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.truncate(bytes.len() / 2);
+    let broken = dir.path().join("broken.3mf");
+    std::fs::write(&broken, bytes).unwrap();
+    assert!(file(&broken, |_| Ok(())).is_err());
+    let oversized_metadata = (0..17)
+        .map(|i| format!("; key{i}={}\n", "x".repeat(65000)))
+        .collect::<String>();
+    assert_eq!(
+        scan(std::io::Cursor::new(oversized_metadata), |_| Ok(())).unwrap_err(),
+        LIMIT
+    );
+}
+
+#[test]
+fn archive_project_settings_supply_missing_summary_and_comparison_facts() {
+    use std::io::Write;
+    let (dir, path) = archive(&[(1, FITS)]);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut zip = zip::ZipWriter::new_append(file).unwrap();
+    zip.start_file(
+        "Metadata/project_settings.config",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(br#"{"slicer":"Example 1.2","filament_type":["PETG"],"layer_height":"0.2","unknown":{"ignored":true}}"#).unwrap();
+    zip.finish().unwrap();
+    let mut printer = configured();
+    printer.kind = Some("bambu".into());
+    let report = file_for(&path, |_| Ok(()), None, Some(&printer)).unwrap();
+    assert_eq!(
+        report.summary.unwrap().slicer_version.as_deref(),
+        Some("1.2")
+    );
+    assert!(report
+        .compatibility
+        .unwrap()
+        .checks
+        .iter()
+        .any(|c| c.point == "material" && c.status == "doesn't fit"));
+    let bytes = std::fs::read(path).unwrap();
+    assert!(crate::sliced_model::check(
+        &printer,
+        &bytes,
+        Some(1),
+        &mut crate::backend::Estimate::default()
+    )
+    .is_err());
+    drop(dir);
+}
+#[test]
+fn file_setup_is_bounded_and_cannot_conflict_with_a_commissioned_nozzle() {
+    let mut printer = configured();
+    assert!(printer.file_setup.validate(&printer).is_ok());
+    printer.nozzle_diameter = Some(0.6);
+    assert!(printer.file_setup.validate(&printer).is_err());
+    printer.nozzle_diameter = None;
+    for bad in [vec![], vec!["".into()], vec!["PLA".into(); 65]] {
+        printer.file_setup.filament_types = Some(bad);
+        assert!(printer.file_setup.validate(&printer).is_err());
+    }
 }

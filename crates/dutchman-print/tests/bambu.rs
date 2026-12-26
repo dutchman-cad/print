@@ -418,6 +418,7 @@ impl Control {
             slicer_upload: Default::default(),
             server: Default::default(),
             printers: vec![dutchman_print::config::Printer {
+                file_setup: Default::default(),
                 kind: Some("bambu".into()),
                 id: "bambu".into(),
                 name: "Test printer".into(),
@@ -1312,6 +1313,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
         slicer_upload: Default::default(),
         server: Default::default(),
         printers: vec![dutchman_print::config::Printer {
+            file_setup: Default::default(),
             kind: Some("bambu".into()),
             id: "bambu".into(),
             name: "Bambu".into(),

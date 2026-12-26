@@ -399,7 +399,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
 }
 async fn run(args: Args) -> Result<(), CliError> {
     if let Command::Inspect(flags) = &args.command {
-        return dutchman_print::inspect::run(flags).map_err(Into::into);
+        return dutchman_print::inspect::run(flags, args.config).map_err(Into::into);
     }
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);

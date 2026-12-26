@@ -264,6 +264,7 @@ async fn mock() -> (Printers, Arc<Mock>, tokio::task::JoinHandle<()>) {
         print_profile: Some("Print".into()),
         filament_profile: Some("Filament".into()),
         nozzle_diameter: Some(0.4),
+        file_setup: Default::default(),
         ..Default::default()
     };
     config.repetier.insert(
@@ -1762,6 +1763,7 @@ async fn duet_dispatch_mock_kind(
         print_profile: Some("Print".into()),
         filament_profile: Some("Filament".into()),
         nozzle_diameter: Some(0.4),
+        file_setup: Default::default(),
         ..Default::default()
     };
     backend.duet.insert(

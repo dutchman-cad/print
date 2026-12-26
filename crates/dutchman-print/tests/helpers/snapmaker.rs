@@ -115,6 +115,7 @@ impl Fake2 {
             id: "test".into(),
             name: "Test Snapmaker 2.0".into(),
             model: "Synthetic Snapmaker 2.0".into(),
+            file_setup: Default::default(),
             ..Default::default()
         }
     }
@@ -263,6 +264,7 @@ impl FakeJ1 {
                 .map(|id| (*id, "v1.0.2".to_owned()))
                 .collect(),
             model: 4,
+            file_setup: Default::default(),
             requests: Vec::new(),
             connections: 0,
             closed: 0,
@@ -317,6 +319,7 @@ impl FakeJ1 {
             id: "test".into(),
             name: "Test Snapmaker J1".into(),
             model: "Synthetic Snapmaker J1".into(),
+            file_setup: Default::default(),
             ..Default::default()
         }
     }

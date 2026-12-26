@@ -3988,11 +3988,68 @@ codes or job outcomes in the API.
 
 ## Look into a print file
 
-`inspect` describes a print file. `dutchman-print inspect FILE` reads text G-code, binary `.bgcode`, or a sliced
-3MF containing exactly one `Metadata/plate_N.gcode` entry. It contacts no printer
-and starts no slicer. Use `--json` for fields, `--layers` for streaming layer CSV,
-or `inspect A B` for a JSON map of changed report fields (including start and end
-command windows). No configuration is needed.
+`inspect` describes a print file. `dutchman-print inspect FILE` reads text G-code,
+binary `.bgcode`, or a sliced 3MF. It contacts no printer and starts no slicer.
+Use `--json` for structured fields or `--layers` for streaming layer CSV.
+Both summary formats include the same facts, warnings, events, command windows,
+and limitations. No configuration is needed unless you choose `--for`.
+
+`dutchman-print inspect part.gcode --for workbench` compares with the configured
+printer `workbench`. Use `--config` to select the private configuration as usual.
+Every point says **fits**, **doesn't fit**, or **unknown**, with a source line for
+a conflicting G-code setting or movement and advice for missing settings.
+It checks the build volume (bed and height), nozzle diameter, declared filament
+count and materials in order, firmware flavor, and accepted file kind.
+File-kind conflicts apply to the container rather than a G-code line. Settings
+read from a 3MF's project settings likewise have no G-code line.
+
+The build-volume check is the same one preparation uses: it follows extruding
+moves, coordinate changes and arc bulges, honors `build_volume_origin`, and keeps
+the same rounding and near-bed purge margins. Travel and printer macros are
+not established to fit. A round bed is compared as a box. A macro or uncertain
+position can leave this point unknown even when the file gives a bounding box.
+
+Set offline material and firmware facts in the optional `file_setup` table on a
+printer. `filament_profile` is a slicer preset name, so it is not treated as a
+material type. For example, this complete configuration describes a demo printer:
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench demo"
+model = "Example printer"
+kind = "prusalink"
+build_volume = [250, 210, 220]
+build_volume_origin = [0, 0]
+
+[printers.file_setup]
+nozzle_diameter = 0.4
+filament_types = ["PLA"]
+firmware_flavor = "marlin"
+```
+
+`file_setup.nozzle_diameter` can describe any supported printer kind offline;
+where `nozzle_diameter` is already commissioned, both values must agree.
+The value must be positive and at most 10 mm. `filament_types` lists 1–64 declared
+materials in tool order; each name and the firmware flavor must be plain text of
+1–128 bytes. Comparisons ignore material and firmware letter case. Export a
+`nozzle_diameter`, `filament_type`, and `gcode_flavor` (or Cura `FLAVOR`) comment
+for the file's corresponding facts. Multiple nozzle diameters are not supported
+yet by this offline check. Missing facts stay unknown. Known conflicts use the
+same checks in preparation; these settings never replace live tooling, loaded
+material, firmware, readiness, bed-clearance, or confirmation checks.
+Inspection never grants permission to print.
+
+A sliced 3MF can hold several `Metadata/plate_N.gcode` entries. Without a choice,
+inspection refuses ambiguity and lists plate numbers, just as preparation does.
+`dutchman-print inspect plates.gcode.3mf --plate 2` selects plate 2 and reports all
+available plate paths. A one-plate archive selects its only plate. Repeated plate
+entries, damaged archives, and a missing requested plate are refused.
+All movement, layer rows and G-code metadata come from the selected plate;
+project settings fill missing metadata and are also checked for conflicts.
 
 For a very small file, the summary begins:
 
@@ -4005,16 +4062,34 @@ Highest speed: 10.00 mm/s
 Preview: false
 ```
 
-Metadata comments with `=` or `:` appear as settings, without inventing missing values.
-Movement estimates cover linear moves, use nozzle targets rather than measured
-temperatures, and exclude acceleration, heating and pauses. Layer CSV columns
-are layer, height in mm, estimated motion seconds, positive extrusion in mm,
-nozzle target in Celsius, and fan setting on a 0–255 scale. The last observed Z
-is reported as height. A warning names the first line it applies to and how many lines have it. A heater left on can
-mean a cut-off file, or a printer macro that inspection cannot interpret.
+Metadata comments with `=` or `:` appear as settings without inventing missing
+values. When declared, `summary` also gives the slicer and version, filament
+length in mm and weight in grams for each material, layer height, first-layer
+height, object names, and the slicer's own time beside estimated motion time.
+A total for several materials is never assigned to just the first material.
+Percentage first-layer heights stay in raw settings rather than being guessed.
+
+Movement estimates cover linear moves and G17 XY arcs (`G2` and `G3`) with
+relative I/J centers or signed R radii, including full circles and helical Z.
+Positive E changes contribute to filament extrusion, and arc distance contributes
+to total distance and time (and to travel when not extruding). Impossible radii
+produce a warning naming the line. G18 and G19 planes, absolute arc centers, and
+extra arc turns are not supported yet; their distance and time are excluded with
+line warnings. Estimates exclude acceleration, heating and pauses and use nozzle
+targets rather than measured temperatures. Layer CSV columns are layer, height
+in mm, estimated motion seconds, positive extrusion in mm, nozzle target in
+Celsius, and fan setting on a 0–255 scale. The last observed Z is reported as height.
+A warning names its first line and how many lines have it. A heater left on can
+mean a cut-off file or a printer macro that inspection cannot interpret.
+
+`dutchman-print inspect first.gcode second.gcode` compares reports and names the
+settings that differ, such as `settings.layer_height`. Add `--json` for structured
+differences. At most 20 changes and 20 items per changed list are shown, with the
+total and omitted counts. The two formats carry the same comparison facts.
 
 Limits are 512 MiB of text or input, 64 KiB per line, and 4096 metadata,
-warning, event or archive entries. Text and per-layer scanning use bounded
-memory; binary decoding retains the bounded decoded file. Several plates,
-printer compatibility (`--for`), full arc accounting, and normalized per-material
-metadata are not supported yet. Inspection never grants permission to print.
+warning, event or archive entries. Retained metadata and event command text each
+have a 1 MiB cap; project settings have a 1 MiB input cap. Text and per-layer
+scanning use bounded memory; binary decoding retains the bounded decoded file.
+Scanning checks a 120-second deadline every 10,000 lines. No inspection reads
+printer status or sends machine commands.

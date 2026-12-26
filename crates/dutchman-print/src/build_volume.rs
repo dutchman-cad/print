@@ -785,6 +785,10 @@ type Range = (f64, f64);
 impl Arc {
     /// The X and Y ranges of the arc, not only of its ends.
     fn covers(&self, from: (f64, f64), to: (f64, f64)) -> Result<(Range, Range), Unread> {
+        self.measure(from, to).map(|(x, y, _)| (x, y))
+    }
+
+    fn measure(&self, from: (f64, f64), to: (f64, f64)) -> Result<(Range, Range, f64), Unread> {
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let chord = dx.hypot(dy);
         let center = match (self.center, self.radius) {
@@ -808,7 +812,12 @@ impl Arc {
         };
         let start = (from.0 - center.0, from.1 - center.1);
         let end = (to.0 - center.0, to.1 - center.1);
-        let radius = start.0.hypot(start.1).max(end.0.hypot(end.1));
+        let start_radius = start.0.hypot(start.1);
+        let end_radius = end.0.hypot(end.1);
+        if (start_radius - end_radius).abs() > 0.01 {
+            return Err(Unread);
+        }
+        let radius = start_radius.max(end_radius);
         if radius <= 0.0 {
             return Err(Unread);
         }
@@ -843,8 +852,33 @@ impl Arc {
                 *limit = if angle.sin().abs() < 0.5 { x } else { y };
             }
         }
-        Ok((across, up))
+        Ok((across, up, radius * sweep))
     }
+}
+
+/// The same XY arc geometry used for preparation, with helical Z distance.
+pub(crate) fn arc_motion(
+    from: [f64; 3],
+    to: [f64; 3],
+    clockwise: bool,
+    center: (Option<f64>, Option<f64>),
+    radius: Option<f64>,
+) -> Option<(f64, [f64; 3], [f64; 3])> {
+    let [x0, y0, z0] = from;
+    let [x1, y1, z1] = to;
+    let (x, y, length) = Arc {
+        clockwise,
+        center,
+        radius,
+        turns: false,
+    }
+    .measure((x0, y0), (x1, y1))
+    .ok()?;
+    Some((
+        length.hypot(z1 - z0),
+        [x.0, y.0, z0.min(z1)],
+        [x.1, y.1, z0.max(z1)],
+    ))
 }
 
 #[cfg(test)]
