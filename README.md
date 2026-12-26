@@ -4,7 +4,8 @@ Dutchman Print is a local companion that prepares and sends print jobs from
 [SolidCraft](https://github.com/tangency-labs/solidcraft) through an open job API.
 It slices with your own PrusaSlicer or OrcaSlicer, installed separately.
 
-Tested against simulated printers.
+Tested against simulated printers. Work through the [hardware checklist](docs/hardware-checklist.md)
+before you rely on a printer.
 
 ## Features
 

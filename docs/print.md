@@ -3570,7 +3570,8 @@ job `detail` while preserving its outcome; inspect printer storage before removi
 
 ## Releasing
 
-No release may be published before testing on a real printer using the [hardware checklist](hardware-checklist.md). Simulated tests alone
+Dutchman Print is not released. No release may be published before testing on a real
+printer using the [hardware checklist](hardware-checklist.md). Simulated tests alone
 do not satisfy this project rule.
 
 Every push to `main` and every pull request also builds `dutchman-print` in release mode on
