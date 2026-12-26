@@ -244,12 +244,18 @@ async fn unknown_state_blocks_start_and_offline_server_reports_offline() {
         "Authentication failed. Check the Repetier-Server API key."
     );
     f.stop().await;
-    let live = printer(&app).await;
+    // Another test's server can get the freed port for a moment. Read until it is free again.
+    let refused = "Printer connection was refused. Check its port and enable the printer API.";
+    let mut live = printer(&app).await;
+    for _ in 0..100 {
+        if live["detail"] == refused {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        live = printer(&app).await;
+    }
     assert_eq!(live["state"], "offline");
-    assert_eq!(
-        live["detail"],
-        "Printer connection was refused. Check its port and enable the printer API."
-    );
+    assert_eq!(live["detail"], refused);
     assert!(!live.to_string().contains(KEY));
 }
 
