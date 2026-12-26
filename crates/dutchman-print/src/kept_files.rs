@@ -566,7 +566,7 @@ impl Store {
                                 }),
                             };
                         History {
-                            can_repeat: reason.is_none(),
+                            can_repeat: Some(reason.is_none()),
                             repeat_reason: reason.map(str::to_owned),
                             record,
                         }
@@ -580,7 +580,7 @@ impl Store {
                 .into_iter()
                 .map(|record| History {
                     record,
-                    can_repeat: false,
+                    can_repeat: Some(false),
                     repeat_reason: Some(STORAGE.into()),
                 })
                 .collect()
@@ -591,7 +591,10 @@ impl Store {
 pub struct History {
     #[serde(flatten)]
     pub record: crate::history::Record,
-    pub can_repeat: bool,
+    /// Left out while no files are kept, so the history stays as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_repeat: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat_reason: Option<String>,
 }
 pub(crate) fn add_note(job: &mut crate::backend::Job, note: &str) {

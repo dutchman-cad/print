@@ -754,8 +754,8 @@ configuration comparison limits and removal. CSV columns are unchanged.
 | `printer` | string | Configured printer id |
 | `printer_kind` | string | Configured backend kind, or `simulated` |
 | `job_id` | string or null | Tracked job id and repeat history id; null for bed clearance |
-| `can_repeat` | boolean | Retained input is there with the right size (its hash is checked when it is used), and the original printer remains configured |
-| `repeat_reason` | string or null | Safe explanation when repetition is unavailable; null when available |
+| `can_repeat` | boolean | Only while files are kept. Retained input is there with the right size (its hash is checked when it is used), and the original printer remains configured |
+| `repeat_reason` | string | Why it can't be repeated; left out when it can, or while no files are kept |
 | `job_name` | string or null | Safe job label; null for bed clearance |
 | `file_name` | string or null | Prepared basename (input for simulation); null for bed clearance |
 | `file_size` | nonnegative integer or null | Prepared bytes (input for simulation); null for bed clearance |

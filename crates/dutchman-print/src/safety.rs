@@ -471,14 +471,14 @@ impl Safety {
         &self,
         records: Vec<crate::history::Record>,
     ) -> Vec<crate::kept_files::History> {
-        match &self.kept {
+        match self.kept.as_ref().filter(|store| store.enabled()) {
             Some(store) => store.reports(records).await,
             None => records
                 .into_iter()
                 .map(|record| crate::kept_files::History {
                     record,
-                    can_repeat: false,
-                    repeat_reason: Some(crate::kept_files::NOT_KEPT.into()),
+                    can_repeat: None,
+                    repeat_reason: None,
                 })
                 .collect(),
         }

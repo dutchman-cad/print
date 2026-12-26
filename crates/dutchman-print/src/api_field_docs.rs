@@ -215,7 +215,7 @@ fn record_fields_are_documented() {
     assert_fields(
         &crate::kept_files::History {
             record: record(),
-            can_repeat: false,
+            can_repeat: Some(false),
             repeat_reason: Some("File not kept.".into()),
         },
         "### History record fields",

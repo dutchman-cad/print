@@ -3992,7 +3992,7 @@ codes or job outcomes in the API.
 Retention is off by default. To keep the inputs and preparation options of prints that
 start, add this to the private configuration, then restart the service:
 
-```toml
+```text
 [history]
 keep_files_gb = 5
 ```
@@ -4040,13 +4040,14 @@ installed preset or slicer program are not compared; always review the new estim
 and current slicer settings. Changing printers still applies every current compatibility
 check, and already sliced files must fit the selected printer.
 
-History JSON gives `can_repeat` and `repeat_reason`: file not kept, removed for space,
-damaged, or printer no longer configured. While files are kept, `history` as text ends each
+While files are kept, history JSON gives `can_repeat` and `repeat_reason`: file not kept, removed for space,
+damaged, or printer no longer configured, and `history` as text ends each
 print's line with its ID and the same answer. A removed printer can be overridden with
 `--printer`. CSV export keeps its existing columns. The history only checks that a file is
 there with the right size; its content is checked when you print it again.
 
-List or remove the retained models locally, without connecting to a printer:
+The `kept-files` command lists or removes the retained models locally, without connecting to
+a printer:
 
 ```sh
 dutchman-print kept-files

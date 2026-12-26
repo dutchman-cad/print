@@ -178,13 +178,16 @@ async fn print_again_finished_job_has_fresh_review_and_refuses_the_old_confirmat
         .unwrap()
         .contains("Review this new job"));
     let id = repeated["id"].as_str().unwrap();
-    let (status, _) = farm
+    let (status, refused) = farm
         .post(
             &format!("/api/v1/jobs/{id}/start"),
             json!({"confirmation":old["id"]}),
         )
         .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["sent"], false, "{refused}");
+    let waiting = farm.get(&format!("/api/v1/jobs/{id}")).await;
+    assert_eq!(waiting["state"], "ready", "{waiting}");
     farm.start(id, "demo").await;
 }
 #[tokio::test]
@@ -321,6 +324,19 @@ async fn print_again_queued_copies_start_after_cache_removal_and_survive_restart
         .await;
     assert_eq!(status, StatusCode::CREATED, "{entries}");
     farm.store.remove(None).await.unwrap();
+    let history = farm.get("/api/v1/history").await;
+    let record = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["job_id"] == original)
+        .unwrap();
+    assert_eq!(record["can_repeat"], false);
+    assert!(record["repeat_reason"]
+        .as_str()
+        .unwrap()
+        .contains("removed by request"));
+    // Printing a copy keeps the file again, so the history is read before that.
     farm.clear("second").await;
     let entry = entries[0]["id"].as_str().unwrap();
     let (status, confirmation) = farm
@@ -338,18 +354,6 @@ async fn print_again_queued_copies_start_after_cache_removal_and_survive_restart
         .await;
     assert_eq!(status, StatusCode::OK, "{job}");
     assert_eq!(job["state"], "printing");
-    let history = farm.get("/api/v1/history").await;
-    let record = history
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["job_id"] == original)
-        .unwrap();
-    assert_eq!(record["can_repeat"], false);
-    assert!(record["repeat_reason"]
-        .as_str()
-        .unwrap()
-        .contains("removed by request"));
     farm.safety.shutdown().await.unwrap();
 }
 
