@@ -1,0 +1,89 @@
+name: Something went wrong
+description: An error, a crash or an unexpected result.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste API keys, passwords, access codes or your config file. Issues are public.**
+
+        Safe to paste after reading it through:
+
+        - `dutchman-print --version`
+        - `dutchman-print check <printer>`, with or without `--json`: Print leaves out keys, passwords, the printer's address and serial number, and job names. It shows your printer `id` (`--json` also `name` and `model`) as written in your config, and may repeat status text from the printer.
+        - `dutchman-print printers`: the same, showing each printer's `name`. With `--json` it also shows the current job's file name and ID; remove them if private.
+
+        Edit or leave out:
+
+        - `dutchman-print fingerprint <printer>`: the certificate's `Subject` or `Issuer` can contain the serial number. Remove those lines.
+        - `dutchman-print init`, its command line and your shell history: they can contain the address, serial number and keys.
+        - `dutchman-print serve` output: shows the address it listens on.
+        - `history`, `status` and error messages: can contain file names, or folder paths with your user name.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: "The commands or SolidCraft steps, without keys or addresses."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened?
+      description: "And what you expected instead."
+    validations:
+      required: true
+  - type: textarea
+    id: message
+    attributes:
+      label: Exact message
+      description: "Copy it in full, after removing private paths and names. Write 'no message' if there was none."
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Dutchman Print version
+      description: "Output of `dutchman-print --version`."
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: "For example Windows 11, macOS 15 or Ubuntu 24.04."
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Printer kind
+      description: "The `kind` in your config."
+      options:
+        - "prusalink"
+        - "octoprint"
+        - "moonraker"
+        - "snapmaker-u1"
+        - "snapmaker-2"
+        - "snapmaker-j1"
+        - "duet"
+        - "duet-sbc"
+        - "repetier"
+        - "bambu"
+        - "elegoo-sdcp"
+        - "simulated"
+        - "Not sure or no printer involved"
+    validations:
+      required: true
+  - type: dropdown
+    id: slicer
+    attributes:
+      label: Slicer
+      options:
+        - "PrusaSlicer"
+        - "OrcaSlicer"
+        - "CuraEngine (cura)"
+        - "No slicer involved"
+    validations:
+      required: true

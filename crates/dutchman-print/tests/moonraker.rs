@@ -13,6 +13,9 @@ mod fake;
 mod ipv6;
 #[path = "helpers/slicer.rs"]
 mod slicer_fixture;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, JobState, Options, PrinterState},
@@ -427,7 +430,7 @@ async fn untrusted_tls_identity_never_receives_credentials() {
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())),
         )
         .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         let url = format!(
             "https://127.0.0.1:{}",
             listener.local_addr().unwrap().port()
@@ -1924,7 +1927,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     f.shared.machine.lock().await.websocket = true;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
@@ -2726,27 +2729,15 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
     fake.shared.machine.lock().await.reply = Some((StatusCode::SERVICE_UNAVAILABLE, "{}".into()));
     fake.shared.machine.lock().await.records.clear();
 
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = synthetic_server::listen().await;
     let silent_address = silent.local_addr().unwrap();
-    let silent_task = tokio::spawn(async move {
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            let (mut stream, _) = silent.accept().await.unwrap();
-            connections.spawn(async move {
-                // Drain requests but never send headers; keep sockets open until teardown.
-                let mut buffer = [0; 4096];
-                while stream.read(&mut buffer).await.unwrap_or(0) != 0 {}
-            });
-        }
+    let silent_task = synthetic_server::spawn(silent, |mut stream| async move {
+        // Drain requests but never send headers; keep sockets open until teardown.
+        let mut buffer = [0; 4096];
+        while stream.read(&mut buffer).await.unwrap_or(0) != 0 {}
     });
-    struct Task(tokio::task::JoinHandle<()>);
-    impl Drop for Task {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let _silent = Task(silent_task);
-    let refused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _silent = synthetic_server::Task(silent_task);
+    let refused = synthetic_server::listen_std();
     let refused_address = refused.local_addr().unwrap();
     drop(refused);
     let mut config = format!("[backend]\nkind='printers'\n[slicer]\nkind='prusaslicer'\npath='{}'\n[[printers]]\nid='test'\nname='Recovery'\nmodel='Synthetic'\nprinter_profile='Machine'\nprint_profile='Draft'\nfilament_profile='PLA'\nkind='moonraker'\nurl='{}'\napi_key='secret'\n", env!("CARGO_BIN_EXE_dutchman-fake-slicer"), fake.url);
@@ -2774,7 +2765,7 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = synthetic_server::listen_std();
     let address = listener.local_addr().unwrap();
     drop(listener);
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman-print"));
@@ -2851,7 +2842,8 @@ async fn serve_cold_start_with_six_offline_kinds_preserves_job_and_allows_stop()
 
 #[tokio::test]
 async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop() {
-    for kind in ["moonraker", "snapmaker-u1"] {
+    // Each case owns its printer and server, so the real waits can overlap.
+    let case = |kind: &'static str| async move {
         let f = Fake::new().await;
         {
             let mut m = f.shared.machine.lock().await;
@@ -2907,22 +2899,18 @@ async fn moonraker_and_u1_two_failed_websocket_reconnects_do_not_duplicate_stop(
         c.command("/printer/print/cancel").await.unwrap();
         assert_eq!(f.commands().await, vec!["/printer/print/cancel"], "{kind}");
         c.shutdown().await;
-    }
+    };
+    tokio::join!(case("moonraker"), case("snapmaker-u1"));
 }
 
 /// HTTP readers share a service with four peers that never send a reply.
 #[tokio::test]
 async fn basic_http_pages_and_second_browser_remain_bounded_while_four_printers_hang() {
     use std::time::{Duration, Instant};
-    use tokio::{io::AsyncReadExt as _, net::TcpListener, time::timeout};
+    use synthetic_server::Task as Silent;
+    use tokio::{io::AsyncReadExt as _, time::timeout};
     use tower::ServiceExt as _;
 
-    struct Silent(tokio::task::JoinHandle<()>);
-    impl Drop for Silent {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
     async fn page(app: Router, path: &'static str) {
         let began = Instant::now();
         let response = app
@@ -2953,19 +2941,18 @@ async fn basic_http_pages_and_second_browser_remain_bounded_while_four_printers_
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
     let mut servers = Vec::new();
     for index in 0..4 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = synthetic_server::listen().await;
         let address = listener.local_addr().unwrap();
         let mut printer = config.printers[0].clone();
         printer.id = format!("silent-{index}");
         printer.url = Some(format!("http://{address}"));
         config.printers.push(printer);
         let sent = sent.clone();
-        servers.push(Silent(tokio::spawn(async move {
-            let mut peers = tokio::task::JoinSet::new();
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
+        servers.push(Silent(synthetic_server::spawn(
+            listener,
+            move |mut socket| {
                 let sent = sent.clone();
-                peers.spawn(async move {
+                async move {
                     // Drain requests, retain the socket, and never reply, including
                     // to subsequent readers. EOF closes only this client's socket.
                     let mut bytes = [0; 4096];
@@ -2979,9 +2966,9 @@ async fn basic_http_pages_and_second_browser_remain_bounded_while_four_printers_
                             announced = true;
                         }
                     }
-                });
-            }
-        })));
+                }
+            },
+        )));
     }
     let backend = Arc::new(Printers::new(config).unwrap());
     let dir = tempfile::tempdir().unwrap();
@@ -3053,42 +3040,45 @@ mod stalled_save;
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stalled_disk_stop_cancel_and_start_boundaries() {
-    for action in ["stop", "cancel", "start"] {
-        for file in ["jobs.new", "queue.new", "history-pending.new"] {
-            // History is asynchronous audit data, not a Start authorization save.
-            if action == "start" && file == "history-pending.new" {
-                continue;
-            }
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let path = input(dir.path());
-            stalled_save::exercise(
-                Arc::new(concurrent::QueuePreparation(Arc::new(
-                    Printers::new(f.config())
-                        .unwrap()
-                        .with_store(dir.path().join("jobs.json")),
-                ))),
-                dir.path(),
-                &std::fs::read(path).unwrap(),
-                file,
-                action,
-            )
-            .await;
-            let m = f.shared.machine.lock().await;
-            let starts = m
-                .records
-                .iter()
-                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/start")
-                .count();
-            let stops = m
-                .records
-                .iter()
-                .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
-                .count();
-            assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
-            assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, file: &'static str| async move {
+        // History is asynchronous audit data, not a Start authorization save.
+        if action == "start" && file == "history-pending.new" {
+            return;
         }
-    }
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = input(dir.path());
+        stalled_save::exercise(
+            Arc::new(concurrent::QueuePreparation(Arc::new(
+                Printers::new(f.config())
+                    .unwrap()
+                    .with_store(dir.path().join("jobs.json")),
+            ))),
+            dir.path(),
+            &std::fs::read(path).unwrap(),
+            file,
+            action,
+        )
+        .await;
+        let m = f.shared.machine.lock().await;
+        let starts = m
+            .records
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/printer/print/start")
+            .count();
+        let stops = m
+            .records
+            .iter()
+            .filter(|(method, path, _)| method == "POST" && path == "/printer/print/cancel")
+            .count();
+        assert_eq!(starts, usize::from(action != "start"), "{action}: {file}");
+        assert_eq!(stops, usize::from(action != "start"), "{action}: {file}");
+    };
+    futures_util::future::join_all(["stop", "cancel", "start"].into_iter().flat_map(|action| {
+        ["jobs.new", "queue.new", "history-pending.new"].map(|file| case(action, file))
+    }))
+    .await;
 }
 
 // Both owners of the shared state are real executables, rather than an in-process router.
@@ -3132,11 +3122,18 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         path: &str,
         body: Value,
     ) -> (u16, Value) {
+        // The service leaves a body that a read does not need unread, and a Mac then drops the
+        // answer when the connection closes.
+        let body = if body.is_null() {
+            Vec::new()
+        } else {
+            body.to_string().into_bytes()
+        };
         raw_request(
             address,
             method,
             path,
-            body.to_string().into_bytes(),
+            body,
             // Each confirmed action needs a token of its own.
             Some(&dutchman_print::new_job_id().unwrap().repeat(2)),
             "application/json",
@@ -3165,7 +3162,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         .await
     }
     async fn launch(config: &Path, data: &Path) -> (Child, std::net::SocketAddr) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = synthetic_server::listen_std();
         let address = listener.local_addr().unwrap();
         drop(listener);
         let mut child = Child(
@@ -3223,6 +3220,11 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
             std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let (child, address) = launch(&config, &data).await;
+        // A review allows one second for loading the saved jobs, which a busy computer can miss
+        // right after the start. This read waits until they are loaded.
+        let (code, job) =
+            request(address, "GET", &format!("/api/v1/jobs/{JOB}"), Value::Null).await;
+        assert_eq!(code, 200, "{phase}: {job}");
         assert_eq!(action(address, "clear", JOB).await.0, 204);
         if phase != "start" {
             assert_eq!(action(address, "start", JOB).await.0, 200);
@@ -3288,7 +3290,7 @@ async fn real_serve_and_cli_stop_during_prepare_start_and_poll_survive_restart()
         let response = tokio::time::timeout(Duration::from_secs(40), held)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{phase}: {error}"));
         assert!(response.0 < 500, "{phase}: {response:?}");
         let began = Instant::now();
         loop {
@@ -3436,7 +3438,7 @@ async fn cli_damaged_safety_refuses_actions_but_stop_still_reaches_printer() {
     let mut settings = dutchman_print::ServerConfig::default();
     settings.storage.data_dir = service_data;
     let app = dutchman_print::router(Arc::new(Printers::new(f.config()).unwrap()), settings);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let server = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let out = run(&["queue", "--server", &server, "list"]);
@@ -3774,4 +3776,323 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
                 .unwrap();
         }
     }
+}
+
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(f.config(), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_ignores_the_cura_files_of_its_printer() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = cura::configure(sliced::named(f.config()), dir.path());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+    let path = dir.path().join("input.gcode");
+    std::fs::write(&path, sliced::GCODE).unwrap();
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    std::fs::write(dir.path().join("quality.json"), r#"{"changed":true}"#).unwrap();
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
+#[tokio::test]
+async fn sliced_gcode_changed_after_review_never_starts() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = sliced::named(f.config());
+    let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+    let path = dir.path().join("input.gcode");
+    std::fs::write(&path, sliced::GCODE).unwrap();
+    b.prepare("one", &path, "test", Options::default())
+        .await
+        .unwrap();
+    std::fs::write(&path, sliced::GCODE.replace("X0", "X9")).unwrap();
+    b.clear("test").await.unwrap();
+    let error = b.start("one").await.unwrap_err().to_string();
+    assert!(error.contains("changed"), "{error}");
+    assert!(f.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/server/files/metadata").await;
+}
+
+#[tokio::test]
+async fn a_sliced_job_is_refused_when_the_printer_setup_changed_after_review() {
+    let f = Fake::new().await;
+    sliced::setup_change_refuses_start(f.config()).await;
+    assert!(f.commands().await.is_empty());
+}
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+    offered.dispatch().await;
+    assert!(a.commands().await.is_empty());
+    assert!(!b.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_or_in_error() {
+    for (webhook, active, reported) in [("startup", None, "busy"), ("ready", Some(false), "error")]
+    {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "printing".into();
+            m.history_state = "in_progress".into();
+            m.webhook = webhook.into();
+            m.active = active;
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        let ready = async {
+            // The printer becomes ready again only after it has taken the cancel.
+            while f.commands().await.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            f.shared.machine.lock().await.webhook = "ready".into();
+        };
+        tokio::join!(
+            controls::confirmed_stop_while(&app, "test", reported),
+            async {
+                tokio::time::timeout(std::time::Duration::from_secs(60), ready)
+                    .await
+                    .unwrap();
+            }
+        );
+        assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+    }
+}
+
+#[tokio::test]
+async fn stop_after_a_print_ended_in_error_says_no_job_is_running() {
+    for ended in ["error", "klippy_shutdown"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.name = "external.gcode".into();
+            m.id = Some("E123".into());
+            m.state = "error".into();
+            m.history_state = ended.into();
+        }
+        let live = b.printer("test").await.unwrap();
+        assert_eq!(live.state, PrinterState::Error);
+        let error = b
+            .stop("test", "E123", "external.gcode", live.job_path.as_deref())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m == "No print job is running on this printer. Nothing was sent."),
+            "{ended}: {error}"
+        );
+        assert!(f.commands().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stop_reaches_an_error_state_whose_history_is_still_in_progress() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "error".into();
+        m.history_state = "in_progress".into();
+    }
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "error").await;
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn stop_confirmed_twice_at_once_sends_one_command() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.name = "external.gcode".into();
+        m.id = Some("E123".into());
+        m.state = "printing".into();
+        m.history_state = "in_progress".into();
+    }
+    let live = b.printer("test").await.unwrap();
+    let stop = || {
+        b.stop(
+            "test",
+            live.job_id.as_deref().unwrap(),
+            live.job_name.as_deref().unwrap(),
+            live.job_path.as_deref(),
+        )
+    };
+    let (first, second) = tokio::join!(stop(), stop());
+    // The later one waits, then finds that the job it was confirmed for is gone.
+    assert!(first.is_ok() != second.is_ok(), "{first:?} {second:?}");
+    let refused = first.err().or(second.err()).unwrap();
+    assert!(matches!(refused, Error::NotSent(_)), "{refused:?}");
+    assert_eq!(f.commands().await, vec!["/printer/print/cancel"]);
+}
+
+#[tokio::test]
+async fn listing_waiting_jobs_contacts_no_printer() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap();
+    let app = dutchman_print::router(std::sync::Arc::new(backend), settings);
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(upload).await.unwrap().status(), 201);
+    // The service's own printer watch may read in between, so one quiet round is enough.
+    let mut quiet = false;
+    for _ in 0..5 {
+        let before = f.shared.machine.lock().await.records.len();
+        let list = axum::http::Request::get("/api/v1/jobs")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(list).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let listing: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(listing["jobs"].as_array().unwrap().len(), 1, "{listing}");
+        quiet |= f.shared.machine.lock().await.records.len() == before;
+    }
+    assert!(quiet, "Listing read the printer every time.");
+}
+
+/// The printer may be printing it, so no second copy may come from the queue.
+#[tokio::test]
+async fn a_job_with_a_lost_start_cannot_be_queued() {
+    use tower::ServiceExt as _;
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = dutchman_print::ServerConfig::default();
+    settings.storage.data_dir = dir.path().into();
+    settings.storage.min_free = 0;
+    let backend = std::sync::Arc::new(
+        dutchman_print::printers::Printers::new(sliced::named(f.config())).unwrap(),
+    );
+    let app = dutchman_print::router(backend.clone(), settings);
+    let send = |request: axum::http::Request<axum::body::Body>| {
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            (status, value)
+        }
+    };
+    let upload = axum::http::Request::post("/api/v1/jobs?printer=test")
+        .header("content-type", "text/x.gcode")
+        .body(axum::body::Body::from(sliced::GCODE))
+        .unwrap();
+    let (status, job) = send(upload).await;
+    assert_eq!(status, 201, "{job}");
+    let id = job["id"].as_str().unwrap();
+    backend.clear("test").await.unwrap();
+    f.shared.machine.lock().await.lost = true;
+    let lost = backend.start(id).await.unwrap_err().to_string();
+    assert!(lost.contains("The reply to Start was lost."), "{lost}");
+    for body in [
+        serde_json::json!({"job": id, "target": "test"}),
+        serde_json::json!({"job": id, "target": "test", "copies": 2}),
+    ] {
+        let add = axum::http::Request::post("/api/v1/queue")
+            .header("content-type", "application/json")
+            .header(
+                "Plugin-Confirmation",
+                dutchman_print::new_job_id().unwrap().repeat(2),
+            )
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let (status, reply) = send(add).await;
+        assert_eq!(status, 409, "{reply}");
+    }
+    let list = axum::http::Request::get("/api/v1/queue")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (_, queue) = send(list).await;
+    assert!(!queue.to_string().contains(id), "{queue}");
+}
+
+/// Starts real OrcaSlicer G-code on the mock printer. See scripts/try-real-orcaslicer.sh.
+#[tokio::test]
+#[ignore = "needs files from a real slicer in DUTCHMAN_PRINT_REAL_ORCA_FILES"]
+async fn real_orcaslicer_gcode_starts() {
+    let folder = std::env::var_os("DUTCHMAN_PRINT_REAL_ORCA_FILES").unwrap();
+    let mut tried = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let source = entry.unwrap().path();
+        if source.extension().is_none_or(|e| e != "gcode") {
+            continue;
+        }
+        tried += 1;
+        let f = Fake::new().await;
+        let mut config = f.config();
+        config.printers[0].sliced_for = vec!["Generic Klipper Printer".into()];
+        let b = Arc::new(Safety::new(Arc::new(Printers::new(config).unwrap())));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.gcode");
+        std::fs::copy(&source, &path).unwrap();
+        let limits = dutchman_print::ServerConfig::default().storage.zip;
+        let kind = dutchman_print::upload::ModelKind::Gcode;
+        dutchman_print::upload::check_model(kind, &path, &dir.path().join("scratch"), limits)
+            .unwrap();
+        let estimate = b
+            .prepare("one", &path, "test", Options::default())
+            .await
+            .unwrap();
+        cura::start(&b).await;
+        assert_eq!(f.commands().await.len(), 1, "{}", source.display());
+        assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+        eprintln!("{}: {estimate:?}", source.display());
+    }
+    assert!(tried > 0);
 }

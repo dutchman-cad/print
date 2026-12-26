@@ -1,8 +1,11 @@
 Dutchman Print prepares and sends print jobs from SolidCraft to your own printers. It is for
 people who design in SolidCraft and print on machines on their own network, whether that is one
-printer or a small farm. Start with the [guide](https://github.com/dutchman-cad/print/blob/main/docs/print.md).
+printer or a small farm. It also takes files that your slicer has already sliced.
+Start with [Install](https://github.com/dutchman-cad/print/blob/main/README.md#install) and the
+[guide](https://github.com/dutchman-cad/print/blob/main/docs/print.md).
 
-**Printer control is new and hasn't been proven on real printers yet.** Stay beside the printer,
+**Printer control is new and hasn't been proven on real printers yet.** It has been tested
+against simulated printers. Stay beside the printer,
 and work through the [hardware checklist](https://github.com/dutchman-cad/print/blob/main/docs/hardware-checklist.md) before you rely on it.
 
 | Printer or system | Monitor | Start | Pause and resume | Stop | Notes |

@@ -10,6 +10,9 @@ mod ipv6;
 mod slicer_fixture;
 #[path = "helpers/stalled_reply.rs"]
 mod stalled_reply;
+#[path = "helpers/synthetic_server.rs"]
+mod synthetic_server;
+
 use axum::{body::Body, http::StatusCode, Router};
 use dutchman_print::{
     backend::{Backend, Error, JobState, Options, PrinterState},
@@ -486,6 +489,92 @@ async fn printer_stop_external_job_pauses_then_stops_and_leaves_its_file() {
             .contains_key("external.gcode"));
         assert_eq!(deletes(&f).await, 0);
     }
+}
+
+const PAUSE_SENT: &str = "A pause was sent to the printer, but the command that ends the print was not: the pause was not confirmed in time. The pause may still take effect, for example when heating ends. Read fresh status and confirm again, or use the printer's own controls.";
+
+async fn stop_current(
+    b: &Safety,
+) -> Result<dutchman_print::backend::Printer, dutchman_print::backend::Error> {
+    let live = b.printer("test").await.unwrap();
+    b.stop(
+        "test",
+        live.job_id.as_deref().unwrap(),
+        live.job_name.as_deref().unwrap(),
+        live.job_path.as_deref(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn stop_goes_out_during_a_tool_change_or_resume() {
+    for status in ["changingTool", "resuming"] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        f.external(status).await;
+        let stopped = stop_current(&b).await.unwrap();
+        assert_eq!(stopped.state, PrinterState::Idle, "{status}");
+        assert_eq!(f.commands().await, vec!["M25", "M0"], "{status}");
+    }
+}
+
+#[tokio::test]
+async fn cancel_of_the_tracked_job_goes_out_during_a_tool_change_or_resume() {
+    for status in ["changingTool", "resuming"] {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let b = backend(&f, dir.path()).await;
+        b.clear("test").await.unwrap();
+        b.start("one").await.unwrap();
+        f.shared.machine.lock().await.status = status.into();
+        stop_current(&b).await.unwrap();
+        assert_eq!(b.job("one").await.unwrap().state, JobState::Cancelled);
+        assert_eq!(
+            f.commands().await,
+            vec![start_command(), "M25".into(), "M0".into()],
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_names_what_the_printer_is_doing_instead_of_a_print() {
+    for (status, said) in [
+        ("cancelling", "already cancelling"),
+        ("simulating", "simulating this file"),
+        ("starting", "starting up"),
+        ("updating", "updating its firmware"),
+    ] {
+        let f = Fake::new().await;
+        let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+        f.external(status).await;
+        let error = stop_current(&b).await.unwrap_err();
+        assert!(
+            matches!(error, Error::NotSent(ref m) if m.contains(said) && m.contains("Nothing was sent")),
+            "{status}: {error}"
+        );
+        assert!(f.commands().await.is_empty(), "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_confirmed_stop_works_once_a_late_pause_takes_effect() {
+    let f = Fake::new().await;
+    let b = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    f.external("processing").await;
+    f.shared.machine.lock().await.hold_controls = true;
+    let error = stop_current(&b).await.unwrap_err();
+    assert!(
+        matches!(error, Error::Refused(ref m) if m == PAUSE_SENT),
+        "{error}"
+    );
+    // Still pausing: no second pause, and M0 waits for "paused".
+    let error = stop_current(&b).await.unwrap_err();
+    assert!(matches!(error, Error::NotSent(_)), "{error}");
+    assert_eq!(f.commands().await, vec!["M25"]);
+    f.shared.machine.lock().await.status = "paused".into();
+    assert_eq!(stop_current(&b).await.unwrap().state, PrinterState::Idle);
+    assert_eq!(f.commands().await, vec!["M25", "M0"]);
 }
 
 #[tokio::test]
@@ -1162,7 +1251,7 @@ async fn stop_refuses_changed_jobs_and_unconfirmed_pause_without_sending_stop() 
             "Live job changed while Stop was pending. Read fresh status."
         } else {
             // The preliminary Pause was written, so the Stop is uncertain, not "not sent".
-            "A preliminary command may have reached the printer. Read fresh status before another action."
+            PAUSE_SENT
         };
         assert!(
             matches!(error, Error::Refused(ref message) if message == expected),
@@ -1253,7 +1342,7 @@ async fn tls_front_with_certificate(
         .next()
         .unwrap()
         .to_owned();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         loop {
@@ -1346,7 +1435,7 @@ async fn https_refuses_to_start_without_usable_system_trust() {
 #[tokio::test]
 async fn https_name_that_tls_cannot_use_is_unavailable_after_the_tunnel() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let proxy = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -1497,7 +1586,7 @@ async fn slow_status_and_incomplete_machine_identity_are_refused() {
 #[tokio::test]
 async fn stalled_upload_is_unavailable() {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let (accepted, stalled) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
@@ -1539,7 +1628,7 @@ async fn stalled_upload_is_unavailable() {
 #[test]
 fn sbc_client_dropped_outside_a_runtime_sends_no_disconnect() {
     use std::io::{Read as _, Write as _};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = synthetic_server::listen_std();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         let mut paths = Vec::new();
@@ -1589,7 +1678,7 @@ async fn proxy_environment_is_ignored() {
         return;
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = synthetic_server::listen().await;
     let f = Fake::with_listener(listener).await;
     let c = Client::new(f.config().printers.remove(0)).unwrap();
     c.snapshot().await.unwrap();
@@ -1861,32 +1950,37 @@ mod duet_outcomes;
 
 #[tokio::test]
 async fn controls_before_first_write_preserve_history_and_bed_clearance() {
-    for action in ["stop", "cancel", "pause", "resume"] {
-        for failure in ["login refused", "deadline"] {
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let raw = Arc::new(Printers::new(f.config()).unwrap());
-            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
-            let before = f.commands().await;
-            {
-                let mut m = f.shared.machine.lock().await;
-                if failure == "login refused" {
-                    m.keys.clear();
-                    m.password = Some("refused-password".into());
-                } else {
-                    m.block = Some("/rr_model".into());
-                }
-            }
-            case.dispatch(false).await;
-            if failure == "deadline" {
-                f.shared.release.notify_one();
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, failure: &'static str| async move {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        let before = f.commands().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            if failure == "login refused" {
+                m.keys.clear();
+                m.password = Some("refused-password".into());
             } else {
-                f.shared.machine.lock().await.password = Some("secret".into());
+                m.block = Some("/rr_model".into());
             }
-            case.unchanged().await;
-            assert_eq!(f.commands().await, before, "{action}: {failure}");
         }
-    }
+        case.dispatch(false).await;
+        if failure == "deadline" {
+            f.shared.release.notify_one();
+        } else {
+            f.shared.machine.lock().await.password = Some("secret".into());
+        }
+        case.unchanged().await;
+        assert_eq!(f.commands().await, before, "{action}: {failure}");
+    };
+    futures_util::future::join_all(
+        ["stop", "cancel", "pause", "resume"]
+            .into_iter()
+            .flat_map(|action| ["login refused", "deadline"].map(|failure| case(action, failure))),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1954,4 +2048,88 @@ async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
         );
         assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
     }
+}
+
+#[path = "helpers/cura.rs"]
+mod cura;
+
+#[tokio::test]
+async fn cura_job_starts_only_while_its_files_are_unchanged() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let b = cura::ready(f.config(), dir.path()).await;
+    assert!(f.commands().await.is_empty());
+    cura::start(&b).await;
+    assert_eq!(f.commands().await.len(), 1);
+    // Cancel must go out even when the Cura files are gone.
+    std::fs::remove_file(dir.path().join("quality.json")).unwrap();
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+}
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/rr_filelist").await;
+}
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn a_shared_file_waits_until_both_printers_have_a_setup_name() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    for named in [0, 1] {
+        twin::waits_without_setup(twin::pair(a.config(), b.config()), named).await;
+    }
+}
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert!(a.commands().await.is_empty() && b.commands().await.is_empty());
+    offered.dispatch().await;
+    assert!(a.commands().await.is_empty());
+    assert!(!b.commands().await.is_empty());
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_file_while_busy_but_not_after_an_emergency_stop() {
+    let f = Fake::new().await;
+    f.external("busy").await;
+    let (_dir, app) = controls::stop_app(f.config(), None);
+    controls::confirmed_stop_while(&app, "test", "busy").await;
+    assert_eq!(f.commands().await, vec!["M25", "M0"]);
+
+    let f = Fake::new().await;
+    f.external("halted").await;
+    let safety = Safety::new(Arc::new(Printers::new(f.config()).unwrap()));
+    let intent = dutchman_print::confirmation::Intent {
+        action: "stop".into(),
+        printer: "test".into(),
+        job: None,
+    };
+    let refusal = dutchman_print::confirmation::Confirmations::new(None)
+        .issue(&safety, intent, Duration::ZERO, Duration::from_secs(60))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refusal, Error::NotSent(ref message)
+            if message == "No print job is running on this printer. Nothing was sent."),
+        "{refusal}"
+    );
+    assert!(f.commands().await.is_empty());
 }

@@ -584,7 +584,8 @@ async fn cancel_during_upload_cancels_the_same_eventual_start() {
             {
                 break;
             }
-            tokio::task::yield_now().await;
+            // Leave gaps: Windows cannot replace a file while it is being read.
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
@@ -962,32 +963,37 @@ mod duet_outcomes;
 
 #[tokio::test]
 async fn controls_before_first_write_preserve_history_and_bed_clearance() {
-    for action in ["stop", "cancel", "pause", "resume"] {
-        for failure in ["login refused", "deadline"] {
-            let f = Fake::new().await;
-            let dir = tempfile::tempdir().unwrap();
-            let raw = Arc::new(Printers::new(f.config()).unwrap());
-            let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
-            let before = f.commands().await;
-            {
-                let mut m = f.shared.machine.lock().await;
-                if failure == "login refused" {
-                    m.keys.clear();
-                    m.password = Some("refused-password".into());
-                } else {
-                    m.block = Some("/machine/model".into());
-                }
-            }
-            case.dispatch(false).await;
-            if failure == "deadline" {
-                f.shared.release.notify_one();
+    // Each case owns its printer, server, and files, so the real waits can overlap.
+    let case = |action: &'static str, failure: &'static str| async move {
+        let f = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let raw = Arc::new(Printers::new(f.config()).unwrap());
+        let case = duet_outcomes::Case::new(raw, dir.path(), &input(dir.path()), action).await;
+        let before = f.commands().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            if failure == "login refused" {
+                m.keys.clear();
+                m.password = Some("refused-password".into());
             } else {
-                f.shared.machine.lock().await.password = Some("secret".into());
+                m.block = Some("/machine/model".into());
             }
-            case.unchanged().await;
-            assert_eq!(f.commands().await, before, "{action}: {failure}");
         }
-    }
+        case.dispatch(false).await;
+        if failure == "deadline" {
+            f.shared.release.notify_one();
+        } else {
+            f.shared.machine.lock().await.password = Some("secret".into());
+        }
+        case.unchanged().await;
+        assert_eq!(f.commands().await, before, "{action}: {failure}");
+    };
+    futures_util::future::join_all(
+        ["stop", "cancel", "pause", "resume"]
+            .into_iter()
+            .flat_map(|action| ["login refused", "deadline"].map(|failure| case(action, failure))),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1055,4 +1061,23 @@ async fn preliminary_pause_exhausting_stop_budget_is_uncertain() {
         );
         assert_eq!(f.commands().await, vec![start_command(), "M25".into()]);
     }
+}
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    let sent = f.commands().await.len();
+    assert!(sent > 0);
+    sliced::stop(&started).await;
+    assert!(f.commands().await.len() > sent);
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "/machine/directory/").await;
 }

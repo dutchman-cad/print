@@ -817,7 +817,13 @@ async fn http_unreachable_and_unusable_replies_are_offline() {
     ] {
         let f = Fake2::new(Approval::Immediate).await;
         f.machine.lock().await.connect = reply.clone();
-        let p = two(&f, quick_2()).snapshot().await;
+        // A slow test machine must not turn the reply into a wait for the touchscreen.
+        let patient = http::Timing {
+            pair: Duration::from_secs(10),
+            settle: Duration::from_secs(10),
+            ..quick_2()
+        };
+        let p = two(&f, patient).snapshot().await;
         assert_eq!(p.state, PrinterState::Offline, "{reply}");
         assert!(
             detail(&p).contains("no usable token"),

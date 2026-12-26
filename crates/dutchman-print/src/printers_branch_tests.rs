@@ -25,7 +25,10 @@ fn empty() -> Printers {
         },
         slicer: None,
         slicers: BTreeMap::new(),
+        notify: None,
+        slicer_upload: Default::default(),
         printers: vec![],
+        server: Default::default(),
     })
     .unwrap()
 }
@@ -185,6 +188,61 @@ async fn prusalink_observation_preserves_identity_and_maps_terminal_states_bound
         assert_eq!(p.job.state, expected);
         assert_eq!(p.job.seconds_left, None);
     }
+    // The result belongs to another job, so it says nothing about how this one ended.
+    live.job_id = Some("8".into());
+    live.job_name = Some("other.gcode".into());
+    for detail in ["FINISHED", "STOPPED"] {
+        let mut p = target();
+        p.attempted = true;
+        p.remote = Some("7".into());
+        live.detail = Some(detail.into());
+        backend.observe_prusalink(&mut p, &live);
+        assert_eq!(p.job.state, JobState::Ended, "{detail}");
+        assert_eq!(p.remote.as_deref(), Some("7"));
+    }
+}
+
+#[tokio::test]
+async fn preparing_a_model_is_checked_against_the_chosen_printer() {
+    let (backend, m, task) = octo_mock().await;
+    let options = Options {
+        plate: Some(1),
+        ..Default::default()
+    };
+    refused(
+        backend.check_stl("test", &options),
+        "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.",
+    );
+    assert!(matches!(
+        backend.check_stl("absent", &options),
+        Err(Error::NotFound)
+    ));
+    assert!(m.requests.lock().await.is_empty());
+    task.abort();
+}
+
+/// Until a Cancel is confirmed, no other command may use the printer.
+#[tokio::test]
+async fn octoprint_cancel_keeps_the_printer_until_it_is_confirmed() {
+    let (backend, m, task) = octo_mock().await;
+    *m.state.lock().await = "Printing".into();
+    *m.cancel_completes.lock().await = true;
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some(format!("local/{}", p.filename));
+    p.job.state = JobState::Printing;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    let mut guard = Some(backend.machines["test"].clone().lock_owned().await);
+    let job = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        backend.octoprint_control(&mut p, "cancel", &mut guard),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    assert!(guard.is_some());
+    task.abort();
 }
 
 struct Mock {
@@ -564,6 +622,20 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
             "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
         )
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn staged_binary_gcode_is_removed_by_its_own_name() {
+    let (backend, mock, task) = prusa_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Cancelled;
+    p.filename = format!("dutchman-{}.bgcode", hash(b"one"));
+    let path = format!("/api/v1/files/usb/{}", p.filename);
+    p.staged = Some(path.clone());
+    backend.cleanup_staged(&mut p).await;
+    assert_eq!(p.staged, None);
+    assert!(mock.requests.lock().await.contains(&(Method::DELETE, path)));
     task.abort();
 }
 
@@ -2592,13 +2664,8 @@ async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
     // Real-time exception: reconciliation interleaves repeated loopback HTTP reads
     // with the 25-second observation window. Auto-advancing paused time can expire
     // an HTTP read before the mock responds; retain the full safety assertion.
-    for (state, date, success, confirmed) in [
-        ("Operational", 11, false, true),
-        ("Operational", 10, false, false),
-        ("Operational", 9, false, false),
-        ("Operational", 11, true, false),
-        ("Printing", 11, false, false),
-    ] {
+    // Each case owns its printer and server, so the real windows can overlap.
+    let case = |(state, date, success, confirmed): (&'static str, u64, bool, bool)| async move {
         let (backend, m, task) = stop_octo_mock().await;
         *m.state.lock().await = "Printing".into();
         *m.after_cancel.lock().await = Some((state.into(), json!({"date":date,"success":success})));
@@ -2630,7 +2697,18 @@ async fn octoprint_stop_requires_new_failed_history_and_idle_bounded() {
             1
         );
         task.abort();
-    }
+    };
+    futures_util::future::join_all(
+        [
+            ("Operational", 11, false, true),
+            ("Operational", 10, false, false),
+            ("Operational", 9, false, false),
+            ("Operational", 11, true, false),
+            ("Printing", 11, false, false),
+        ]
+        .map(case),
+    )
+    .await;
 }
 
 struct StopMoon {
@@ -2707,14 +2785,8 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence() {
     .unwrap();
 }
 async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
-    for scenario in [
-        "identity",
-        "name",
-        "fresh_history",
-        "history",
-        "active",
-        "confirmed",
-    ] {
+    // Each case owns its printer and server, so the real reconciliation windows overlap.
+    let case = |scenario: &'static str| async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let m = Arc::new(StopMoon {
             phase: Mutex::new(0),
@@ -2767,7 +2839,19 @@ async fn moonraker_stop_checks_fresh_execution_and_terminal_evidence_bounded() {
             assert_eq!(*m.commands.lock().await, 1);
         }
         task.abort();
-    }
+    };
+    futures_util::future::join_all(
+        [
+            "identity",
+            "name",
+            "fresh_history",
+            "history",
+            "active",
+            "confirmed",
+        ]
+        .map(case),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -3768,7 +3852,8 @@ async fn octoprint_terminal_identity_requires_both_name_and_origin() {
 
 #[tokio::test]
 async fn octoprint_wait_requires_matching_path_and_live_paused_state() {
-    for defect in ["path", "state"] {
+    // Each case owns its printer and server, so the real reconciliation windows overlap.
+    let case = |defect: &'static str| async move {
         let (backend, m, task) = octo_mock().await;
         let mut p = target();
         p.job.state = JobState::Paused;
@@ -3795,7 +3880,8 @@ async fn octoprint_wait_requires_matching_path_and_live_paused_state() {
             .iter()
             .all(|method| *method == Method::GET));
         task.abort();
-    }
+    };
+    tokio::join!(case("path"), case("state"));
 }
 
 #[tokio::test]
@@ -3863,27 +3949,78 @@ async fn control_moon_reply(
     if command {
         *m.commands.lock().await += 1;
     }
+    let cancelled = m.defect == "none" && *m.commands.lock().await > 0;
     let name = if matches!(m.defect, "name" | "wait_name") {
         "other.gcode".to_owned()
     } else {
         target().filename
     };
     let result = match path.as_str() {
+        "/printer/print/cancel" => json!("ok"),
         "/server/info" => json!({"klippy_connected":true,"klippy_state":"ready"}),
         "/printer/objects/list" => {
             json!({"objects":["webhooks","print_stats","virtual_sdcard","pause_resume"]})
         }
         "/printer/objects/query" => json!({"eventtime":1,"status":{
-            "webhooks":{"state":"ready"},"print_stats":{"state":"printing","filename":name},
-            "virtual_sdcard":{"is_active":true},"pause_resume":{"is_paused":false}}}),
+            "webhooks":{"state":"ready"},
+            "print_stats":{"state":if cancelled {"cancelled"} else {"printing"},"filename":name},
+            "virtual_sdcard":{"is_active":!cancelled},"pause_resume":{"is_paused":false}}}),
         "/server/history/list" => json!({"jobs":[]}),
         "/server/files/metadata" => json!({"filename":name,"job_id":"A"}),
         "/server/history/job" => json!({"job":{"filename":name,"job_id":"A",
             "exists":m.defect != "exists","metadata":{"size":if m.defect == "size" {999} else {30}},
-            "status":if m.defect == "status" {"completed"} else {"in_progress"}}}),
+            "status":if cancelled {"cancelled"} else if m.defect == "status" {"completed"} else {"in_progress"}}}),
         _ => json!({}),
     };
     Json(json!({"result":result}))
+}
+
+/// Until a Cancel is confirmed, no other command may use the printer.
+#[tokio::test]
+async fn moonraker_cancel_keeps_the_printer_until_it_is_confirmed() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let m = Arc::new(ControlMoon {
+        defect: "none",
+        commands: Mutex::new(0),
+    });
+    let mut backend = empty();
+    let config = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Test".into(),
+        kind: Some("moonraker".into()),
+        url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        ..Default::default()
+    };
+    backend.moonraker.insert(
+        "test".into(),
+        Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
+    );
+    backend.configs.push(config);
+    let app = Router::new()
+        .fallback(any(control_moon_reply))
+        .with_state(m.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut p = target();
+    p.attempted = true;
+    p.job.state = JobState::Printing;
+    p.remote = Some("A".into());
+    p.history = json!({"size":30});
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    let mut guard = Some(Arc::new(Mutex::new(())).lock_owned().await);
+    let job = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        backend.moonraker_control(&mut p, "cancel", &mut guard),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    assert!(guard.is_some());
+    assert_eq!(*m.commands.lock().await, 1);
+    task.abort();
 }
 #[tokio::test]
 async fn moonraker_control_requires_each_execution_and_readiness_component() {
@@ -4063,7 +4200,8 @@ async fn bambu_closed_backend_refuses_consumed_start_and_unbound_review() {
 
 #[test]
 fn pending_commands_emit_the_specific_do_not_repeat_notice() {
-    for (test, backend, action) in [
+    // Each child process waits ten real seconds; start all of them before collecting any.
+    let children = [
         (
             "prusalink_control_requires_live_job_transition_and_acceptance",
             "PrusaLink",
@@ -4079,15 +4217,22 @@ fn pending_commands_emit_the_specific_do_not_repeat_notice() {
             "Moonraker",
             "pause",
         ),
-    ] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+    ]
+    .map(|(test, backend, action)| {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 &format!("printers::branch_tests::{test}"),
                 "--nocapture",
             ])
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        (child, backend, action)
+    });
+    for (child, backend, action) in children {
+        let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -4547,6 +4692,62 @@ async fn preparation_refuses_each_binary_format_and_duplicate_id() {
         "Job storage is full or this id is already in use.",
     );
     assert_eq!(backend.jobs.lock().await.len(), 1);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn freshly_sliced_text_outside_ascii_is_kept_in_comments_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut backend, m, task) = octo_mock().await;
+    let dir = dispatch_scratch();
+    let input = dir.path().join("input.3mf");
+    std::fs::write(&input, b"synthetic").unwrap();
+    let script = dir.path().join("slicer");
+    std::fs::write(&script, "#!/bin/sh\ncp payload sliced.gcode\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    backend.slicers.insert(
+        "test".into(),
+        crate::slicer::Config {
+            kind: "prusaslicer".into(),
+            path: Some(std::fs::canonicalize(script).unwrap()),
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 30,
+        },
+    );
+    let comments =
+        "; nozzle_diameter = 0.4\n; filament = PLA Wei\u{df} \u{1f525} 210 \u{b0}C\nG1 X0\n";
+    std::fs::write(
+        dir.path().join("payload"),
+        format!("{comments}M117 Wei\u{df}\n"),
+    )
+    .unwrap();
+    let error = backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("on line 4, outside a comment"), "{error}");
+    assert!(backend.jobs.lock().await.is_empty());
+    std::fs::write(dir.path().join("payload"), comments).unwrap();
+    backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap();
+    {
+        let jobs = backend.jobs.lock().await;
+        let job = jobs.get("one").unwrap();
+        assert_eq!(job.digest, hash(comments.as_bytes()));
+        assert_eq!(std::fs::read(&job.path).unwrap(), comments.as_bytes());
+    }
     assert!(m
         .requests
         .lock()

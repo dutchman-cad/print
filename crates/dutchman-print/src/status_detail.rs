@@ -103,15 +103,79 @@ mod tests {
 
     #[tokio::test]
     async fn http_clients_report_proxy_causes_without_changing_errors() {
-        for kind in ["octoprint", "moonraker", "prusalink", "repetier", "duet"] {
+        // Only the stalled replies wait, and each owns its peer, so those overlap at the
+        // end. Cases that free a port finish first, before another case can reuse it.
+        let case = |kind: &'static str, reply: Option<&'static str>, expected: &'static str| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = if let Some(reply) = reply {
+                Some(tokio::spawn(async move {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut header = Vec::new();
+                    while !header.ends_with(b"\r\n\r\n") {
+                        assert!(header.len() < 8192);
+                        header.push(socket.read_u8().await.unwrap());
+                    }
+                    if reply != "stall" {
+                        socket
+                            .write_all(format!("HTTP/1.1 {reply} Result\r\n\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                    let mut rest = Vec::new();
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        socket.read_to_end(&mut rest),
+                    )
+                    .await;
+                }))
+            } else {
+                drop(listener);
+                None
+            };
+            let config = crate::config::Printer {
+                url: Some("https://127.0.0.1:443".into()),
+                proxy: Some(format!(
+                    "http://synthetic-user:synthetic-password@{address}"
+                )),
+                api_key: (kind != "duet").then(|| "synthetic-key".into()),
+                slug: Some("bench".into()),
+                ..Default::default()
+            };
+            macro_rules! check {
+                ($module:ident) => {{
+                    let client = crate::$module::Client::new(config).unwrap();
+                    let printer = read(
+                        client.snapshot(),
+                        |s| s.printer,
+                        |error| {
+                            assert!(matches!(error, Error::Refused(_)));
+                            client.offline(error)
+                        },
+                    )
+                    .await;
+                    assert_eq!(printer.state, PrinterState::Offline);
+                    assert_eq!(printer.detail.as_deref(), Some(expected), "{kind}");
+                }};
+            }
+            match kind {
+                "octoprint" => check!(octoprint),
+                "moonraker" => check!(moonraker),
+                "prusalink" => check!(prusalink),
+                "repetier" => check!(repetier),
+                "duet" => check!(duet),
+                _ => {}
+            }
+            if let Some(peer) = peer {
+                peer.await.unwrap();
+            }
+        };
+        let kinds = ["octoprint", "moonraker", "prusalink", "repetier", "duet"];
+        for kind in kinds {
             for (reply, expected) in [
                 (
                     None,
                     "Cannot connect to proxy. Check proxy availability and configuration.",
-                ),
-                (
-                    Some("stall"),
-                    "Proxy connection timed out. Check proxy availability.",
                 ),
                 (
                     Some("407"),
@@ -126,129 +190,95 @@ mod tests {
                     "Proxy cannot reach the printer. Check printer availability.",
                 ),
             ] {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let peer = if let Some(reply) = reply {
-                    Some(tokio::spawn(async move {
-                        let (mut socket, _) = listener.accept().await.unwrap();
-                        let mut header = Vec::new();
-                        while !header.ends_with(b"\r\n\r\n") {
-                            assert!(header.len() < 8192);
-                            header.push(socket.read_u8().await.unwrap());
-                        }
-                        if reply != "stall" {
-                            socket
-                                .write_all(format!("HTTP/1.1 {reply} Result\r\n\r\n").as_bytes())
-                                .await
-                                .unwrap();
-                        }
-                        let mut rest = Vec::new();
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(30),
-                            socket.read_to_end(&mut rest),
-                        )
-                        .await;
-                    }))
-                } else {
-                    drop(listener);
-                    None
-                };
-                let config = crate::config::Printer {
-                    url: Some("https://127.0.0.1:443".into()),
-                    proxy: Some(format!(
-                        "http://synthetic-user:synthetic-password@{address}"
-                    )),
-                    api_key: (kind != "duet").then(|| "synthetic-key".into()),
-                    slug: Some("bench".into()),
-                    ..Default::default()
-                };
-                macro_rules! check {
-                    ($module:ident) => {{
-                        let client = crate::$module::Client::new(config).unwrap();
-                        let printer = read(
-                            client.snapshot(),
-                            |s| s.printer,
-                            |error| {
-                                assert!(matches!(error, Error::Refused(_)));
-                                client.offline(error)
-                            },
-                        )
-                        .await;
-                        assert_eq!(printer.state, PrinterState::Offline);
-                        assert_eq!(printer.detail.as_deref(), Some(expected), "{kind}");
-                    }};
-                }
-                match kind {
-                    "octoprint" => check!(octoprint),
-                    "moonraker" => check!(moonraker),
-                    "prusalink" => check!(prusalink),
-                    "repetier" => check!(repetier),
-                    "duet" => check!(duet),
-                    _ => {}
-                }
-                if let Some(peer) = peer {
-                    peer.await.unwrap();
-                }
+                case(kind, reply, expected).await;
             }
         }
+        futures_util::future::join_all(kinds.map(|kind| {
+            case(
+                kind,
+                Some("stall"),
+                "Proxy connection timed out. Check proxy availability.",
+            )
+        }))
+        .await;
     }
 
     #[tokio::test]
     async fn http_clients_report_causes_without_changing_errors() {
-        for kind in ["octoprint", "moonraker", "prusalink", "repetier", "duet"] {
+        // Only the stalled replies wait, and each owns its peer, so those overlap at the
+        // end. Cases that free a port finish first, before another case can reuse it.
+        let case = |kind: &'static str, body: Option<&'static str>, expected: &'static str| async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = body.map(|body| tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut byte = [0];
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 16384);
+                    if socket.read(&mut byte).await.unwrap() == 0 { return; }
+                    request.push(byte[0]);
+                }
+                if body == "stall" {
+                    let mut rest = Vec::new();
+                    let _ = socket.read_to_end(&mut rest).await;
+                    return;
+                }
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                let mut rest = Vec::new();
+                let _ = socket.read_to_end(&mut rest).await;
+            }));
+            let config = crate::config::Printer {
+                url: Some(format!("http://{address}")),
+                api_key: (kind != "duet").then(|| "synthetic-key".into()),
+                slug: Some("bench".into()),
+                ..Default::default()
+            };
+            macro_rules! check {
+                ($module:ident) => {{
+                    let client = crate::$module::Client::new(config).unwrap();
+                    let printer = read(
+                        client.snapshot(),
+                        |s| s.printer,
+                        |error| {
+                            assert!(matches!(error, Error::Unavailable));
+                            client.offline(error)
+                        },
+                    )
+                    .await;
+                    assert_eq!(printer.detail.as_deref(), Some(expected), "{kind}");
+                }};
+            }
+            match kind {
+                "octoprint" => check!(octoprint),
+                "moonraker" => check!(moonraker),
+                "prusalink" => check!(prusalink),
+                "repetier" => check!(repetier),
+                "duet" => check!(duet),
+                _ => {}
+            }
+            if let Some(peer) = peer {
+                peer.await.unwrap();
+            }
+        };
+        let kinds = ["octoprint", "moonraker", "prusalink", "repetier", "duet"];
+        for kind in kinds {
             for (body, expected) in [
-                (Some("stall"), "Printer reply timed out. Check connectivity and the printer API."),
                 (Some("<html>private-reply</html>"), "Printer returned invalid JSON. Check the API URL; an HTML login page is not a printer API."),
                 (Some("{}"), "Reply is missing required printer telemetry. Check the configured printer kind and API URL."),
                 (None, "Printer connection was refused. Check its port and enable the printer API."),
             ] {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let peer = body.map(|body| tokio::spawn(async move {
-                    let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = Vec::new();
-                    let mut byte = [0];
-                    while !request.ends_with(b"\r\n\r\n") {
-                        assert!(request.len() < 16384);
-                        if socket.read(&mut byte).await.unwrap() == 0 { return; }
-                        request.push(byte[0]);
-                    }
-                    if body == "stall" {
-                        let mut rest = Vec::new();
-                        let _ = socket.read_to_end(&mut rest).await;
-                        return;
-                    }
-                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-                    let mut rest = Vec::new();
-                    let _ = socket.read_to_end(&mut rest).await;
-                }));
-                let config = crate::config::Printer {
-                    url: Some(format!("http://{address}")),
-                    api_key: (kind != "duet").then(|| "synthetic-key".into()),
-                    slug: Some("bench".into()),
-                    ..Default::default()
-                };
-                macro_rules! check {
-                    ($module:ident) => {{
-                        let client = crate::$module::Client::new(config).unwrap();
-                        let printer = read(client.snapshot(), |s| s.printer, |error| {
-                            assert!(matches!(error, Error::Unavailable));
-                            client.offline(error)
-                        }).await;
-                        assert_eq!(printer.detail.as_deref(), Some(expected), "{kind}");
-                    }};
-                }
-                match kind {
-                    "octoprint" => check!(octoprint),
-                    "moonraker" => check!(moonraker),
-                    "prusalink" => check!(prusalink),
-                    "repetier" => check!(repetier),
-                    "duet" => check!(duet),
-                    _ => {}
-                }
-                if let Some(peer) = peer { peer.await.unwrap(); }
+                case(kind, body, expected).await;
             }
         }
+        futures_util::future::join_all(kinds.map(|kind| {
+            case(
+                kind,
+                Some("stall"),
+                "Printer reply timed out. Check connectivity and the printer API.",
+            )
+        }))
+        .await;
     }
 
     #[tokio::test]

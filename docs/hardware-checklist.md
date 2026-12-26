@@ -7,17 +7,18 @@ result that counts as a pass. Work through one printer at a time.
 Sections:
 
 1. [Before you start](#before-you-start)
-2. [PrusaLink (Prusa MINI+)](#prusalink-prusa-mini)
-3. [Bambu Lab A1 in LAN mode](#bambu-lab-a1-in-lan-mode)
-4. [OctoPrint](#octoprint)
-5. [Moonraker (Klipper)](#moonraker-klipper)
-6. [Snapmaker U1](#snapmaker-u1)
-7. [Duet (RepRapFirmware standalone)](#duet-reprapfirmware-standalone)
-8. [Elegoo SDCP: resin and Centauri Carbon](#elegoo-sdcp-resin-and-centauri-carbon)
-9. [Snapmaker 2.0 and J1/Artisan](#snapmaker-20-and-j1artisan)
-10. [Repetier-Server](#repetier-server)
+2. [First check: read-only, about five minutes](#first-check-read-only-about-five-minutes)
+3. [PrusaLink (Prusa MINI+)](#prusalink-prusa-mini)
+4. [Bambu Lab A1 in LAN mode](#bambu-lab-a1-in-lan-mode)
+5. [OctoPrint](#octoprint)
+6. [Moonraker (Klipper)](#moonraker-klipper)
+7. [Snapmaker U1](#snapmaker-u1)
+8. [Duet (RepRapFirmware standalone)](#duet-reprapfirmware-standalone)
+9. [Elegoo SDCP: resin and Centauri Carbon](#elegoo-sdcp-resin-and-centauri-carbon)
+10. [Snapmaker 2.0 and J1/Artisan](#snapmaker-20-and-j1artisan)
+11. [Repetier-Server](#repetier-server)
 
-Sections 8 to 10 are only for you if you have that hardware.
+Sections 9 to 11 are only for you if you have that hardware.
 
 ## Before you start
 
@@ -100,6 +101,56 @@ Replace `CHALLENGE_ID` with the `id` from `challenge.json`. Actions on a job (`s
 `$API/jobs/JOB_ID/cancel`. Printer actions (`clear`, `pause`, `resume`, `stop`) use
 `$API/printers/PRINTER_ID/<action>`. Each challenge and each header value is used once. The
 [job API specification](print-api.md) has the full contract.
+
+## First check: read-only, about five minutes
+
+Start here for any configured network printer kind; the slicer, model and job API setup
+above are not needed for this check.
+
+- [ ] Turn the printer on and leave it idle. Find its local address and API key, access code
+  or login in its screen or settings, as required by its kind.
+- [ ] Write a private config using the [guide's example for your printer kind](print.md)
+  (`chmod 600` on Unix). Set `DUTCHMAN_PRINT_CONFIG` to that file's path and use the
+  printer's configured `id` below. Keep credentials private.
+- [ ] Run `dutchman-print check <printer> --json --out <new folder>`, replacing the
+  placeholders with the configured id and a fresh output folder.
+- [ ] Compare each read's `status.state`, `status.nozzle_temperature` and
+  `status.bed_temperature` with the printer's screen. Both temperatures must be reported
+  and agree with the screen; a missing temperature is not a pass.
+- [ ] Check that each `elapsed_ms` is under 4,000 ms and both reads show the same state
+  and detail (`stable_state: true`). Compare both temperature readings too; investigate
+  changes against the screen. `stable_state` compares only state and detail.
+
+An authentication failure is a report, not necessarily a command error: for PrusaLink it
+shows state `offline` with the detail "Authentication failed. Check printer credentials."
+and exit code 0. Other kinds may give credential-specific detail. Exit code 0 alone is
+not a pass. For PrusaLink, try `username = "maker"` with the key as `password` instead
+of `api_key`; never configure both forms. Pi-hosted installations use their configured
+login. Fix credentials and repeat with a fresh output folder.
+
+This command without `--prepare` only reads status and saves local reports. It never
+slices, uploads, starts, pauses, resumes, cancels, stops, clears or homes the printer,
+and consumes no confirmation or bed-clear acknowledgement. Read protocols may log in
+or subscribe to monitoring.
+
+### Find printers with --identify
+
+`find --identify` is tested with simulated devices only. It sends plain `GET` requests without a
+key and commands nothing. Use a printer that is not in the config yet, idle, on the same network.
+
+- [ ] Run `dutchman-print find`. Pass: it counts at least one other device with a web page. If it
+  counts none, the printer does not announce `_http._tcp` or the network hides it; record which.
+- [ ] MINI: run `dutchman-print find --identify`. Pass: the MINI is listed once, as `prusalink`, with
+  the address on its screen, and its `init` line has `--kind prusalink`.
+- [ ] If the MINI is missing, run `curl -i http://ADDRESS/api/version` without a key and record the
+  status and the `WWW-Authenticate` line, without its nonce. Expected: 401 and
+  `Digest realm="Printer API"`. A different realm or scheme is why it is not listed.
+- [ ] Raspberry Pi with PrusaLink: record the same line. Its realm is not known, so it may be missing.
+- [ ] Duet: run it with no other client connected. Pass: the board is listed once, as `duet`. If it
+  is missing, run `curl -i "http://ADDRESS/rr_model?key=state&flags=d99v"` and record the status:
+  401 means that the board wants a login first.
+- [ ] Repeat while the printer prints. Pass: the same line, and the print is not disturbed.
+- [ ] Record any other device that is listed by mistake.
 
 ## PrusaLink (Prusa MINI+)
 
@@ -234,6 +285,10 @@ read-only checks pass.
 - [ ] Set `cert_sha256` to the fingerprint after checking it independently. If you have a
   trusted Bambu CA file, also try `ca_file` instead (one at a time) and record whether status
   connects with it.
+- [ ] Try the one-step setup into a second file: `dutchman-print init --kind bambu
+  --read-certificate --output a1-init.toml`. Pass: it shows the same fingerprint, and the file
+  has it as `cert_sha256` only after you answer yes. Delete `a1-init.toml` afterwards; it holds
+  the access code.
 
 ### Read-only checks
 
@@ -247,8 +302,8 @@ read-only checks pass.
 - [ ] Delta reports: start the server and read `curl -s "$API/printers"` every 30 seconds for
   10 minutes while the printer is idle. Pass: it never reads `offline`. Save the reads.
 - [ ] Prepare without starting: `dutchman-print print cube.3mf --printer a1 --json >
-  a1-03-prepare.json`. Pass: a `ready` job with an estimate. If OrcaSlicer exits with status
-  205 about `G92 E0`, follow the fix in the [guide](print.md#slicer) and record it.
+  a1-03-prepare.json`. Pass: a `ready` job with an estimate. If it is refused, see
+  [what OrcaSlicer needs](print.md#what-orcaslicers-command-line-needs) and record it.
 
 ### Monitoring a print started elsewhere
 

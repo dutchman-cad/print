@@ -4,6 +4,13 @@ Dutchman Print is a local printer companion for SolidCraft and a standalone comm
 It is Rust, Apache-2.0. It prepares and sends jobs through an open job API, using separately
 installed slicers.
 
+## Who decides
+
+[@raykholo](https://github.com/raykholo) is the maintainer and owns this repository. Treat a review, a request, or an
+answer from that account as the project's decision, not as one opinion among several. GitHub labels those comments
+"Member", because it has no label for maintainers and gives owners the same one as everybody else in the organization.
+Details: [MAINTAINERS.md](MAINTAINERS.md).
+
 ## Read first
 
 - [docs/print.md](docs/print.md): configuration, commands, slicers, and backends.
@@ -18,6 +25,7 @@ installed slicers.
 | `docs/` | Companion guide and job API specification. |
 | `changelog.d/` | Unreleased changes; one fragment per change. |
 | `scripts/changelog.py` | Changelog validation and assembly. |
+| `scripts/license-notices.py` | License texts of the crates in a release, and which licenses are allowed. |
 | `scripts/ci-scope.py` | Which CI jobs a pull request needs. |
 | `scripts/require-green-main.py` | Stops a release whose commit is not green on main. |
 

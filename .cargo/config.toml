@@ -1,0 +1,5 @@
+# Link the C runtime statically on Windows, so the program starts on a clean Windows without
+# the Visual C++ redistributable (otherwise: "VCRUNTIME140.dll was not found").
+# scripts/package-release.py refuses a Windows program that still needs it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

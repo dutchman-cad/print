@@ -484,6 +484,18 @@ impl Client {
                 printer.job_id = Some(id.into());
             }
         }
+        // File metadata names the last execution of this file, however it ended.
+        if matches!(printer.state, PrinterState::Busy | PrinterState::Error)
+            && history
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status != "in_progress")
+        {
+            if let Some(detail) = &mut printer.detail {
+                detail.push_str("; ");
+                detail.push_str(crate::backend::JOB_ENDED);
+            }
+        }
         self.monitor.check(generation)?;
         Ok(Snapshot {
             printer,
@@ -627,6 +639,41 @@ impl Client {
         )
     }
 
+    /// What changes what the same G-code does: the firmware versions, and all settings of
+    /// Klipper but calibration, ports, and temperature control.
+    pub async fn firmware(
+        &self,
+        live: &Snapshot,
+    ) -> Result<std::collections::BTreeMap<String, Value>, Error> {
+        let host = self.json("/printer/info").await?;
+        let settings = live
+            .objects
+            .pointer("/configfile/settings")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                refuse("Machine configuration is missing. Review the printer before preparing.")
+            })?;
+        let mut found = crate::klipper_settings::that_count(settings);
+        let mut add = |name: String, value: Option<&Value>| {
+            if let Some(value) = value {
+                found.insert(name, value.clone());
+            }
+        };
+        add("Klipper version".into(), host.get("software_version"));
+        let controllers = settings
+            .keys()
+            .filter(|s| *s == "mcu" || s.starts_with("mcu "));
+        for name in controllers {
+            add(
+                format!("firmware version of {name}"),
+                live.objects
+                    .get(name)
+                    .and_then(|controller| controller.get("mcu_version")),
+            );
+        }
+        Ok(found)
+    }
+
     pub fn offline(&self, error: &Error) -> Printer {
         Printer {
             controls: controls(&self.config)
@@ -702,16 +749,17 @@ fn tools(
 /// Loaded material per tool is not reported, so jobs using several tools are refused.
 pub fn check_tools(bytes: &[u8], tools: &[Value]) -> Result<(), Error> {
     let mut used = std::collections::BTreeSet::new();
-    for line in bytes.split(|b| *b == b'\n') {
-        let code = line.split(|b| *b == b';').next().unwrap_or_default();
-        let Some(word) = code.split(u8::is_ascii_whitespace).find(|w| !w.is_empty()) else {
-            continue;
-        };
+    for line in crate::gcode_lines::lines(bytes)? {
+        let word = crate::gcode_lines::command(line);
         if word.eq_ignore_ascii_case(b"ACTIVATE_EXTRUDER") {
             return Err(refuse("Sliced G-code changes tools with ACTIVATE_EXTRUDER, which cannot be checked. Slice with T tool commands."));
         }
-        if let Some(digits) = word.strip_prefix(b"T").or_else(|| word.strip_prefix(b"t")) {
-            if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+        match crate::gcode_lines::tool(word) {
+            crate::gcode_lines::Tool::Other => {}
+            crate::gcode_lines::Tool::Unreadable => {
+                return Err(Error::Refused(crate::gcode_lines::TOOL.into()));
+            }
+            crate::gcode_lines::Tool::Select(digits) => {
                 let tool = std::str::from_utf8(digits)
                     .ok()
                     .filter(|d| d.len() <= 3)

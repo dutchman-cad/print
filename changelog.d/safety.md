@@ -15,3 +15,5 @@
   service leaves prints running.
 - HTTPS and Bambu connections always verify the printer's certificate. Messages leave out
   credentials and private printer addresses.
+- The service listens only on this computer unless you choose another address. Set a password before
+  you do; without one, Print warns you and the farm page stays off for other computers.

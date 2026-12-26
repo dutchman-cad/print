@@ -618,6 +618,174 @@ async fn authentication_origin_and_security_headers_cover_routes() {
     assert_eq!(accepted(&app, request, 200).await["state"], "idle");
 }
 
+/// Another site can point its name at this computer: the browser then sends that name as Host, and
+/// as the matching Origin of a POST.
+#[tokio::test]
+async fn a_site_that_points_its_name_here_reads_and_sends_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut open = settings(dir.path(), clock.clone());
+    open.public_origin = vec!["https://cad.example.org".into()];
+    let app = router(simulation(clock), open);
+    let asked = |method: &str, path: &str, host: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, host)
+            .header("content-type", "application/json");
+        let request = if method == "POST" {
+            request.header(header::ORIGIN, format!("http://{host}"))
+        } else {
+            request
+        };
+        request.body(Body::from(body.to_string())).unwrap()
+    };
+    let clear = json!({"action": "clear", "printer": "demo"});
+    for host in ["evil.example:8730", "127.0.0.1.evil.example"] {
+        for (method, path) in [
+            ("GET", "/api/v1/printers"),
+            ("GET", "/api/v1/queue"),
+            ("GET", "/api/v1/history"),
+            ("POST", "/api/v1/confirmations"),
+            ("POST", "/api/v1/printers/demo/stop"),
+        ] {
+            let (status, _, body) = send(&app, asked(method, path, host, clear.clone())).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {host}");
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address."
+            );
+        }
+    }
+    for host in [
+        "127.0.0.1:8730",
+        "[::1]:8730",
+        "localhost:8730",
+        "cad.example.org",
+    ] {
+        let read = asked("GET", "/api/v1/printers", host, Value::Null);
+        assert_eq!(send(&app, read).await.0, StatusCode::OK, "{host}");
+        let issue = asked("POST", "/api/v1/confirmations", host, clear.clone());
+        assert_eq!(send(&app, issue).await.0, StatusCode::CREATED, "{host}");
+    }
+    // Tools that send no Host keep working.
+    assert_eq!(send(&app, get("/api/v1/printers")).await.0, StatusCode::OK);
+}
+
+/// A page elsewhere can send to this computer's address itself. Its browser says where it is from,
+/// or the body is a plain form.
+#[tokio::test]
+async fn a_page_elsewhere_sends_no_command_to_this_address() {
+    const HOST: &str = "127.0.0.1:8730";
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut open = settings(dir.path(), clock.clone());
+    open.public_origin = vec!["https://cad.example.org".into()];
+    let app = router(simulation(clock), open);
+    let clear = json!({"action": "clear", "printer": "demo"}).to_string();
+    let asked = |path: &str, headers: &[(&str, &str)], body: &str| {
+        let mut request = Request::post(path).header(header::HOST, HOST);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::from(body.to_owned())).unwrap()
+    };
+    let json = ("content-type", "application/json");
+    let paths = [
+        "/api/v1/confirmations",
+        "/api/v1/printers/demo/stop",
+        "/api/v1/jobs",
+        "/api/v1/queue",
+    ];
+    for from in [
+        ("origin", "http://evil.example"),
+        ("origin", "http://127.0.0.1:3000"),
+        ("origin", "null"),
+        ("referer", "http://evil.example/page"),
+        ("referer", "http://127.0.0.1:3000/"),
+        ("referer", "about:blank"),
+        ("sec-fetch-site", "cross-site"),
+    ] {
+        for path in paths {
+            let (status, ..) = send(&app, asked(path, &[json, from], &clear)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {from:?}");
+        }
+    }
+    // What a page may send without the browser asking this service first.
+    for kind in [
+        Some("application/x-www-form-urlencoded"),
+        Some("multipart/form-data; boundary=x"),
+        Some("text/plain"),
+        Some("text/plain; note=application/json"),
+        None,
+    ] {
+        let headers: Vec<_> = kind
+            .map(|kind| ("content-type", kind))
+            .into_iter()
+            .collect();
+        for path in [
+            "/api/v1/confirmations",
+            "/api/v1/printers/demo/stop",
+            "/api/v1/queue",
+        ] {
+            let (status, _, body) = send(&app, asked(path, &headers, &clear)).await;
+            assert_eq!(
+                status,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{path} {kind:?}"
+            );
+            let error: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                error["error"],
+                "Send this request with Content-Type: application/json, or without a body."
+            );
+        }
+    }
+    // Programs name no page, and the service's own pages are welcome.
+    for headers in [
+        vec![json],
+        vec![("content-type", "application/json; charset=utf-8")],
+        vec![json, ("referer", "http://127.0.0.1:8730/farm")],
+        vec![
+            json,
+            ("origin", "http://127.0.0.1:8730"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        vec![json, ("referer", "https://cad.example.org/farm?x=1")],
+    ] {
+        let issued = send(&app, asked("/api/v1/confirmations", &headers, &clear)).await;
+        assert_eq!(issued.0, StatusCode::CREATED, "{headers:?}");
+    }
+    // Without a body and without a type, only the confirmation is missing.
+    let (status, _, body) = send(&app, asked("/api/v1/printers/demo/stop", &[], "")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body).contains("This action needs confirmation"));
+}
+
+/// A browser sends a password only to the address it was typed for, so the name does not matter.
+#[tokio::test]
+async fn a_password_allows_any_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let mut locked = settings(dir.path(), clock.clone());
+    // The random name of the folder is a new password for each run.
+    let password = dir.path().display().to_string();
+    locked.login = Some(("dutchman".into(), password.clone()));
+    let app = router(simulation(clock), locked);
+    let request = |auth: Option<String>| {
+        let request = Request::get("/api/v1/printers").header(header::HOST, "prints.example.org");
+        let request = match auth {
+            Some(auth) => request.header(header::AUTHORIZATION, auth),
+            None => request,
+        };
+        request.body(Body::empty()).unwrap()
+    };
+    let login = login_header("dutchman", &password);
+    assert_eq!(send(&app, request(Some(login))).await.0, StatusCode::OK);
+    assert_eq!(send(&app, request(None)).await.0, StatusCode::UNAUTHORIZED);
+}
+
 fn login_header(user: &str, password: &str) -> String {
     format!(
         "Basic {}",
@@ -936,10 +1104,21 @@ async fn multipart_upload_boundaries_and_errors_have_exact_responses_and_cleanup
             assert_eq!(reply["state"], "ready");
             let job = data.join(reply["id"].as_str().unwrap());
             assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), valid);
-            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+            // The service also marks the folder as its own.
+            assert_eq!(file_names(&job), ["input.3mf", "service-job"]);
         }
         assert_upload_sandbox(root.path(), &data, status != 201);
     }
+}
+
+/// The names in a folder, sorted.
+fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 #[tokio::test]
@@ -980,12 +1159,13 @@ async fn multipart_hostile_filenames_stay_inside_the_data_folder() {
             assert_eq!(reply["name"], sanitized);
             let job = data.join(reply["id"].as_str().unwrap());
             assert_eq!(std::fs::read(job.join("input.3mf")).unwrap(), model());
-            assert_eq!(std::fs::read_dir(job).unwrap().count(), 1);
+            // The service also marks the folder as its own.
+            assert_eq!(file_names(&job), ["input.3mf", "service-job"]);
         } else {
             let message = if control {
                 "Cannot read the multipart upload."
             } else {
-                "Choose one .3mf file."
+                "Choose one .3mf, .stl, .gcode, or .bgcode file."
             };
             assert_eq!(reply, json!({"error":message}));
         }
@@ -2430,7 +2610,7 @@ async fn farm_queue_cli_round_trip_uses_the_server_and_human_confirmation() {
         let url = url.to_string();
         tokio::task::spawn_blocking(move || {
             Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
-                .args(["queue", "--server", &url])
+                .args(["queue", "--json", "--server", &url])
                 .args(args)
                 .env_remove("DUTCHMAN_PRINT_PASSWORD")
                 .stdin(Stdio::null())
@@ -3329,7 +3509,7 @@ fn cli_preparation_refuses_missing_wrong_and_oversized_inputs() {
     let input = dir.path().join("part.3mf");
     let wrong = dir.path().join("part.stl");
     for (file, message) in [
-        (&wrong, "Choose a .3mf file."),
+        (&wrong, "STL files need a slicer. Set backend.slice = true and a slicer in the configuration, or choose a .3mf file."),
         (&input, "Cannot read the 3MF file."),
     ] {
         let out = cli(
@@ -3676,7 +3856,10 @@ async fn confirmation_headers_refuse_every_action_without_consuming_challenge_an
                 } else {
                     json!({"confirmation":cid}).to_string()
                 };
-                let mut request = Request::post(uri).body(Body::from(body)).unwrap();
+                let mut request = Request::post(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap();
                 let value = match case {
                     "missing" => None,
                     "empty" => Some(Vec::new()),
@@ -3770,6 +3953,7 @@ async fn confirmation_parser_refuses_ambiguous_or_oversized_requests_without_act
         exact_problem(
             &app,
             Request::post(format!("/api/v1/printers/demo/clear{suffix}"))
+                .header(header::CONTENT_TYPE, "application/json")
                 .header("Plugin-Confirmation", &token)
                 .body(Body::from(body))
                 .unwrap(),
@@ -4229,7 +4413,8 @@ async fn history_cli_api_totals_across_clock_changes_and_removed_printers() {
             "stopped":0,"ended":0,"unresolved_after_restart":unresolved,"ran":ran,
             "success_rate": if ran == 0 { None } else { Some(done as f64 / ran as f64) },
             "timed_jobs":timed,"total_seconds":seconds,"average_seconds":average,
-            "last_finished_at":last,"bed_clears":0})
+            "last_finished_at":last,"bed_clears":0,
+            "estimated_filament_g":null,"filament_jobs":0})
     };
     let empty = totals(0, 0, 0, 0, 0, 0, 0, 0, None, None);
     let one = totals(
@@ -4721,6 +4906,8 @@ async fn history_write_failure_does_not_block_cancel_or_stop_and_retries_in_proc
             200,
         )
         .await;
+        // Reading the history waits for the write of the cleared bed.
+        accepted(&app, get("/api/v1/history"), 200).await;
         let history = dir.path().join("history.jsonl");
         let backup = dir.path().join("history.backup");
         std::fs::rename(&history, &backup).unwrap();
@@ -4815,6 +5002,85 @@ async fn readonly_safety_store_refuses_start_but_forwards_cancel_and_stop() {
         assert_eq!(resumed.unwrap().state, JobState::Printing);
         assert_eq!(inner.job("job").await.unwrap().state, JobState::Cancelled);
         safety.save(&store.join("safety.json")).await.unwrap();
+    }
+}
+
+/// The file only matters to a Start. Someone who cleans up the data folder during a print must
+/// still be able to end that print.
+#[tokio::test]
+async fn cancel_goes_out_when_the_prepared_file_changed_or_is_gone() {
+    // The file is damaged before the question, or between the question and the answer.
+    for before_question in [true, false] {
+        for deleted in [true, false] {
+            for started in [true, false] {
+                let case = format!("{before_question}, {deleted}, {started}");
+                let dir = tempfile::tempdir().unwrap();
+                let clock = Arc::new(TestClock::default());
+                let inner = simulation(clock.clone());
+                let app = router(inner.clone(), settings(dir.path(), clock));
+                let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+                let job = ready(&app).await;
+                let id = job["id"].as_str().unwrap();
+                if started {
+                    let path = format!("/api/v1/jobs/{id}/start");
+                    let start = confirmed(&app, &path, &token()).await;
+                    accepted(&app, start, 200).await;
+                }
+                let file = dir.path().join(id).join("input.3mf");
+                let damage = || {
+                    if deleted {
+                        std::fs::remove_file(&file).unwrap();
+                    } else {
+                        std::fs::write(&file, b"changed").unwrap();
+                    }
+                };
+                if before_question {
+                    damage();
+                }
+                let c = challenge(&app, "cancel", Some(id)).await;
+                if !before_question {
+                    damage();
+                }
+                let path = format!(
+                    "/api/v1/jobs/{id}/cancel?confirmation={}",
+                    c["id"].as_str().unwrap()
+                );
+                let reply = accepted(&app, action(&path, Some(&token())), 200).await;
+                assert_eq!(reply["state"], "cancelled", "{case}");
+                assert_eq!(
+                    inner.job(id).await.unwrap().state,
+                    JobState::Cancelled,
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+/// The same damage still refuses a Start before anything is sent.
+#[tokio::test]
+async fn start_is_refused_when_the_prepared_file_changed_or_is_gone() {
+    for deleted in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(TestClock::default());
+        let inner = simulation(clock.clone());
+        let app = router(inner.clone(), settings(dir.path(), clock));
+        let job = ready(&app).await;
+        let id = job["id"].as_str().unwrap();
+        let c = challenge(&app, "start", Some(id)).await;
+        let file = dir.path().join(id).join("input.3mf");
+        if deleted {
+            std::fs::remove_file(&file).unwrap();
+        } else {
+            std::fs::write(&file, b"changed").unwrap();
+        }
+        let path = format!(
+            "/api/v1/jobs/{id}/start?confirmation={}",
+            c["id"].as_str().unwrap()
+        );
+        let token = dutchman_print::new_job_id().unwrap().repeat(2);
+        let (status, _, _) = send(&app, action(&path, Some(&token))).await;
+        assert!(status.is_client_error(), "{deleted}: {status}");
+        assert_eq!(inner.job(id).await.unwrap().state, JobState::Ready);
     }
 }
 
@@ -5385,7 +5651,8 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         .unwrap();
     let during: Vec<_> = settled_names(dir.path())
         .into_iter()
-        .filter(|name| !before.contains(name))
+        // A background save can add its own file meanwhile; a job is a folder.
+        .filter(|name| !before.contains(name) && dir.path().join(name).is_dir())
         .collect();
     assert_eq!(during.len(), 1);
     let abandoned = during[0].to_str().unwrap();
@@ -5414,7 +5681,17 @@ async fn disconnected_half_upload_leaves_no_job_or_folder() {
         StatusCode::NOT_FOUND
     );
     let after = settled_names(dir.path());
-    assert_eq!(after, before);
+    assert!(before.is_subset(&after), "{after:?}");
+    for added in after.difference(&before) {
+        // Only the service's own state files may be new.
+        assert!(
+            [".json", "history.jsonl", "history.lock"]
+                .iter()
+                .any(|own| added.to_str().unwrap().ends_with(own))
+                && dir.path().join(added).is_file(),
+            "{added:?}"
+        );
+    }
     assert_eq!(
         accepted(
             &app,
@@ -6305,6 +6582,7 @@ async fn not_sent_queue_dispatch_preserves_entry_and_history() {
                 &config,
                 &[
                     "queue",
+                    "--json",
                     "--server",
                     &server,
                     "dispatch",
@@ -6709,6 +6987,7 @@ async fn binary_queue_controls_match_api_delivery_errors() {
                 tokio::task::spawn_blocking(move || {
                     let mut args = vec![
                         "queue",
+                        "--json",
                         "--server",
                         &server,
                         "dispatch",
@@ -6809,4 +7088,134 @@ async fn binary_uncertain_pause_matches_simulated_api_delivery_error() {
     );
     let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(actual, expected);
+}
+
+// Compare the command line's error with the API's for one scripted simulated control.
+// The same config drives both, so both see the same message and delivery outcome.
+async fn assert_cli_matches_api(action: &str, unsent: bool) {
+    let key = if unsent {
+        "unsent_controls"
+    } else {
+        "uncertain_controls"
+    };
+    let text = format!("{CONFIG}{key} = [\"{action}\"]\n");
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(TestClock::default());
+    let backend = Arc::new(Simulated::new(toml::from_str(&text).unwrap(), clock.clone()).unwrap());
+    // The service keeps its state apart from the command line's, in a folder made first.
+    std::fs::create_dir_all(dir.path().join("api")).unwrap();
+    let app = router(backend.clone(), settings(&dir.path().join("api"), clock));
+    let job = ready(&app).await;
+    let id = job["id"].as_str().unwrap();
+    let token = || dutchman_print::new_job_id().unwrap().repeat(2);
+    if action != "start" {
+        let start = confirmed(&app, &format!("/api/v1/jobs/{id}/start"), &token()).await;
+        accepted(&app, start, 200).await;
+    }
+    if action == "resume" {
+        backend.pause("demo").await.unwrap();
+    }
+    let path = match action {
+        "start" | "cancel" => format!("/api/v1/jobs/{id}/{action}"),
+        _ => format!("/api/v1/printers/demo/{action}"),
+    };
+    let request = confirmed(&app, &path, &token()).await;
+    let (status, _, bytes) = send(&app, request).await;
+    assert!(!status.is_success(), "{action}: {status}");
+    let expected: Value = serde_json::from_slice(&bytes).unwrap();
+    let not_sent = json!(false);
+    assert_eq!(
+        expected.get("sent"),
+        unsent.then_some(&not_sent),
+        "{action}: {expected}"
+    );
+    let config = private_config(dir.path(), &text);
+    let input = dir.path().join("part.3mf");
+    std::fs::write(&input, model()).unwrap();
+    let action = action.to_owned();
+    let out = tokio::time::timeout(
+        Duration::from_secs(90),
+        tokio::task::spawn_blocking(move || {
+            let print = [
+                "print",
+                input.to_str().unwrap(),
+                "--printer",
+                "demo",
+                "--bed-clear",
+                "--yes",
+                "--json",
+            ];
+            if action == "start" {
+                return cli(&config, &print);
+            }
+            let started = cli(&config, &print);
+            assert!(
+                started.status.success(),
+                "{}",
+                String::from_utf8_lossy(&started.stderr)
+            );
+            let job: Value = serde_json::from_slice(&started.stdout).unwrap();
+            let job = job["id"].as_str().unwrap().to_owned();
+            if action == "resume" {
+                let paused = cli(&config, &["pause", "demo", "--yes"]);
+                assert!(
+                    paused.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&paused.stderr)
+                );
+            }
+            match action.as_str() {
+                "cancel" => cli(&config, &["cancel", &job, "--yes"]),
+                other => cli(&config, &[other, "demo", "--yes"]),
+            }
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_pause_matches_api() {
+    assert_cli_matches_api("pause", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_resume_matches_api() {
+    assert_cli_matches_api("resume", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_stop_matches_api() {
+    assert_cli_matches_api("stop", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_cancel_matches_api() {
+    assert_cli_matches_api("cancel", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_not_sent_start_matches_api() {
+    assert_cli_matches_api("start", true).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_resume_matches_api() {
+    assert_cli_matches_api("resume", false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_stop_matches_api() {
+    assert_cli_matches_api("stop", false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_cancel_matches_api() {
+    assert_cli_matches_api("cancel", false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_uncertain_start_matches_api() {
+    assert_cli_matches_api("start", false).await;
 }

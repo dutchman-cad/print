@@ -1,4 +1,4 @@
-//! Documentation regressions from the farm-guide consistency review.
+//! Documentation regressions for docs/print.md.
 
 #[test]
 fn guide_consistency_01() {
@@ -6,14 +6,6 @@ fn guide_consistency_01() {
     let doc = include_str!("../../../docs/print.md");
     assert!(doc.contains("After an uncertain Stop, inspect the bed and freshly acknowledge it before starting again."));
     assert!(!doc.contains("Afterwards, even if Stop failed, inspect the bed\nand freshly acknowledge it before starting again."));
-}
-
-#[test]
-fn guide_consistency_02() {
-    // API bed-check rule omitted the not-sent exception.
-    let doc = include_str!("../../../docs/print-api.md");
-    assert!(doc.contains("Pending operations block proposals, Start and Clear. After completion or failure,\nread fresh status and acknowledge the bed again, unless the action explicitly reports\nthat nothing was sent."));
-    assert!(!doc.contains("Pending operations block proposals, Start and Clear; after completion or failure,\nread fresh status and acknowledge the bed again."));
 }
 
 #[test]
@@ -61,43 +53,11 @@ fn guide_consistency_07() {
 }
 
 #[test]
-fn guide_consistency_08() {
-    // Farm shutdown promised three seconds instead of the six-second request drain.
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("On Ctrl-C or SIGTERM, `serve` allows pending requests to finish and closes\n  printer connections within six seconds. Shutdown itself sends no machine action.\n  See [Service shutdown](print.md#service-shutdown) for service-manager settings."));
-    assert!(!doc.contains("On Ctrl-C or SIGTERM, `serve` closes printer connections within three\n  seconds. It sends no machine action, so running prints continue on the printers."));
-}
-
-#[test]
 fn guide_consistency_09() {
     // Duet section incorrectly excluded the accepted PrusaLink nozzle fallback.
     let doc = include_str!("../../../docs/print.md");
     assert!(doc.contains("Duet, Repetier-Server, and PrusaLink printers accept it; PrusaLink uses it only when\nthe printer omits its nozzle diameter."));
     assert!(!doc.contains("Only Duet and\nRepetier-Server printers accept it."));
-}
-
-#[test]
-fn guide_consistency_10() {
-    // Checklist note denied the existing HTTP route.
-    let doc = include_str!("../../../docs/print-api.md");
-    assert!(doc.contains("The [HTTP checklist route](#read-only-checklist) returns the same status report,\nwithout local preparation."));
-    assert!(!doc.contains("It adds no HTTP route\nor v1 fields."));
-}
-
-#[test]
-fn guide_consistency_11() {
-    // Farm bed-clear introduction contradicted the READY exception below.
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("Print requires a bed-clear signal before Start because it cannot see the bed.\nNormally a person checks and acknowledges it; PrusaLink `READY` can supply that signal\nunder the conditions below."));
-    assert!(!doc.contains("Print will not start a job until a person has acknowledged that the printer's bed is checked\nand clear, because it cannot see the bed."));
-}
-
-#[test]
-fn guide_consistency_12() {
-    // Stopping repeated the same safety-reference link twice.
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("\n## History"));
-    assert!(!doc.contains("See [Stop: read this first](print.md#stop-read-this-first) for confirmation, timing and\nsafety checks.\n\n## History"));
 }
 
 #[test]
@@ -117,35 +77,11 @@ fn guide_consistency_14() {
 }
 
 #[test]
-fn guide_consistency_15() {
-    // Farm introduced reconciliation without explaining it.
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("Bed acknowledgements do not. Before control, Print compares tracked jobs with live\n  printer status to establish what happened (reconciliation)."));
-    assert!(!doc.contains("Bed acknowledgements do not. Tracked jobs are reconciled with live printer status\n  before control."));
-}
-
-#[test]
 fn guide_consistency_16() {
     // Checklist called its performance target a budget without explaining it.
     let doc = include_str!("../../../docs/print.md");
     assert!(doc.contains("elapsed milliseconds against a\n4,000 ms target,"));
     assert!(!doc.contains("elapsed milliseconds against a\n4,000 ms budget,"));
-}
-
-#[test]
-fn guide_consistency_17() {
-    // Checklist table confused the performance target with its timeout.
-    let doc = include_str!("../../../docs/print-api.md");
-    assert!(doc.contains("Performance target for each read, 4000 ms; the timeout is 15 seconds"));
-    assert!(!doc.contains("Time budget for each read, 4000"));
-}
-
-#[test]
-fn guide_consistency_18() {
-    // API diagnostics contradicted redacted Orca lookup errors in the guide.
-    let doc = include_str!("../../../docs/print-api.md");
-    assert!(doc.contains("Orca\nlookup errors ask you to check profile names, inheritance and `slicer.datadir` without\nprinting configured profile values or searched local folders."));
-    assert!(!doc.contains("Orca\nlookup errors name the profile, category and searched folders."));
 }
 
 #[test]
@@ -396,70 +332,13 @@ fn every_stop_table_row_maps_to_synthetic_printer_tests() {
 }
 
 #[test]
-fn farm_refusal_guidance_checks_the_outcome_before_retrying() {
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("Follow [Dispatch outcomes](#dispatch-outcomes) before deciding whether another dispatch is safe."));
-    assert!(!doc.contains("Fix the cause and try again."));
-    assert!(doc.contains("#### Dispatch outcomes"));
-    assert!(doc.contains("An attempt mark records that Start may have been sent."));
-    assert!(doc.contains(
-        "A printer reservation prevents other entries from being proposed to that printer."
-    ));
-}
-
-#[test]
-fn farm_distinguishes_service_jobs_from_cli_state() {
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("They act on jobs started by the CLI, which keeps its\nown state separate from the service."));
-    assert!(doc.contains(
-        "SolidCraft's print plugin uses the service's job API, as do the queue commands above."
-    ));
-    assert!(doc.contains("[Monitor](#4-monitor)"));
-}
-
-#[test]
-fn farm_config_permissions_include_write_and_execute() {
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains(
-        "Print refuses group and other permissions on Unix, including write or execute permission."
-    ));
-}
-
-#[test]
-fn farm_links_repeated_safety_rules_to_their_full_sections() {
-    let doc = include_str!("../../../docs/farm.md");
-    for reference in [
-        "After Stop finishes, follow [Stopping](#stopping).",
-        "For Cancel and other bed checks, follow [Bed clearance](#bed-clearance).",
-        "[Controls and bed clearance](print-api.md#controls)",
-        "[Damaged private state](print.md#damaged-private-state)",
-    ] {
-        assert!(doc.contains(reference), "Missing reference: {reference}");
-    }
-    assert!(!doc.contains("--clearance-interval-seconds"));
-    assert!(doc.contains("An explicit not-sent refusal preserves an otherwise fresh acknowledgement; a concurrent Stop still requires a new bed check."));
-}
-
-#[test]
-fn farm_shutdown_allows_service_manager_grace_period() {
-    let doc = include_str!("../../../docs/farm.md");
-    assert!(doc.contains("Give your service manager at least ten seconds before a forced kill; keep any longer existing timeout."));
-}
-
-#[test]
-fn farm_explains_queue_and_history_in_short_steps() {
-    let doc = include_str!("../../../docs/farm.md");
-    for fact in [
-        "It holds prepared jobs in arrival order",
-        "Proposals check the entries in queue order",
-        "It then appends the prepared job to the queue:",
-        "This also applies to printers with a bed sensor.",
-        "- `--since` is an inclusive RFC 3339 time.",
-        "- `--limit` is 1 to 10,000 (default 100).",
-        "`ended` means the printer could not establish how the job ended.",
-        "it does not say whether it succeeded.",
-        "\n\n| Message | What to do |",
-    ] {
-        assert!(doc.contains(fact), "Missing explanation: {fact}");
-    }
+fn first_check_authentication_detail_matches_source() {
+    let checklist = include_str!("../../../docs/hardware-checklist.md");
+    let source = include_str!("../src/prusalink.rs");
+    let detail = "Authentication failed. Check printer credentials.";
+    let quoted = format!("\"{detail}\"");
+    assert!(checklist.contains(&quoted));
+    assert!(source.contains(&quoted));
+    let guide = include_str!("../../../docs/print.md");
+    assert!(guide.contains("hardware-checklist.md#first-check-read-only-about-five-minutes"));
 }

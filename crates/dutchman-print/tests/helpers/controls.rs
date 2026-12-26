@@ -124,6 +124,9 @@ pub fn unchanged(dir: &std::path::Path, file: Option<&str>) {
     }
 }
 pub async fn confirmed_stop(app: &Router, printer: &str) {
+    confirmed_stop_while(app, printer, "printing").await;
+}
+pub async fn confirmed_stop_while(app: &Router, printer: &str, state: &str) {
     async fn send(app: &Router, request: Request<Body>, expected: u16) -> Value {
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(60),
@@ -152,7 +155,7 @@ pub async fn confirmed_stop(app: &Router, printer: &str) {
         200,
     )
     .await;
-    assert_eq!(listed[0]["state"], "printing");
+    assert_eq!(listed[0]["state"], state);
     assert!(listed[0]["controls"]
         .as_array()
         .unwrap()
