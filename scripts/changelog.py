@@ -8,6 +8,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+CANDIDATE = r"-rc\.[1-9][0-9]*"
 HEADINGS = (
     "Formats",
     "History",
@@ -79,8 +80,11 @@ def preview(root: Path = ROOT) -> str:
 
 def release(version: str, release_date: str | None = None, root: Path = ROOT,
             write: bool = False) -> str:
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("Use a release version in X.Y.Z form.")
+    if not re.fullmatch(rf"[0-9]+\.[0-9]+\.[0-9]+({CANDIDATE})?", version):
+        raise ValueError("Use a release version in X.Y.Z or X.Y.Z-rc.N form, with N from 1.")
+    if write and re.search(CANDIDATE, version):
+        raise ValueError("A release candidate keeps its fragments for the final release; "
+                         "run this without --write.")
     stamp = release_date if release_date is not None else date.today().isoformat()
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", stamp):
         raise ValueError("Use a date in YYYY-MM-DD form.")
@@ -116,10 +120,10 @@ def main() -> int:
     commands.add_parser("check", help="Validate fragments and version headings")
     commands.add_parser("preview", help="Print the assembled Unreleased section")
     command = commands.add_parser("release", help="Print a version section without changing files")
-    command.add_argument("version", metavar="X.Y.Z")
+    command.add_argument("version", metavar="X.Y.Z[-rc.N]")
     command.add_argument("--date", dest="release_date", metavar="YYYY-MM-DD")
     command.add_argument("--write", action="store_true",
-                         help="Also insert into CHANGELOG.md and delete included fragments")
+                         help="Also insert into CHANGELOG.md and delete included fragments (X.Y.Z only)")
     args = parser.parse_args()
     try:
         if args.command == "check":

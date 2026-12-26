@@ -25,7 +25,10 @@ fn empty() -> Printers {
         },
         slicer: None,
         slicers: BTreeMap::new(),
+        notify: None,
+        slicer_upload: Default::default(),
         printers: vec![],
+        server: Default::default(),
     })
     .unwrap()
 }
@@ -564,6 +567,20 @@ async fn cleanup_of_absent_owned_model_clears_the_warning_and_stop_is_refused_wi
             "Staged file cleanup is unconfirmed. Inspect printer storage and remove the staged file when it is no longer live."
         )
     );
+    task.abort();
+}
+
+#[tokio::test]
+async fn staged_binary_gcode_is_removed_by_its_own_name() {
+    let (backend, mock, task) = prusa_mock().await;
+    let mut p = target();
+    p.job.state = JobState::Cancelled;
+    p.filename = format!("dutchman-{}.bgcode", hash(b"one"));
+    let path = format!("/api/v1/files/usb/{}", p.filename);
+    p.staged = Some(path.clone());
+    backend.cleanup_staged(&mut p).await;
+    assert_eq!(p.staged, None);
+    assert!(mock.requests.lock().await.contains(&(Method::DELETE, path)));
     task.abort();
 }
 
@@ -4569,6 +4586,62 @@ async fn preparation_refuses_each_binary_format_and_duplicate_id() {
         "Job storage is full or this id is already in use.",
     );
     assert_eq!(backend.jobs.lock().await.len(), 1);
+    assert!(m
+        .requests
+        .lock()
+        .await
+        .iter()
+        .all(|method| *method == Method::GET));
+    task.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn freshly_sliced_text_outside_ascii_is_kept_in_comments_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut backend, m, task) = octo_mock().await;
+    let dir = dispatch_scratch();
+    let input = dir.path().join("input.3mf");
+    std::fs::write(&input, b"synthetic").unwrap();
+    let script = dir.path().join("slicer");
+    std::fs::write(&script, "#!/bin/sh\ncp payload sliced.gcode\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    backend.slicers.insert(
+        "test".into(),
+        crate::slicer::Config {
+            kind: "prusaslicer".into(),
+            path: Some(std::fs::canonicalize(script).unwrap()),
+            datadir: None,
+            definition: None,
+            settings: vec![],
+            timeout_seconds: 30,
+        },
+    );
+    let comments =
+        "; nozzle_diameter = 0.4\n; filament = PLA Wei\u{df} \u{1f525} 210 \u{b0}C\nG1 X0\n";
+    std::fs::write(
+        dir.path().join("payload"),
+        format!("{comments}M117 Wei\u{df}\n"),
+    )
+    .unwrap();
+    let error = backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("on line 4, outside a comment"), "{error}");
+    assert!(backend.jobs.lock().await.is_empty());
+    std::fs::write(dir.path().join("payload"), comments).unwrap();
+    backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap();
+    {
+        let jobs = backend.jobs.lock().await;
+        let job = jobs.get("one").unwrap();
+        assert_eq!(job.digest, hash(comments.as_bytes()));
+        assert_eq!(std::fs::read(&job.path).unwrap(), comments.as_bytes());
+    }
     assert!(m
         .requests
         .lock()

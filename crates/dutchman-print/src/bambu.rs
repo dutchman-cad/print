@@ -167,7 +167,7 @@ impl ServerCertVerifier for Identity {
     }
 }
 
-fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
+pub(crate) fn tls(p: &crate::config::Printer) -> Result<rustls::ClientConfig, String> {
     use std::io::Read as _;
     let provider = crate::tls_provider();
     let ca = if let Some(path) = &p.ca_file {
@@ -723,9 +723,9 @@ impl Client {
         .map_err(|_| Error::Unavailable)?
     }
     /// Stages bytes without starting a print, after a read-only readiness check.
-    pub async fn upload(&self, filename: &str, bytes: &[u8]) -> Result<(), Error> {
+    pub async fn upload(&self, filename: &str, bytes: &[u8], plate: u32) -> Result<(), Error> {
         self.check_control()?;
-        self.check_materials(bytes).await?;
+        self.check_materials(bytes, plate).await?;
         if self
             .state
             .borrow()
@@ -741,9 +741,26 @@ impl Client {
         ftps::upload(&self.config, filename, bytes).await
     }
 
-    pub async fn check_materials(&self, bytes: &[u8]) -> Result<(), Error> {
+    /// Everything that `check_materials` compares a file with, to notice when it changes.
+    pub(crate) fn materials(&self) -> String {
+        let state = self.state.borrow();
+        let known: serde_json::Map<_, _> = state
+            .fields
+            .iter()
+            .filter(|(key, _)| {
+                key.starts_with("nozzle_diameter")
+                    || key.starts_with("nozzle_type")
+                    || key.starts_with("tray_")
+                    || *key == "external_tray"
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        Value::Object(known).to_string()
+    }
+
+    pub async fn check_materials(&self, bytes: &[u8], plate: u32) -> Result<(), Error> {
         self.ready().await?;
-        control::check_materials(&self.config, bytes, &self.state.borrow().fields).map_err(
+        control::check_materials(&self.config, bytes, &self.state.borrow().fields, plate).map_err(
             |error| match error {
                 Error::Refused(mut message) => {
                     if let Some(secret) = self.config.access_code.as_deref() {
@@ -899,7 +916,7 @@ impl Client {
                 }
             }
         };
-        eprintln!("Bambu command is pending. Waiting for fresh status; do not repeat the command.");
+        log_line!("Bambu command is pending. Waiting for fresh status; do not repeat the command.");
         let deadline =
             Duration::from_secs(if matches!(command.as_str(), "project_file" | "stop") {
                 25
@@ -1291,6 +1308,22 @@ pub struct Fingerprint {
     pub not_before: String,
     pub not_after: String,
     pub instruction: &'static str,
+}
+
+impl Fingerprint {
+    /// The report as lines for a terminal. The certificate is not trusted, so neither is its text.
+    pub fn text(&self) -> String {
+        let shown = crate::terminal_line;
+        format!(
+            "SHA-256: {}\nSubject: {}\nIssuer: {}\nValid from: {}\nValid until: {}\n{}",
+            self.cert_sha256,
+            shown(&self.subject),
+            shown(&self.issuer),
+            shown(&self.not_before),
+            shown(&self.not_after),
+            self.instruction
+        )
+    }
 }
 
 /// Performs one bounded TLS handshake. The certificate is observed, not trusted.

@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<!-- Written by dutchman-print service-file. Holds no keys or passwords. -->
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Dutchman Print</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>WORKSHOP\maker</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>WORKSHOP\maker</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <!-- Never cut off a shutdown: stop Print with Ctrl-C in its window. -->
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>100</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Program Files\Dutchman Print\dutchman-print.exe</Command>
+      <Arguments>&quot;--config&quot; &quot;C:\Users\maker\AppData\Roaming\dutchman-print\config.toml&quot; &quot;--data-dir&quot; &quot;D:\print data\\&quot; &quot;serve&quot; &quot;--listen&quot; &quot;127.0.0.1:8730&quot; &quot;--log-file&quot; &quot;D:\print logs\print.log&quot;</Arguments>
+    </Exec>
+  </Actions>
+</Task>

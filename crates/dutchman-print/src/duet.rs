@@ -830,6 +830,19 @@ impl Client {
             "volume":volume,
         }))
     }
+    /// The board and its firmware, without what differs between identical printers.
+    pub async fn firmware(&self) -> Result<std::collections::BTreeMap<String, Value>, Error> {
+        let [boards] = self.models(["boards"]).await?;
+        let board = boards.as_array().and_then(|b| b.first());
+        Ok([
+            ("board", "name"),
+            ("firmware", "firmwareName"),
+            ("firmware version", "firmwareVersion"),
+        ]
+        .into_iter()
+        .filter_map(|(name, key)| Some((name.to_owned(), board?.get(key)?.clone())))
+        .collect())
+    }
     pub fn offline(&self, error: &Error) -> Printer {
         Printer {
             controls: crate::backend::ALL_CONTROLS
@@ -893,6 +906,11 @@ impl Drop for Client {
             });
         }
     }
+}
+
+/// Whether this is a `state.status` value that Print knows.
+pub(crate) fn known_status(raw: &str) -> bool {
+    parse_state(Some(raw)).1.is_some()
 }
 
 fn parse_state(raw: Option<&str>) -> (PrinterState, Option<&str>) {

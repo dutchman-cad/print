@@ -1752,9 +1752,12 @@ async fn printer_stop_confirms_external_execution_and_rejects_replacement() {
         assert!(!summary.contains("clearance required"));
         assert!(
             summary.contains("External cube.gcode")
-                && summary.contains("41")
-                && summary.contains('%')
+                && !summary.contains("job ")
+                && !summary.contains('%'),
+            "{summary}"
         );
+        // The question is short; what it stands for is still compared.
+        assert_eq!(challenge["observed"]["job_id"], "41");
         f.shared.machine.lock().await.id += 1;
         let stop = |challenge: &Value, token: &str| {
             axum::http::Request::post("/api/v1/printers/test/stop")
@@ -3075,4 +3078,344 @@ async fn shutdown_drains_stop_with_real_command_lock_and_live_status() {
                 .unwrap();
         }
     }
+}
+
+#[path = "helpers/sliced.rs"]
+mod sliced;
+
+#[tokio::test]
+async fn sliced_gcode_starts_and_stops_without_a_slicer() {
+    let f = Fake::new().await;
+    let started = sliced::start(f.config()).await;
+    // Refused files reached no printer, and Start uploaded the good one once.
+    assert_eq!(f.count(Method::PUT).await, 1);
+    sliced::stop(&started).await;
+    assert_eq!(f.count(Method::PUT).await, 1);
+}
+
+/// Prepares these `.bgcode` bytes for the mock printer, without a slicer run.
+async fn prepare_binary(
+    fake: &Fake,
+    dir: &Path,
+    bytes: &[u8],
+) -> (Arc<Safety>, Result<(), String>) {
+    let input = dir.join("input.bgcode");
+    std::fs::write(&input, bytes).unwrap();
+    let printers = Printers::new(sliced::named(fake.config())).unwrap();
+    let backend = Arc::new(Safety::new(Arc::new(printers)));
+    let result = backend
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .map(drop)
+        .map_err(|error| error.to_string());
+    (backend, result)
+}
+
+#[tokio::test]
+async fn binary_gcode_is_sent_as_it_is_with_its_own_ending_and_stops() {
+    let fake = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = sliced::bgcode::file(sliced::bgcode::COMMANDS);
+    let (b, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+    prepared.unwrap();
+    assert!(
+        b.start("one").await.is_err(),
+        "Start still needs the bed check"
+    );
+    b.clear("test").await.unwrap();
+    assert_eq!(b.start("one").await.unwrap().state, JobState::Printing);
+    assert_eq!(b.cancel("one").await.unwrap().state, JobState::Cancelled);
+    let m = fake.shared.machine.lock().await;
+    let upload = m
+        .records
+        .iter()
+        .find(|r| r.method == Method::PUT && r.path.starts_with("/api/v1/files/"))
+        .unwrap();
+    assert!(upload.path.ends_with(".bgcode"), "{}", upload.path);
+    assert_eq!(upload.headers["Content-Type"], "application/octet-stream");
+    assert_eq!(upload.headers["Print-After-Upload"], "?0");
+    assert_eq!(upload.body.as_ref(), bytes);
+    assert!(m
+        .records
+        .iter()
+        .any(|r| r.method == Method::DELETE && r.path == "/api/v1/job/41"));
+}
+
+#[tokio::test]
+async fn binary_gcode_gets_the_nozzle_checks_of_text_gcode() {
+    use sliced::bgcode as make;
+    let commands = || make::gcode(make::COMMANDS, make::DEFLATE, 1);
+    for (printer, expected) in [
+        ("nozzle_diameter=0.6\n", "0.6 mm"),
+        (
+            "printer_model=Example MK9\n",
+            "add the comment line ; nozzle_diameter = 0.4",
+        ),
+    ] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = make::file_with(printer, commands());
+        let (_, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+        let error = prepared.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fake.count(Method::PUT).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn changed_binary_gcode_or_nozzle_after_review_is_not_sent() {
+    for mode in ["bytes", "nozzle"] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = sliced::bgcode::file(sliced::bgcode::COMMANDS);
+        let (b, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+        prepared.unwrap();
+        b.clear("test").await.unwrap();
+        if mode == "bytes" {
+            let other = sliced::bgcode::file("G28\n");
+            std::fs::write(dir.path().join("input.bgcode"), other).unwrap();
+        } else {
+            fake.shared.machine.lock().await.info["nozzle_diameter"] = json!(0.6);
+        }
+        let error = b.start("one").await.unwrap_err().to_string();
+        let expected = if mode == "bytes" { "changed" } else { "nozzle" };
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fake.count(Method::PUT).await, 0);
+        assert_eq!(fake.count(Method::POST).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn sliced_gcode_sends_the_bytes_that_were_checked() {
+    let f = Fake::new().await;
+    sliced::sends_the_checked_bytes(f.config(), "GET /api/v1/storage").await;
+}
+
+#[tokio::test]
+async fn stop_reaches_a_live_job_while_busy_in_error_or_unnamed() {
+    for (state, reported, change) in [
+        ("BUSY", "busy", ("/job", Some(json!({"id":41})))),
+        ("ERROR", "error", ("/job", Some(json!({"id":41})))),
+        ("PRINTING", "printing", ("/file/name", None)),
+    ] {
+        let f = Fake::new().await;
+        {
+            let mut m = f.shared.machine.lock().await;
+            m.state = state.into();
+            m.id = 41;
+            m.name = "External cube.gcode".into();
+            m.optional = Some((change.0.into(), change.1));
+        }
+        let (_dir, app) = controls::stop_app(f.config(), None);
+        controls::confirmed_stop_while(&app, "test", reported).await;
+        let m = f.shared.machine.lock().await;
+        let deletes: Vec<_> = m
+            .records
+            .iter()
+            .filter(|r| r.method == Method::DELETE)
+            .map(|r| r.path.as_str())
+            .collect();
+        assert_eq!(deletes, ["/api/v1/job/41"], "{state}");
+    }
+}
+
+#[tokio::test]
+async fn stop_for_a_job_that_is_gone_says_nothing_was_sent() {
+    let f = Fake::new().await;
+    {
+        let mut m = f.shared.machine.lock().await;
+        m.state = "ERROR".into();
+        m.id = 41;
+        m.optional = Some(("/job".into(), None));
+    }
+    let b = Printers::new(f.config()).unwrap();
+    let error = b.stop("test", "41", "gone.gcode", None).await.unwrap_err();
+    assert!(
+        matches!(error, dutchman_print::backend::Error::NotSent(ref m) if m.contains("Nothing was sent")),
+        "{error}"
+    );
+    let m = f.shared.machine.lock().await;
+    assert!(m.records.iter().all(|r| r.method != Method::DELETE));
+}
+
+#[tokio::test]
+async fn stop_reaches_a_job_print_started_when_its_name_is_missing() {
+    let f = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let backend = f.backend(dir.path()).await;
+    backend.clear("test").await.unwrap();
+    backend.start("one").await.unwrap();
+    f.shared.machine.lock().await.optional = Some(("/file/name".into(), None));
+    let live = backend.printer("test").await.unwrap();
+    assert_eq!(live.job_name, None);
+    let identity = live.job_id.unwrap();
+    // A name that no longer matches the reviewed one is still a changed job.
+    assert!(matches!(
+        backend
+            .stop("test", &identity, "reviewed.gcode", None)
+            .await,
+        Err(dutchman_print::backend::Error::NotSent(_))
+    ));
+    let stopped = backend.stop("test", &identity, "", None).await.unwrap();
+    assert_eq!(stopped.state, PrinterState::Idle);
+    let path = format!("/api/v1/job/{identity}");
+    let m = f.shared.machine.lock().await;
+    let sent = m
+        .records
+        .iter()
+        .filter(|r| r.method == Method::DELETE && r.path == path)
+        .count();
+    assert_eq!(sent, 1);
+}
+
+#[tokio::test]
+async fn binary_gcode_for_another_model_or_with_a_split_line_is_not_prepared() {
+    use sliced::bgcode as make;
+    let commands = || make::gcode(make::COMMANDS, make::HEATSHRINK_12, 2);
+    let named = |model: &str| format!("printer_model={model}\nnozzle_diameter=0.4\n");
+    let two = make::container(&[
+        make::metadata(make::PRINTER_METADATA, &named("Test model")),
+        make::metadata(make::PRINT_METADATA, make::PRINT),
+        make::metadata(make::SLICER_METADATA, "printer_model=Other XL\n"),
+        commands(),
+    ]);
+    let split = make::gcode("G28\r T1\n", make::NONE, 0);
+    for (bytes, expected) in [
+        (
+            make::file_with(&named("Other XL"), commands()),
+            Some("\"Other XL\""),
+        ),
+        (two, Some("\"Other XL\"")),
+        (make::file_with(make::PRINTER, split), Some("line break")),
+        // The printer's `model`, then a name in its `sliced_for`.
+        (make::file_with(&named("Test model"), commands()), None),
+        (make::file_with(make::PRINTER, commands()), None),
+    ] {
+        let fake = Fake::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (_, prepared) = prepare_binary(&fake, dir.path(), &bytes).await;
+        match expected {
+            Some(expected) => {
+                let error = prepared.unwrap_err();
+                assert!(error.contains(expected), "{error}");
+            }
+            None => prepared.unwrap(),
+        }
+        assert_eq!(fake.count(Method::PUT).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn text_and_binary_gcode_must_fit_the_build_volume() {
+    use sliced::bgcode as make;
+    const INSIDE: &str = "G28\nG90\nM83\nG1 X5 Y5 Z5\nG1 X150 E3\n";
+    let outside = INSIDE.replace("X150", "X300");
+    let unclear = INSIDE.replace("G90\n", "G54\n");
+    let settings = "; printer_model = Example MK9\n; nozzle_diameter = 0.4\n";
+    for (commands, expected) in [
+        (
+            INSIDE,
+            "fit this printer's build volume of 250 x 210 x 220 mm.",
+        ),
+        (
+            &outside,
+            "extrudes at X 300 mm, but this printer's build volume ends at X 250 mm",
+        ),
+        (
+            &unclear,
+            "could not be compared with this printer's build volume: line ",
+        ),
+    ] {
+        for (name, bytes) in [
+            ("input.gcode", format!("{commands}{settings}").into_bytes()),
+            ("input.bgcode", make::file(commands)),
+        ] {
+            let fake = Fake::new().await;
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join(name);
+            std::fs::write(&input, bytes).unwrap();
+            let mut config = sliced::named(fake.config());
+            config.printers[0].build_volume = Some(vec![250.0, 210.0, 220.0]);
+            let printers = Printers::new(config).unwrap();
+            let prepared = printers
+                .prepare("one", &input, "test", Options::default())
+                .await;
+            let refused = commands == outside;
+            let text = match prepared {
+                Ok(estimate) if !refused => estimate.note.unwrap(),
+                Err(error) if refused => error.to_string(),
+                other => panic!("{name}: {other:?}"),
+            };
+            assert!(text.contains(expected), "{name}: {text}");
+            assert!(refused || !text.contains("volume or material"), "{text}");
+            assert_eq!(printers.job("one").await.is_err(), refused);
+            assert_eq!(fake.count(Method::PUT).await, 0);
+        }
+    }
+}
+
+/// A job reviewed for one build volume is not started once the setting differs.
+#[tokio::test]
+async fn a_changed_build_volume_needs_a_new_review() {
+    let fake = Fake::new().await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("jobs.json");
+    let input = dir.path().join("input.gcode");
+    std::fs::write(&input, sliced::GCODE).unwrap();
+    let config = |size: Option<f64>| {
+        let mut config = sliced::named(fake.config());
+        config.printers[0].build_volume = size.map(|size| vec![size, 210.0, 220.0]);
+        config
+    };
+    let first = Printers::new(config(Some(250.0)))
+        .unwrap()
+        .with_store(store.clone());
+    first
+        .prepare("one", &input, "test", Options::default())
+        .await
+        .unwrap();
+    drop(first);
+    for (size, starts) in [(Some(180.0), false), (None, false), (Some(250.0), true)] {
+        let printers = Printers::new(config(size))
+            .unwrap()
+            .with_store(store.clone());
+        printers.restore(&store).await.unwrap();
+        let result = printers.start("one").await;
+        if starts {
+            assert_eq!(result.unwrap().state, JobState::Printing);
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("changed. Prepare and review"), "{error}");
+            assert_eq!(fake.count(Method::PUT).await, 0);
+        }
+    }
+}
+
+#[path = "helpers/twin.rs"]
+mod twin;
+
+#[tokio::test]
+async fn a_shared_file_waits_until_both_printers_have_a_setup_name() {
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    for named in [0, 1] {
+        twin::waits_without_setup(twin::pair(a.config(), b.config()), named).await;
+    }
+}
+
+#[tokio::test]
+async fn an_identical_twin_starts_a_shared_file_only_on_dispatch() {
+    async fn changes(f: &Fake) -> usize {
+        let machine = f.shared.machine.lock().await;
+        machine
+            .records
+            .iter()
+            .filter(|r| r.method != Method::GET)
+            .count()
+    }
+    let (a, b) = (Fake::new().await, Fake::new().await);
+    let offered = twin::offer(twin::pair(a.config(), b.config())).await;
+    assert_eq!((changes(&a).await, changes(&b).await), (0, 0));
+    offered.dispatch().await;
+    assert_eq!(changes(&a).await, 0);
+    assert!(changes(&b).await > 0);
 }

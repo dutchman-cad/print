@@ -52,6 +52,10 @@ impl Report {
             text.push_str(&format!(
                 "Preparation only; estimate present: {present}. Nothing uploaded or started.\n"
             ));
+            if let Some(note) = self.estimate.as_ref().and_then(|e| e.note.as_ref()) {
+                text.push_str(&crate::terminal_line(note));
+                text.push('\n');
+            }
         }
         text
     }

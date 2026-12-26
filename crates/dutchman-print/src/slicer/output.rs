@@ -8,11 +8,11 @@ use base64::Engine as _;
 
 use super::{OutputKind, Prepared};
 use crate::backend::Estimate;
+use crate::thumbnail::{Best, PNG};
 
 const REGION: u64 = 256 << 10;
 const MAX_GCODE: u64 = 512 << 20;
 const MAX_PNG: u64 = 4 << 20;
-const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -23,20 +23,33 @@ pub(super) fn finish(
     kind: OutputKind,
     orca: bool,
 ) -> Result<Prepared> {
+    finish_plate(input, gcode, archive, kind, orca, 1)
+}
+
+/// As `finish`, with the plate to read from an archive.
+pub(super) fn finish_plate(
+    input: &Path,
+    gcode: &Path,
+    archive: &Path,
+    kind: OutputKind,
+    orca: bool,
+    number: u32,
+) -> Result<Prepared> {
     let folder = input.parent().ok_or("Cannot locate job folder.")?;
     let preview = folder.join("preview.png");
     let mut have_preview = false;
     if orca {
         let mut zip = open_zip(archive)?;
         {
+            let name = format!("Metadata/plate_{number}.gcode");
             let plate = zip
-                .by_name("Metadata/plate_1.gcode")
-                .map_err(|_| "Slicer 3MF has no Metadata/plate_1.gcode.")?;
+                .by_name(&name)
+                .map_err(|_| format!("Slicer 3MF has no {name}."))?;
             copy_bounded(plate, gcode, MAX_GCODE)?;
         }
         // Preview metadata is optional. Check the declared size before decompression,
         // and cap actual output independently (ZIP sizes are untrusted).
-        if let Ok(png) = zip.by_name("Metadata/plate_1.png") {
+        if let Ok(png) = zip.by_name(&format!("Metadata/plate_{number}.png")) {
             if png.size() <= MAX_PNG {
                 have_preview = copy_bounded(png, &preview, MAX_PNG).is_ok()
                     && png_file(&preview).unwrap_or(false);
@@ -45,6 +58,10 @@ pub(super) fn finish(
     }
     let regions = comment_regions(gcode)?;
     let mut estimate = parse(&regions);
+    if estimate.layers.is_none() {
+        let gcode = File::open(gcode).map_err(io_error)?;
+        estimate.layers = super::parts::counts(gcode).map_err(io_error)?.layers;
+    }
     if !have_preview {
         if let Some(png) = thumbnail(&regions) {
             have_preview = std::fs::write(&preview, png).is_ok();
@@ -86,7 +103,93 @@ pub(super) fn finish(
             archive.into()
         },
         estimate,
+        plate: number,
     })
+}
+
+/// Reads a file that was sliced elsewhere exactly as `finish` reads fresh slicer output, and
+/// notes what Print did not check. The printer model, and the build volume when `volume` says
+/// that the printer has one set, are compared where the bytes to send are read.
+pub(crate) fn sliced(
+    input: &Path,
+    kind: OutputKind,
+    plate: u32,
+    plate_note: &str,
+    volume: bool,
+) -> Result<Prepared> {
+    let folder = input.parent().ok_or("Cannot locate job folder.")?;
+    // Text G-code is printed from the kept file. A 3MF's plate is extracted beside it.
+    let extracted = folder.join("sliced.gcode");
+    let gcode = if kind == OutputKind::Gcode {
+        input
+    } else {
+        &extracted
+    };
+    let orca = kind == OutputKind::ThreeMf;
+    let mut prepared = finish_plate(input, gcode, input, kind, orca, plate)?;
+    prepared.estimate.sliced = true;
+    prepared.estimate.note = Some(sliced_note(kind, volume) + plate_note);
+    Ok(prepared)
+}
+
+/// Reads a `.bgcode` file as `sliced` reads text G-code, from the text it unpacks to. The file
+/// that is kept and sent stays the original.
+pub(crate) fn sliced_binary(input: &Path, volume: bool) -> Result<Prepared> {
+    let folder = input.parent().ok_or("Cannot locate job folder.")?;
+    let bytes = crate::upload::read_binary(input).map_err(|error| error.message)?;
+    let decoded = crate::upload::decode_binary(&bytes)?;
+    let size = decoded.text.len() as u64;
+    let mut text = std::io::Cursor::new(decoded.text);
+    let regions = regions(&mut text, size)?;
+    let mut estimate = parse(&regions);
+    if estimate.layers.is_none() {
+        let counts = super::parts::counts_again(text).map_err(io_error)?;
+        estimate.layers = counts.layers;
+    }
+    estimate.sliced = true;
+    estimate.note = Some(sliced_note(OutputKind::Gcode, volume));
+    if let Some(png) = decoded.preview {
+        let preview = folder.join("preview.png");
+        if std::fs::write(&preview, png).is_ok() {
+            estimate.preview = Some(preview);
+        }
+    }
+    Ok(Prepared {
+        path: input.into(),
+        estimate,
+        plate: 1,
+    })
+}
+
+fn sliced_note(kind: OutputKind, volume: bool) -> String {
+    // Material names are compared with the loaded filament before a Bambu Start.
+    let not = match (kind, volume) {
+        (OutputKind::Gcode, false) => " and has not compared it with this printer's build volume or material.",
+        (OutputKind::Gcode, true) => " and has not compared it with this printer's material.",
+        (_, false) => " and has not compared it with this printer's build volume. Its material is compared with the loaded filament only before Start.",
+        (_, true) => ". Its material is compared with the loaded filament only before Start.",
+    };
+    format!("This file was sliced elsewhere. Print did not choose its settings{not}")
+}
+
+/// The plates a 3MF holds G-code for. Empty for a project that still needs slicing.
+pub(crate) fn sliced_plates(path: &Path) -> Result<std::collections::BTreeSet<u32>> {
+    let zip = open_zip(path)?;
+    let plates = zip
+        .file_names()
+        .flatten()
+        .filter_map(|name| plate_number(&name))
+        .collect();
+    Ok(plates)
+}
+
+fn plate_number(name: &str) -> Option<u32> {
+    let digits = name
+        .strip_prefix("Metadata/plate_")?
+        .strip_suffix(".gcode")?;
+    // Plates count from 1. A sign or a leading zero is not a name a slicer writes.
+    let number = digits.parse::<u32>().ok()?;
+    (number > 0 && number.to_string() == digits).then_some(number)
 }
 
 fn io_error(error: std::io::Error) -> String {
@@ -95,7 +198,7 @@ fn io_error(error: std::io::Error) -> String {
 fn zip_error(error: zip::result::ZipError) -> String {
     format!("Cannot read or save slicer 3MF: {error}")
 }
-fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>> {
+pub(super) fn open_zip(path: &Path) -> Result<zip::ZipArchive<File>> {
     let file = File::open(path).map_err(io_error)?;
     if file.metadata().map_err(io_error)?.len() > MAX_GCODE {
         return Err("Slicer 3MF exceeds 512 MiB.".into());
@@ -123,8 +226,13 @@ fn png_file(path: &Path) -> Result<bool> {
         && bytes == PNG)
 }
 fn comment_regions(path: &Path) -> Result<String> {
-    let mut file = File::open(path).map_err(io_error)?;
+    let file = File::open(path).map_err(io_error)?;
     let size = file.metadata().map_err(io_error)?.len();
+    regions(file, size)
+}
+
+/// The start and the end of G-code of this size, where slicers put their comments.
+fn regions(mut file: impl Read + Seek, size: u64) -> Result<String> {
     if size > MAX_GCODE {
         return Err("Slicer G-code exceeds 512 MiB.".into());
     }
@@ -159,18 +267,18 @@ fn comment_regions(path: &Path) -> Result<String> {
     Ok(text)
 }
 
-fn parse(text: &str) -> Estimate {
-    let mut estimate = Estimate::default();
-    for line in text
-        .lines()
+/// The names and values in slicer comments.
+fn comments(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines()
         .filter_map(|s| s.trim().strip_prefix(';'))
         .flat_map(|s| s.split(';'))
-    {
-        let Some((key, value)) = line.split_once('=').or_else(|| line.split_once(':')) else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim();
+        .filter_map(|line| line.split_once('=').or_else(|| line.split_once(':')))
+        .map(|(key, value)| (key.trim(), value.trim()))
+}
+
+fn parse(text: &str) -> Estimate {
+    let mut estimate = Estimate::default();
+    for (key, value) in comments(text) {
         match key {
             "TIME" => estimate.seconds = value.parse().ok(),
             "Filament used" => {
@@ -239,34 +347,41 @@ fn time(text: &str) -> Option<u64> {
     }
     (any && digits.is_empty()).then_some(total)
 }
+/// How the thumbnails that can be used begin and end. JPG ones, `thumbnail_JPG`, are left out.
+const THUMBNAILS: [(&str, &str); 2] = [
+    ("thumbnail begin ", "thumbnail end"),
+    ("thumbnail_QOI begin ", "thumbnail_QOI end"),
+];
+
+/// The largest usable thumbnail in these comments, as PNG.
 fn thumbnail(text: &str) -> Option<Vec<u8>> {
+    let mut best = Best::default();
     let mut encoded = String::new();
-    let mut active = false;
+    // The line that ends the thumbnail being read.
+    let mut ending = None;
     for line in text
         .lines()
         .filter_map(|s| s.trim().strip_prefix(';'))
         .map(str::trim)
     {
-        if line.starts_with("thumbnail begin ") {
+        if let Some((_, end)) = THUMBNAILS.iter().find(|(begin, _)| line.starts_with(begin)) {
             encoded.clear();
-            active = true;
-        } else if line == "thumbnail end" && active {
+            ending = Some(*end);
+        } else if ending == Some(line) {
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&encoded) {
-                if bytes.starts_with(PNG) {
-                    return Some(bytes);
-                }
+                best.offer(bytes);
             }
-            active = false;
-        } else if active {
+            ending = None;
+        } else if ending.is_some() {
             if encoded.len().saturating_add(line.len()) > (MAX_PNG as usize * 4 / 3 + 4) {
-                active = false;
+                ending = None;
                 encoded.clear();
             } else {
                 encoded.push_str(line);
             }
         }
     }
-    None
+    best.into_png()
 }
 
 #[doc(hidden)]
@@ -277,7 +392,11 @@ pub fn fuzz_parse(data: &[u8]) {
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = parse(text);
         let _ = thumbnail(text);
+        let _ = plate_number(text);
     }
+    crate::sliced_model::fuzz(data);
+    crate::thumbnail::fuzz(data);
+    crate::upload::fuzz_gcode(data);
 }
 
 /// Exercise archive names, bounded decompression and embedded G-code metadata without files.
@@ -612,6 +731,21 @@ mod tests {
         assert!(comment_regions(&path).unwrap_err().contains("binary"));
         File::create(&path).unwrap().set_len(MAX_GCODE + 1).unwrap();
         assert!(comment_regions(&path).unwrap_err().contains("512 MiB"));
+    }
+    #[test]
+    fn plates_are_read_from_plain_names() {
+        for (name, expected) in [
+            ("Metadata/plate_1.gcode", Some(1)),
+            ("Metadata/plate_12.gcode", Some(12)),
+            ("Metadata/plate_01.gcode", None),
+            ("Metadata/plate_0.gcode", None),
+            ("Metadata/plate_+1.gcode", None),
+            ("Metadata/plate_1.gcode.md5", None),
+            ("Metadata/plate_99999999999.gcode", None),
+            ("plate_1.gcode", None),
+        ] {
+            assert_eq!(plate_number(name), expected, "{name}");
+        }
     }
     #[test]
     fn thumbnails_and_invalid_estimates() {

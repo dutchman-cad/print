@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Print farm</title>
+<link rel="stylesheet" href="farm.css">
+<script src="farm.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Print farm</h1>
+  <nav aria-label="Parts of this page">
+    <a href="#printers">Printers</a>
+    <a href="#queue">Queue</a>
+    <a href="#history">History</a>
+  </nav>
+  <p class="only-shows">This page only shows the farm. To stop a print, use Stop on the printer,
+    in SolidCraft, or run <code>dutchman-print stop</code> with the printer's id.</p>
+</header>
+<main>
+  <div role="status"><p id="notice" class="notice" hidden></p></div>
+  <p id="saving" class="notice" hidden></p>
+  <noscript><p class="notice">This page needs JavaScript to read the printers. Allow it for this
+    address, or run <code>dutchman-print printers</code>.</p></noscript>
+
+  <section aria-labelledby="printers">
+    <h2 id="printers">Printers</h2>
+    <p id="summary">Reading the printers.</p>
+    <p id="updated" class="quiet"></p>
+    <ul id="printer-list" class="cards" role="list"></ul>
+  </section>
+
+  <section aria-labelledby="queue">
+    <h2 id="queue">Queue</h2>
+    <p id="queue-notice" class="notice" hidden></p>
+    <p id="queue-summary">Reading the queue.</p>
+    <ol id="queue-list" class="rows" role="list"></ol>
+  </section>
+
+  <section aria-labelledby="history">
+    <h2 id="history">Last history entries</h2>
+    <p id="history-notice" class="notice" hidden></p>
+    <p id="history-summary">Reading the history.</p>
+    <ul id="history-list" class="rows" role="list"></ul>
+  </section>
+</main>
+</body>
+</html>

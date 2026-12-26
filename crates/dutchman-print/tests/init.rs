@@ -781,3 +781,353 @@ fn unwritable_folder_fails_without_leaking_credentials_or_leaving_a_file() {
     assert!(!path.exists());
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
+
+fn private_file(path: &Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn add(dir: &Path, path: &Path, args: &[&str]) -> Output {
+    let mut all = vec!["--add", "--output", path.to_str().unwrap()];
+    all.extend_from_slice(args);
+    init(dir, &all)
+}
+
+#[test]
+fn add_appends_second_and_third_printers_and_keeps_every_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    // Comments, CRLF endings, and no newline at the end of the file.
+    let mut before = format!(
+        "# my farm\r\n[backend]\r\nkind = \"printers\"  # real\r\n\r\n\r\n[slicer]\r\nkind = \"prusaslicer\"\r\n\r\n\
+         [[printers]]\r\nkind = \"moonraker\"\r\nid = \"first\"\r\nname = \"First\"\r\nmodel = \"m\"\r\n\
+         url = \"http://127.0.0.1:1\"\r\napi_key = \"{SECRET}\"\r\nprinter_profile = \"P\"\r\n\
+         print_profile = \"Q\"\r\nfilament_profile = \"F\"\r\n# last words"
+    );
+    private_file(&path, &before);
+    let args = [
+        "--kind",
+        "moonraker",
+        "--url",
+        "http://127.0.0.1:1",
+        "--api-key",
+        SECRET,
+    ];
+    for expected in [
+        ["first", "klipper-printer"].as_slice(),
+        ["first", "klipper-printer", "klipper-printer-2"].as_slice(),
+    ] {
+        let out = add(dir.path(), &path, &args);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(!text(&out.stdout).contains(SECRET));
+        assert!(!text(&out.stderr).contains(SECRET));
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.starts_with(&before), "{after}");
+        assert_eq!(after.matches('\n').count(), after.matches("\r\n").count());
+        let config = Config::load(&path).unwrap();
+        let ids: Vec<_> = config.printers.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, expected);
+        assert_private(&path);
+        before = after;
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn add_names_the_slicer_table_and_offers_the_slicer_the_file_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    private_file(
+        &path,
+        "[backend]\nkind = \"printers\"\n[slicers.main]\nkind = \"orcaslicer\"\n",
+    );
+    let out = add(
+        dir.path(),
+        &path,
+        &["--kind", "moonraker", "--url", "http://127.0.0.1:1"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.printers[0].slicer.as_deref(), Some("main"));
+}
+
+#[cfg(unix)]
+#[test]
+fn add_keeps_the_mode_and_a_link() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real.toml");
+    let link = dir.path().join("config.toml");
+    private_file(&target, "[backend]\nkind = \"simulated\"\n");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let out = add(dir.path(), &link, &["--kind", "simulated"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o400);
+    assert_eq!(Config::load(&link).unwrap().printers.len(), 1);
+}
+
+#[test]
+fn add_refusals_leave_the_file_untouched() {
+    const DEMO: &str =
+        "[backend]\nkind = \"simulated\"\n[[printers]]\nid = \"a\"\nname = \"A\"\nmodel = \"m\"";
+    const REAL: &str = "[backend]\nkind = \"printers\"\n";
+    const PRUSA: &str = "[backend]\nkind = \"printers\"\n[slicer]\nkind = \"prusaslicer\"\n";
+    let moonraker: &[&str] = &["--kind", "moonraker", "--url", "http://127.0.0.1:1"];
+    let bambu: &[&str] = &[
+        "--kind",
+        "bambu",
+        "--host",
+        "127.0.0.1",
+        "--serial",
+        "SERIAL123",
+        "--access-code",
+        SECRET,
+    ];
+    let trusted = [bambu, &["--cert-sha256", FINGERPRINT]].concat();
+    let cases: Vec<(&str, Vec<&str>, &str)> = vec![
+        (
+            "not a config",
+            vec!["--kind", "simulated"],
+            "init --add again",
+        ),
+        (DEMO, vec!["--kind", "simulated", "--id", "a"], "that id"),
+        (
+            DEMO,
+            vec!["--kind", "simulated", "--name", "a"],
+            "that name",
+        ),
+        (DEMO, moonraker.to_vec(), "simulated backend"),
+        (REAL, vec!["--kind", "simulated"], "holds real printers"),
+        (PRUSA, trusted, "[slicers.orcaslicer]"),
+        (PRUSA, bambu.to_vec(), "not supported yet"),
+        (
+            "printers = []\n[backend]\nkind = \"simulated\"\n",
+            vec!["--kind", "simulated"],
+            "printers = [...]",
+        ),
+        (DEMO, vec!["--kind", "simulated", "--force"], "not both"),
+    ];
+    for (contents, args, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        private_file(&path, contents);
+        let out = add(dir.path(), &path, &args);
+        let error = text(&out.stderr);
+        assert!(!out.status.success(), "{expected}");
+        assert!(error.contains(expected), "{expected}: {error}");
+        assert!(!error.contains(SECRET), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let out = add(dir.path(), &path, &["--kind", "simulated"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("without --add"));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_piped_secret_reaches_only_the_file() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+        .args(["init", "--kind", "octoprint", "--url", "http://127.0.0.1:9"])
+        .args(["--secret-stdin", "--output"])
+        .arg(&path)
+        .env_remove("DUTCHMAN_PRINT_CONFIG")
+        .env("HOME", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{SECRET}").unwrap();
+    drop(input);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains(SECRET));
+    assert!(!text(&out.stderr).contains(SECRET));
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.printers[0].api_key.as_deref(), Some(SECRET));
+    assert_private(&path);
+}
+
+#[test]
+fn a_secret_given_the_wrong_way_is_not_repeated() {
+    const KEY: &str = "synthetic-key-0123";
+    let dir = tempfile::tempdir().unwrap();
+    let inline = format!("--secret-stdin={KEY}");
+    let misspelled = format!("--apikey={KEY}");
+    let dashed = format!("-{KEY}");
+    for args in [
+        &["--secret-stdin", KEY][..],
+        &[inline.as_str()],
+        &[misspelled.as_str()],
+        &["--api-key", "one", KEY],
+        &["--password", "one", KEY],
+        &["--access-code", "one", KEY],
+        &["--api-key", dashed.as_str()],
+        &["--password", KEY, "--password", KEY],
+        &["--password", KEY, "--port", KEY],
+    ] {
+        let out = init(dir.path(), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let shown = format!("{}{}", text(&out.stdout), text(&out.stderr));
+        assert!(!shown.contains("synthetic"), "{args:?}: {shown}");
+        assert!(shown.contains("standard input"), "{args:?}: {shown}");
+    }
+    // Without a secret flag, and for other commands, the usual message stays.
+    for args in [
+        &["init", "--nozle", "x"][..],
+        &["printers", "--api-key", "x"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_dutchman-print"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains("unexpected argument"));
+    }
+}
+
+/// Installed presets are offered on a terminal only: a script sees and writes the same.
+#[test]
+fn installed_presets_change_nothing_without_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let file = dir.path().join("print.toml");
+    let run = || {
+        let output = init(
+            dir.path(),
+            &[
+                "--kind",
+                "octoprint",
+                "--url",
+                "http://127.0.0.1:1",
+                "--api-key",
+                SECRET,
+                "--force",
+                "--output",
+                file.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        (
+            text(&output.stdout),
+            text(&output.stderr),
+            std::fs::read_to_string(&file).unwrap(),
+        )
+    };
+    let before = run();
+    for base in ["xdg", "appdata", "Library/Application Support"] {
+        for kind in ["printer", "print", "filament"] {
+            let folder = home.join(base).join("PrusaSlicer").join(kind);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("Installed here.ini"), "").unwrap();
+        }
+        let vendor = home.join(base).join("PrusaSlicer/vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(vendor.join("Acme.ini"), "[printer:Acme One]\n").unwrap();
+    }
+    assert_eq!(run(), before);
+}
+
+#[test]
+fn a_named_presets_model_lets_its_sliced_files_in_also_with_add() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    for base in ["xdg", "appdata", "Library/Application Support"] {
+        let vendor = home.join(base).join("PrusaSlicer/vendor");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::write(
+            vendor.join("Acme.ini"),
+            "[printer:*base*]\nprinter_model = ONE\n[printer:Acme One]\ninherits = *base*\n\
+             [printer:Acme Bare]\n",
+        )
+        .unwrap();
+    }
+    let file = dir.path().join("print.toml");
+    let path = file.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--kind",
+            "prusalink",
+            "--url",
+            "http://127.0.0.1:1",
+            "--api-key",
+            SECRET,
+            "--output",
+            path,
+        ];
+        args.extend_from_slice(extra);
+        let output = init(dir.path(), &args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let hint = "An already sliced file is only accepted if it names";
+    let last = || {
+        let config = Config::from_text(&std::fs::read_to_string(&file).unwrap(), None).unwrap();
+        config.printers.last().unwrap().sliced_for.clone()
+    };
+
+    assert!(!run(&["--printer-profile", "Acme One"]).contains(hint));
+    assert_eq!(last(), ["ONE"]);
+    let shown = run(&["--add", "--printer-profile", "Acme Bare"]);
+    assert!(shown.contains(hint) && shown.contains("sliced_for = [\"NAME\"]"));
+    assert!(last().is_empty());
+    assert!(!run(&["--add", "--printer-profile", "Acme One"]).contains(hint));
+    assert_eq!(last(), ["ONE"]);
+    // The example preset was not named by anyone, and a typed model needs no line.
+    assert!(run(&["--add"]).contains(hint));
+    assert!(last().is_empty());
+    assert!(!run(&["--add", "--model", "Bench machine"]).contains(hint));
+}
+
+#[test]
+fn the_line_about_sliced_files_is_only_for_printers_that_take_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let hint = "An already sliced file";
+    for (name, args, shown) in [
+        (
+            "orca",
+            &[
+                "--kind",
+                "moonraker",
+                "--url",
+                "http://127.0.0.1:1",
+                "--slicer",
+                "orcaslicer",
+            ][..],
+            true,
+        ),
+        (
+            "monitor",
+            &["--kind", "snapmaker-j1", "--host", "127.0.0.1"],
+            false,
+        ),
+        ("demo", &["--kind", "simulated"], false),
+        (
+            "u1",
+            &["--kind", "snapmaker-u1", "--url", "http://127.0.0.1:1"],
+            false,
+        ),
+    ] {
+        let file = dir.path().join(format!("{name}.toml"));
+        let mut args = args.to_vec();
+        args.extend(["--output", file.to_str().unwrap()]);
+        let output = init(dir.path(), &args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout).contains(hint), shown, "{name}");
+    }
+}
