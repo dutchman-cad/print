@@ -1,12 +1,10 @@
 //! Inspection uses only the supplied file and private configuration, without a backend.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-use std::{path::Path, process::Command};
+use std::process::Command;
 
 #[test]
 fn inspect_for_uses_config_without_opening_a_printer_connection() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
-    std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     let text = "[backend]\nkind = 'printers'\n[[printers]]\nid='bench'\nname='Bench'\nmodel='Example'\nkind='prusalink'\nurl='http://127.0.0.1:1'\napi_key='private-test-key'\nslicer='none'\nbuild_volume=[100,100,100]\n[printers.file_setup]\nnozzle_diameter=0.4\nfilament_types=['PLA']\nfirmware_flavor='marlin'\n";
     std::fs::write(&config, text).unwrap();
