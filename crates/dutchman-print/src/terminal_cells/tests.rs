@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn locale_precedence_and_windows_output_code_page_choose_the_fallback() {
+fn the_locale_chooses_the_fallback_and_windows_needs_none() {
     for (locales, expected) in [
         ([None, None, None], false),
         ([Some("C"), Some("en_US.UTF-8"), Some("en_US.UTF-8")], false),
@@ -11,18 +11,10 @@ fn locale_precedence_and_windows_output_code_page_choose_the_fallback() {
         ([Some("en_US.ISO-8859-1"), None, None], false),
         ([Some("not-utf-8"), None, None], false),
     ] {
-        assert_eq!(encoding(locales, None), expected);
-        assert_eq!(
-            encoding(locales, Some(65001)),
-            expected || locales == [None; 3]
-        );
-        assert!(!encoding(locales, Some(437)));
-        assert!(!encoding(locales, Some(932)));
+        assert_eq!(encoding(locales, false), expected);
+        // On Windows a locale is normally not set, and the console takes every name.
+        assert_eq!(encoding(locales, true), expected || locales == [None; 3]);
     }
-    assert_eq!(parse_code_page(b"Active code page: 65001\r\n"), Some(65001));
-    assert_eq!(parse_code_page(b"\x83\x52\x81: 932\r\n"), Some(932));
-    assert_eq!(parse_code_page(b""), None);
-    assert_eq!(parse_code_page(b"999999999999"), None);
 }
 
 #[test]

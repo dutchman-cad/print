@@ -4049,8 +4049,8 @@ protection and cell widths where columns are aligned.
 
 On Unix, watch uses the first nonempty setting among `LC_ALL`, `LC_CTYPE` and `LANG`.
 It must name UTF-8 (such as `C.UTF-8`). Otherwise watch names fall back to ASCII question marks.
-On Windows the output code page must also be 65001; an unknown code page uses the
-same fallback. Below 40 columns or 10 rows, watch shows a one-line resize notice.
+On Windows names are shown as they are, whatever the code page; only one of these
+settings naming another encoding turns the question marks on. Below 40 columns or 10 rows, watch shows a one-line resize notice.
 Resizing clears the old picture before drawing the new one. Uncatchable
 SIGKILL and SIGSTOP cannot restore a terminal; use `reset` after a forced kill.
 

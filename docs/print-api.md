@@ -2095,7 +2095,7 @@ five-second active / thirty-second quiet pace, with no overlapping snapshot read
 Unknown fields are ignored. Failed sections are labeled stale; scripts require
 fresh printer/queue reports for idle and a reported terminal job state for done.
 Terminal text displays visible Unicode names with cell-aware clipping and neutralizes
-controls and hidden formatting. Locale and Windows output-code-page fallback affect
+controls and hidden formatting. The fallback for terminals without UTF-8 affects
 text only; JSON names and all v1 fields are unchanged.
 Local shell completion reads bounded local files only and adds no API routes.
 See [terminal watch and shell tools](print.md#terminal-watch-and-shell-tools).

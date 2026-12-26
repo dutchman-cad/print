@@ -252,7 +252,7 @@ pub fn draw(
             .map(|p| crate::terminal_cells::columns(&display.line(word(p, "name"))))
             .max()
             .unwrap_or(0)
-            .min(columns.saturating_sub(20).min(24));
+            .min(columns.saturating_sub(20).min((columns / 4).max(24)));
         for (index, p) in data
             .printers
             .iter()

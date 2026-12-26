@@ -23,11 +23,9 @@ impl Text {
             let locale = locale
                 .each_ref()
                 .map(|value| value.as_ref().map(|s| s.to_str().unwrap_or("C")));
-            #[cfg(windows)]
-            let code_page = Some(windows_code_page().unwrap_or(0));
-            #[cfg(not(windows))]
-            let code_page = None;
-            encoding(locale, code_page)
+            // A Windows console gets its text as UTF-16 from the standard library, whatever its
+            // code page is, so names are right there unless a locale says otherwise.
+            encoding(locale, cfg!(windows))
         }))
     }
     /// Neutralize controls and invisible formatting before laying out names. Combining marks
@@ -110,22 +108,17 @@ fn unsafe_char(c: char) -> bool {
             0x1d173..=0x1d17a | 0xe0000..=0xe00ff)
 }
 
-// A nonempty LC_ALL wins, then LC_CTYPE, then LANG. Unset/unknown locales fall back
-// conservatively on Unix; Windows uses its actual output code page as well.
-fn encoding(locales: [Option<&str>; 3], code_page: Option<u16>) -> bool {
-    let locale = locales.into_iter().flatten().find(|s| !s.is_empty());
-    let locale_utf8 = locale.map(|s| {
-        let lower = s.to_ascii_lowercase();
-        let codeset = lower.split('@').next().unwrap_or("");
-        codeset == "utf-8"
-            || codeset == "utf8"
-            || codeset.ends_with(".utf-8")
-            || codeset.ends_with(".utf8")
-    });
-    match code_page {
-        Some(page) => page == 65001 && locale_utf8.unwrap_or(true),
-        None => locale_utf8.unwrap_or(false),
-    }
+// A nonempty LC_ALL wins, then LC_CTYPE, then LANG. Without any of them, `unset` decides.
+fn encoding(locales: [Option<&str>; 3], unset: bool) -> bool {
+    let Some(locale) = locales.into_iter().flatten().find(|s| !s.is_empty()) else {
+        return unset;
+    };
+    let lower = locale.to_ascii_lowercase();
+    let codeset = lower.split('@').next().unwrap_or("");
+    codeset == "utf-8"
+        || codeset == "utf8"
+        || codeset.ends_with(".utf-8")
+        || codeset.ends_with(".utf8")
 }
 
 /// Cell count of already sanitized text.
@@ -143,56 +136,6 @@ pub fn cut(text: &str, width: usize) -> String {
 pub fn pad(text: &str, width: usize) -> String {
     let missing = width.min(MAX_BYTES).saturating_sub(columns(text));
     format!("{text}{}", " ".repeat(missing))
-}
-
-// winapi-util has no safe code-page query. Ask the Windows command interpreter once,
-// with a short deadline and bounded output, rather than adding unsafe FFI. This runs only
-// in terminal clients; printer actions and the service never wait for this probe.
-#[cfg(windows)]
-fn windows_code_page() -> Option<u16> {
-    use std::{
-        io::Read as _,
-        process::{Command, Stdio},
-        time::{Duration, Instant},
-    };
-    let mut child = Command::new("cmd")
-        .args(["/d", "/c", "chcp"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + Duration::from_millis(500);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                let mut bytes = Vec::new();
-                child
-                    .stdout
-                    .take()?
-                    .take(1024)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                return parse_code_page(&bytes);
-            }
-            Ok(Some(_)) => return Some(0),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Some(0);
-            }
-        }
-    }
-}
-#[cfg(any(windows, test))]
-fn parse_code_page(bytes: &[u8]) -> Option<u16> {
-    // chcp localizes its words; the ASCII number is the only part we need.
-    bytes
-        .split(|b| !b.is_ascii_digit())
-        .rfind(|part| !part.is_empty())
-        .and_then(|part| std::str::from_utf8(part).ok())
-        .and_then(|part| part.parse().ok())
 }
 
 #[cfg(test)]
