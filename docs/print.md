@@ -3634,7 +3634,7 @@ release itself is published. Do not add an install command to the guide before i
 
    A release candidate, or a missing, repeated, or unknown checksum, is refused and nothing is
    written. The checksums can also be in one file.
-2. Try each package on its own system, and check that `dutchman-print --version` names the
+2. Try each package on its own system, and check that the program's `--version` names the
    release and that nothing runs in the background after installing.
 3. Publish each one from your own account:
 
