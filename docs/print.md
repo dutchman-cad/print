@@ -18,8 +18,7 @@ Build `dutchman-print` from this checkout with Rust 1.89 or newer:
 cargo build --locked -p dutchman-print
 ```
 
-It is not released yet; testing uses simulated printers. Packages for Homebrew, winget, Scoop,
-and Arch Linux come with a later release; there are none to install yet. Put the executable beside
+It is not released yet; testing uses simulated printers. Put the executable beside
 `dutchman` or on `PATH` to use `dutchman printers` and `dutchman print`.
 Before relying on a printer, work through the [hardware checklist](hardware-checklist.md).
 
