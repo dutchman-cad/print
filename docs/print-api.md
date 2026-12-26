@@ -23,6 +23,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
+| `GET /api/v1/folders` | No body | 200, array of [watched folder](#watched-folders) reports, in config order |
 | `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
 | `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
