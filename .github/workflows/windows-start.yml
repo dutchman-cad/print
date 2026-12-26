@@ -1,0 +1,23 @@
+name: Windows start (scratch, never merged)
+on:
+  push:
+    branches: [scratch/print-windows-start]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  start:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start the packaged download
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./windows-start.ps1 -Run 51720711307
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-start
+          path: shots/
