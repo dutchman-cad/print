@@ -278,6 +278,9 @@ fn comments(text: &str) -> impl Iterator<Item = (&str, &str)> {
 
 fn parse(text: &str) -> Estimate {
     let mut estimate = Estimate::default();
+    let mut weights = None;
+    let mut materials = Vec::new();
+    let mut profiles = Vec::new();
     for (key, value) in comments(text) {
         match key {
             "TIME" => estimate.seconds = value.parse().ok(),
@@ -302,15 +305,63 @@ fn parse(text: &str) -> Estimate {
                 estimate.filament_mm = numbers(value)
             }
             "filament used [g]" | "total filament weight [g]" => {
-                estimate.filament_g = numbers(value)
+                estimate.filament_g = numbers(value);
+                if key == "filament used [g]" {
+                    weights = separate_weights(value);
+                }
             }
+            "filament_type" => materials = filament_labels(value),
+            "filament_settings_id" => profiles = filament_labels(value),
             "total layers count" | "total layer number" | "layer_count" => {
                 estimate.layers = value.parse().ok()
             }
             _ => (),
         }
     }
+    if let Some(weights) = weights {
+        let count = weights.len();
+        estimate.filaments = weights
+            .into_iter()
+            .enumerate()
+            .map(|(i, milligrams)| crate::cost::Measurement {
+                milligrams,
+                material: (materials.len() == count)
+                    .then(|| materials.get(i).cloned())
+                    .flatten(),
+                profile: (profiles.len() == count)
+                    .then(|| profiles.get(i).cloned())
+                    .flatten(),
+            })
+            .collect();
+    }
     estimate
+}
+fn filament_labels(value: &str) -> Vec<String> {
+    let labels: Vec<_> = value
+        .split([';', ','])
+        .take(65)
+        .map(|s| s.trim().trim_matches('"').to_owned())
+        .collect();
+    if labels.len() > 64
+        || labels
+            .iter()
+            .any(|s| s.len() > 256 || s.is_empty() || s.chars().any(char::is_control))
+    {
+        Vec::new()
+    } else {
+        labels
+    }
+}
+fn separate_weights(value: &str) -> Option<Vec<u64>> {
+    let mut weights = Vec::new();
+    for item in value.split(',').take(65) {
+        let g: f64 = item.trim().parse().ok()?;
+        if !g.is_finite() || !(0.0..=1_000_000.0).contains(&g) || weights.len() == 64 {
+            return None;
+        }
+        weights.push((g * 1000.0).round() as u64);
+    }
+    Some(weights)
 }
 fn numbers(text: &str) -> Option<f64> {
     let mut total = 0.0;
@@ -955,5 +1006,25 @@ mod exact_limit_tests {
                 assert_eq!(result.err().unwrap(), "Slicer 3MF exceeds 5,000 entries.");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::*;
+    #[test]
+    fn cost_preserves_each_filament_weight_and_profile() {
+        let e = parse("; filament used [g] = 100.25, 20.5\n; filament_type = PLA;PETG\n; filament_settings_id = \"Premium PLA\";\"Generic PETG\"\n");
+        assert_eq!(e.filament_g, Some(120.75));
+        assert_eq!(e.filaments.len(), 2);
+        assert_eq!(e.filaments[0].milligrams, 100_250);
+        assert_eq!(e.filaments[1].milligrams, 20_500);
+        assert_eq!(e.filaments[0].profile.as_deref(), Some("Premium PLA"));
+        assert_eq!(e.filaments[1].material.as_deref(), Some("PETG"));
+        assert!(parse("; total filament weight [g] = 120.75")
+            .filaments
+            .is_empty());
+        assert!(separate_weights(&"1,".repeat(65)).is_none());
+        assert!(separate_weights("nan").is_none());
     }
 }

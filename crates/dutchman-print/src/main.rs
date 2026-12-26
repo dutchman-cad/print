@@ -52,6 +52,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Quote local work or sum saved finished-print costs.
+    Cost(dutchman_print::cost_cli::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -387,7 +389,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "check" | "config-check" | "find" | "history" | "printers" | "profiles"
+                "cost" | "check" | "config-check" | "find" | "history" | "printers" | "profiles"
                 | "fingerprint" | "queue",
             ) => values.any(|v| v == "--json"),
             _ => false,
@@ -472,6 +474,11 @@ async fn run(args: Args) -> Result<(), CliError> {
         dutchman_print::log_file::start(log, &data_dir, &path, config.as_ref().ok())?;
     }
     let config = config?;
+    if let Command::Cost(flags) = args.command {
+        return dutchman_print::cost_cli::run(flags, &config, &data_dir)
+            .await
+            .map_err(Into::into);
+    }
     if let Command::Profiles { slicer, kind, json } = &args.command {
         let report = dutchman_print::slicer::profiles::list(&config, slicer.as_deref(), *kind)?;
         if *json {
@@ -504,15 +511,6 @@ async fn run(args: Args) -> Result<(), CliError> {
         if config.printers.is_empty() {
             return Err("Printer not found. Check its configured id.".into());
         }
-        let cost_prices = config.cost.clone();
-        let cost_machine = config
-            .printers
-            .first()
-            .map(|p| dutchman_print::cost::Machine {
-                average_watts: p.average_watts,
-                per_hour: p.per_hour,
-            })
-            .unwrap_or_default();
         let backend: Box<dyn Backend> = if config.backend.kind == "printers" {
             Box::new(dutchman_print::printers::Printers::one_shot(config)?)
         } else {
@@ -549,12 +547,8 @@ async fn run(args: Args) -> Result<(), CliError> {
                         || estimate.filament_g.is_some()
                         || estimate.layers.is_some(),
                 );
-                if let Some(prices) = &cost_prices {
-                    report.cost = Some(dutchman_print::cost::estimate(
-                        &estimate,
-                        prices,
-                        &cost_machine,
-                    )?);
+                if let Some(settings) = backend.cost_settings(&printer) {
+                    report.cost = Some(settings.estimate(&estimate)?);
                 }
                 report.estimate = Some(estimate);
             }
@@ -835,6 +829,7 @@ async fn command(
     let confirmations = dutchman_print::confirmation::Confirmations::new(None);
     let result: Result<(), dutchman_print::backend::Error> = async {
         match command {
+            Command::Cost(_) => Err(dutchman_print::backend::Error::Refused("Run cost through its local entry point.".into()))?,
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;
@@ -918,6 +913,7 @@ async fn command(
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "unavailable".into())
                     );
+                    if let Some(cost) = &estimate.cost { eprintln!("{}", terminal_text(&cost.text())); }
                     if let Some(note) = &estimate.note {
                         eprintln!("{}", terminal_line(note));
                     }

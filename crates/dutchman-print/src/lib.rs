@@ -437,3 +437,6 @@ mod controls;
 pub use server::fuzz_error_reply;
 
 pub mod cost;
+
+pub mod cost_cli;
+pub mod cost_history;

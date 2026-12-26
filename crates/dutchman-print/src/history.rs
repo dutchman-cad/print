@@ -11,6 +11,8 @@ const MAX_LINE: usize = 3072;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::cost::Cost>,
     pub printer: String,
     pub printer_kind: String,
     pub job_id: Option<String>,
@@ -247,6 +249,7 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
             log_error();
         }
     }
+    crate::cost_history::attach(root, &mut records).await;
     let since = filter
         .since
         .as_deref()
@@ -487,13 +490,14 @@ fn csv_field(value: &str) -> String {
 /// is its JSON text. Text a spreadsheet would run as a formula starts with a single
 /// quote. Lines end with CRLF.
 pub fn csv(records: &[Record]) -> String {
-    let mut out = format!("{CSV_HEADER}\r\n");
+    let columns = crate::cost_history::csv_header(records);
+    let mut out = format!("{CSV_HEADER}{columns}\r\n");
     for r in records {
         let estimate = r
             .estimate
             .as_ref()
             .and_then(|e| serde_json::to_string(e).ok());
-        let cells = [
+        let mut cells = vec![
             Some(r.printer.clone()),
             Some(r.printer_kind.clone()),
             r.job_id.clone(),
@@ -507,6 +511,9 @@ pub fn csv(records: &[Record]) -> String {
             r.duration_seconds.map(|n| n.to_string()),
             estimate,
         ];
+        if !columns.is_empty() {
+            cells.extend(crate::cost_history::csv_cells(r));
+        }
         let line: Vec<String> = cells
             .iter()
             .map(|c| c.as_deref().map(csv_field).unwrap_or_default())
@@ -685,6 +692,7 @@ url = "http://127.0.0.1/?token=private-token"
     }
     fn record(id: usize) -> Record {
         Record {
+            cost: None,
             printer: if id.is_multiple_of(2) { "a" } else { "b" }.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.to_string()),

@@ -215,6 +215,10 @@ impl Options {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Estimate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filaments: Vec<crate::cost::Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::cost::Cost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,6 +281,10 @@ impl From<&Job> for JobSummary {
 
 /// Errors must be safe to show to callers, without credentials or backend addresses.
 pub trait Backend: Send + Sync {
+    fn cost_settings(&self, _printer: &str) -> Option<crate::cost::Settings> {
+        None
+    }
+
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
         None

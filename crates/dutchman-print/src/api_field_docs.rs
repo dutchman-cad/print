@@ -49,6 +49,8 @@ fn options() -> crate::backend::Options {
 
 fn estimate() -> crate::backend::Estimate {
     crate::backend::Estimate {
+        filaments: vec![crate::cost::Measurement::default()],
+        cost: Some(crate::cost::Cost::default()),
         seconds: Some(1),
         filament_mm: Some(0.5),
         filament_g: Some(0.5),
@@ -74,6 +76,7 @@ fn job() -> crate::backend::Job {
 
 fn record() -> crate::history::Record {
     crate::history::Record {
+        cost: Some(crate::cost::Cost::default()),
         printer: "synthetic".into(),
         printer_kind: "synthetic".into(),
         job_id: Some("synthetic".into()),

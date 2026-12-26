@@ -584,6 +584,8 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `seconds` | nonnegative integer | Optional estimated print time in seconds |
 | `filament_mm` | nonnegative number | Optional filament length in millimetres |
 | `filament_g` | nonnegative number | Optional filament mass in grams |
+| `filaments` | array | Optional separate filament measurements; see [Filament measurement fields](#filament-measurement-fields) |
+| `cost` | object | Optional configured preparation cost; see [Local check cost object](#local-check-cost-object) |
 | `layers` | nonnegative integer | Optional layer count |
 | `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, a 3MF whose objects start at different heights, a project with parts off the bed, any file for a printer with a `build_volume` setting, an OrcaSlicer project with several plates, and one that OrcaSlicer counts as saved by a newer version. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
@@ -740,6 +742,7 @@ For example, plain-text `history` output for two unresolved records is:
 | `ended_at` | string | UTC RFC 3339 terminal observation or bed acknowledgement time |
 | `duration_seconds` | nonnegative integer or null | Wall-clock duration, including pauses; null without a start |
 | `estimate` | object or null | Preparation estimate fields from Job JSON; null for bed clearance |
+| `cost` | object | Optional saved cost at terminal observation, loaded from separate private storage; absent when missing or damaged |
 
 `stopped` distinguishes printer Stop of tracked work from job Cancel; Job JSON remains
 `cancelled`. A concurrent CLI Stop saves a best-effort receipt independently of the
@@ -1456,6 +1459,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
 | Cost exceeds the supported range. Reduce the quantity or configured prices. | Nothing was sent |
+| Local quote only. Nothing was sent to a printer. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
@@ -2094,6 +2098,104 @@ is configured. This does not add an HTTP route. The object contains `currency`,
 `filament`, `power`, `machine_hours`, `failed_prints`, `total`, `missing`, and
 `notes`. Each monetary value is an integer millionth of the currency; missing
 parts are null. `total` is exactly the sum of non-null parts and can be partial.
-`missing` names unavailable prices and measurements. `notes` explains the
-lack of separate material weights in preparation estimates. Without `[cost]`,
-the field is omitted. Existing job-review and history schemas are unchanged.
+`missing` names unavailable prices and measurements. `notes` explains assumptions such as an unknown material split. Without `[cost]`,
+the field is omitted. Prepared jobs also include it as `estimate.cost`; history
+records include a saved `cost` loaded independently of the journal. Saved costs
+are never recalculated at read time. Non-successful outcomes scale known parts
+by the last observed progress, marked `estimated`; unknown progress is named.
+A cost file is capped at 64 KiB, 64 material entries, and 256 missing inputs or
+notes. Unknown saved fields are ignored. Cost-file errors do not fail history
+or machine actions.
+
+
+### Cost fields
+
+Amounts are nonnegative integer millionths of `currency`. Parts are truncated
+before summing. Missing parts are null; `total` includes known parts only.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `currency` | string or null | Configured currency; never assumed |
+| `filament` | integer or null | Known filament cost; may be partial when a filament price is missing |
+| `power` | integer or null | Estimated electricity cost |
+| `machine_hours` | integer or null | Estimated machine wear cost |
+| `failed_prints` | integer or null | Configured surcharge on the known parts |
+| `total` | integer | Exact sum of non-null parts |
+| `missing` | array of strings | Unavailable measurements and prices |
+| `notes` | array of strings | Assumptions and limitations |
+| `materials` | array | Optional per-filament breakdown; absent when empty |
+| `estimated` | boolean | Optional; true for a non-successful outcome scaled by last known progress |
+
+### Filament measurement fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `profile` | string | Optional filament profile name |
+| `material` | string | Optional material name |
+| `milligrams` | integer | This filament's measured weight, not a guessed share |
+
+### Material cost fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `profile` | string | Optional filament profile used for price selection |
+| `material` | string | Optional material used for price selection |
+| `milligrams` | integer | Weight of this filament |
+| `amount` | integer | Optional known filament cost in currency millionths |
+
+### Local cost report fields
+
+`cost --json` has no HTTP route. Dates are inclusive; all retained history
+records in the selected interval are considered. Currency groups never mix.
+The report leaves unsaved costs unpriced unless `--with-current-prices` is set.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `groups` | array | Totals grouped by printer, month or material and currency |
+| `unpriced_jobs` | array of strings | Named jobs without an available cost; length is the count |
+| `current_price_jobs` | array of strings | Named jobs explicitly recalculated with current prices |
+| `notes` | array of strings | Report assumptions, including material grouping and current prices |
+
+### Cost group fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `group` | string | Printer, UTC year-month, material, or unallocated parts |
+| `currency` | string | Optional currency; unknown currencies remain separate from named ones |
+| `jobs` | integer | Jobs contributing to this row; material rows may share a job |
+| `total` | integer | Checked sum in currency millionths |
+| `estimated_jobs` | integer | Jobs with scaled or unknown progress |
+| `current_price_jobs` | integer | Jobs recalculated with current prices |
+| `incomplete_jobs` | integer | Jobs with missing measurements or prices |
+
+### Local quote fields
+
+`cost quote --json` runs only the local slicer. Margin is a markup, applied
+once after multiplying unit cost by copies, truncated to currency millionths.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `printer` | string | Configured printer whose local slicer and prices were selected |
+| `copies` | integer | Number of copies, from 1 to 1000000 |
+| `margin_percent_millionths` | integer | Markup percentage in millionths of a percent |
+| `unit_cost` | object | Preparation cost for one copy |
+| `cost` | object | Cost for all copies before markup |
+| `margin_amount` | integer | Markup in currency millionths |
+| `total` | integer | Cost for all copies plus markup |
+
+### Optional history cost CSV columns
+
+When any selected record has a cost, these columns follow `estimate`. Otherwise
+the existing header is unchanged. Missing values are empty cells; all text
+columns use the existing spreadsheet formula guard.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `cost_currency` | string | Saved currency |
+| `cost_total` | integer | Saved total in currency millionths |
+| `cost_filament` | integer | Saved known filament part |
+| `cost_power` | integer | Saved power part |
+| `cost_machine_hours` | integer | Saved machine wear part |
+| `cost_failed_prints` | integer | Saved surcharge part |
+| `cost_estimated` | boolean | Whether a non-successful outcome was estimated |
+| `cost_missing` | string | Missing measurements and prices, separated by semicolons |

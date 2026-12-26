@@ -30,6 +30,8 @@ pub struct Prices {
     pub filament_per_kg: Option<Price>,
     #[serde(default)]
     pub materials: BTreeMap<String, Price>,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, Price>,
     pub power_per_kwh: Option<Price>,
     pub failed_share: Option<Price>,
 }
@@ -42,12 +44,17 @@ pub struct Machine {
 
 /// Separate material weights, when the input actually provides them.
 pub struct Filament<'a> {
+    pub profile: Option<&'a str>,
     pub material: Option<&'a str>,
     pub milligrams: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Cost {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<MaterialCost>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
     pub currency: Option<String>,
     pub filament: Option<u64>,
     pub power: Option<u64>,
@@ -57,10 +64,65 @@ pub struct Cost {
     pub missing: Vec<String>,
     pub notes: Vec<String>,
 }
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct MaterialCost {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    pub milligrams: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amount: Option<u64>,
+}
+
+/// Measurements supplied by a local slicer, never an inferred equal split.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Measurement {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    pub milligrams: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct Settings {
+    pub prices: Prices,
+    pub machine: Machine,
+    pub profile: Option<String>,
+}
+impl Settings {
+    pub fn from_config(config: &crate::config::Config, printer: &str) -> Option<Self> {
+        let p = config.printers.iter().find(|p| p.id == printer)?;
+        Some(Self {
+            prices: config.cost.clone()?,
+            machine: Machine {
+                average_watts: p.average_watts,
+                per_hour: p.per_hour,
+            },
+            profile: p.filament_profile.clone(),
+        })
+    }
+    pub fn estimate(&self, value: &crate::backend::Estimate) -> Result<Cost, &'static str> {
+        let mut value = value.clone();
+        if value.filaments.len() == 1 {
+            if let Some(f) = value.filaments.first_mut() {
+                if f.profile.is_none() {
+                    f.profile.clone_from(&self.profile);
+                }
+            }
+        }
+        estimate(&value, &self.prices, &self.machine)
+    }
+}
+
 const OVERFLOW: &str =
     "Cost exceeds the supported range. Reduce the quantity or configured prices.";
 fn ratio(a: u64, b: u64, denominator: u128) -> Result<u64, &'static str> {
-    let result = u128::from(a).checked_mul(u128::from(b)).ok_or(OVERFLOW)? / denominator;
+    let result = u128::from(a)
+        .checked_mul(u128::from(b))
+        .and_then(|n| n.checked_div(denominator))
+        .ok_or(OVERFLOW)?;
     u64::try_from(result).map_err(|_| OVERFLOW)
 }
 impl Cost {
@@ -96,23 +158,38 @@ pub fn calculate(
         cost.missing.push("currency".into());
     }
     if let Some(filaments) = filaments.filter(|f| !f.is_empty()) {
-        let mut sum = Some(0u64);
+        let mut sum = None::<u64>;
         for filament in filaments {
             let price = filament
-                .material
-                .and_then(|m| prices.materials.get(m))
+                .profile
+                .and_then(|p| prices.profiles.get(p))
                 .copied()
-                .or(prices.filament_per_kg);
+                .or_else(|| {
+                    filament
+                        .material
+                        .and_then(|m| prices.materials.get(m))
+                        .copied()
+                        .or(prices.filament_per_kg)
+                });
+            let amount = price
+                .map(|p| ratio(filament.milligrams, p.0, 1_000_000))
+                .transpose()?;
+            cost.materials.push(MaterialCost {
+                profile: filament.profile.map(str::to_owned),
+                material: filament.material.map(str::to_owned),
+                milligrams: filament.milligrams,
+                amount,
+            });
             if let Some(price) = price {
                 let part = ratio(filament.milligrams, price.0, 1_000_000)?;
-                sum = sum
-                    .map(|s| s.checked_add(part).ok_or(OVERFLOW))
-                    .transpose()?;
+                sum = Some(sum.unwrap_or(0).checked_add(part).ok_or(OVERFLOW)?);
             } else {
-                sum = None;
                 cost.missing.push(format!(
                     "filament price: {}",
-                    filament.material.unwrap_or("unknown material")
+                    filament
+                        .profile
+                        .or(filament.material)
+                        .unwrap_or("unknown material")
                 ));
             }
         }
@@ -162,17 +239,103 @@ pub fn estimate(
     prices: &Prices,
     machine: &Machine,
 ) -> Result<Cost, &'static str> {
-    let weight = estimate
+    let mut filaments = Vec::new();
+    if !estimate.filaments.is_empty() {
+        if estimate.filaments.len() > 64
+            || estimate
+                .filaments
+                .iter()
+                .any(|f| f.milligrams > 1_000_000_000)
+        {
+            return Err(
+                "Filament measurements exceed the supported range. Check the slicer estimate.",
+            );
+        }
+        filaments.extend(estimate.filaments.iter().map(|f| Filament {
+            profile: f.profile.as_deref(),
+            material: f.material.as_deref(),
+            milligrams: f.milligrams,
+        }));
+    } else if let Some(g) = estimate
         .filament_g
         .filter(|g| g.is_finite() && (0.0..=1_000_000.0).contains(g))
-        .map(|g| Filament {
+    {
+        filaments.push(Filament {
+            profile: None,
             material: None,
             milligrams: (g * 1000.0).round() as u64,
         });
-    let filaments: Vec<_> = weight.into_iter().collect();
+    }
     let mut cost = calculate(estimate.seconds, Some(&filaments), prices, machine)?;
-    cost.notes.push("Separate material weights are not supported yet by this estimate. Configure filament_per_kg for the total weight.".into());
+    if estimate.filaments.is_empty() {
+        cost.notes.push("The material split is unknown. Only the general filament price applies to the total weight.".into());
+    }
     Ok(cost)
+}
+
+impl Cost {
+    pub fn text(&self) -> String {
+        let money = |v: u64| format!("{}.{:06}", v / 1_000_000, v % 1_000_000);
+        let mut out = format!(
+            "Cost: {} {}{}",
+            self.currency.as_deref().unwrap_or("currency unknown"),
+            money(self.total),
+            if self.estimated { " (estimate)" } else { "" }
+        );
+        for (label, value) in [
+            ("Filament", self.filament),
+            ("Power", self.power),
+            ("Machine hours", self.machine_hours),
+            ("Failed prints", self.failed_prints),
+        ] {
+            out.push_str(&format!(
+                "\n{label}: {}",
+                value.map(money).unwrap_or_else(|| "unknown".into())
+            ));
+        }
+        for part in &self.materials {
+            out.push_str(&format!(
+                "\n{} ({} mg): {}",
+                part.profile
+                    .as_deref()
+                    .or(part.material.as_deref())
+                    .unwrap_or("unknown material"),
+                part.milligrams,
+                part.amount.map(money).unwrap_or_else(|| "unknown".into())
+            ));
+        }
+        if !self.missing.is_empty() {
+            out.push_str(&format!("\nMissing: {}", self.missing.join(", ")));
+        }
+        for note in &self.notes {
+            out.push_str(&format!("\n{note}"));
+        }
+        out
+    }
+    pub fn scale(&mut self, numerator: u64, denominator: u128) -> Result<(), &'static str> {
+        for part in [
+            &mut self.filament,
+            &mut self.power,
+            &mut self.machine_hours,
+            &mut self.failed_prints,
+        ] {
+            *part = part.map(|p| ratio(p, numerator, denominator)).transpose()?;
+        }
+        for part in &mut self.materials {
+            part.amount = part
+                .amount
+                .map(|p| ratio(p, numerator, denominator))
+                .transpose()?;
+            part.milligrams = ratio(part.milligrams, numerator, denominator)?;
+        }
+        // Keep material grouping equal to the filament part after fixed-point truncation.
+        if !self.materials.is_empty() && self.materials.iter().all(|p| p.amount.is_some()) {
+            self.filament = Some(self.materials.iter().try_fold(0u64, |s, p| {
+                s.checked_add(p.amount.unwrap_or(0)).ok_or(OVERFLOW)
+            })?);
+        }
+        self.sum()
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +360,7 @@ mod tests {
         let c = calculate(
             Some(3600),
             Some(&[Filament {
+                profile: None,
                 material: None,
                 milligrams: 100_000,
             }]),
@@ -239,10 +403,12 @@ mod tests {
             None,
             Some(&[
                 Filament {
+                    profile: None,
                     material: Some("PETG"),
                     milligrams: 100_000,
                 },
                 Filament {
+                    profile: None,
                     material: Some("PLA"),
                     milligrams: 50_000,
                 },
@@ -316,17 +482,44 @@ pub(crate) fn diagnose(text: &str) -> Result<(), String> {
         Err(format!("Cost field {field} at line {line} is invalid. Use a finite nonnegative number with at most six decimal places; failed_share must be at most one."))
     };
     if let Some(cost) = table.get("cost").and_then(toml::Value::as_table) {
+        for key in cost.keys() {
+            if !matches!(
+                key.as_str(),
+                "currency"
+                    | "filament_per_kg"
+                    | "power_per_kwh"
+                    | "failed_share"
+                    | "materials"
+                    | "profiles"
+            ) {
+                #[derive(Deserialize)]
+                struct Location {
+                    cost: BTreeMap<String, toml::Spanned<toml::Value>>,
+                }
+                let located = toml::from_str::<Location>(text).ok();
+                let start = located
+                    .as_ref()
+                    .and_then(|t| t.cost.get(key))
+                    .map_or(0, |v| v.span().start);
+                let line = text
+                    .get(..start)
+                    .map_or(1, |s| s.bytes().filter(|b| *b == b'\n').count() + 1);
+                return Err(format!("Unknown cost field {} at line {line}. Remove it or use a supported cost setting.", crate::terminal_line(key)));
+            }
+        }
         for key in ["filament_per_kg", "power_per_kwh", "failed_share"] {
             if let Some(value) = cost.get(key) {
                 check(key, value, key == "failed_share")?;
             }
         }
-        if let Some(materials) = cost.get("materials").and_then(toml::Value::as_table) {
-            if materials.len() > 64 {
-                return Err("Too many cost materials. Use at most 64 materials.".into());
-            }
-            for (key, value) in materials {
-                check(key, value, false)?;
+        for group in ["materials", "profiles"] {
+            if let Some(materials) = cost.get(group).and_then(toml::Value::as_table) {
+                if materials.len() > 64 {
+                    return Err("Too many cost materials. Use at most 64 materials.".into());
+                }
+                for (key, value) in materials {
+                    check(key, value, false)?;
+                }
             }
         }
         if let Some(currency) = cost.get("currency") {
@@ -374,6 +567,7 @@ mod configuration_tests {
     fn cost_parts_alone_and_fractional_sum() {
         use super::*;
         let weight = [Filament {
+            profile: None,
             material: None,
             milligrams: 1,
         }];
@@ -411,5 +605,68 @@ mod configuration_tests {
         .unwrap();
         assert_eq!(c.machine_hours, Some(277));
         assert_eq!(c.total, 277);
+    }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    #[test]
+    fn cost_profile_material_general_precedence_and_partial_prices() {
+        let prices = Prices {
+            profiles: BTreeMap::from([("Premium".into(), Price(40_000_000))]),
+            materials: BTreeMap::from([("PLA".into(), Price(20_000_000))]),
+            filament_per_kg: Some(Price(10_000_000)),
+            ..Prices::default()
+        };
+        let mut estimate = crate::backend::Estimate {
+            filaments: vec![
+                Measurement {
+                    profile: Some("Premium".into()),
+                    material: Some("PLA".into()),
+                    milligrams: 100_000,
+                },
+                Measurement {
+                    material: Some("PLA".into()),
+                    milligrams: 50_000,
+                    ..Measurement::default()
+                },
+                Measurement {
+                    material: Some("PETG".into()),
+                    milligrams: 20_000,
+                    ..Measurement::default()
+                },
+            ],
+            ..crate::backend::Estimate::default()
+        };
+        let cost = super::estimate(&estimate, &prices, &Machine::default()).unwrap();
+        assert_eq!(cost.filament, Some(5_200_000));
+        assert_eq!(cost.materials.len(), 3);
+        let cost = super::estimate(
+            &estimate,
+            &Prices {
+                filament_per_kg: None,
+                ..prices.clone()
+            },
+            &Machine::default(),
+        )
+        .unwrap();
+        assert_eq!(cost.filament, Some(5_000_000));
+        assert!(cost.missing.iter().any(|m| m.contains("PETG")));
+        estimate.filaments.clear();
+        estimate.filament_g = Some(170.0);
+        let cost = super::estimate(&estimate, &prices, &Machine::default()).unwrap();
+        assert_eq!(cost.filament, Some(1_700_000));
+        assert!(cost.notes.iter().any(|m| m.contains("split is unknown")));
+    }
+
+    #[test]
+    fn cost_unknown_key_is_named_at_its_line() {
+        let message =
+            diagnose("[backend]\nkind = 'simulated'\n[cost]\nfilamnet_per_kg = 20\n").unwrap_err();
+        assert!(message.contains("filamnet_per_kg"));
+        assert!(message.contains("line 4"));
+        assert!(diagnose("[cost]\n[ cost.profiles ]\n'Premium PLA' = 20").is_ok());
     }
 }
