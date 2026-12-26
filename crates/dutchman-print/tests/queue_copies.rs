@@ -284,6 +284,10 @@ async fn a_failed_save_adds_no_copy() {
         );
         assert!(farm.queue().await.is_empty(), "{scratch}");
         assert!(!dir.path().join("queue.json").exists(), "{scratch}");
+        if scratch == "queue.new" {
+            // Print can't tell what queue.json lists now, so it keeps the jobs of the copies.
+            assert_eq!(saved_jobs(dir.path(), "saved.json"), 3);
+        }
         std::fs::remove_dir(&blocked).unwrap();
 
         // A restart at this point finds no copy either, and the uploaded job is still ready.

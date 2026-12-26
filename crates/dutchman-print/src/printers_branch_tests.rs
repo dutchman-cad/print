@@ -188,6 +188,61 @@ async fn prusalink_observation_preserves_identity_and_maps_terminal_states_bound
         assert_eq!(p.job.state, expected);
         assert_eq!(p.job.seconds_left, None);
     }
+    // The result belongs to another job, so it says nothing about how this one ended.
+    live.job_id = Some("8".into());
+    live.job_name = Some("other.gcode".into());
+    for detail in ["FINISHED", "STOPPED"] {
+        let mut p = target();
+        p.attempted = true;
+        p.remote = Some("7".into());
+        live.detail = Some(detail.into());
+        backend.observe_prusalink(&mut p, &live);
+        assert_eq!(p.job.state, JobState::Ended, "{detail}");
+        assert_eq!(p.remote.as_deref(), Some("7"));
+    }
+}
+
+#[tokio::test]
+async fn preparing_a_model_is_checked_against_the_chosen_printer() {
+    let (backend, m, task) = octo_mock().await;
+    let options = Options {
+        plate: Some(1),
+        ..Default::default()
+    };
+    refused(
+        backend.check_stl("test", &options),
+        "A plate can only be chosen for an already sliced 3MF on a Bambu printer. Leave out the plate number.",
+    );
+    assert!(matches!(
+        backend.check_stl("absent", &options),
+        Err(Error::NotFound)
+    ));
+    assert!(m.requests.lock().await.is_empty());
+    task.abort();
+}
+
+/// Until a Cancel is confirmed, no other command may use the printer.
+#[tokio::test]
+async fn octoprint_cancel_keeps_the_printer_until_it_is_confirmed() {
+    let (backend, m, task) = octo_mock().await;
+    *m.state.lock().await = "Printing".into();
+    *m.cancel_completes.lock().await = true;
+    let mut p = target();
+    p.attempted = true;
+    p.remote = Some(format!("local/{}", p.filename));
+    p.job.state = JobState::Printing;
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    let mut guard = Some(backend.machines["test"].clone().lock_owned().await);
+    let job = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        backend.octoprint_control(&mut p, "cancel", &mut guard),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    assert!(guard.is_some());
+    task.abort();
 }
 
 struct Mock {
@@ -3894,27 +3949,78 @@ async fn control_moon_reply(
     if command {
         *m.commands.lock().await += 1;
     }
+    let cancelled = m.defect == "none" && *m.commands.lock().await > 0;
     let name = if matches!(m.defect, "name" | "wait_name") {
         "other.gcode".to_owned()
     } else {
         target().filename
     };
     let result = match path.as_str() {
+        "/printer/print/cancel" => json!("ok"),
         "/server/info" => json!({"klippy_connected":true,"klippy_state":"ready"}),
         "/printer/objects/list" => {
             json!({"objects":["webhooks","print_stats","virtual_sdcard","pause_resume"]})
         }
         "/printer/objects/query" => json!({"eventtime":1,"status":{
-            "webhooks":{"state":"ready"},"print_stats":{"state":"printing","filename":name},
-            "virtual_sdcard":{"is_active":true},"pause_resume":{"is_paused":false}}}),
+            "webhooks":{"state":"ready"},
+            "print_stats":{"state":if cancelled {"cancelled"} else {"printing"},"filename":name},
+            "virtual_sdcard":{"is_active":!cancelled},"pause_resume":{"is_paused":false}}}),
         "/server/history/list" => json!({"jobs":[]}),
         "/server/files/metadata" => json!({"filename":name,"job_id":"A"}),
         "/server/history/job" => json!({"job":{"filename":name,"job_id":"A",
             "exists":m.defect != "exists","metadata":{"size":if m.defect == "size" {999} else {30}},
-            "status":if m.defect == "status" {"completed"} else {"in_progress"}}}),
+            "status":if cancelled {"cancelled"} else if m.defect == "status" {"completed"} else {"in_progress"}}}),
         _ => json!({}),
     };
     Json(json!({"result":result}))
+}
+
+/// Until a Cancel is confirmed, no other command may use the printer.
+#[tokio::test]
+async fn moonraker_cancel_keeps_the_printer_until_it_is_confirmed() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let m = Arc::new(ControlMoon {
+        defect: "none",
+        commands: Mutex::new(0),
+    });
+    let mut backend = empty();
+    let config = crate::config::Printer {
+        id: "test".into(),
+        name: "Test".into(),
+        model: "Test".into(),
+        kind: Some("moonraker".into()),
+        url: Some(format!("http://{}", listener.local_addr().unwrap())),
+        ..Default::default()
+    };
+    backend.moonraker.insert(
+        "test".into(),
+        Arc::new(crate::moonraker::Client::new(config.clone()).unwrap()),
+    );
+    backend.configs.push(config);
+    let app = Router::new()
+        .fallback(any(control_moon_reply))
+        .with_state(m.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut p = target();
+    p.attempted = true;
+    p.job.state = JobState::Printing;
+    p.remote = Some("A".into());
+    p.history = json!({"size":30});
+    backend.jobs.lock().await.insert("one".into(), p.clone());
+    let mut guard = Some(Arc::new(Mutex::new(())).lock_owned().await);
+    let job = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        backend.moonraker_control(&mut p, "cancel", &mut guard),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(job.state, JobState::Cancelled);
+    assert!(guard.is_some());
+    assert_eq!(*m.commands.lock().await, 1);
+    task.abort();
 }
 #[tokio::test]
 async fn moonraker_control_requires_each_execution_and_readiness_component() {
