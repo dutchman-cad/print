@@ -1454,7 +1454,11 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
-| The results file is damaged or full. Earlier readable answers are shown. Back up results.jsonl and restore a valid file with available space before saving another result. | Nothing was sent |
+| The results file is damaged. Earlier readable answers are shown. Back up results.jsonl and restore a valid file before saving another result. | Nothing was sent |
+| The last results line is incomplete. Earlier readable answers are shown. Saving another result will preserve the incomplete line in results.jsonl.damaged and continue. | Nothing was sent |
+| The results file is at its retention limit. Earlier readable answers are shown. Saving another result will first remove older corrections, then answers for prints no longer in history, if needed. | Nothing was sent |
+| The results file has no room for another answer without losing a print still in history. Back up results.jsonl and reduce retained history before trying again. Printer actions are unaffected. | Nothing was sent |
+| Print preparation details could not be read. Piece counts and filament presets may be unknown. Check result-context.jsonl, permissions and available space in the private data folder. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
@@ -2123,8 +2127,8 @@ answers match printer id, job id and exact start time together.
 A good verdict means every piece is good; a reason or a partial count is refused.
 Bad with a count equal to a known plate count is refused. Without `count`, good uses the
 known plate count, otherwise leaves count unknown; bad uses zero. Unknown fields in
-saved lines are ignored, allowing future additions. POST always appends, including
-corrections. No idempotent retry is implied; a lost reply can be checked with GET.
+saved lines are ignored, allowing future additions. POST adds an answer, including
+corrections; retention can compact older answers as described below. No idempotent retry is implied; a lost reply can be checked with GET.
 
 ### Result answer fields
 
@@ -2164,7 +2168,7 @@ corrections. No idempotent retry is implied; a lost reply can be checked with GE
 | `printers` | object | Printer id to quality counts |
 | `filament_presets` | object | Filament preset to quality counts; `Unknown` when unavailable |
 | `files` | object | Saved file name to quality counts; `Unknown` when unavailable |
-| `warning` | string | Optional results-file damage or capacity warning |
+| `warning` | string | Optional results-file damage or capacity warning, or unavailable preparation details |
 
 ### Result quality counts fields
 
@@ -2188,11 +2192,42 @@ route and shows the result without adding any write control.
 
 The journal and recovery limits are in [Judge finished parts](print.md#judge-finished-parts).
 A corrupt or partial result line stops parsing there; prior readable answers remain
-available with `warning`, and no later line is trusted. Capacity also adds a warning.
-A save to a damaged/full/unwritable file returns 500. Oversized/unreadable files return
-500 on result reads; history still returns its original records and logs the problem.
-Unknown preparation metadata stays unknown. A quality summary reads up to 50,000 history
-records and 10,000 answers with byte and line caps and no machine or history-write lock.
-It counts only retained resolved prints, with no inferred success percentage. At most
-two result disk readers run concurrently; a busy reader returns 409 and can be retried.
-Stop, Cancel, history saves and service startup never read the results journal.
+available with `warning`, and no later line is trusted. The next write preserves an
+incomplete last line in a private `.damaged` backup before trimming it and continuing.
+A corrupt complete line still refuses writes. Backups are capped at 32 MiB; inability
+to preserve the tail leaves the journal untouched. Saves compact under each journal's
+own lock using a private temporary file, sync and rename. Answers are kept while they
+fit; only as needed, the oldest corrected answers go first, then the oldest answers
+for executions no longer in history. The newest answer for each execution still in
+history is never removed. If these alone fill the journal, a save returns 500 with
+advice to back up results and reduce retained history. History is never rewritten.
+
+Unwritable or damaged answer files return 500 on saves. Oversized/unreadable answer
+files return 500 on result reads; history still returns its original records and logs
+a warning only when it changes (a healthy read resets it). Unreadable, damaged, or
+over-limit preparation metadata is optional: saves omit unknown piece counts and
+filament presets, and summaries return a `warning` with unavailable presets grouped
+as `Unknown`. Valid metadata already stored in an answer remains usable.
+
+### Saved result preparation fields
+
+These are private journal fields, not request or response fields. Unknown saved fields
+are ignored. Compaction keeps the newest context for jobs still in history or prepared
+within 90 days; legacy records without a time are kept only for jobs still in history.
+The read cap is 50,000 lines. Writers can compact existing journals of up to 100,000
+lines within the 32 MiB byte cap and 4096-byte line cap; if retained details still do
+not fit, preparation leaves them unknown without blocking results.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `job_id` | string | Prepared job id |
+| `prepared_at` | string | Optional UTC RFC 3339 preparation time; absent in older records |
+| `pieces` | integer | Optional known total plate count |
+| `filament_preset` | string | Optional chosen filament preset |
+
+A quality summary reads up to 50,000 history records and 10,000 answers with byte and
+line caps and no machine or history-write lock. It counts only retained resolved prints,
+with no inferred success percentage. At most two result queries and two disk workers
+run concurrently; a reader waits up to 200 ms at each permit before returning 409.
+Preparation waits at most 500 ms for optional metadata. Stop, Cancel, history saves and
+service startup never read the results journal or wait for its locks.

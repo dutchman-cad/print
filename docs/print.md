@@ -1382,8 +1382,9 @@ the pending Start from being sent.
 | `history-pending.json` | Pending audit metadata changes and migration | None without audit changes |
 | `notify.json` | With [notifications](#notifications): an ended print, bed-clear record, attention change, or program about to start | None without one of those; never written without `[notify]` |
 | `history.jsonl` | Finished-job or bed-clear record; bounded journal compaction | None until a record is available; failed history storage can be retried by polling |
-| `results.jsonl` | One line per saved answer about a finished print | None without an answer |
-| `result-context.jsonl` | One line per prepared job: known piece count and filament preset | None without a new preparation |
+| `results.jsonl` | Saved answers about finished prints, compacted when needed | None without an answer |
+| `results.jsonl.damaged`, `result-context.jsonl.damaged` | Incomplete last lines preserved before the next write | Only when recovering an incomplete line |
+| `result-context.jsonl` | Preparation time, known piece count and filament preset, compacted when needed | None without a new preparation |
 | `results.lock`, `result-context.lock` | Open/create for exclusive access | No periodic content writes |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
@@ -4027,7 +4028,7 @@ entry, bed check, or printer state.
 `result list` lists resolved prints without an answer, newest first. It accepts
 `--printer`, `--since` (inclusive RFC 3339 time), and `--limit` (1–10,000, default 100).
 Correct a judgment by running `result JOB_ID good` or `result JOB_ID bad` again.
-The newest answer counts; `result show JOB_ID` lists every saved answer oldest first.
+The newest answer counts; `result show JOB_ID` lists retained answers oldest first.
 `result summary` counts good and bad pieces, reasons, unanswered prints and answers
 with unknown piece counts, for the farm and by printer, filament preset and file name.
 It accepts `--printer` and `--since`, but no limit. Reasons count prints, not pieces.
@@ -4042,19 +4043,42 @@ JSON and CSV; the farm page shows it in its last history entries and stays read 
 `history --summary` still describes printer outcomes; use `result summary` for quality.
 
 Answers live in private `results.jsonl` in the service's data folder, separately from
-`history.jsonl`. Corrections append lines without rewriting earlier answers.
-The journal allows 10,000 answers (including corrections), 32 MiB, and 4096 bytes per
-line. Preparation metadata lives separately in `result-context.jsonl`; it contains only
-the job id, known piece count and chosen filament preset, not file contents or credentials.
-It has a 32 MiB size limit, 4096-byte lines and a 50,000-record read limit. It is kept
-past job-file expiry so unanswered prints can still be grouped by preset. For already
-sliced files, the filament preset is unknown. Missing older metadata stays unknown.
+`history.jsonl`. Corrections append lines while there is room. The journal allows
+10,000 answers (including corrections), 32 MiB, and 4096 bytes per line. Before a save
+would exceed the count or size limit, Print rewrites a private temporary copy, syncs it,
+and replaces the journal under its own lock. It keeps all answers while there is room,
+then removes the oldest corrected answers first, followed by the oldest answers for
+prints no longer in history. The newest answer for every print still in history is kept.
+If those answers alone leave no room, the save is refused with advice to back up results
+and reduce retained history. History itself is never changed by a result save.
 
-If results are damaged or full, readable earlier answers remain visible with a warning,
-and saving another answer is refused. Even a damaged last line is preserved for recovery;
-back up the file and restore a valid journal with available space. Result problems never
-stop the service, history saves, Stop or Cancel. History display remains available if
-results cannot be read, with the problem logged. Result queries read capped snapshots
-without taking machine, queue, state-write or history-write locks. They accept at most
-50,000 history records and two concurrent disk reads; another reader gets a busy reply
-and can try again. The history journal's existing retention policy is unchanged.
+Preparation metadata lives separately in `result-context.jsonl`: job id, preparation
+time, known piece count and chosen filament preset, without file contents or credentials.
+It has a 32 MiB size limit, 4096-byte lines and a 50,000-record read limit. Before the
+next preparation would pass a limit, Print replaces it with a private, synced copy under
+its own lock. It keeps the newest details for each job still in history or prepared in
+the last 90 days. Older records without a preparation time are kept only for jobs still
+in history. Writers can compact older files of up to 100,000 lines within the same byte
+and line limits. If the retained details still do not fit, no new details are saved;
+results can still be saved with unknown details. For already sliced files, the filament
+preset is unknown. Missing older metadata stays unknown. Unreadable, damaged or oversized
+preparation metadata never prevents saving a result; its missing counts and preset stay
+unknown, and `result summary` includes a warning. Details already stored in an answer
+remain available even if preparation metadata cannot be read.
+
+After a crash or a full disk, either journal may end with an incomplete line. On its
+next write, Print first saves those exact bytes in the private `results.jsonl.damaged`
+or `result-context.jsonl.damaged` file, syncs that backup, then removes the incomplete
+line and continues. Existing backup bytes are preserved. Each backup is capped at
+32 MiB; if it fills, archive it privately before writing again. If the backup cannot
+be saved, the incomplete line stays in place. A corrupt complete line, or damage in
+the middle, still refuses writes to that journal; back it up and restore a valid file.
+Earlier readable answers remain visible with a warning, and later lines are not trusted.
+
+Result problems never stop the service, history saves, Stop or Cancel. History display
+remains available if results cannot be read; its warning is logged when it changes and
+can be logged again after recovery. Result queries read capped snapshots without taking
+machine, queue, state-write or history-write locks. They accept at most 50,000 history
+records and two concurrent queries and disk workers. Another reader waits up to 200 ms
+at each permit before a busy reply. Preparation waits at most half a second for optional
+metadata. The history journal's existing retention policy is unchanged.

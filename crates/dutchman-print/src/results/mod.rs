@@ -192,7 +192,7 @@ impl Results {
 }
 /// Read once and reuse `Results::newest` for many records. No machine or history locks.
 pub async fn load(root: &Path) -> Result<Results, Error> {
-    let _permit = store::query_permit(root)?;
+    let _permit = store::query_permit(root).await?;
     store::load(root).await
 }
 #[derive(Clone, Default, Deserialize, clap::Args)]
@@ -235,7 +235,7 @@ pub struct Unjudged {
 }
 pub async fn list(root: &Path, filter: &Filter) -> Result<Unjudged, Error> {
     filter.validate()?;
-    let _permit = store::query_permit(root)?;
+    let _permit = store::query_permit(root).await?;
     let results = store::load(root).await?;
     let mut prints = store::history(root).await?;
     prints.retain(|r| ended(r) && filter.matches(r) && results.newest(r).is_none());
@@ -259,10 +259,10 @@ async fn find(root: &Path, job: &str) -> Result<Record, Error> {
     Ok(record)
 }
 pub async fn save(root: &Path, job: &str, judgment: Judgment) -> Result<Answer, Error> {
-    let _permit = store::query_permit(root)?;
+    let _permit = store::query_permit(root).await?;
     judgment.validate(None)?;
     let r = find(root, job).await?;
-    let context = context::read(root, job).await?;
+    let context = context::read(root, job).await.unwrap_or_default();
     judgment.validate(context.pieces)?;
     let answer = Answer {
         printer: r.printer,
@@ -294,7 +294,7 @@ pub struct Shown {
     pub warning: Option<String>,
 }
 pub async fn show(root: &Path, job: &str) -> Result<Shown, Error> {
-    let _permit = store::query_permit(root)?;
+    let _permit = store::query_permit(root).await?;
     let history = find(root, job).await?;
     let results = store::load(root).await?;
     let wanted = key(&history);
@@ -355,10 +355,13 @@ pub async fn summary(root: &Path, filter: &Filter) -> Result<Summary, Error> {
             "A result summary covers every matching print. Drop --limit.".into(),
         ));
     }
-    let _permit = store::query_permit(root)?;
+    let _permit = store::query_permit(root).await?;
     let results = store::load(root).await?;
     let records = store::history(root).await?;
-    let contexts = context::load_all(root).await?;
+    let (contexts, context_warning) = match context::load_all(root).await {
+        Ok(contexts) => (contexts, None),
+        Err(_) => (BTreeMap::new(), Some(context::WARNING)),
+    };
     #[cfg(test)]
     tests::summary_checkpoint(root).await;
     let mut summary = Summary {
@@ -366,7 +369,11 @@ pub async fn summary(root: &Path, filter: &Filter) -> Result<Summary, Error> {
         printers: BTreeMap::new(),
         filament_presets: BTreeMap::new(),
         files: BTreeMap::new(),
-        warning: results.warning.clone(),
+        warning: match (results.warning.clone(), context_warning) {
+            (Some(warning), Some(context)) => Some(format!("{warning} {context}")),
+            (warning, None) => warning,
+            (None, Some(context)) => Some(context.into()),
+        },
     };
     for r in records.iter().filter(|r| ended(r) && filter.matches(r)) {
         let answer = results.newest(r);

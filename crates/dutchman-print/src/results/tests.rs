@@ -123,6 +123,7 @@ async fn four_finished_prints_corrected_answer_restart_and_damaged_tail() {
         context::save(
             root,
             context::Context {
+                prepared_at: None,
                 job_id: id,
                 pieces: Some(4),
                 filament_preset: Some("PLA".into()),
@@ -257,13 +258,21 @@ async fn four_finished_prints_corrected_answer_restart_and_damaged_tail() {
             .unwrap();
         assert!(String::from_utf8_lossy(&js).contains("record.result"));
     }
-    assert!(save(
+    let recovered = save(
         root,
         &format!("{:032x}", 3),
-        judgment(Verdict::Good, None, None)
+        judgment(Verdict::Good, None, None),
     )
     .await
-    .is_err());
+    .unwrap();
+    assert_eq!(recovered.judgment.count, Some(4));
+    let results = load(root).await.unwrap();
+    assert_eq!(results.answers.len(), 5);
+    assert!(results.warning.is_none());
+    assert_eq!(
+        std::fs::read(root.join("results.jsonl.damaged")).unwrap(),
+        b"{\"broken\":"
+    );
     assert_eq!(std::fs::read(root.join("history.jsonl")).unwrap(), before);
     #[cfg(unix)]
     {
@@ -298,6 +307,7 @@ async fn validation_execution_identity_and_unchanged_history_exports() {
     context::save(
         dir.path(),
         context::Context {
+            prepared_at: None,
             job_id: r.job_id.clone().unwrap(),
             pieces: Some(4),
             filament_preset: None,
@@ -782,5 +792,458 @@ async fn result_routes_reject_unrecognized_hosts_without_a_login() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+fn answer(n: usize) -> Answer {
+    let r = record(n);
+    Answer {
+        printer: r.printer,
+        job_id: r.job_id.unwrap(),
+        started_at: r.started_at.unwrap(),
+        recorded_at: r.ended_at,
+        judgment: SavedJudgment {
+            verdict: Verdict::Good,
+            count: Some(2),
+            reason: None,
+            note: None,
+        },
+        pieces: Some(2),
+        filament_preset: None,
+    }
+}
+fn write_answers(root: &Path, answers: impl IntoIterator<Item = Answer>) {
+    use std::io::Write as _;
+    let path = root.join("results.jsonl");
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    for answer in answers {
+        file.write_all(store::line(&answer).unwrap().as_bytes())
+            .unwrap();
+    }
+    file.flush().unwrap();
+    private(&path);
+}
+
+#[tokio::test]
+async fn torn_tails_are_preserved_privately_and_next_writes_survive_restart() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for n in 0..3 {
+        crate::history::append(root, &record(n)).await.unwrap();
+    }
+    write_answers(root, [answer(0), answer(1)]);
+    let tail = b"{\"verdict\":\"goo\xff";
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("results.jsonl"))
+        .unwrap()
+        .write_all(tail)
+        .unwrap();
+    assert!(load(root).await.unwrap().warning.is_some());
+    save(
+        root,
+        record(2).job_id.as_deref().unwrap(),
+        judgment(Verdict::Good, None, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(load(root).await.unwrap().answers.len(), 3);
+    assert!(load(root).await.unwrap().warning.is_none());
+    assert_eq!(
+        std::fs::read(root.join("results.jsonl.damaged")).unwrap(),
+        tail
+    );
+
+    let path = root.join("result-context.jsonl");
+    std::fs::write(&path, b"{\"job_id\":\"old\",\"pieces\":2}\n{torn").unwrap();
+    private(&path);
+    context::save(
+        root,
+        context::Context {
+            job_id: "next".into(),
+            pieces: Some(4),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let contexts = context::load_all(root).await.unwrap();
+    assert_eq!(contexts.get("old").unwrap().pieces, Some(2));
+    assert_eq!(contexts.get("next").unwrap().pieces, Some(4));
+    assert_eq!(
+        std::fs::read(root.join("result-context.jsonl.damaged")).unwrap(),
+        b"{torn"
+    );
+    // A second recovery appends to the backup instead of overwriting earlier evidence.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"another torn line")
+        .unwrap();
+    context::save(
+        root,
+        context::Context {
+            job_id: "last".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(root.join("result-context.jsonl.damaged")).unwrap(),
+        b"{tornanother torn line"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for name in ["results.jsonl.damaged", "result-context.jsonl.damaged"] {
+            assert_eq!(
+                std::fs::metadata(root.join(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn complete_middle_damage_and_unwritable_backup_never_discard_bytes() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_answers(root, [answer(0)]);
+    let path = root.join("results.jsonl");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"broken\n{torn")
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(store::append(root, answer(1)).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!root.join("results.jsonl.damaged").exists());
+    write_answers(root, [answer(0)]);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"{torn")
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    std::fs::create_dir(root.join("results.jsonl.damaged")).unwrap();
+    assert!(store::append(root, answer(1)).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let context_path = root.join("result-context.jsonl");
+    std::fs::write(&context_path, b"broken\n{torn").unwrap();
+    private(&context_path);
+    assert!(context::save(root, context::Context::default())
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&context_path).unwrap(), b"broken\n{torn");
+}
+
+#[tokio::test]
+async fn damaged_oversized_or_over_count_context_is_optional_for_saves_and_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let r = record(0);
+    crate::history::append(root, &r).await.unwrap();
+    let path = root.join("result-context.jsonl");
+    for case in ["damaged", "over_count", "oversized"] {
+        match case {
+            "damaged" => std::fs::write(&path, b"broken\n").unwrap(),
+            "over_count" => {
+                std::fs::write(&path, "{\"job_id\":\"old\",\"pieces\":4}\n".repeat(50_001)).unwrap()
+            }
+            _ => std::fs::File::create(&path)
+                .unwrap()
+                .set_len(store::MAX_BYTES + 1)
+                .unwrap(),
+        }
+        private(&path);
+        let a = save(
+            root,
+            r.job_id.as_deref().unwrap(),
+            judgment(Verdict::Good, None, None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(a.pieces, None);
+        assert_eq!(a.judgment.count, None);
+        assert_eq!(a.filament_preset, None);
+        let totals = summary(root, &Filter::default()).await.unwrap();
+        assert_eq!(totals.total.answered, 1);
+        assert_eq!(totals.total.unknown_piece_counts, 1);
+        assert!(totals.warning.unwrap().contains("preparation details"));
+        assert_eq!(totals.filament_presets.get("Unknown").unwrap().answered, 1);
+    }
+}
+
+#[tokio::test]
+async fn retention_removes_old_corrections_before_answers_outside_history() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // 4,000 obsolete corrections and 6,000 current answers, including absent history.
+    write_answers(
+        root,
+        std::iter::repeat_with(|| answer(0))
+            .take(4_000)
+            .chain((0..6_000).map(answer)),
+    );
+    // A torn tail at the count limit is still recoverable before compaction.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("results.jsonl"))
+        .unwrap()
+        .write_all(b"{torn")
+        .unwrap();
+    crate::history::append(root, &record(0)).await.unwrap();
+    crate::history::append(root, &record(6_000)).await.unwrap();
+    store::append(root, answer(6_000)).await.unwrap();
+    assert_eq!(
+        std::fs::read(root.join("results.jsonl.damaged")).unwrap(),
+        b"{torn"
+    );
+    let results = load(root).await.unwrap();
+    assert_eq!(results.answers.len(), 10_000);
+    assert_eq!(
+        results
+            .answers
+            .iter()
+            .filter(|a| a.job_id == answer(0).job_id)
+            .count(),
+        4_000
+    );
+    assert!(results.newest(&record(5_999)).is_some());
+    assert!(results.newest(&record(6_000)).is_some());
+    // With no corrections, the oldest answer outside history goes first.
+    write_answers(root, (0..10_000).map(answer));
+    store::append(root, answer(10_000)).await.unwrap();
+    let results = load(root).await.unwrap();
+    assert_eq!(results.answers.len(), 10_000);
+    assert!(results.newest(&record(0)).is_some());
+    assert!(results.newest(&record(1)).is_none());
+    assert!(results.newest(&record(10_000)).is_some());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            std::fs::metadata(root.join("results.jsonl"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+}
+
+#[tokio::test]
+async fn retention_refuses_to_lose_latest_answers_in_history_or_prune_with_damaged_history() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_answers(root, (0..10_000).map(answer));
+    let mut history =
+        std::io::BufWriter::new(std::fs::File::create(root.join("history.jsonl")).unwrap());
+    for n in 0..10_000 {
+        writeln!(history, "{}", serde_json::to_string(&record(n)).unwrap()).unwrap();
+    }
+    history.flush().unwrap();
+    drop(history);
+    let before = std::fs::read(root.join("results.jsonl")).unwrap();
+    let error = store::append(root, answer(10_000)).await.unwrap_err();
+    assert!(error.to_string().contains("no room"));
+    assert_eq!(std::fs::read(root.join("results.jsonl")).unwrap(), before);
+    std::fs::write(root.join("history.jsonl"), b"broken\n").unwrap();
+    assert!(store::append(root, answer(10_000)).await.is_err());
+    assert_eq!(std::fs::read(root.join("results.jsonl")).unwrap(), before);
+}
+
+#[tokio::test]
+async fn context_compaction_keeps_newest_history_and_recent_jobs() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let r = record(0);
+    crate::history::append(root, &r).await.unwrap();
+    let path = root.join("result-context.jsonl");
+    let old = "2020-01-01T00:00:00Z";
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    for n in 0..50_001 {
+        let c = context::Context {
+            job_id: match n {
+                0 | 1 => r.job_id.clone().unwrap(),
+                2 => "recent".into(),
+                _ => format!("old-{n}"),
+            },
+            prepared_at: Some(if n == 2 {
+                crate::history::now()
+            } else {
+                old.into()
+            }),
+            pieces: Some(if n == 1 { 4 } else { 2 }),
+            filament_preset: None,
+        };
+        file.write_all(store::line(&c).unwrap().as_bytes()).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    private(&path);
+    context::save(
+        root,
+        context::Context {
+            job_id: "new".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let contexts = context::load_all(root).await.unwrap();
+    assert_eq!(contexts.len(), 3);
+    assert_eq!(
+        contexts.get(r.job_id.as_deref().unwrap()).unwrap().pieces,
+        Some(4)
+    );
+    assert!(contexts.contains_key("recent"));
+    assert!(contexts.contains_key("new"));
+}
+
+#[tokio::test]
+async fn third_reader_waits_briefly_and_warnings_log_only_on_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let first = store::query_permit(root).await.unwrap();
+    let second = store::query_permit(root).await.unwrap();
+    let waiter_root = root.to_owned();
+    let task = tokio::spawn(async move { load(&waiter_root).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!task.is_finished());
+    drop(first);
+    assert!(tokio::time::timeout(Duration::from_millis(400), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_ok());
+    let first = store::query_permit(root).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(400), load(root))
+        .await
+        .unwrap()
+        .is_err());
+    drop((first, second));
+    let changed = super::export::warning_changed;
+    assert!(changed(root, Some("damaged")));
+    assert!(!changed(root, Some("damaged")));
+    assert!(changed(root, Some("unreadable")));
+    assert!(!changed(root, None));
+    assert!(changed(root, Some("unreadable")));
+    assert!(!changed(root, None));
+}
+
+#[tokio::test]
+async fn byte_limit_compacts_before_appending_and_keeps_answers_while_they_fit() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("results.jsonl");
+    let mut value = serde_json::to_value(answer(0)).unwrap();
+    value["future_padding"] = serde_json::json!("x".repeat(3_500));
+    let line = format!("{value}\n");
+    assert!(line.len() as u64 <= store::MAX_LINE);
+    let padded = format!(
+        "{}{line}",
+        " ".repeat(store::MAX_LINE as usize - line.len())
+    );
+    let count = store::MAX_BYTES as usize / padded.len();
+    assert!(count < store::MAX_ANSWERS);
+    let mut file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    for _ in 0..count {
+        file.write_all(padded.as_bytes()).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    private(&path);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), store::MAX_BYTES);
+    store::append(root, answer(1)).await.unwrap();
+    let results = load(root).await.unwrap();
+    assert_eq!(results.answers.len(), count + 1);
+    assert!(results.newest(&record(0)).is_some());
+    assert!(results.newest(&record(1)).is_some());
+    assert!(std::fs::metadata(&path).unwrap().len() < store::MAX_BYTES);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_result_workers_do_not_hold_preparation_or_machine_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut releases = Vec::new();
+    let mut tasks = Vec::new();
+    for _ in 0..2 {
+        let (release, stalled) = std::sync::mpsc::channel::<()>();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let worker_entered = entered.clone();
+        let worker_root = root.to_owned();
+        tasks.push(tokio::spawn(async move {
+            store::worker(&worker_root, move || {
+                worker_entered.notify_one();
+                // A timeout keeps a failed test from leaving a blocked disk worker.
+                let _ = stalled.recv_timeout(Duration::from_secs(10));
+                Ok(())
+            })
+            .await
+        }));
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        releases.push(release);
+    }
+    let inner = backend(Arc::new(TestClock::default()));
+    tokio::time::timeout(
+        Duration::from_millis(600),
+        context::prepared(root, "waiting", None, false, inner.as_ref()),
+    )
+    .await
+    .unwrap();
+    let safety = crate::safety::Safety::new(inner).with_history(root.into());
+    let path = root.join("part.3mf");
+    std::fs::write(&path, b"test part").unwrap();
+    // Both disk permits stay occupied throughout preparation, Start, Stop and Cancel.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for (id, stop) in [("stop", true), ("cancel", false)] {
+            safety
+                .prepare(id, &path, "bench", Options::default())
+                .await
+                .unwrap();
+            safety.clear("bench").await.unwrap();
+            safety.start(id).await.unwrap();
+            if stop {
+                safety.stop("bench", id, "part.3mf", None).await.unwrap();
+            } else {
+                safety.cancel(id).await.unwrap();
+            }
+        }
+        safety.flush_history().await;
+        assert!(
+            crate::history::query(root, &crate::history::Filter::default())
+                .await
+                .unwrap()
+                .len()
+                >= 4
+        );
+    })
+    .await
+    .unwrap();
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    for task in tasks {
+        task.await.unwrap().unwrap();
     }
 }
