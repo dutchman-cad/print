@@ -931,6 +931,7 @@ async fn create_in(
     mut request: Request,
     folder: &Arc<job_folders::Unfinished>,
 ) -> Result<Job, Problem> {
+    let inbox_preparation = request.extensions().get::<inbox::Preparation>().cloned();
     let mut slicer = request.extensions_mut().remove::<slicer_upload::Form>();
     let content_type = request
         .headers()
@@ -1115,7 +1116,12 @@ async fn create_in(
         .backend
         .prepare(id, &path, &printer, options.clone())
         .await
-        .map_err(backend_error)?;
+        .map_err(|error| {
+            if let Some(marker) = &inbox_preparation {
+                marker.failed(&error);
+            }
+            backend_error(error)
+        })?;
     if let Some(filename) = filename {
         app.backend
             .history_source(id, &filename)

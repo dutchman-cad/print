@@ -35,6 +35,8 @@ pub struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_look: Option<u64>,
     pub waiting: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_reasons: Vec<Refusal>,
     pub queued: Vec<String>,
     pub refused: Vec<Refusal>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,9 +117,11 @@ pub(crate) fn inspect(config: &crate::config::Config) -> (Vec<String>, Vec<Strin
             Ok(path) if !seen.insert(path.clone()) => {
                 messages.push(note("This folder is listed twice. Keep one entry."))
             }
-            Ok(_) => {
-                if !folder.path.is_dir() || io::directory(&folder.path).is_err() {
-                    messages.push(note("Cannot read this folder without following links. Choose a readable folder without links."));
+            Ok(path) => {
+                if !folder.path.is_dir() || io::directory(&path).is_err() {
+                    messages.push(note(
+                        "Cannot read the resolved folder. Restore it and check its permissions.",
+                    ));
                 }
                 if data.exists() {
                     if let Err(message) = outside_data(&folder.path, &data) {
@@ -145,3 +149,5 @@ pub(crate) fn inspect(config: &crate::config::Config) -> (Vec<String>, Vec<Strin
 }
 
 pub(crate) mod io;
+
+pub(crate) mod pending;

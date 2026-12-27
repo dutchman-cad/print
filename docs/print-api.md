@@ -1547,9 +1547,9 @@ error_reply.rs fd7c9cc4df608dd1da7acc538b58e5952b6872d429aba40e8c9a02455928ccc1
 inbox/io.rs b2211fdff54c20599cc47e77a30f404c2f124ebac0cfedfce0f69f7a3cce6977
 inbox/worker.rs 0627b5cb32683f8b8d818bc53e922824cdf7ffd40153c596391ba3bce3cf5507
 inbox/worker.rs 24ebfdda158fff581b081bfa59e3c1d64e3dedf3db90c7fd6d9da98069dbf80a
-inbox/worker.rs 4b4ab0a9d9c052fd3f7996e1e9ef73af326cbd52f2723f12ea740536d05208a7
+inbox/worker.rs 6ace4e0fc329b93c400e12eb401a984ece5dc5d638d3d9504cb70c8f6f306419
 inbox/worker.rs 5dcdd32ba642e8063ac58465ee9eac6fb38ac08b9f35fd7980e466dadf2000f9
-inbox/worker.rs eb63c8dd4d9e47ee90a4230ec95680a4f32ca96cce4e22e4c0c0f0d3ff19be9d
+inbox/worker.rs c53fa98519e9dff80e0215f2011f14fd0b1f4b1075e2e18b82e6b360327695bf
 inbox/worker.rs ed69a9eee590110918cb094b0afe5df423ddf894ba8ab5dc4540d981edd6304d
 moonraker.rs 1027ad564d3a9b2d878fa5171af55067b4c1fbec1cd13e0a27b2f353257347e8
 moonraker.rs 15906f0b3d763ed871bf422b59f04f6bf7d43cdc090443f37eb8085fd148c99d
@@ -2116,10 +2116,18 @@ manual queue ingestion. It sends no Start, confirmation, or bed-clear acknowledg
 | `folder` | One-based config-order number for this service configuration |
 | `name` | Folder name only, without its parent path |
 | `last_look` | Optional Unix seconds of the last completed folder listing; absent before a successful look |
-| `waiting` | Array of file names waiting for two unchanged looks, checked afresh after restart |
+| `waiting` | Array of file names settling, reading, or waiting to retry a temporary failure; checked afresh after restart |
+| `waiting_reasons` | Optional array of file names and current reading or temporary retry reasons; absent when empty. Each element has `name` and `reason` as described below |
 | `queued` | Array of recently accepted file names, including persisted receipts; acceptance does not mean a job has started or remains in the queue |
 | `refused` | Array of refused file names and reasons, described below |
 | `message` | Optional current folder problem and next step; absent when the folder is available |
+
+### Watched folder waiting reason fields
+
+| Field | Meaning |
+|---|---|
+| `name` | File name only |
+| `reason` | Current read or temporary failure reason and next step; retries use growing pauses from three seconds up to three minutes, without a refusal note |
 
 ### Watched folder refusal fields
 
@@ -2129,9 +2137,13 @@ manual queue ingestion. It sends no Start, confirmation, or bed-clear acknowledg
 | `reason` | Why the file was refused and what to do next; retried when size or modification time changes |
 
 Each look examines at most 4,096 directory entries, accepts at most 256 files, and never
-recurses. Files are capped at the smaller of the upload limit and 200 MiB. A folder keeps
+recurses. Listing keeps a two-second deadline. Up to four independent reads per folder
+continue while bytes arrive and cancel after five seconds without progress, without
+waiting for a blocked disk thread to exit. Completed reads supply size, time and file
+identity checks for moving, without another content read. Files are capped at the smaller of the upload limit and 200 MiB. A folder keeps
 at most 1,024 private records and 2 MiB of serialized state. Duplicate receipts use the
-original name and content hash, including across restarts and failed moves. Moving an
+original name and content hash, including across restarts and failed moves. The private
+record name uses the resolved folder path, so aliases to the same folder share receipts. Moving an
 export re-arms its name for an intentional new copy. With `done = "keep"`, removal must be
 observed before the same name and contents count as a new copy. Damaged or unreadable state
 stops that folder's imports; it never disables machine controls. See

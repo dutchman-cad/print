@@ -578,9 +578,14 @@ A watched folder adds exported files to the queue while `serve` runs. It never s
 print. Anyone who can write to the folder can add jobs, but cannot start them. Restrict
 write access to people you trust, and keep the service password private.
 
-Create an export folder before adding it to the config. Use an absolute path, without
-links, separate from the private data folder. This complete example uses a demo printer
-and contacts no printer; replace the export path with a folder on your computer.
+Create an export folder before adding it to the config. Use an absolute path separate
+from the private data folder. Links in parent paths, such as `/home` on Fedora Atomic
+or `/var` on macOS, are allowed. The export folder itself may be a link only when its
+resolved location stays separate from the private data folder and its parents. The
+service resolves the path at startup and after a missing folder returns, then opens
+the resolved path without following links. Different paths to the same folder use
+the same private record; list that folder only once. This complete example uses a demo
+printer and contacts no printer; replace the export path with a folder on your computer.
 On Windows, use a drive-qualified path such as `C:/PrintExports` instead:
 
 ```toml
@@ -615,7 +620,11 @@ out for already sliced files. Every copy still needs its own bed check and confi
 Save a 3MF, STL, G-code, or binary G-code file accepted by `queue add` into the folder.
 The service looks about every three seconds. It waits for two looks with unchanged size
 and modification time, then opens and checks the file. A file that changes while read
-waits again. Exporting under a temporary name and renaming when complete gives the clearest
+waits again. Reading runs separately from listing: a large file stays waiting while
+bytes arrive, and other files can still be queued. A read with no progress for five
+seconds stops accepting bytes when the disk responds; a blocked disk read never holds
+up service shutdown. At most four reads per folder can be in progress, including blocked
+reads. Exporting under a temporary name and renaming when complete gives the clearest
 handoff: no size-and-time check can tell whether a paused copy will resume later.
 Hidden names, names starting with `~`, `tmp`, or `temporary`, temporary extensions, links, and subfolders are
 ignored. Names must be at most 196 bytes. Each look examines at most 4,096 directory
@@ -633,20 +642,30 @@ remove the export, let a successful look notice, then save a new copy if needed.
 counts as a new request, even with the same name and contents. With `"keep"`, unchanged
 contents with the same name stay deduplicated; remove the old export, allow a successful
 look to notice it is gone, then save it again, or give the new copy a different name.
+When a drive isn't mounted, its folder looks empty; Print notices that it is a different folder
+and does not count your exports as removed.
 Previously unseen contents count as a new export. Keep at most 1,024 retained records per folder;
 older moved exports can leave the record, while exports still present are protected.
 
-A refused file stays in place. Its reason is written beside it as
+A file that is still open for export, a busy service, an unavailable preparation printer
+list, or a full disk leaves the file waiting with its reason in `folders`. Temporary
+failures retry after growing pauses from three seconds up to three minutes, without a
+`.not-queued.txt` note. Waiting and retry delays are checked afresh after a restart.
+An explicit busy queue response can retry the same prepared job; an uncertain queue save
+still needs the recovery checks above.
+
+A permanently refused file, such as a damaged or oversized export or a file refused by
+the slicer, stays in place. Its reason is written beside it as
 `<name>.not-queued.txt` and reported once in the service messages. The file is tried again
 when its size or modification time changes. Folder problems are reported when they change
-and when access returns. A stalled folder has its own filesystem thread and cannot hold
+and when access returns. Folder listing and file reads have separate filesystem threads and cannot hold
 up controls, other folders, or service shutdown. Damaged private inbox state stops imports
 from that folder: restore a valid backup before importing again. Never delete its record
 while old exports remain in place, since doing so removes duplicate protection.
 
 Use `dutchman-print folders` or `dutchman-print folders --json` to read folder names, the
 last successful look, waiting files, recent queued files, refusals, and folder problems.
-The report survives restarts through the private records, except for waiting files, which
+The report survives restarts through the private records, except for waiting files and their reasons, which
 are checked afresh. It cannot change anything. The HTTP route `GET /api/v1/folders` uses
 folder numbers and names, without full paths. To print a queued export, follow the same
 [bed check and dispatch](#3-check-the-bed-and-dispatch) steps as for any other queue entry.

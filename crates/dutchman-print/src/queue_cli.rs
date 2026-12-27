@@ -639,8 +639,15 @@ pub(super) async fn folders(flags: FoldersFlags) -> Result<(), CliError> {
         ));
         for (state, files) in [("waiting", report.waiting), ("queued", report.queued)] {
             for name in files {
+                let reason = report
+                    .waiting_reasons
+                    .iter()
+                    .find(|r| state == "waiting" && r.name == name)
+                    .map_or(String::new(), |r| {
+                        format!(": {}", dutchman_print::terminal_line(&r.reason))
+                    });
                 text.push_str(&format!(
-                    "  {state}: {}\n",
+                    "  {state}: {}{reason}\n",
                     dutchman_print::terminal_line(&name)
                 ));
             }

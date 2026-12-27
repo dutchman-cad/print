@@ -2,7 +2,6 @@
 use super::{MAX_FILES, MAX_RECORDS};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, Metadata};
-use std::io::Read as _;
 #[cfg(unix)]
 use std::path::Component;
 use std::path::Path;
@@ -21,6 +20,8 @@ pub(crate) const CHANGED: &str = "The file changed while being read. Waiting for
 pub(crate) struct Stamp {
     size: u64,
     modified: SystemTime,
+    #[serde(default)]
+    identity: Option<(u64, u64)>,
 }
 impl Stamp {
     fn of(meta: &Metadata) -> Result<Self, String> {
@@ -30,6 +31,13 @@ impl Stamp {
         Ok(Self {
             size: meta.len(),
             modified: meta.modified().map_err(|_| UNAVAILABLE)?,
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt as _;
+                Some((meta.dev(), meta.ino()))
+            },
+            #[cfg(not(unix))]
+            identity: None,
         })
     }
 }
@@ -39,7 +47,8 @@ pub(crate) struct Seen {
     pub stamp: Stamp,
 }
 
-/// At most one operation per folder, even after a timeout. A hung filesystem cannot
+/// At most one listing or metadata operation per folder, even after a timeout.
+/// Content reads have their own bounded slots. A hung filesystem cannot
 /// consume the shared blocking pool, create unbounded workers, or delay runtime shutdown.
 pub(crate) struct Worker {
     send: std::sync::mpsc::SyncSender<Box<dyn FnOnce() + Send>>,
@@ -92,6 +101,13 @@ impl Worker {
     }
 }
 
+pub(crate) fn resolve(path: &Path, data: &Path) -> Result<std::path::PathBuf, String> {
+    let resolved = std::fs::canonicalize(path).map_err(|_| UNAVAILABLE)?;
+    super::outside_data(&resolved, data)?;
+    let _ = directory(&resolved)?;
+    Ok(resolved)
+}
+
 pub(crate) fn directory(path: &Path) -> Result<File, String> {
     #[cfg(unix)]
     {
@@ -124,6 +140,11 @@ pub(crate) fn directory(path: &Path) -> Result<File, String> {
         let mut checked = std::path::PathBuf::new();
         for component in path.components() {
             checked.push(component);
+            // A verbatim drive prefix from canonicalize is not a complete path
+            // until its root component has been appended.
+            if matches!(component, std::path::Component::Prefix(_)) {
+                continue;
+            }
             let meta = std::fs::symlink_metadata(&checked).map_err(|_| UNAVAILABLE)?;
             if meta.is_symlink() || !meta.is_dir() {
                 return Err(UNAVAILABLE.into());
@@ -227,26 +248,13 @@ pub(crate) fn scan(path: &Path, data: &Path) -> Result<Vec<Seen>, String> {
         names
     };
     for name in names {
-        // The directory handle and O_NOFOLLOW also close the rename-to-link race.
-        #[cfg(unix)]
-        let file = {
-            use rustix::fs::{openat, Mode, OFlags};
-            match openat(
-                &dir,
-                name.as_str(),
-                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            ) {
-                Ok(fd) => File::from(fd),
-                Err(_) => continue,
-            }
+        // Listing must not open an export: Windows exporters can deny sharing while
+        // still allowing its name and metadata to be observed as waiting.
+        let meta = match std::fs::symlink_metadata(path.join(&name)) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(UNAVAILABLE.into()),
         };
-        #[cfg(not(unix))]
-        let file = match open_file(path, &name) {
-            Ok(file) => file,
-            Err(_) => continue,
-        };
-        let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
         if !meta.is_file() || meta.is_symlink() {
             continue;
         }
@@ -263,31 +271,111 @@ pub(crate) fn scan(path: &Path, data: &Path) -> Result<Vec<Seen>, String> {
     files.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(files)
 }
-pub(crate) fn read(path: &Path, file: &Seen, limit: u64) -> Result<Vec<u8>, String> {
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    Temporary(String),
+    Permanent(String),
+}
+impl ReadError {
+    #[cfg(test)]
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Temporary(reason) | Self::Permanent(reason) => reason,
+        }
+    }
+}
+fn temporary(reason: impl Into<String>) -> ReadError {
+    ReadError::Temporary(reason.into())
+}
+#[derive(Debug)]
+pub(crate) struct ReadFile {
+    pub bytes: Vec<u8>,
+    pub hash: String,
+    pub identity: (u64, u64),
+}
+fn identity(file: &File) -> Result<(u64, u64), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
+        Ok((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let info = winapi_util::file::information(file).map_err(|_| UNAVAILABLE)?;
+        Ok((info.volume_serial_number(), info.file_index()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = file;
+        Err(UNAVAILABLE.into())
+    }
+}
+pub(crate) fn folder_identity(path: &Path) -> Result<(u64, u64), String> {
+    identity(&directory(path)?)
+}
+pub(crate) fn read(
+    path: &Path,
+    file: &Seen,
+    limit: u64,
+    progress: &tokio::sync::watch::Sender<std::time::Instant>,
+    cancel: &AtomicBool,
+) -> Result<ReadFile, ReadError> {
     if file.stamp.size > limit {
-        return Err(
+        return Err(ReadError::Permanent(
             "The file is too big. Choose a smaller file within the service upload limit.".into(),
-        );
+        ));
     }
-    let opened = open_file(path, &file.name)?;
-    if Stamp::of(&opened.metadata().map_err(|_| UNAVAILABLE)?)? != file.stamp {
-        return Err(CHANGED.into());
+    let mut opened = open_file(path, &file.name).map_err(temporary)?;
+    if Stamp::of(&opened.metadata().map_err(|_| temporary(UNAVAILABLE))?).map_err(temporary)?
+        != file.stamp
+    {
+        return Err(temporary(CHANGED));
     }
-    let mut bytes = Vec::new();
-    opened
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|_| UNAVAILABLE)?;
-    if bytes.len() as u64 > limit {
-        return Err(CHANGED.into());
-    }
-    let after = open_file(path, &file.name)?;
-    if Stamp::of(&after.metadata().map_err(|_| UNAVAILABLE)?)? != file.stamp
+    let original = identity(&opened).map_err(temporary)?;
+    let bytes = read_chunks(&mut opened, limit, progress, cancel)?;
+    let after = open_file(path, &file.name).map_err(temporary)?;
+    if Stamp::of(&after.metadata().map_err(|_| temporary(UNAVAILABLE))?).map_err(temporary)?
+        != file.stamp
+        || identity(&after).map_err(temporary)? != original
         || bytes.len() as u64 != file.stamp.size
     {
-        return Err(CHANGED.into());
+        return Err(temporary(CHANGED));
     }
-    Ok(bytes)
+    let hash = crate::safety::hash(&bytes);
+    Ok(ReadFile {
+        bytes,
+        hash,
+        identity: original,
+    })
+}
+pub(crate) fn read_chunks(
+    reader: &mut impl std::io::Read,
+    limit: u64,
+    progress: &tokio::sync::watch::Sender<std::time::Instant>,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, ReadError> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 64 << 10];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(temporary(SLOW));
+        }
+        let count = reader
+            .read(&mut chunk)
+            .map_err(|_| temporary(UNAVAILABLE))?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(temporary(SLOW));
+        }
+        if count == 0 {
+            return Ok(bytes);
+        }
+        if (bytes.len() as u64).saturating_add(count as u64) > limit {
+            return Err(temporary(CHANGED));
+        }
+        bytes.extend_from_slice(chunk.get(..count).ok_or_else(|| temporary(UNAVAILABLE))?);
+        progress.send_replace(std::time::Instant::now());
+    }
 }
 pub(crate) fn refuse(path: &Path, name: &str, reason: &str) -> Result<(), String> {
     let dir = directory(path)?;
@@ -350,8 +438,13 @@ pub(crate) fn clear_refusal(path: &Path, name: &str) -> Result<(), String> {
         }
     }
 }
-pub(crate) fn move_queued(path: &Path, file: &Seen, hash: &str, limit: u64) -> Result<(), String> {
-    if crate::safety::hash(&read(path, file, limit)?) != hash {
+pub(crate) fn move_queued(path: &Path, file: &Seen, original: (u64, u64)) -> Result<(), String> {
+    // The completed read already checked the contents. Reopen only to verify size,
+    // time and file identity, rather than reading and hashing up to 200 MiB again.
+    let opened = open_file(path, &file.name)?;
+    if Stamp::of(&opened.metadata().map_err(|_| UNAVAILABLE)?)? != file.stamp
+        || identity(&opened)? != original
+    {
         return Err(CHANGED.into());
     }
     let dir = directory(path)?;
