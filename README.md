@@ -45,6 +45,8 @@ Not released yet. Tested against simulated printers.
 
 - Compare outcomes, busy time, and estimates with [`stats`](docs/print.md#statistics), export CSV,
   keep lifetime totals, and enable private Prometheus metrics when needed.
+- Track multi-part [projects](docs/farm.md#projects) with wanted and completed counts,
+  file revision checks, and preparation into the ordinary queue without starting a print.
 
 ## First run
 

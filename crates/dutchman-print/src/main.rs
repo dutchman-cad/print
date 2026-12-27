@@ -129,6 +129,8 @@ enum Command {
     KeptFiles(kept_cli::Flags),
     /// Manage the running server's print farm queue.
     Queue(queue_cli::Flags),
+    /// Track the parts of a project over several print jobs.
+    Project(project_cli::Flags),
     /// List the running server's jobs that are prepared and waiting.
     Jobs(queue_cli::JobsFlags),
     /// List the preset names installed for each configured slicer. Runs no slicer.
@@ -435,7 +437,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "cost" | "doctor" | "check" | "config-check" | "find" | "history" | "stats"
-                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool",
+                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool" | "project",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -469,6 +471,9 @@ async fn run(args: Args) -> Result<(), CliError> {
     }
     if let Command::KeptFiles(flags) = args.command {
         return kept_cli::run(flags, args.config, args.data_dir).await;
+    }
+    if let Command::Project(flags) = args.command {
+        return project_cli::run(flags).await;
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
@@ -768,6 +773,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let farm_page = config.server.farm_page;
         let cameras = dutchman_print::camera::Cameras::new(&config);
         let mqtt = config.mqtt.clone();
+        let projects_folder = config.projects.folder.clone();
         let backend = Arc::new(Simulated::new(config, Arc::new(WallClock))?);
         let login = std::env::var("DUTCHMAN_PRINT_PASSWORD")
             .ok()
@@ -796,6 +802,7 @@ async fn run(args: Args) -> Result<(), CliError> {
             metrics,
 
             kept_files: Some(kept.clone()),
+            projects_folder,
             ..Default::default()
         };
         settings.storage.data_dir = data_dir.clone();
@@ -1180,6 +1187,7 @@ async fn command(
 
             | Command::Again(_)
             | Command::KeptFiles(_)
+            | Command::Project(_)
             | Command::Queue(_)
             | Command::Jobs(_)
             | Command::Printers { .. }
@@ -1501,6 +1509,7 @@ async fn real_command(
         let metrics = config.server.metrics;
         let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
         let kept = dutchman_print::kept_files::Store::new(data, config.clone());
+        let projects_folder = config.projects.folder.clone();
         let mut settings = ServerConfig {
             login,
             public_origin,
@@ -1516,6 +1525,7 @@ async fn real_command(
             metrics,
 
             kept_files: Some(kept.clone()),
+            projects_folder,
             ..Default::default()
         };
         settings.storage.data_dir = data.into();
@@ -2018,6 +2028,8 @@ mod tests {
     }
 }
 
+#[path = "projects/cli.rs"]
+mod project_cli;
 mod queue_cli;
 
 #[cfg(test)]

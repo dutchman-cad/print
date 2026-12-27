@@ -36,6 +36,13 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `POST /api/v1/history/{id}/again` | Optional JSON `printer`, `copies` (1–100), and `queue` (default false); 4 KiB maximum | 201, new ready job, or new queue-entry array when `queue: true`; never starts printing |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
+| `GET /api/v1/projects` | No body | 200, project summaries with per-part counts; damaged records have an error |
+| `POST /api/v1/projects` | JSON `file`, an absolute manifest path on the server | 201, project `id` and `name` |
+| `POST /api/v1/projects/check` | JSON `file`, a manifest path on the server | 200, check report including line-numbered issues |
+| `GET /api/v1/projects/{id}` | No body | 200, project and part progress with file hashes |
+| `DELETE /api/v1/projects/{id}` | No body | 204, hide the project; keep its jobs and accounting |
+| `POST /api/v1/projects/{id}/queue` | Optional `part`, `count`, `accept_hashes` JSON | 200, project `id` and `queued` ordinary queue entries |
+| `POST /api/v1/projects/{id}/parts/{part}/mark` | JSON `printed` | 200, `id`, `part`, and corrected `printed` |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
 | `GET /api/v1/printers/{id}/camera` | No body | 200, first complete JPEG or PNG picture; 404 without camera configuration, 503 without an available picture |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
@@ -82,6 +89,102 @@ these browser headers are allowed.
 GET routes also accept HEAD (without a response body). HEAD `/healthz` passes through
 authentication and initialization; only GET `/healthz` bypasses them. Unsupported methods
 return 405 with `Allow`; unknown paths return 404 after the same guards.
+
+
+## Projects
+
+Projects track local model files and ordinary queued jobs. They never Start or dispatch.
+All routes use the existing authentication, origin checks and error envelope. Request bodies
+are limited to 8 KiB. Paths name files on the **server's computer**; there is no remote file
+upload in these routes. The service reads project files only inside the `folder` set under
+`[projects]` in its config, after following links and `..`, and checks this again at every
+read. A file outside gets the same answer as a missing one. Without that setting, add, check
+and queue answer 409. File contents and backend addresses are not echoed in errors.
+See [the worked example](farm.md#projects) and [the manifest format](print.md#projects).
+
+`POST /api/v1/projects/check` returns `valid` (boolean), `issues` (array of `line`, a
+one-based integer, and `message`), and `project` (the resolved specification or null).
+An unreadable file or TOML syntax error prevents further checks; valid TOML reports all
+semantic problems. `POST /api/v1/projects` saves the resolved specification and initial
+SHA-256 hashes. It returns 400 for an invalid manifest, with the first ten problems and their lines in `error`, 409 at the project count limit.
+Changes to the source TOML do not mutate a saved project: add it as a new project.
+Unknown manifest and saved-state fields are ignored. New request fields remain optional.
+
+`GET /api/v1/projects` returns an array with `id`, `name`, and `parts` (each has
+`number` and `counts`, whose fields are below). Removed projects are hidden. A damaged
+record returns `id` and `error` in place of its summary; it does not hide other records.
+`GET /api/v1/projects/{id}` returns these fields:
+
+### Project fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Generated project ID |
+| `name` | string | Manifest name |
+| `removed` | boolean | Hidden from list and refused for new queue requests |
+| `parts` | array | At most 500 part reports, in manifest order |
+
+### Project part fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `number` | integer | One-based part number, including each selected plate |
+| `file` | string | Resolved absolute local path |
+| `count` | integer | Manifest copy count |
+| `material` | string | Person's material label; does not override slicer presets |
+| `printer` | string | Configured printer ID or `any` |
+| `options` | object | Ordinary job options: printer_profile, print_profile, filament_profile, name, plate |
+| `note` | string | Person's note |
+| `line` | integer | One-based line of the part table in the source manifest |
+| `wanted` | integer | Manifest count |
+| `printed` | integer | Successful tracked jobs plus the manual correction, minimum zero |
+| `printing` | integer | Tracked printing or paused jobs |
+| `queued` | integer | Tracked entries waiting for dispatch |
+| `failed` | integer | Failed, cancelled, or stopped tracked jobs; none count as printed |
+| `missing` | integer | max(0, wanted - printed - printing - queued - unresolved) |
+| `unresolved` | integer | Reserved jobs whose outcome cannot be established; never automatically replaced |
+| `accepted_hash` | string | SHA-256 of the approved model bytes |
+| `current_hash` | string or null | SHA-256 now; null if missing or unreadable |
+| `file_problem` | string or null | File problem with a correction |
+| `changed` | boolean | Current hash differs or the file cannot be read |
+| `old_version_printed` | integer | Successful tracked jobs whose hash differs from current bytes; manual corrections have no revision |
+| `jobs` | array | Tracked `job`, `hash`, and `state` for this part |
+
+`POST /api/v1/projects/{id}/queue` prepares missing copies through the same upload
+validation, backend preparation, and queue insertion as ordinary jobs. It queues at most
+100 copies in a request. `part` selects a one-based part; `count` requires `part`, accepts
+1–100, and is capped to that part's missing count. With no selection, all missing parts
+must fit the 100-copy request limit; otherwise select parts explicitly. Each copy is a
+separate prepared job. A request may fail after queueing earlier copies; read project show
+and the queue before continuing. Existing reservations prevent duplicate missing work.
+A reservation saved before queue insertion can remain unresolved after interruption;
+read and explicitly Cancel its tracked job before asking for a replacement.
+
+A changed file is refused with 409 before new copies are prepared. Review the current hash
+and old-version prints in project show, then send `accept_hashes`, an object mapping part
+numbers as strings to their exact displayed current hash, for example `{"1":"<64 hex digits>"}`.
+An outdated hash is refused; files are checked again immediately before preparation.
+A missing file cannot be approved. Jobs already queued retain their prepared bytes and hash;
+approval applies to future copies only. No approval ever Starts a job.
+
+`printed` for mark accepts 0–10000000. It sets a durable adjustment relative to the already
+known successful jobs; later distinct completions still count once. Corrections do not
+turn unresolved jobs into confirmed completions. Only `done` counts automatically, found
+by the exact project job ID or its durable printer-specific dispatch binding, never by
+filename. Terminal records and corrections survive restart. Progress is reconciled on
+reads/queue/mark and every 30 seconds; keep private project backups if a history gap must
+be audited. An outcome missing from both retained history and backend state stays unresolved.
+
+Removal hides a project and refuses further queue requests. Its saved record and bindings
+remain, including counting for running jobs, and show/mark remain available by ID. No
+queued entry is removed, no job is cancelled, and Stop/Cancel do not read project files or
+wait on project locks. A damaged project file is isolated from service initialization.
+Limits: 100 projects in use, 1000 saved records including removed ones, 500 parts per project, 5000 tracked jobs
+per project, 4 MiB per saved project, 1 MiB per TOML, 200 MiB per model, 2 GiB of distinct
+model bytes per read operation. Keep archived project backups outside projects/.
+File operations use a separate worker permit and 20-second read budgets. The project
+mutation lock has a two-second acquisition deadline; existing ordinary queue/saving limits
+still apply when adding jobs. Stop and Cancel retain their existing independent paths.
 
 ## Prepare a job
 
@@ -1385,6 +1488,71 @@ Forecast refusals always leave the machines alone:
 | Plan time is out of range. Check the server clock. | Nothing was sent |
 | Use an away window HH:MM-HH:MM with different times. | Nothing was sent |
 | Cannot read the server time zone. Configure its local time zone and try again. | Nothing was sent |
+
+#### Project operations: no machine command
+
+These refusals leave machine controls available. Earlier copies may already be queued; read
+project show and the ordinary queue after an interrupted request. Preparation never Starts.
+
+| Message or template | What to do next |
+|---|---|
+| Cannot write the project report. Check the output destination and read project show before queueing again. | Check the output destination. |
+| printer: choose any or a printer ID of 1 to 64 ASCII letters, digits, hyphens or underscores. | Use a configured printer ID or any. |
+| {name}: use 1 to 256 bytes of plain text. | Correct the named manifest field. |
+| Part {part}: {e} | Restore the file or fix the reported file problem. |
+| A 3MF has too many entries. Export a smaller file. | Correct the project or read its tracked jobs as the message directs. |
+| Another project operation is in progress. Try again after it finishes. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot create project.toml. Check access and choose a folder without that file. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot encode the project file. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot encode the project report. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot inspect the file. Check access. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read a 3MF archive. Check the model files. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read a 3MF entry. Export the file again. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read a folder entry. Check access. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read or save this project. Check the projects folder and restore a valid backup; printer controls are unaffected. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read the file. Restore it and check access. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read the model folder. Check access. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot read this TOML entry. Check its spelling and value type. | Correct the project or read its tracked jobs as the message directs. |
+| Cannot resolve the project folder. | Correct the project or read its tracked jobs as the message directs. |
+| Check the project file and try again. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a .3mf, .stl, .gcode, or .bgcode file. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a named model file. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a part number from project show. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a project command from project --help. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a project file in a folder. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a regular file, not a link or device. | Correct the project or read its tracked jobs as the message directs. |
+| Choose a valid part number; count needs one part and must be from 1 to 100. | Correct the project or read its tracked jobs as the message directs. |
+| No configured printer can prepare this part. Configure a printer and try again. | Correct the project or read its tracked jobs as the message directs. |
+| No supported models were found. Add model files to the folder. | Correct the project or read its tracked jobs as the message directs. |
+| Part {part} changed. Read project show, review its old-version prints, then approve the current hash before queueing. | Correct the project or read its tracked jobs as the message directs. |
+| Project check found problems. Fix the listed lines and check again. | Correct the project or read its tracked jobs as the message directs. |
+| Project files exceed 2 GiB. Split this project into smaller projects. | Correct the project or read its tracked jobs as the message directs. |
+| Queue at most 100 copies per request and 5000 tracked jobs per project. Choose a part or a smaller count. | Correct the project or read its tracked jobs as the message directs. |
+| Reading project files took too long. Check the disk and try again. | Correct the project or read its tracked jobs as the message directs. |
+| Reading project progress took too long. Read job status and try again; never repeat an uncertain Start. | Correct the project or read its tracked jobs as the message directs. |
+| Save the project as UTF-8 TOML. | Correct the project or read its tracked jobs as the message directs. |
+| The file exceeds the project size limit. Choose a smaller file. | Correct the project or read its tracked jobs as the message directs. |
+| The file is not regular or exceeds the project size limit. Choose a smaller regular file. | Correct the project or read its tracked jobs as the message directs. |
+| The folder has too many entries. Use a folder with at most 1000 entries. | Correct the project or read its tracked jobs as the message directs. |
+| The folder has too many models. Use at most 500 parts. | Correct the project or read its tracked jobs as the message directs. |
+| The generated manifest is too large. Use fewer parts. | Correct the project or read its tracked jobs as the message directs. |
+| The project file changed while queueing. Read project show and approve its current hash before continuing. | Correct the project or read its tracked jobs as the message directs. |
+| This project was not added. | Correct the lines it names. |
+| There are already 100 projects. Remove one that is finished, then add this one. | Remove a finished project. |
+| Too many saved projects. Move old records out of the projects folder in the data folder. | Move old records elsewhere. |
+| Choose a file inside the projects folder that is set in the config of the service. | Move the file into the projects folder. |
+| Cannot read the projects folder. Check that it exists and that the service can read it. | Create the folder or fix its access. |
+| Projects have no folder yet. Set folder under [projects] in the config, put the project's files there, and restart the service. | Set the folder and restart the service. |
+| The [projects] table takes only folder, the full path of the folder that holds the project files. See docs/print.md. | Correct the `[projects]` table. |
+| This project was removed. Add its manifest as a new project to queue more parts. | Correct the project or read its tracked jobs as the message directs. |
+| Use 1 to 500 parts. | Correct the project or read its tracked jobs as the message directs. |
+| Use a printed count from 0 to 10000000. | Correct the project or read its tracked jobs as the message directs. |
+| Use at most 500 parts, including plates. | Correct the project or read its tracked jobs as the message directs. |
+| count: use a whole number from 1 to 10000. | Correct the project or read its tracked jobs as the message directs. |
+| file: choose a .3mf, .stl, .gcode, or .bgcode file. | Correct the project or read its tracked jobs as the message directs. |
+| file: missing, not a regular file, or larger than 200 MiB. Restore it or choose a smaller regular file. | Correct the project or read its tracked jobs as the message directs. |
+| options: use plain names of 1 to 256 bytes and a plate number from 1. | Correct the project or read its tracked jobs as the message directs. |
+| options: use the documented job options table. | Correct the project or read its tracked jobs as the message directs. |
 
 #### Something may have been sent: check the printer
 

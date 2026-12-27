@@ -76,6 +76,8 @@ pub struct ServerConfig {
     pub metrics: bool,
 
     pub kept_files: Option<crate::kept_files::Store>,
+    /// The only folder project files are read from; none refuses new projects.
+    pub projects_folder: Option<PathBuf>,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -96,6 +98,7 @@ impl Default for ServerConfig {
             metrics: false,
 
             kept_files: None,
+            projects_folder: None,
         }
     }
 }
@@ -307,6 +310,7 @@ pub fn router_with_shutdown(
     if let Some(settings) = app.config.mqtt.clone() {
         mqtt_feed::start(settings, &app);
     }
+    projects::watch(&app);
     spawn_expiry(&app);
     if announces {
         spawn_initialize(&app);
@@ -315,6 +319,28 @@ pub fn router_with_shutdown(
         .route(
             "/api/v1/inspect",
             post(crate::inspect::api::inspect).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/projects",
+            get(projects::list)
+                .post(projects::add)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/projects/check",
+            post(projects::check).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/projects/{id}",
+            get(projects::show).delete(projects::remove),
+        )
+        .route(
+            "/api/v1/projects/{id}/queue",
+            post(projects::queue).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/api/v1/projects/{id}/parts/{part}/mark",
+            post(projects::mark).layer(DefaultBodyLimit::max(8192)),
         )
         .route("/healthz", get(health))
         .route("/", get(crate::farm_page::page))
@@ -1617,6 +1643,8 @@ async fn history_summary(
 mod job_folders;
 #[path = "plan_api.rs"]
 mod plan_api;
+#[path = "projects/routes.rs"]
+mod projects;
 #[path = "queue.rs"]
 mod queue;
 #[path = "slicer_routes.rs"]

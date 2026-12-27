@@ -250,6 +250,9 @@ nonempty plain text, at most 256 bytes; model descriptions allow up to 256 bytes
 Unknown config keys are refused. `backend.kind` is required; `backend.slice` defaults
 to false. The optional `[server]` table has `farm_page`, which defaults to true, and `metrics`, which defaults to false;
 `farm_page = false` turns off the [farm page](#farm-page).
+to false. The optional `[server]` table has one setting, `farm_page`, which defaults to true;
+`farm_page = false` turns off the [farm page](#farm-page). The optional `[projects]` table has one
+setting, `folder`; see [Projects](#projects).
 `printers` and `slicers` default to empty collections; `slicer` is optional.
 `slicer_upload` is optional and off by default; see [Upload from a slicer](#upload-from-a-slicer).
 Each printer requires `id`, `name`, and `model`. The flags `lan_control`,
@@ -5074,3 +5077,86 @@ history or prepared job inputs. The least recently used retained files go first 
 limit is reached. A new preparation copies its verified bytes under the retention lock;
 then queued and running jobs use their independent private job inputs, which retention
 never removes. Disabling retention does not erase old copies: use `kept-files remove`.
+## Projects
+
+The `project` group has `check`, `new`, `add`, `list`, `show`, `queue`, `mark`, and `remove`.
+
+A project is a TOML list of parts to make over several days. It records wanted, printed,
+printing, queued, failed and missing counts, plus unresolved jobs that must be reconciled
+before replacement. See [Projects in the farm guide](farm.md#projects) for a worked example.
+
+```text
+name = "Camera mount"
+
+[[parts]]
+file = "models/bracket.3mf"
+count = 4
+material = "PETG"
+printer = "any"
+note = "Check the fit before making the remaining copies."
+[parts.options]
+filament_profile = "My PETG"
+
+[[parts]]
+file = "plates.gcode.3mf"
+count = 2
+material = "PLA"
+printer = "bambu"
+[parts.options]
+plate = 2
+```
+
+Name, file, count and material are required. Printer defaults to `any`, note to empty,
+and options to the ordinary job options (`printer_profile`, `print_profile`,
+`filament_profile`, `name`, `plate`). Text fields allow 1–256 plain bytes (note may be empty);
+counts allow 1–10000. Material is a label: choose the corresponding filament preset in
+options when slicing. Already sliced files retain their own settings. Several parts can
+refer to the same sliced 3MF with different plate numbers and independent counts.
+Plate support is exactly the ordinary job preparation support: sliced 3MF on Bambu.
+
+Paths resolve relative to the manifest. Files must be regular files, not symlinks or devices.
+Unknown fields are ignored. `project check` reports semantic errors together with their
+one-based source line numbers; fix syntax errors before later entries can be checked.
+Limits are 1 MiB of TOML, 500 parts, 200 MiB per model and 2 GiB of distinct model bytes.
+
+| Command | What it does |
+|---|---|
+| `project check FILE` | Check local TOML, paths, counts and options, without a server or printer |
+| `project new FOLDER` | Write private project.toml from models in that folder, sorted, without recursion or overwrite; each Metadata/plate_N.gcode entry of a sliced 3MF becomes one part |
+| `project add FILE` | Save the resolved manifest and file hashes in the running server's private data folder |
+| `project list` | List projects and per-part counts; damaged records report errors separately |
+| `project show ID` | Show counts, current and approved hashes, old-version print counts and job IDs |
+| `project queue ID [--part N] [--count N]` | Prepare and queue missing copies; never Starts; count requires part, and a request queues at most 100 copies |
+| `project queue ID --part N --accept-hash HASH` | Approve the exact reviewed current file hash for future copies and queue missing work |
+| `project mark ID PART --printed N` | Correct printed to 0–10000000; later completed jobs still count once |
+| `project remove ID` | Hide the saved project and refuse further queueing; keep its queued/running jobs and accounting |
+
+`--server URL`, `--user USER` and `--json` apply to every project command. The service
+commands use the same `DUTCHMAN_PRINT_PASSWORD` authentication as queue commands.
+Check and new work locally without config. Before the first `project add`, name one folder in
+the service's config and restart it:
+
+```text
+[projects]
+folder = "/home/me/print-projects"
+```
+
+The service reads project files only inside this folder, because anyone who may use the service
+can name a file. Links and `..` can't lead out of it. Put the manifest and its models there, on
+the service's computer; add sends the manifest's full path. Without the setting, the service
+adds and queues no projects. Generated files start with material `unspecified`,
+count 1 and printer `any`: edit these before adding a project.
+
+Saved projects use private atomic JSON files under `projects/` in the service data folder.
+They keep the imported specification, original and approved hashes, job links, terminal
+outcomes and manual corrections. Editing the original manifest does not edit an imported
+project: add the revised manifest as a new project. File content changes require an explicit
+current hash approval after project show; missing files cannot be approved. Completed
+old-version jobs remain visible, and manually corrected counts have no known file revision.
+
+Only successful tracked job IDs count, once; failed, stopped and cancelled jobs do not.
+Uncertain or missing outcomes remain unresolved and reserve their copy, never automatically
+resend Start. If queueing failed after preparation, read project show and explicitly Cancel
+its unresolved prepared job before queueing a replacement. Removing a project stops no job;
+its ID can still be shown and corrected. Up to 100 projects can be in use; removed ones
+don't count, and up to 1000 records are kept. A damaged project never prevents Stop or Cancel.
