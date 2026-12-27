@@ -1,4 +1,5 @@
 """Exercise the service with simulated printers and loopback brokers; no external hosts."""
+import hashlib
 import http.client
 import io
 import json
@@ -60,6 +61,47 @@ config.write_text('[backend]\nkind="simulated"\nslice=false\n'
                   'external_job="part.gcode"\n'
                   '[[printers]]\nid="canceller"\nname="Canceller"\nmodel="Test"\n'
                   '[mqtt]\nhost="127.0.0.1"\nport=' + str(broker_port) + '\ndiscovery=true\n')
+if mode == 'combined':
+    # A camera and phone destination accept requests and never send any reply.
+    camera_reached = threading.Event()
+    phone_reached = threading.Event()
+    sockets = []
+
+    def silent_http(reached):
+        listener = socket.socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        listener.settimeout(60)
+        sockets.append(listener)
+
+        def accept():
+            while not finished.is_set():
+                try:
+                    peer, _ = listener.accept()
+                except OSError:
+                    return
+                sockets.append(peer)
+                reached.set()
+
+        threading.Thread(target=accept, daemon=True).start()
+        return listener.getsockname()[1]
+
+    camera_port = silent_http(camera_reached)
+    phone_port = silent_http(phone_reached)
+    address = 'http://127.0.0.1:' + str(phone_port) + '/event'
+    config.write_text(config.read_text().replace('external_job="part.gcode"',
+        'external_job="part.gcode"\ncamera_url="http://127.0.0.1:' + str(camera_port) + '/picture"') +
+        '\n[[messages]]\nkind="webhook"\naddress="' + address + '"\nevents=["stopped"]\n')
+    identity = hashlib.sha256(('webhook:' + address + ':None:None').encode()).hexdigest()
+    position = data / ('messages-' + identity + '.json')
+    position.write_text(json.dumps({'seen': {'key': '', 'at': '2026-12-01T00:00:00Z'},
+        'waiting': [{'event': 'stopped', 'printer_id': 'stopper', 'printer_name': 'Stopper',
+            'job_name': None, 'outcome': 'stopped', 'time': '2026-12-01T00:00:00Z'}]}))
+    position.chmod(0o600)
+    for file in ['statistics.json', 'spools.json', 'care.json']:
+        (data / file).write_text('{damaged optional data')
+        (data / file).chmod(0o600)
+
 config.chmod(0o600)
 env = os.environ.copy()
 env.pop('DUTCHMAN_PRINT_PASSWORD', None)
@@ -100,6 +142,25 @@ with log.open('wb') as output:
         while not list(data.glob('mqtt-discovery.damaged-*.json')):
             assert time.monotonic() < deadline, 'MQTT did not preserve the damaged manifest'
             time.sleep(0.02)
+        if mode == 'combined':
+            assert phone_reached.wait(10), 'phone worker did not start with MQTT enabled'
+            camera_result = []
+
+            def read_camera():
+                connection = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
+                try:
+                    connection.request('GET', '/api/v1/printers/stopper/camera')
+                    response = connection.getresponse()
+                    camera_result.append((response.status, response.read()))
+                finally:
+                    connection.close()
+
+            camera_thread = threading.Thread(target=read_camera, daemon=True)
+            camera_thread.start()
+            assert camera_reached.wait(5), 'camera request did not reach its local server'
+            # Corrupt optional stores are exercised while all network workers are stalled.
+            for route in ['/api/v1/statistics', '/api/v1/spools', '/api/v1/care']:
+                request('GET', route)
         # The broker remains broken during both confirmation and dispatch.
         began = time.monotonic()
         challenge = request('POST', '/api/v1/confirmations', json.dumps(
@@ -119,6 +180,18 @@ with log.open('wb') as output:
             {'confirmation': challenge['id']}), confirmation='2' * 64)
         assert cancelled['state'] == 'cancelled', cancelled
         assert time.monotonic() - began < 3, 'MQTT delayed Cancel'
+        if mode == 'combined':
+            camera_thread.join(timeout=8)
+            assert len(camera_result) == 1, camera_result
+            assert camera_result[0][0] == 503, camera_result
+            assert camera_result[0][1].count(b'Camera picture is unavailable.') == 1
+            # Delivery retries belong only to the phone worker, which reports one failure.
+            deadline = time.monotonic() + 45
+            problem = 'Message delivery failed. Check the destination and credentials; printing is not affected.'
+            while problem not in log.read_text():
+                assert time.monotonic() < deadline, 'phone worker did not report its failure'
+                time.sleep(0.05)
+            assert log.read_text().count(problem) == 1, log.read_text()
         began = time.monotonic()
         child.send_signal(signal.SIGTERM)
         assert child.wait(timeout=5) == 0, log.read_text()
@@ -130,6 +203,9 @@ with log.open('wb') as output:
         assert text.count('Cannot read mqtt-discovery.json.') == 1, text
     finally:
         finished.set()
+        if mode == 'combined':
+            for peer in sockets:
+                peer.close()
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)

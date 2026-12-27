@@ -651,7 +651,7 @@ fn optional_feature_files_are_checked_without_recovery_or_private_output() {
 #[test]
 fn mqtt_and_phone_credentials_cannot_be_reported_as_slicer_versions() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = config(root.path());
+    let (_, mut config) = config(root.path());
     config.mqtt = Some(toml::from_str("host='127.0.0.1'\nuser='reader'\npassword='2.9.4'").unwrap());
     assert_eq!(slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config), None);
     config.mqtt = None;
