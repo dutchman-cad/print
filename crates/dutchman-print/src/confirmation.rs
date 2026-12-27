@@ -113,7 +113,7 @@ async fn reviewed_file(
     safety
         .review_digest(job)
         .await
-        .map_err(crate::printers::unsent_read)
+        .map_err(|error| crate::printers::unsent_read(crate::printers::before_send(error)))
 }
 // Share disk decoding and restart invalidation with the fuzz target.
 fn parse_ledger(bytes: &[u8], now: u64) -> Result<Ledger, Error> {
