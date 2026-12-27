@@ -422,6 +422,12 @@ async fn backup_keeps_all_feature_files_and_attempts_without_starting_after_rest
     assert!(!response.status().is_success());
     farm.safety.shutdown().await.unwrap();
     farm.store.flush().await;
+    let safety_file = data.join("safety.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&safety_file).unwrap()).unwrap();
+    let slots = json!({"map":{"1":3},"observation":[]});
+    state["reviews"][&job]["slots"] = slots.clone();
+    state["reviews"][&job]["project"] = json!({"data":data,"original":job,"folder":root.path().join("models"),"file":"part.3mf","hash":"a".repeat(64)});
+    private(&safety_file, serde_json::to_vec(&state).unwrap());
     let names = [
         "care.json",
         "statistics.json",
@@ -455,6 +461,14 @@ async fn backup_keeps_all_feature_files_and_attempts_without_starting_after_rest
     }
     let restored = root.path().join("restored");
     backup::restore(&archive, &restored).unwrap();
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(restored.join("safety.json")).unwrap()).unwrap();
+    assert_eq!(state["reviews"][&job]["slots"], slots);
+    assert_eq!(
+        state["reviews"][&job]["project"]["data"],
+        restored.to_string_lossy().as_ref()
+    );
+    assert_eq!(state["reviews"][&job]["attempted"], true);
     for name in names {
         assert_eq!(
             std::fs::read(data.join(name)).unwrap(),

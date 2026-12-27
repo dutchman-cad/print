@@ -4,12 +4,12 @@ use crate::access::{self, Principal, Requirement};
 use axum::extract::ConnectInfo;
 use std::net::SocketAddr;
 
-fn refused(attempt_possible: bool) -> Response {
+fn refused() -> Response {
     (
         StatusCode::FORBIDDEN,
         ProblemMessage {
             message: access::REFUSAL.into(),
-            not_sent: !attempt_possible,
+            not_sent: false,
         },
     )
         .into_response()
@@ -32,11 +32,7 @@ pub(super) fn denied(request: &Request) -> Response {
                 .into_response();
         }
     }
-    refused(
-        path.starts_with("/api/v1/jobs/")
-            || path.starts_with("/api/v1/queue/")
-            || path == "/api/v1/confirmations",
-    )
+    refused()
 }
 pub(super) fn hidden() -> Problem {
     (
@@ -146,11 +142,7 @@ pub(super) async fn run(
         // printers never gets it.
         && !rule.is_some_and(|rule| access::allows(principal.role, rule, principal.view_may_stop))
     {
-        return refused(
-            path.starts_with("/api/v1/jobs/")
-                || path.starts_with("/api/v1/queue/")
-                || path == "/api/v1/confirmations",
-        );
+        return refused();
     }
     let mut json = None;
     if request.method() == Method::POST
@@ -192,11 +184,7 @@ pub(super) async fn run(
                 Requirement::Operate
             };
             if !access::allows(principal.role, rule, principal.view_may_stop) {
-                return refused(
-                    path.starts_with("/api/v1/jobs/")
-                        || path.starts_with("/api/v1/queue/")
-                        || path == "/api/v1/confirmations",
-                );
+                return refused();
             }
         }
     }
