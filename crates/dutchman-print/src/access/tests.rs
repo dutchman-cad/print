@@ -194,7 +194,8 @@ async fn a_route_without_a_rule_is_refused_to_a_login_limited_to_some_printers()
     for limited in [true, false] {
         let (router, _, _) = setup(root.path(), Role::Operate, limited, false);
         let (_, body) = request(router, "GET", "/api/v1/not-in-the-table", "").await;
-        assert!(body.contains(REFUSAL), "{body}");
+        assert!(!body.contains(REFUSAL), "{body}");
+        assert!(body.contains("Not found."), "{body}");
     }
 }
 #[test]

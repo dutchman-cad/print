@@ -31,6 +31,8 @@ pub(super) fn denied(request: &Request) -> Response {
             )
                 .into_response();
         }
+        // No route here has a rule: nothing runs, and a mistyped address says so to everybody.
+        return hidden().into_response();
     }
     refused()
 }

@@ -162,7 +162,7 @@ async fn roles_refuse_unknown_routes_and_cannot_start_through_any_preparation_pa
             )
             .await
             .0,
-            403
+            404
         );
     }
     let direct = farm
