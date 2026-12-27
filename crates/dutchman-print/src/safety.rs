@@ -1133,6 +1133,20 @@ impl Safety {
         }
         Ok(Some(digest))
     }
+    /// Cancel reads waiting jobs through here, so this never waits for a save. While the state is
+    /// busy without a snapshot, the backend's own record of attempts still decides.
+    fn known_attempted(&self, id: &str) -> bool {
+        match self.state.try_lock() {
+            Ok(state) => state.reviews.get(id).is_some_and(|r| r.attempted),
+            Err(_) => self
+                .checkpoint_reviews
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|reviews| reviews.get(id))
+                .is_some_and(|r| r.attempted),
+        }
+    }
     pub(crate) async fn start_attempted(&self, id: Option<&str>) -> bool {
         let Some(id) = id else { return false };
         self.state
@@ -1745,9 +1759,21 @@ impl Backend for Safety {
             if let Some(review) = state.reviews.get_mut(id) {
                 review.attempted = true;
             }
-            self.checkpoint(&state).await?;
+            if let Err(error) = self.checkpoint(&state).await {
+                // Nothing was sent, so this job may start once saving works again.
+                if let Some(review) = state.reviews.get_mut(id) {
+                    review.attempted = false;
+                }
+                return Err(error);
+            }
             drop(state);
             if self.barrier(&job.printer) != epoch {
+                // Nothing was sent: the job may start after the new bed check.
+                let mut state = self.state.lock().await;
+                if let Some(review) = state.reviews.get_mut(id) {
+                    review.attempted = false;
+                }
+                let _ = self.checkpoint(&state).await;
                 return Err(Error::Refused(
                     "Stop requires another bed check. Check the bed, then confirm it is clear."
                         .into(),
@@ -1784,6 +1810,8 @@ impl Backend for Safety {
                         state.cleared.remove(&job.printer);
                     }
                 }
+                // Without this save, a restart would call the unsent Start an attempted one.
+                let _ = self.checkpoint(&state).await;
                 return result;
             }
             if let Ok(mut records) = self.history_pending.records.try_lock() {
@@ -2001,10 +2029,7 @@ impl Backend for Safety {
     fn waiting_jobs<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, Job>> {
         Box::pin(async move {
             let mut jobs = self.inner.waiting_jobs(ids).await?;
-            {
-                let state = self.state.lock().await;
-                jobs.retain(|id, _| !state.reviews.get(id).is_some_and(|r| r.attempted));
-            }
+            jobs.retain(|id, _| !self.known_attempted(id));
             for job in jobs.values_mut() {
                 self.spool_notes(job);
                 self.review_cost(job);
@@ -3793,6 +3818,56 @@ mod tests {
             safety.start("job0").await.unwrap().state,
             JobState::Printing
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_start_that_may_have_been_sent_stays_attempted() {
+        for case in ["unsaved", "unsent", "uncertain"] {
+            let (dir, safety, backend) = prepared(&["one"]).await;
+            let store = dir.path().join("safety.json");
+            // A folder in place of the file makes the save before Start fail.
+            if case == "unsaved" {
+                tokio::fs::create_dir(&store).await.unwrap();
+            }
+            let safety = safety.with_store(store.clone());
+            let cleared = safety.clear("one").await;
+            assert_eq!(cleared.is_err(), case == "unsaved", "{case}");
+            safety.state.lock().await.cleared.insert("one".into(), true);
+            let error = if case == "uncertain" { 2 } else { 1 };
+            backend.start_error.store(error, Ordering::SeqCst);
+            backend.release.add_permits(1);
+            assert!(safety.start("job0").await.is_err(), "{case}");
+            assert_eq!(
+                backend.calls.load(Ordering::SeqCst),
+                usize::from(case != "unsaved"),
+                "{case}"
+            );
+            let kept = case == "uncertain";
+            assert_eq!(safety.start_attempted(Some("job0")).await, kept, "{case}");
+            if case != "unsaved" {
+                let restarted = Safety::new(backend.clone()).with_store(store.clone());
+                restarted.restore(&store).await.unwrap();
+                assert_eq!(
+                    restarted.start_attempted(Some("job0")).await,
+                    kept,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn waiting_jobs_never_wait_for_a_save_on_the_way_to_cancel() {
+        let (_dir, safety, _backend) = prepared(&["one"]).await;
+        let mut state = safety.state.lock().await;
+        state.reviews.get_mut("job0").unwrap().attempted = true;
+        *safety.checkpoint_reviews.lock().unwrap() = Some(state.reviews.clone());
+        let waiting = timeout(Duration::from_secs(1), safety.waiting_jobs(&["job0"]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(waiting.is_empty());
+        drop(state);
     }
 
     #[tokio::test]
