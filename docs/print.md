@@ -363,7 +363,7 @@ end the programs a wrapper script started. Windows ends only the program in `sli
 For CuraEngine, [`init` writes the config](#set-up-curaengine-during-init), or configure the
 public command line directly (or a local wrapper):
 
-```toml
+```text
 [slicer]
 kind = "cura"
 path = "/path/to/CuraEngine"
@@ -579,7 +579,7 @@ with CuraEngine is tested with a fake slicer only.
 A file sliced for a bigger printer can drive the head into the frame. Set the printer's build
 volume, and Print refuses a file that extrudes outside it:
 
-```toml
+```text
 build_volume = [250, 210, 220] # width, depth, and height in mm
 ```
 
@@ -588,7 +588,7 @@ printed plate of a sliced 3MF) and for files that Print slices itself. The volum
 unless you say otherwise. A Delta printer usually has its zero in the middle of the bed, so also
 give the lowest X and Y of the bed, which are then negative:
 
-```toml
+```text
 build_volume = [250, 250, 300]
 build_volume_origin = [-125, -125]
 ```
@@ -710,7 +710,7 @@ in `sliced_for`; case and spaces do not count. Slicers often use a short or a di
 example `MINI`, or `MINIIS` with the input shaper profile, in a file for a printer you named
 `Original Prusa MINI+`. If they are the same machine, say so:
 
-```toml
+```text
 model = "Original Prusa MINI+"
 sliced_for = ["MINI", "MINIIS"]
 ```
@@ -1481,7 +1481,7 @@ A simulated printer can show things going wrong, so you can see how Print, a far
 the SolidCraft plugin respond without hardware. Add any of these keys to a `[[printers]]`
 entry of a `simulated` backend. Without them the printer is healthy, as described above.
 
-```toml
+```text
 [[printers]]
 id = "sim-error"
 name = "Printer with an error"
@@ -2548,7 +2548,7 @@ filament_profile = "Generic PLA"
 For an MK3S attached to a Raspberry Pi, use the same backend and slicer tables above,
 with this printer entry instead. Use the login created during PrusaLink setup:
 
-```toml
+```text
 [[printers]]
 kind = "prusalink"
 id = "mk3s"
@@ -2949,7 +2949,7 @@ and material or prepare again; there is no mismatch override.
 
 Optional settings belong to the Bambu printer table (place these after its profile names):
 
-```toml
+```text
 # Map every project filament, numbered from 1, to a zero-based global AMS slot.
 # ams_mapping = { "1" = 3, "2" = 0 }
 [printers.start_profile]
@@ -3105,7 +3105,7 @@ differ. A pending status poll does not hold up Stop while waiting for metadata o
 Stop uses a separate connection, still checks the live execution, and limits status
 reads to four seconds. This also applies to other Moonraker printers.
 
-```toml
+```text
 [[printers]]
 kind = "snapmaker-u1"
 id = "u1"
@@ -3968,6 +3968,36 @@ dispatching an entry releases that retention. Queue order, bindings, reasons, an
 attempt markers survive restart, but bed acknowledgements do not. The queue is limited
 to 5,000 entries; matching has a 30-second deadline.
 
+### Queue completion forecast
+
+```sh
+dutchman-print queue plan
+dutchman-print queue plan --clear-minutes 10 --away 22:00-07:00 --suggest
+```
+
+The queue command `plan` reads a snapshot without moving or starting jobs. `--clear-minutes`
+is the time to clear a bed, 0 to 1440 minutes (10 if you leave it out). `--json`
+prints the same report for scripts. Jobs whose Start was already tried are left
+out of the forecast.
+Text dates use the client's local time; JSON dates use UTC. Away hours use the
+server's local time zone and must differ. The calendar horizon is 31 days.
+Unknown durations and paused or offline printers leave completion unknown. Each job's
+line explains a missing printer or estimate, including the queue's saved refusal when
+one is available. For example, a material mismatch can say "Needs PETG on workbench."
+Jobs with no duration say "No estimate." and make later times on that printer unknown.
+Equal choices keep queue order and printer configuration order.
+
+Prints may finish while you are away. Clearing waits until someone is back and needs
+an uninterrupted `--clear-minutes` interval before the next start. Away hours follow
+local daylight saving changes: a repeated hour occurs twice and a skipped hour does
+not occur. The forecast accepts at most 1,000 entries and 10,000
+entry-printer combinations; a larger farm is refused before matching. Forecast reads
+have a ten-second deadline, release the queue lock before matching, and run the
+schedule calculation separately from machine actions.
+Suggestions group filament profiles and put longer prints first, and show existing
+`queue move ID POSITION` commands only when their calculated result is no worse.
+No suggestion changes the queue. Review it before applying its commands.
+
 ### Fuzzing
 
 Developers can run `scripts/fuzz-run.sh all 60` with
@@ -4292,15 +4322,6 @@ Set offline material and firmware facts in the optional `file_setup` table on a
 printer. `filament_profile` is a slicer preset name, so it is not treated as a
 material type. For example, this complete configuration describes a demo printer:
 
-### Cost configuration
-
-Optional `[cost]` prices are used by `check PRINTER --prepare FILE --json`,
-prepared-job review in `print`, job JSON at `estimate.cost`, and local quotes.
-Amounts in its `cost` object are integer millionths of the named currency.
-Missing inputs appear in `missing`; a partial total includes only known parts.
-No currency or price is assumed. Prices accept nonnegative finite numbers
-with at most six decimal places, no greater than one billion.
-
 ```toml
 [backend]
 kind = "simulated"
@@ -4381,6 +4402,98 @@ have a 1 MiB cap; project settings have a 1 MiB input cap. Text and per-layer
 scanning use bounded memory; binary decoding retains the bounded decoded file.
 Scanning checks a 120-second deadline every 10,000 lines. No inspection reads
 printer status or sends machine commands.
+## Cost configuration
+
+Cost measurements use `estimate.cost_filaments`; `estimate.filaments` keeps the
+slot-based measurements used for spool tracking. Missing cost configuration never
+removes spool measurements or their review notes.
+
+Optional `[cost]` prices are used by `check PRINTER --prepare FILE --json`,
+prepared-job review in `print`, job JSON at `estimate.cost`, and local quotes.
+Amounts in its `cost` object are integer millionths of the named currency.
+Missing inputs appear in `missing`; a partial total includes only known parts.
+No currency or price is assumed. Prices accept nonnegative finite numbers
+with at most six decimal places, no greater than one billion.
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench"
+model = "Example printer"
+average_watts = 100.0
+per_hour = 2.0
+
+[cost]
+currency = "USD"
+filament_per_kg = 22.0
+power_per_kwh = 0.20
+failed_share = 0.05
+
+[cost.materials]
+PETG = 26.0
+```
+
+Each `[[printers]]` entry may set `average_watts` for power consumption and
+`per_hour` for hourly machine wear.
+`failed_share` is a surcharge on known filament, power, and machine costs,
+from zero to one. `config-check` names unknown cost settings and their line;
+correct a misspelled key before running again. `[cost.profiles]` maps filament
+profile names to prices per kilogram. A filament uses its profile price first,
+then its `[cost.materials]` price, then `filament_per_kg`. Separate weights from
+the slicer are kept for each filament. If the slicer supplies only total weight,
+the material split is unknown: only the general price applies, with a note.
+No equal split or material density is assumed. Every part is truncated to integer
+millionths before summing; displayed decimals have six places.
+
+When a tracked job ends, Print saves its cost using the prices configured at
+that observation. The private `cost-<hash>.json` file beside history is separate
+from the history journal. Later price changes never change that saved cost.
+For failed, stopped, cancelled or unresolved work, cost uses the last known
+progress, to about one percent, and is marked as an estimate. Without progress, the missing measurement
+is named and the total is incomplete. A job cancelled before Start has zero cost.
+A damaged, oversized or unavailable cost file leaves cost absent; Stop, Cancel
+and history remain available. Restore a valid cost backup if needed.
+
+`history --json` includes optional `cost` on each priced record. `history --csv`
+adds cost columns when at least one selected record has a saved cost; cells for
+unpriced jobs are empty. Monetary CSV columns use integer millionths and text
+cells are protected against spreadsheet formulas.
+
+`cost` sums saved costs, with optional inclusive `--since` and `--until` RFC 3339
+timestamps and `--by printer`, `--by month` or `--by material`. Currencies stay
+separate. Material groups include only filament cost; other parts and unknown
+splits are listed as `unallocated`. Jobs without saved costs are counted and
+named. `--with-current-prices` explicitly calculates those jobs with today's
+prices when measurements are available, and names them in the output. Missing
+progress on older failed or stopped jobs remains unknown. Read `history` or job
+status to observe a finished print before requesting its saved cost report.
+
+```sh
+dutchman-print --config config.toml history --json
+dutchman-print --config config.toml history --csv
+dutchman-print --config config.toml cost --since 2026-12-01T00:00:00Z --until 2026-12-31T23:59:59Z --by printer --json
+dutchman-print --config config.toml cost --by month --with-current-prices
+dutchman-print --config config.toml cost --by material
+```
+
+Use `quote` under `cost` for an individual quote.
+`cost quote FILE --printer P --copies N` runs the configured local slicer in a
+private job folder. It creates no printer connection and sends no printer command.
+Choose a local STL or 3MF and a configured slicer; size-based simulator estimates
+are not used for quotes. `--margin PERCENT` adds a markup to the total for all
+copies (zero by default, at most 1000 percent, six decimal places). Copies must
+be from 1 to 1000000. `--json` includes unit cost, cost for all copies, margin
+amount and final total, with missing inputs named. A partial quote is not a
+complete selling price. Temporary quote files are cleaned up after the quote.
+
+```sh
+dutchman-print --config config.toml cost quote bracket.stl --printer workbench --copies 3 --margin 12.5
+dutchman-print --config config.toml cost quote bracket.3mf --printer workbench --copies 3 --json
+```
+
 ## Terminal watch and shell tools
 
 Run the `watch` command, `dutchman-print watch`, against a running `serve` for a read-only farm view.
@@ -4790,109 +4903,6 @@ the position. Turning a destination off retains its position;
 turning it back on can announce later retained history. Retire old message state files
 when removing a destination permanently.
 
-### Queue completion forecast
-
-```sh
-dutchman-print queue plan
-dutchman-print queue plan --clear-minutes 10 --away 22:00-07:00 --suggest
-```
-
-The queue command `plan` reads a snapshot without moving or starting jobs. `--clear-minutes`
-is the time to clear a bed, 0 to 1440 minutes (10 if you leave it out). `--json`
-prints the same report for scripts. Jobs whose Start was already tried are left
-out of the forecast.
-Text dates use the client's local time; JSON dates use UTC. Away hours use the
-server's local time zone and must differ. The calendar horizon is 31 days.
-Unknown durations and paused or offline printers leave completion unknown. Each job's
-line explains a missing printer or estimate, including the queue's saved refusal when
-one is available. For example, a material mismatch can say "Needs PETG on workbench."
-Jobs with no duration say "No estimate." and make later times on that printer unknown.
-Equal choices keep queue order and printer configuration order.
-
-Prints may finish while you are away. Clearing waits until someone is back and needs
-an uninterrupted `--clear-minutes` interval before the next start. Away hours follow
-local daylight saving changes: a repeated hour occurs twice and a skipped hour does
-not occur. The forecast accepts at most 1,000 entries and 10,000
-entry-printer combinations; a larger farm is refused before matching. Forecast reads
-have a ten-second deadline, release the queue lock before matching, and run the
-schedule calculation separately from machine actions.
-Suggestions group filament profiles and put longer prints first, and show existing
-`queue move ID POSITION` commands only when their calculated result is no worse.
-No suggestion changes the queue. Review it before applying its commands.
-
-name = "Workbench"
-model = "Example printer"
-average_watts = 100.0
-per_hour = 2.0
-
-[cost]
-currency = "USD"
-filament_per_kg = 22.0
-power_per_kwh = 0.20
-failed_share = 0.05
-
-[cost.materials]
-PETG = 26.0
-```
-
-Each `[[printers]]` entry may set `average_watts` for power consumption and
-`per_hour` for hourly machine wear.
-`failed_share` is a surcharge on known filament, power, and machine costs,
-from zero to one. `config-check` names unknown cost settings and their line;
-correct a misspelled key before running again. `[cost.profiles]` maps filament
-profile names to prices per kilogram. A filament uses its profile price first,
-then its `[cost.materials]` price, then `filament_per_kg`. Separate weights from
-the slicer are kept for each filament. If the slicer supplies only total weight,
-the material split is unknown: only the general price applies, with a note.
-No equal split or material density is assumed. Every part is truncated to integer
-millionths before summing; displayed decimals have six places.
-
-When a tracked job ends, Print saves its cost using the prices configured at
-that observation. The private `cost-<hash>.json` file beside history is separate
-from the history journal. Later price changes never change that saved cost.
-For failed, stopped, cancelled or unresolved work, cost uses the last known
-progress, to about one percent, and is marked as an estimate. Without progress, the missing measurement
-is named and the total is incomplete. A job cancelled before Start has zero cost.
-A damaged, oversized or unavailable cost file leaves cost absent; Stop, Cancel
-and history remain available. Restore a valid cost backup if needed.
-
-`history --json` includes optional `cost` on each priced record. `history --csv`
-adds cost columns when at least one selected record has a saved cost; cells for
-unpriced jobs are empty. Monetary CSV columns use integer millionths and text
-cells are protected against spreadsheet formulas.
-
-`cost` sums saved costs, with optional inclusive `--since` and `--until` RFC 3339
-timestamps and `--by printer`, `--by month` or `--by material`. Currencies stay
-separate. Material groups include only filament cost; other parts and unknown
-splits are listed as `unallocated`. Jobs without saved costs are counted and
-named. `--with-current-prices` explicitly calculates those jobs with today's
-prices when measurements are available, and names them in the output. Missing
-progress on older failed or stopped jobs remains unknown. Read `history` or job
-status to observe a finished print before requesting its saved cost report.
-
-```sh
-dutchman-print --config config.toml history --json
-dutchman-print --config config.toml history --csv
-dutchman-print --config config.toml cost --since 2026-12-01T00:00:00Z --until 2026-12-31T23:59:59Z --by printer --json
-dutchman-print --config config.toml cost --by month --with-current-prices
-dutchman-print --config config.toml cost --by material
-```
-
-Use `quote` under `cost` for an individual quote.
-`cost quote FILE --printer P --copies N` runs the configured local slicer in a
-private job folder. It creates no printer connection and sends no printer command.
-Choose a local STL or 3MF and a configured slicer; size-based simulator estimates
-are not used for quotes. `--margin PERCENT` adds a markup to the total for all
-copies (zero by default, at most 1000 percent, six decimal places). Copies must
-be from 1 to 1000000. `--json` includes unit cost, cost for all copies, margin
-amount and final total, with missing inputs named. A partial quote is not a
-complete selling price. Temporary quote files are cleaned up after the quote.
-
-```sh
-dutchman-print --config config.toml cost quote bracket.stl --printer workbench --copies 3 --margin 12.5
-dutchman-print --config config.toml cost quote bracket.3mf --printer workbench --copies 3 --json
-```
-
 ## Several parts on one plate
 
 Use `prepare` to put repeated parts or several models on one plate, estimate that whole
@@ -4976,10 +4986,18 @@ executions, each with ten parts and its own review and bed check. Omit `copies` 
 one complete plate. A remainder is refused; prepare a smaller plate separately. Ordinary
 single-part jobs still take 1–100 copies. A plate permits 1–100 whole executions
 (up to 20000 parts) and must target its original printer, rather than `any`: prepare it
-again for another bed. Queue copy labels show the part range; existing copy numbers
-identify the execution. Stop, Cancel, confirmation, and bed-clear rules are unchanged.
+again for another bed. The command line accepts up to 100 total parts per request;
+the API accepts the larger whole-plate totals described above. An omitted target for
+a placed plate uses its preparation printer. Queue copy labels show the part range;
+existing copy numbers identify the execution. Stop, Cancel, confirmation, and bed-clear rules are unchanged.
 
 ## Print something again
+
+Repeating a generated plate keeps all its parts together. With `again --queue`, leaving
+out `--copies` queues one whole plate. An explicit `--copies` counts parts, as with
+`queue add`, and must be a whole multiple of the plate's part count. Each queue entry's
+time, filament and cost estimates describe the whole plate. A forecast uses the
+reviewed job for its bound printer and never authorizes or retries Start.
 
 Retention is off by default. To keep the inputs and preparation options of prints that
 start, add this to the private configuration, then restart the service:

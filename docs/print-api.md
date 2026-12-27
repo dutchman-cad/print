@@ -636,7 +636,6 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `filaments` | array | Optional, at most 16 per-slot comment estimates: `slot` (0–15), `filament_g` (number or null), `material` (string or null) |
 | `spools` | array | Optional, at most 16 preparation-time bindings: `spool` (ID), `slot` (0–15), `required_tenths` (integer or null), `note` (string or null). Notes also appear in `estimate.note` |
-
 | `cost_filaments` | array | Optional separate filament measurements; see [Filament measurement fields](#filament-measurement-fields) |
 | `cost` | object | Optional configured preparation cost; see [Local check cost object](#local-check-cost-object) |
 | `layers` | nonnegative integer | Optional layer count |
@@ -788,7 +787,9 @@ For example, plain-text `history` output for two unresolved records is:
 JSON object, for example `{"printer":"workbench","copies":3,"queue":true}`.
 Send `{}` for one ready job on the original printer. Unknown fields are refused.
 The route uses ordinary authentication, origin checks and preparation limits.
-`copies` defaults to 1; several copies require `queue: true`. A successful queue request
+`copies` defaults to one complete plate (one copy for ordinary jobs); explicit counts
+for a generated plate count parts and must be a whole multiple of its part count.
+Several copies require `queue: true`. A successful queue request
 returns the ordinary queue-copy entry array, including for one copy. A non-queue request
 returns the ordinary ready job. Configuration changes are described in `estimate.note`
 and therefore the new Start summary; the service retains original preparation options.
@@ -803,7 +804,8 @@ An unknown history id returns 404; malformed ids and invalid copy options return
 A removed original printer returns 409 unless `printer` selects a configured replacement.
 Retention failures do not affect printer controls or service startup. See
 [Print something again](print.md#print-something-again) for retention, privacy, bounds,
-configuration comparison limits and removal. CSV columns are unchanged.
+configuration comparison limits and removal. Retention adds no CSV columns;
+configured cost reports may add the optional columns documented below.
 
 ### History record fields
 
@@ -2559,7 +2561,7 @@ limits, incomplete results, privacy and report export. It never consumes a machi
 confirmation or sends a machine command. No new not-sent refusal is introduced.
 The `data-folder.care` check reads and validates `care.json` without changing it or
 acquiring care/history locks; damage, oversized data and unreadable files are broken
-checks. Doctor also validates statistics, spool, MQTT discovery, and bounded message
+checks. Doctor also validates statistics, spool, MQTT discovery, bounded message, cost snapshot, and retained-file index
 state files without recovery or copying their contents. A statistics recovery marker
 warns that older totals may be incomplete. MQTT credentials and message tokens are
 excluded from report text, including version strings returned by slicer wrappers.
@@ -2671,7 +2673,8 @@ It uses the same authentication and origin rules as history. Unsupported group n
 query types return 400. Invalid ranges return 409; storage failures return 500. Unknown query keys
 are ignored. History statistics metadata contains optional `material` (filament preset label),
 `slicer` (public kind), and `reason` (approved exact reason); missing labels are unknown. Arbitrary
-backend detail is not copied. History CSV columns are unchanged; JSON gains only optional fields.
+backend detail is not copied. Statistics adds no history CSV columns; configured costs may add their optional columns.
+JSON gains only optional fields.
 
 | Report field | Type | Meaning |
 |---|---|---|
@@ -2777,6 +2780,23 @@ have a ten-second deadline. Matching and calculation do not hold the queue lock.
 
 | Field | Type | Meaning |
 |---|---|---|
+| `current` | object | Forecast in current queue order; plan fields below |
+| `suggested` | object or null | Advisory alternative with the same plan fields; absent alternative is null |
+| `seconds_saved` | integer | Known completion-time improvement in seconds |
+| `changes_saved` | integer | Fewer material changes in the suggestion |
+| `moves` | string array | Existing queue move commands, never executed by planning |
+| `entries` | object array | Waiting entries in this plan's order |
+| `entries[].id` | string | Queue entry ID |
+| `entries[].printer` | string or null | Matching printer, otherwise unknown |
+| `entries[].start` | string or null | Estimated UTC start time |
+| `entries[].end` | string or null | Estimated UTC finish time, using the bound review when present |
+| `printers` | object array | Printer availability after the plan |
+| `printers[].id` | string | Configured printer ID |
+| `printers[].free_from` | string or null | Next known free time in UTC |
+| `printers[].reason` | string or null | Why availability is unknown or needs attention |
+| `done` | string or null | Known UTC completion time of the whole plan |
+| `at_least_until` | string | Latest known UTC finish, even when total completion is unknown |
+| `changes` | integer | Known material changes |
 | `entries[].reason` | string or null | Queue's saved refusal when no printer fits, otherwise a material mismatch or unavailable time explanation; `No estimate.` for a missing duration |
 
 At most 1,000 entries, 1,000 printers, and 10,000 entry-printer combinations
@@ -2952,3 +2972,8 @@ Labels identify part ranges while copy.number/copy.of still identify executions.
 must name the original printer, not any; prepare again to place on another bed. Partial
 plates and automatic redistribution to other beds are not supported yet. Existing Start,
 Cancel, Stop, fresh confirmation and bed-clear requirements apply to each execution.
+
+Repeat queue copies use the same whole-plate count as queue addition: omitted `copies`
+means one whole plate; explicit counts are total parts, with no partial final plate.
+A bound queue forecast uses its reviewed job's duration and material. Forecasts never send
+a machine command, consume a confirmation, or release an uncertain Start reservation.
