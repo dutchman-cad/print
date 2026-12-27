@@ -247,7 +247,10 @@ fn backup_restore_cli_explains_that_later_prints_are_waiting_again() {
     let archive = dir.path().join("backup");
     backup::create(&data, &archive, None).unwrap();
     let new = tempdir();
-    let output = cli(new.path(), &["backup", "restore", archive.to_str().unwrap()]);
+    let output = cli(
+        new.path(),
+        &["backup", "restore", archive.to_str().unwrap()],
+    );
     assert!(
         output.status.success(),
         "{}",

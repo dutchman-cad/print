@@ -680,4 +680,3 @@ Every pre-existing section heading is retained. Counts below compare original no
 | ## Test coverage | 28 | 28 | All lines retained. |
 | ## Documentation link checks | 15 | 15 | All lines retained. |
 | ## Exit codes | 30 | 30 | All lines retained. |
-

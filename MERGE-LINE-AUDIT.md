@@ -6,7 +6,7 @@ A missing line is not assumed to be a missing feature: the disposition explains 
 
 ## origin/wip/print-backup-limits
 
-Base `2cc3fc22c822631494a273722d268aa2a0617c4b`. 4 distinct nonblank added lines are absent verbatim; 64 blank added lines excluded.
+Base `2cc3fc22c822631494a273722d268aa2a0617c4b`. 5 distinct nonblank added lines are absent verbatim; 64 blank added lines excluded.
 
 - `crates/dutchman-print/src/backup/config.rs:86` — Extended the exhaustive config patterns and recursive secret redaction for all combined configuration fields.
   ```text
@@ -23,6 +23,10 @@ Base `2cc3fc22c822631494a273722d268aa2a0617c4b`. 4 distinct nonblank added lines
 - `crates/dutchman-print/src/backup/restore.rs:119` — Extended bounded relocation to kept recipes and project review data roots, preserving Start attempt flags.
   ```text
       if safety {
+  ```
+- `crates/dutchman-print/tests/backup.rs:250` — Integrated with earlier feature fields/imports without dropping its behavior; see the combined constructors and route/command coverage.
+  ```text
+      let output = cli(new.path(), &["backup", "restore", archive.to_str().unwrap()]);
   ```
 
 ## origin/wip/print-inbox-hiccups
@@ -228,4 +232,3 @@ Base `c91c9658266c204567c393afc4587a42d7d984ae`. 2 distinct nonblank added lines
   ```text
           if missing or (unknown and (strict or schema.get('additionalProperties') is False)):
   ```
-
