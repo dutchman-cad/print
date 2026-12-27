@@ -1955,7 +1955,6 @@ impl Backend for Safety {
                 self.record_job_best_effort(&job);
                 return Ok(self.reviewed(job));
             }
-            let mut job = job;
             self.add_repeat_note(&mut job);
             self.record_job_best_effort(&job);
             Ok(job)
