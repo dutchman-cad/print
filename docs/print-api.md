@@ -1456,6 +1456,17 @@ does not say so, it adds “Nothing happened at the printer.”
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
 | Cannot read or write the backup. Check permissions and available space, then try again. | Nothing was sent |
 | The backup is damaged, unsupported, or exceeds its limits. Use another backup. | Nothing was sent |
+| Cannot back up {name}: {per-file or total payload} limit is {bytes} bytes. Move files you no longer need out of the data folder, then try again. | Nothing was sent |
+| Cannot back up {name}: the interpreted state limit is {bytes} bytes. Stop Print and check this state file, then try again. | Nothing was sent |
+| Cannot back up {name}: the saved state is invalid or exceeds its interpretation limits. Stop Print and check this state file, then try again. | Nothing was sent |
+| Cannot back up {name}: the config size limit is {bytes} bytes. Check the config file, then try again. | Nothing was sent |
+| Cannot back up {name}: the file and folder count exceeds 32768. Move files out of the data folder, then try again. | Nothing was sent |
+| Cannot back up {name}: the name or path exceeds the portable path limits. Rename it or move it out of the data folder, then try again. | Nothing was sent |
+| Cannot back up a folder deeper than 16 levels. Move it out of the data folder, then try again. | Nothing was sent |
+| Cannot back up a file whose name is not UTF-8. Rename it, then try again. | Nothing was sent |
+| Cannot back up the file index: its names, file count, or metadata exceed the portable backup limits. Move files out of the data folder, then try again. | Nothing was sent |
+| Cannot back up the file index: the index limit is 16777216 bytes. Move files out of the data folder, then try again. | Nothing was sent |
+| Restore needs a new or empty folder whose final name is not a link. Choose another --data-dir. | Nothing was sent |
 | The data folder changed during backup. Stop the service and other Print commands, then try again. | Nothing was sent |
 | The saved records refer to missing jobs or print files. Stop the service, check the data folder, then make a new backup. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
@@ -2093,6 +2104,17 @@ settings that allow at least ten seconds before forced termination.
 
 `backup create`, `backup check`, and `backup restore` are local commands, with no HTTP
 routes. See [Back up](print.md#back-up) for container limits and config redaction.
+Creation uses the storage upload and total data limits (200 MiB and 10 GiB by default).
+The library's `backup::create_with_storage` accepts the caller's `StorageConfig`; standalone
+creation uses the defaults. Creation, checking, and restoring stream opaque payloads with a
+64 KiB buffer. Readers use fixed ceilings of 64 GiB per file and 1 TiB total, independent of
+index values. Only interpreted records are buffered, with separate state and history caps.
+Top-level `*.lock` and `*.new` files are omitted before opening. Result logs, `inbox-*.json`,
+and `care.json` are labeled `state`; unknown regular files remain `unrecognized`.
+Restore resolves parent links and pins the resolved directory for staging and publication;
+only the final target must be a new name or an empty folder without a link.
+After success, the command warns that jobs printed since the backup are waiting again,
+that the queue must be checked, and that nothing starts by itself. No report fields change.
 Restoring a data folder counts as a service restart: bed clearance is lost, confirmations
 must be issued again, and queue `attempted` marks remain. Restoring never sends Start,
 Stop, or another printer action. Clients must reconcile tracked jobs using fresh status.

@@ -1,6 +1,7 @@
 //! Portable, bounded backups. This module never opens a printer or a state lock.
 mod config;
 mod container;
+mod destination;
 mod references;
 mod restore;
 #[cfg(test)]
@@ -11,10 +12,34 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 // Limits apply before allocation, including to files that are not recognized state.
-const MAX_FILE: u64 = 64 << 20;
-const MAX_TOTAL: u64 = 1 << 30;
-const MAX_INDEX: u64 = 4 << 20;
-const MAX_FILES: usize = 8192;
+// Fixed read ceilings are independent of values supplied by a backup's index.
+const MAX_FILE: u64 = 64 << 30;
+const MAX_TOTAL: u64 = 1 << 40;
+const MAX_JSON: u64 = 16 << 20;
+const MAX_HISTORY: u64 = 3073 * 10_000;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    file: u64,
+    total: u64,
+}
+impl Limits {
+    fn storage(storage: &crate::StorageConfig) -> Self {
+        Self {
+            file: storage.max_upload.min(MAX_FILE),
+            total: storage.max_data.min(MAX_TOTAL),
+        }
+    }
+}
+fn limit_error(name: &str, limit: &str, bytes: u64) -> String {
+    format!(
+        "Cannot back up {}: {limit} limit is {bytes} bytes. Move files you no longer need out of the data folder, then try again.",
+        crate::terminal_line(name)
+    )
+}
+const MAX_INDEX: u64 = 16 << 20;
+// Print keeps up to 5,000 jobs, each with a folder and several files.
+const MAX_FILES: usize = 32_768;
 const MAGIC: &[u8; 8] = b"DPRINT1\n";
 const CONFIG: &str = "backup-config.toml";
 const CHANGED: &str = "The data folder changed during backup. Stop the service and other Print commands, then try again.";
@@ -124,54 +149,57 @@ pub fn run(flags: &Flags, data: &Path, config: &Path, explicit_data: bool) -> Re
         for field in &report.index.reenter {
             text.push_str(&format!("Enter again: {}\n", crate::terminal_line(field)));
         }
+        if matches!(flags.command, Command::Restore { .. }) {
+            text.push_str("Jobs printed after this backup was made are listed as waiting again, so check the queue before starting anything; nothing starts by itself.\n");
+        }
         text
     };
     writeln!(std::io::stdout().lock(), "{text}").map_err(|_| IO.to_owned())
 }
 
-fn read(path: &Path) -> Result<Vec<u8>> {
-    read_capped(path, MAX_FILE)
-}
 fn read_capped(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| IO)?;
-    if !meta.is_file() || meta.len() > limit {
+    if !meta.is_file() {
         return Err("A backup input is a link, special file, or exceeds its size limit. Stop Print and use a manual backup.".into());
+    }
+    if meta.len() > limit {
+        return Err(format!("Cannot back up {}: the config size limit is {limit} bytes. Check the config file, then try again.", crate::terminal_line(&path.file_name().unwrap_or_default().to_string_lossy())));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .map_err(|_| IO)?
-        .take(limit + 1)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| IO)?;
     if bytes.len() as u64 > limit {
-        return Err(INVALID.into());
+        return Err(format!("Cannot back up {}: the config size limit is {limit} bytes. Check the config file, then try again.", crate::terminal_line(&path.file_name().unwrap_or_default().to_string_lossy())));
     }
     Ok(bytes)
 }
 
-// Skip only files the persistence code identifies as locks or replacement scratch.
+// Transients are skipped before opening them, including locks held on Windows.
 fn transient(name: &str) -> bool {
-    let cli = name.starts_with("simulation-");
-    let stop = name.starts_with("stop-");
-    name == "serve.lock"
-        || name == "history.lock"
-        || (cli && name.ends_with(".lock"))
-        || (name.ends_with(".new")
-            && (cli
-                || stop
-                || matches!(
-                    name,
-                    "jobs.new"
-                        | "saved.new"
-                        | "queue.new"
-                        | "safety.new"
-                        | "confirmations.new"
-                        | "history.new"
-                        | "history-pending.new"
-                        | "history-pending.damaged.new"
-                        | "notify.new"
-                )))
+    name.ends_with(".lock") || name.ends_with(".new")
 }
+
+// Exact names and prefix/suffix patterns share one table. A new state file needs one row.
+const STATE_NAMES: &[(&str, &str)] = &[
+    ("jobs.json", ""),
+    ("saved.json", ""),
+    ("queue.json", ""),
+    ("safety.json", ""),
+    ("confirmations.json", ""),
+    ("history.jsonl", ""),
+    ("history-pending.json", ""),
+    ("history-pending.damaged.json", ""),
+    ("notify.json", ""),
+    ("results.jsonl", ""),
+    ("result-context.jsonl", ""),
+    ("care.json", ""),
+    ("inbox-", ".json"),
+    ("simulation-", ".json"),
+    ("stop-", ".json"),
+];
 fn kind(name: &str) -> &'static str {
     if name.contains('/') {
         if name
@@ -183,20 +211,13 @@ fn kind(name: &str) -> &'static str {
         } else {
             "unrecognized"
         }
-    } else if matches!(
-        name,
-        "jobs.json"
-            | "saved.json"
-            | "queue.json"
-            | "safety.json"
-            | "confirmations.json"
-            | "history.jsonl"
-            | "history-pending.json"
-            | "history-pending.damaged.json"
-            | "notify.json"
-    ) || ((name.starts_with("simulation-") || name.starts_with("stop-"))
-        && name.ends_with(".json"))
-    {
+    } else if STATE_NAMES.iter().any(|(prefix, suffix)| {
+        if suffix.is_empty() {
+            name == *prefix
+        } else {
+            name.starts_with(prefix) && name.ends_with(suffix)
+        }
+    }) {
         "state"
     } else {
         "unrecognized"
@@ -210,37 +231,50 @@ struct Stamp {
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
 }
-fn walk(root: &Path, excluded: Option<&str>) -> Result<std::collections::BTreeMap<String, Stamp>> {
+fn walk(
+    root: &Path,
+    excluded: Option<&str>,
+    limits: Limits,
+) -> Result<std::collections::BTreeMap<String, Stamp>> {
     let mut result = std::collections::BTreeMap::new();
     let mut pending = vec![(root.to_owned(), String::new(), 0)];
     let mut seen = 0usize;
     let mut total = 0u64;
     while let Some((dir, prefix, depth)) = pending.pop() {
         if depth > 16 {
-            return Err(INVALID.into());
+            return Err("Cannot back up a folder deeper than 16 levels. Move it out of the data folder, then try again.".into());
         }
         for item in std::fs::read_dir(&dir).map_err(|_| IO)? {
+            let item = item.map_err(|_| IO)?;
+            let leaf = item.file_name().into_string().map_err(|_| {
+                "Cannot back up a file whose name is not UTF-8. Rename it, then try again."
+            })?;
+            let name = format!("{prefix}{leaf}");
             seen += 1;
             if seen > MAX_FILES {
-                return Err(INVALID.into());
+                return Err(format!("Cannot back up {}: the file and folder count exceeds 32768. Move files out of the data folder, then try again.", crate::terminal_line(&name)));
             }
-            let item = item.map_err(|_| IO)?;
-            let leaf = item.file_name().into_string().map_err(|_| INVALID)?;
-            if prefix.is_empty() && transient(&leaf) {
+            if (prefix.is_empty() && transient(&leaf)) || excluded == Some(name.as_str()) {
                 continue;
             }
-            let name = format!("{prefix}{leaf}");
-            if excluded == Some(name.as_str()) {
-                continue;
-            }
-            container::name(&name)?;
+            container::name(&name).map_err(|_| format!("Cannot back up {}: the name or path exceeds the portable path limits. Rename it or move it out of the data folder, then try again.", crate::terminal_line(&name)))?;
             let meta = item.path().symlink_metadata().map_err(|_| IO)?;
             if meta.is_dir() {
                 pending.push((item.path(), format!("{name}/"), depth + 1));
             } else if meta.is_file() {
-                total = total.checked_add(meta.len()).ok_or(INVALID)?;
-                if meta.len() > MAX_FILE || total > MAX_TOTAL {
-                    return Err(INVALID.into());
+                total = total
+                    .checked_add(meta.len())
+                    .ok_or_else(|| limit_error(&name, "total payload", limits.total))?;
+                if meta.len() > limits.file {
+                    return Err(limit_error(&name, "per-file", limits.file));
+                }
+                if total > limits.total {
+                    return Err(limit_error(&name, "total payload", limits.total));
+                }
+                if let Some(cap) = container::interpreted_limit(&name) {
+                    if meta.len() > cap {
+                        return Err(format!("Cannot back up {}: the interpreted state limit is {cap} bytes. Stop Print and check this state file, then try again.", crate::terminal_line(&name)));
+                    }
                 }
                 #[cfg(unix)]
                 use std::os::unix::fs::MetadataExt as _;
@@ -262,13 +296,43 @@ fn walk(root: &Path, excluded: Option<&str>) -> Result<std::collections::BTreeMa
 }
 
 pub fn create(data: &Path, target: &Path, config: Option<&Path>) -> Result<Report> {
-    create_selected(data, target, config, config.is_some())
+    create_with_storage(data, target, config, &crate::StorageConfig::default())
+}
+/// Create a backup using the service's upload and data limits, within read ceilings.
+pub fn create_with_storage(
+    data: &Path,
+    target: &Path,
+    config: Option<&Path>,
+    storage: &crate::StorageConfig,
+) -> Result<Report> {
+    create_limited(
+        data,
+        target,
+        config,
+        config.is_some(),
+        Limits::storage(storage),
+    )
 }
 fn create_selected(
     data: &Path,
     target: &Path,
     config: Option<&Path>,
     with_config: bool,
+) -> Result<Report> {
+    create_limited(
+        data,
+        target,
+        config,
+        with_config,
+        Limits::storage(&crate::StorageConfig::default()),
+    )
+}
+fn create_limited(
+    data: &Path,
+    target: &Path,
+    config: Option<&Path>,
+    with_config: bool,
+    limits: Limits,
 ) -> Result<Report> {
     let root = std::fs::canonicalize(data).map_err(|_| IO)?;
     let excluded = config
@@ -304,6 +368,7 @@ fn create_selected(
             configuration.as_deref(),
             &reenter,
             excluded.as_deref(),
+            limits,
         ) {
             Err(error) if error == CHANGED || error == INCOMPLETE => refusal = error,
             result => return result,
@@ -317,8 +382,9 @@ fn create_once(
     configuration: Option<&[u8]>,
     reenter: &[String],
     excluded: Option<&str>,
+    limits: Limits,
 ) -> Result<Report> {
-    let before = snapshot(root, excluded)?;
+    let before = snapshot(root, excluded, limits)?;
     if configuration.is_some() && before.contains_key(CONFIG) {
         return Err(
             "Move backup-config.toml out of the data folder before using --with-config.".into(),
@@ -332,12 +398,20 @@ fn create_once(
         files: Vec::new(),
         reenter: reenter.to_vec(),
     };
-    for name in before.keys() {
-        let bytes = read(&root.join(name)).map_err(|_| CHANGED)?;
+    for (name, stamp) in &before {
+        let mut source = container::source(&root.join(name))?;
+        let (size, hash) = crate::safety::hash_stream(
+            (&mut source).take(stamp.size.saturating_add(1)),
+            std::io::sink(),
+        )
+        .map_err(|_| CHANGED)?;
+        if size != stamp.size {
+            return Err(CHANGED.into());
+        }
         index.files.push(Entry {
             name: name.clone(),
-            size: bytes.len() as u64,
-            hash: crate::safety::hash(&bytes),
+            size,
+            hash,
             kind: kind(name).into(),
         });
     }
@@ -349,10 +423,25 @@ fn create_once(
             kind: "configuration".into(),
         });
     }
-    if before != snapshot(root, excluded)? {
+    if before != snapshot(root, excluded, limits)? {
         return Err(CHANGED.into());
     }
-    container::validate_index(&index)?;
+    let mut total = 0u64;
+    for entry in &index.files {
+        if entry.size > limits.file {
+            return Err(limit_error(&entry.name, "per-file", limits.file));
+        }
+        total = total
+            .checked_add(entry.size)
+            .ok_or_else(|| limit_error(&entry.name, "total payload", limits.total))?;
+        if total > limits.total {
+            return Err(limit_error(&entry.name, "total payload", limits.total));
+        }
+    }
+    container::validate_index(&index).map_err(|_| "Cannot back up the file index: its names, file count, or metadata exceed the portable backup limits. Move files out of the data folder, then try again.")?;
+    if serde_json::to_vec(&index).map_err(|_| IO)?.len() as u64 > MAX_INDEX {
+        return Err("Cannot back up the file index: the index limit is 16777216 bytes. Move files out of the data folder, then try again.".into());
+    }
     let mut scratch = restore::Scratch::file(target)?;
     let mut file = scratch.open()?;
     container::header(&mut file, &index)?;
@@ -360,18 +449,24 @@ fn create_once(
     let mut references = references::References::default();
     for entry in &index.files {
         let bytes = if entry.kind == "configuration" {
-            configuration.ok_or(INVALID)?.to_vec()
+            container::copy(entry, &mut configuration.ok_or(INVALID)?, &mut file)?
         } else {
-            read(&root.join(&entry.name)).map_err(|_| CHANGED)?
+            let mut source = container::source(&root.join(&entry.name))?;
+            container::copy(entry, &mut source, &mut file).map_err(|error| {
+                if error == INVALID {
+                    CHANGED.into()
+                } else {
+                    error
+                }
+            })?
         };
-        container::verify(entry, &bytes).map_err(|_| CHANGED)?;
-        container::summarize(entry, &bytes, &mut contents)?;
-        references.read(entry, &bytes)?;
-        file.write_all(&bytes).map_err(|_| IO)?;
+        container::summarize(entry, &bytes, &mut contents)
+            .and_then(|()| references.read(entry, &bytes))
+            .map_err(|_| format!("Cannot back up {}: the saved state is invalid or exceeds its interpretation limits. Stop Print and check this state file, then try again.", crate::terminal_line(&entry.name)))?;
     }
     file.sync_all().map_err(|_| IO)?;
     drop(file);
-    if before != snapshot(root, excluded)? {
+    if before != snapshot(root, excluded, limits)? {
         return Err(CHANGED.into());
     }
     references.finish(&index)?;
@@ -382,7 +477,9 @@ fn create_once(
 pub fn check(file: &Path) -> Result<Report> {
     let mut file = container::open(file)?;
     let index = container::index(&mut file)?;
-    let contents = container::payloads(&mut file, &index, |_, _| Ok(()))?;
+    let contents = container::payloads(&mut file, &index, |entry, reader| {
+        container::copy(entry, reader, &mut std::io::sink())
+    })?;
     Ok(Report { index, contents })
 }
 pub fn restore(file: &Path, data: &Path) -> Result<Report> {
@@ -392,6 +489,7 @@ pub fn restore(file: &Path, data: &Path) -> Result<Report> {
 fn snapshot(
     root: &Path,
     excluded: Option<&str>,
+    limits: Limits,
 ) -> Result<std::collections::BTreeMap<String, Stamp>> {
-    walk(root, excluded).map_err(|error| if error == IO { CHANGED.into() } else { error })
+    walk(root, excluded, limits).map_err(|error| if error == IO { CHANGED.into() } else { error })
 }

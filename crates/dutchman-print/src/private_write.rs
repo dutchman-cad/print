@@ -22,6 +22,22 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Create a private file relative to a pinned restore directory, without following links.
+/// The caller owns the private staging tree and removes it on failure.
+#[cfg(unix)]
+pub(crate) fn create_at(parent: &std::fs::File, name: &str) -> io::Result<std::fs::File> {
+    use rustix::fs::{openat, Mode, OFlags};
+    watch();
+    openat(
+        parent,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map(std::fs::File::from)
+    .map_err(io::Error::from)
+}
+
 /// A new private file, removed again when dropped unless kept or renamed.
 pub(crate) struct Pending {
     path: PathBuf,

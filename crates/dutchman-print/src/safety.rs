@@ -147,10 +147,33 @@ pub async fn file_bytes(path: &Path) -> Result<Bytes, Error> {
     Ok(bytes.into())
 }
 pub fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hash_text(&Sha256::digest(bytes))
+}
+fn hash_text(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+/// Copy and hash bounded input without retaining its contents in memory.
+/// The caller must cap the reader before passing untrusted input.
+pub(crate) fn hash_stream(
+    mut reader: impl std::io::Read,
+    mut writer: impl std::io::Write,
+) -> std::io::Result<(u64, String)> {
+    let mut buffer = [0u8; 64 << 10];
+    let mut hash = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let chunk = buffer.get(..count).ok_or(std::io::ErrorKind::InvalidData)?;
+        size = size
+            .checked_add(count as u64)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        hash.update(chunk);
+        writer.write_all(chunk)?;
+    }
+    Ok((size, hash_text(&hash.finalize())))
 }
 /// A saved file that is only slow to read is not damaged, so this names the disk and no backup.
 pub(crate) const SLOW_READ: &str =

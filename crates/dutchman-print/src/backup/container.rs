@@ -51,6 +51,7 @@ pub(super) fn validate_index(index: &Index) -> Result<()> {
         let folded = entry.name.to_lowercase();
         if !names.insert(folded)
             || entry.size > MAX_FILE
+            || interpreted_limit(&entry.name).is_some_and(|cap| entry.size > cap)
             || entry.hash.len() != 64
             || !entry.hash.bytes().all(|c| c.is_ascii_hexdigit())
             || !matches!(
@@ -129,29 +130,82 @@ pub(super) fn index(reader: &mut impl Read) -> Result<Index> {
     validate_index(&index)?;
     Ok(index)
 }
-pub(super) fn verify(entry: &Entry, bytes: &[u8]) -> Result<()> {
-    if bytes.len() as u64 != entry.size || crate::safety::hash(bytes) != entry.hash {
-        return Err(INVALID.into());
+// Only these records are interpreted for cross-file checks, summaries, or relocation.
+// All other state and print files are opaque streams, even if labeled as state.
+pub(super) fn interpreted_limit(name: &str) -> Option<u64> {
+    if name == "history.jsonl" {
+        Some(MAX_HISTORY)
+    } else if matches!(
+        name,
+        "jobs.json" | "queue.json" | "saved.json" | "safety.json"
+    ) || (name.starts_with("simulation-")
+        && (name.ends_with(".safety.json") || name.ends_with(".printers.json")))
+    {
+        Some(MAX_JSON)
+    } else {
+        None
     }
-    Ok(())
 }
+
+pub(super) fn source(path: &Path) -> Result<std::fs::File> {
+    if !path.symlink_metadata().map_err(|_| CHANGED)?.is_file() {
+        return Err(CHANGED.into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let file = options.open(path).map_err(|_| CHANGED)?;
+    if !file.metadata().map_err(|_| CHANGED)?.is_file() {
+        return Err(CHANGED.into());
+    }
+    Ok(file)
+}
+
+pub(super) fn copy(
+    entry: &Entry,
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+) -> Result<Vec<u8>> {
+    if let Some(cap) = interpreted_limit(&entry.name) {
+        if entry.size > cap {
+            return Err(INVALID.into());
+        }
+        let mut bytes = Vec::new();
+        reader
+            .take(entry.size)
+            .read_to_end(&mut bytes)
+            .map_err(|_| INVALID)?;
+        if bytes.len() as u64 != entry.size || crate::safety::hash(&bytes) != entry.hash {
+            return Err(INVALID.into());
+        }
+        writer.write_all(&bytes).map_err(|_| IO)?;
+        Ok(bytes)
+    } else {
+        let (size, hash) =
+            crate::safety::hash_stream(reader.take(entry.size), writer).map_err(|_| IO)?;
+        if size != entry.size || hash != entry.hash {
+            return Err(INVALID.into());
+        }
+        Ok(Vec::new())
+    }
+}
+
 pub(super) fn payloads(
     reader: &mut impl Read,
     index: &Index,
-    mut use_file: impl FnMut(&Entry, &[u8]) -> Result<()>,
+    mut use_file: impl FnMut(&Entry, &mut dyn Read) -> Result<Vec<u8>>,
 ) -> Result<Contents> {
     let mut contents = Contents::default();
     let mut references = references::References::default();
     for entry in &index.files {
-        let mut bytes = Vec::new();
-        (&mut *reader)
-            .take(entry.size)
-            .read_to_end(&mut bytes)
-            .map_err(|_| INVALID)?;
-        verify(entry, &bytes)?;
+        let bytes = use_file(entry, reader)?;
         summarize(entry, &bytes, &mut contents)?;
         references.read(entry, &bytes)?;
-        use_file(entry, &bytes)?;
     }
     let mut extra = [0];
     if reader.read(&mut extra).map_err(|_| INVALID)? != 0 {
@@ -208,7 +262,7 @@ pub(super) fn summarize(entry: &Entry, bytes: &[u8], contents: &mut Contents) ->
 // Bound JSON object allocation as well as its byte count. Most archive payloads are opaque
 // designs; only records that must be interpreted get parsed. Serde also caps nesting.
 pub(super) fn json_limits(bytes: &[u8]) -> Result<()> {
-    if bytes.len() > 16 << 20 {
+    if bytes.len() as u64 > MAX_JSON {
         return Err(INVALID.into());
     }
     let (mut quoted, mut escaped, mut tokens, mut string_bytes) = (false, false, 0usize, 0usize);
@@ -232,7 +286,7 @@ pub(super) fn json_limits(bytes: &[u8]) -> Result<()> {
         } else if b"{}[],:".contains(byte) {
             tokens += 1;
         }
-        if tokens > 100_000 {
+        if tokens > 1_000_000 {
             return Err(INVALID.into());
         }
     }

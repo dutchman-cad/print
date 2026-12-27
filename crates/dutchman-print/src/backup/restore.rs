@@ -4,7 +4,6 @@ use std::io::{Seek as _, SeekFrom, Write as _};
 // Every artifact is owned by this operation and removed on all error paths.
 pub(super) struct Scratch {
     path: PathBuf,
-    directory: bool,
     pending: Option<crate::private_write::Pending>,
 }
 impl Scratch {
@@ -20,7 +19,6 @@ impl Scratch {
         let pending = crate::private_write::Pending::create(&path, "").map_err(|_| IO)?;
         Ok(Self {
             path,
-            directory: false,
             pending: Some(pending),
         })
     }
@@ -42,43 +40,26 @@ impl Scratch {
             { std::fs::hard_link(source, target) }
         }).map_err(|_| "Cannot publish the backup without replacing a file. Choose a new name on a filesystem that supports atomic publication.".into())
     }
-
-    fn directory(target: &Path) -> Result<Self> {
-        let path = Self::path(target)?;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
-        }
-        builder.create(&path).map_err(|_| IO)?;
-        Ok(Self {
-            path,
-            directory: true,
-            pending: None,
-        })
-    }
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if self.directory {
-            let _ = std::fs::remove_dir_all(&self.path);
-        } else {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        let _ = std::fs::remove_file(&self.path);
     }
 }
-fn empty(target: &Path) -> Result<()> {
-    // Check all existing ancestors; never follow a supplied link into another folder.
-    let full = std::path::absolute(target).map_err(|_| IO)?;
-    for ancestor in full.ancestors() {
-        match ancestor.symlink_metadata() {
-            Ok(meta) if !meta.is_dir() => return Err("Restore needs a new or empty folder without links in its path. Choose another --data-dir.".into()),
-            Ok(_) => {},
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-            Err(_) => return Err(IO.into()),
+#[cfg(not(unix))]
+pub(super) fn empty(target: &Path) -> Result<()> {
+    #[cfg(windows)]
+    if let Ok(meta) = target.symlink_metadata() {
+        use std::os::windows::fs::MetadataExt as _;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("Restore needs a new or empty folder whose final name is not a link. Choose another --data-dir.".into());
         }
+    }
+    match target.symlink_metadata() {
+        Ok(meta) if !meta.is_dir() => return Err("Restore needs a new or empty folder whose final name is not a link. Choose another --data-dir.".into()),
+        Ok(_) => {},
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(IO.into()),
     }
     match std::fs::read_dir(target) {
         Ok(mut entries) => match entries.next() {
@@ -86,51 +67,37 @@ fn empty(target: &Path) -> Result<()> {
             Some(Err(_)) => Err(IO.into()),
             None => Ok(()),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(IO.into()),
     }
 }
 pub(super) fn restore(source: &Path, target: &Path) -> Result<Report> {
-    empty(target)?;
+    // Resolve supplied parent aliases once, then pin that directory for all writes and
+    // publication. A later replacement of an alias cannot redirect the operation.
+    let mut destination = destination::Destination::resolve(target)?;
+    destination.empty()?;
     let mut source = container::open(source)?;
     let index = container::index(&mut source)?;
     let offset = source.stream_position().map_err(|_| IO)?;
     // Verify the entire container before creating a directory or writing a byte.
-    let contents = container::payloads(&mut source, &index, |_, _| Ok(()))?;
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let parent = std::fs::canonicalize(parent)
-        .map_err(|_| "Create the parent folder first, then restore again.")?;
-    let target = parent.join(target.file_name().ok_or(INVALID)?);
-    let scratch = Scratch::directory(&target)?;
+    let contents = container::payloads(&mut source, &index, |entry, reader| {
+        container::copy(entry, reader, &mut std::io::sink())
+    })?;
+    destination.stage()?;
     source.seek(SeekFrom::Start(offset)).map_err(|_| IO)?;
-    container::payloads(&mut source, &index, |entry, bytes| {
-        let bytes = relocate(entry, bytes, &index.source_data_dir, &target)?;
-        let path = scratch.path.join(&entry.name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| IO)?;
-        }
-        crate::private_write::Pending::create(&path, "")
-            .map_err(|_| IO)?
-            .keep();
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map_err(|_| IO)?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|_| IO.to_owned())
+    container::payloads(&mut source, &index, |entry, reader| {
+        let mut file = destination.file(&entry.name)?;
+        let bytes = if container::interpreted_limit(&entry.name).is_some() {
+            let bytes = container::copy(entry, reader, &mut std::io::sink())?;
+            let relocated = relocate(entry, &bytes, &index.source_data_dir, destination.target())?;
+            file.write_all(&relocated).map_err(|_| IO)?;
+            bytes
+        } else {
+            container::copy(entry, reader, &mut file)?
+        };
+        file.sync_all().map_err(|_| IO)?;
+        Ok(bytes)
     })?;
-    empty(&target)?;
-    #[cfg(windows)]
-    if target.exists() {
-        std::fs::remove_dir(&target).map_err(|_| IO)?;
-    }
-    std::fs::rename(&scratch.path, &target).map_err(|_| {
-        "Cannot put the restored folder in place. Choose a new or empty --data-dir and try again."
-    })?;
+    destination.publish()?;
     Ok(Report { index, contents })
 }
 

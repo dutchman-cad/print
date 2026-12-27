@@ -238,3 +238,21 @@ fn tempdir() -> tempfile::TempDir {
     std::fs::create_dir_all(&root).unwrap();
     tempfile::tempdir_in(std::fs::canonicalize(root).unwrap()).unwrap()
 }
+
+#[test]
+fn backup_restore_cli_explains_that_later_prints_are_waiting_again() {
+    let dir = tempdir();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let archive = dir.path().join("backup");
+    backup::create(&data, &archive, None).unwrap();
+    let new = tempdir();
+    let output = cli(new.path(), &["backup", "restore", archive.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("Jobs printed after this backup was made are listed as waiting again, so check the queue before starting anything; nothing starts by itself."));
+}

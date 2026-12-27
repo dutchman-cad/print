@@ -2186,8 +2186,10 @@ dutchman-print backup check farm.print-backup --json
 confirmation records, Stop receipts, and staged print files, including the files queued jobs
 still need. The active config is excluded from the data copy even when stored inside that folder.
 It includes other regular files too and labels unfamiliar files `unrecognized`
-in the index and check output. It omits operating-system lock files and Print's atomic
-replacement scratch files. It reads the folder without taking printer-action or save locks,
+in the index and check output. Result logs (`results.jsonl` and `result-context.jsonl`),
+folder records (`inbox-*.json`), and `care.json` are recognized state files when present.
+It omits every top-level file ending in `.lock` or `.new`, without opening it;
+files with those endings inside job folders are kept. It reads the folder without taking printer-action or save locks,
 checks that every file and the file list stayed unchanged, and retries up to three times.
 If the folder keeps changing, stop the service and let other Print commands finish, then
 try again. Stopping the service does not stop a running print on the printer.
@@ -2217,10 +2219,20 @@ not include service-manager settings or a password supplied through the environm
 if kept in a separate `serve.env` or plist). Copy those separately and keep them private.
 A restored config's paths to external files still need review.
 
-Limits are 8,192 files and folders, 16 path components, 64 MiB per file, 1 GiB total payload,
-and a 4 MiB index. Interpreted JSON records are limited to 16 MiB, 100,000 structural
-tokens and 1 MiB per string to bound memory. Links, special files, and names that cannot be restored portably are
-refused. A backup is written privately beside the destination, then published atomically
+Creation uses Print's storage limits: by default, 200 MiB per file and 10 GiB total
+payload. The standalone command uses these defaults; integrations can supply their
+configured storage limits when creating a backup.
+Checking and restoring use fixed ceilings of 64 GiB per file and 1 TiB total payload;
+creation also respects those ceilings so its backups can be read back. Print copies and
+hashes print files and other uninterpreted files with a fixed 64 KiB buffer, rather than
+loading a file into memory. A creation refusal names the input and the limit; move files
+you no longer need out of the data folder before trying again.
+
+Other limits are 32,768 files and folders, 16 path components, 512 bytes per relative name,
+and a 16 MiB index. Interpreted JSON records are limited to 16 MiB, 1,000,000 structural
+tokens and 1 MiB per string to bound memory. History is limited to 10,000 records,
+3,072 bytes per line, and 30,730,000 bytes in total. Links, special files, and names that
+cannot be restored portably are refused. A backup is written privately beside the destination, then published atomically
 without replacing an existing file. Linux uses a no-replace rename; other systems require hard links for publication.
 On Unix its mode is 600. No compression or new dependencies are used.
 
@@ -2250,7 +2262,10 @@ Keep both kinds of backup where only you can read them.
 
    Restore verifies the entire backup before writing any files, then builds the restored
    folder privately beside its destination. Failure leaves no half-restored data folder.
-   Parent folders must already exist. Saved paths inside the old data folder move to the new
+   Parent folders must already exist; links in parent paths are resolved first, so normal
+   folders under `/var` or `/home` and your own folder aliases work. The final destination
+   itself must not be a link. Creation and publication stay in that resolved parent even
+   if an alias changes during restore. Saved paths inside the old data folder move to the new
    folder. External file paths and CLI state names tied to a config path do not move; with a
    different config path, CLI commands can show an empty job list. Prepare a job again if needed.
 4. If included, review `backup-config.toml` in the restored folder, enter the listed settings
@@ -2258,6 +2273,8 @@ Keep both kinds of backup where only you can read them.
    config. Correct paths, then start Print using the restored data folder.
 5. Read each printer's status. Look at each bed, then confirm that it is clear.
 
+After restore, Print says: "Jobs printed after this backup was made are listed as waiting
+again, so check the queue before starting anything; nothing starts by itself."
 A restore counts as a restart: Print never sends Start again by itself. Bed acknowledgements
 are gone. A queue entry whose Start might have been sent retains its attempt mark and needs
 reconciliation. Pending Stop confirmations are not sent again, and old confirmations no

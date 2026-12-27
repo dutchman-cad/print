@@ -146,8 +146,17 @@ fn backup_rejects_links_in_source_and_restore_destination() {
     archive(&file, &[("file", b"x")]);
     let alias = dir.path().join("alias");
     symlink(dir.path(), &alias).unwrap();
-    assert!(restore(&file, &alias.join("outside")).is_err());
-    assert!(!dir.path().join("outside").exists());
+    restore(&file, &alias.join("outside")).unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join("outside/file")).unwrap(),
+        b"x"
+    );
+    let target_link = dir.path().join("target-link");
+    symlink(dir.path().join("outside"), &target_link).unwrap();
+    assert!(restore(&file, &target_link).is_err());
+    let missing_link = dir.path().join("missing-link");
+    symlink(dir.path().join("missing"), &missing_link).unwrap();
+    assert!(restore(&file, &missing_link).is_err());
 }
 #[test]
 fn backup_redacts_all_credentials_and_url_keys() {
@@ -232,7 +241,15 @@ fn backup_never_copies_the_active_config_from_inside_data() {
 
 #[test]
 fn backup_bounds_json_allocations_and_ignores_unknown_index_fields() {
-    assert!(container::json_limits(&b"[0,".repeat(100_000)).is_err());
+    assert!(container::json_limits(&b"[0,".repeat(600_000)).is_err());
+    // A full job list fits: 5,000 records with 40 text fields each.
+    let record: serde_json::Map<_, _> = (0..40)
+        .map(|n| (format!("field{n}"), json!("value")))
+        .collect();
+    let jobs: serde_json::Map<_, _> = (0..5000)
+        .map(|n| (format!("job{n}"), json!(record)))
+        .collect();
+    container::json_limits(&serde_json::to_vec(&jobs).unwrap()).unwrap();
     let bytes = [b"{\"a\":\"".as_slice(), &vec![b'x'; (1 << 20) + 1], b"\"}"].concat();
     assert!(container::json_limits(&bytes).is_err());
     let dir = tempdir();
@@ -304,4 +321,235 @@ fn backup_publication_never_overwrites_a_competing_creator() {
     assert_eq!(std::fs::read(&target).unwrap(), b"another creator's backup");
     drop(pending);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn backup_streams_a_150_mib_print_file_through_create_check_and_restore() {
+    let dir = tempdir();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let job = data.join("0123456789abcdef0123456789abcdef");
+    std::fs::create_dir(&job).unwrap();
+    let mut input = std::fs::File::create(job.join("input.gcode")).unwrap();
+    // A sparse file keeps input generation quick and still exercises every payload byte.
+    input.set_len(150 << 20).unwrap();
+    input.write_all(b"; print file\n").unwrap();
+    drop(input);
+    let archive = dir.path().join("backup");
+    let created = create(&data, &archive, None).unwrap();
+    let checked = check(&archive).unwrap();
+    assert_eq!(created.index.files, checked.index.files);
+    let target = dir.path().join("restored");
+    let restored = restore(&archive, &target).unwrap();
+    assert_eq!(created.index.files, restored.index.files);
+    let output =
+        std::fs::File::open(target.join("0123456789abcdef0123456789abcdef/input.gcode")).unwrap();
+    let (size, hash) = crate::safety::hash_stream(output, std::io::sink()).unwrap();
+    assert_eq!(size, 150 << 20);
+    assert_eq!(hash, created.index.files[0].hash);
+}
+
+#[test]
+fn backup_uses_storage_limits_and_names_the_input_when_creation_is_refused() {
+    let dir = tempdir();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("one.gcode"), b"12345").unwrap();
+    std::fs::write(data.join("two.gcode"), b"67890").unwrap();
+    let archive = dir.path().join("backup");
+    let mut storage = crate::StorageConfig {
+        max_upload: 4,
+        max_data: 10,
+        ..crate::StorageConfig::default()
+    };
+    let error = create_with_storage(&data, &archive, None, &storage)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains(".gcode: per-file limit is 4 bytes"),
+        "{error}"
+    );
+    assert!(!error.contains("damaged"));
+    assert!(!archive.exists());
+    storage.max_upload = 5;
+    storage.max_data = 9;
+    let error = create_with_storage(&data, &archive, None, &storage)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains(".gcode: total payload limit is 9 bytes"),
+        "{error}"
+    );
+    assert!(!archive.exists());
+    storage.max_data = 10;
+    create_with_storage(&data, &archive, None, &storage).unwrap();
+    check(&archive).unwrap();
+    restore(&archive, &dir.path().join("restored")).unwrap();
+}
+
+#[test]
+fn backup_accepts_busy_farm_sizes_but_bounds_interpreted_state_and_reader_ceilings() {
+    let dir = tempdir();
+    let file = dir.path().join("backup");
+    archive(&file, &[("print.gcode", b"x")]);
+    let mut index = check(&file).unwrap().index;
+    index.files[0].size = 150 << 20;
+    for n in 0..10 {
+        let mut entry = index.files[0].clone();
+        entry.name = format!("print-{n}.gcode");
+        index.files.push(entry);
+    }
+    container::validate_index(&index).unwrap(); // More than the old 1 GiB total cap.
+    index.files[0].size = MAX_FILE + 1;
+    assert!(container::validate_index(&index).is_err());
+    index.files[0].name = "jobs.json".into();
+    index.files[0].size = MAX_JSON + 1;
+    assert!(container::validate_index(&index).is_err());
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::File::create(data.join("jobs.json"))
+        .unwrap()
+        .set_len(MAX_JSON + 1)
+        .unwrap();
+    let error = create(&data, &dir.path().join("new-backup"), None)
+        .err()
+        .unwrap();
+    assert!(
+        error.contains("jobs.json: the interpreted state limit"),
+        "{error}"
+    );
+    index.files.truncate(1);
+    index.files[0].name = "print.gcode".into();
+    index.files[0].size = MAX_FILE;
+    for n in 0..16 {
+        let mut entry = index.files[0].clone();
+        entry.name = format!("full-{n}.gcode");
+        index.files.push(entry);
+    }
+    assert!(container::validate_index(&index).is_err());
+}
+
+#[test]
+fn backup_chunked_hash_matches_the_shared_hash_and_caps_read_requests() {
+    struct SmallReads(std::io::Cursor<Vec<u8>>);
+    impl std::io::Read for SmallReads {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            assert!(buffer.len() <= 64 << 10);
+            let count = buffer.len().min(997);
+            self.0.read(&mut buffer[..count])
+        }
+    }
+    let bytes = vec![37u8; (64 << 10) * 3 + 5];
+    let mut output = Vec::new();
+    let (size, hash) =
+        crate::safety::hash_stream(SmallReads(std::io::Cursor::new(bytes.clone())), &mut output)
+            .unwrap();
+    assert_eq!(size, bytes.len() as u64);
+    assert_eq!(hash, crate::safety::hash(&bytes));
+    assert_eq!(output, bytes);
+}
+
+#[test]
+fn backup_recognizes_later_state_and_skips_all_top_level_transients() {
+    let dir = tempdir();
+    let data = dir.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let names = [
+        "results.jsonl",
+        "result-context.jsonl",
+        "inbox-parts.json",
+        "care.json",
+    ];
+    for name in names {
+        std::fs::write(
+            data.join(name),
+            b"future state, copied without interpretation",
+        )
+        .unwrap();
+    }
+    std::fs::write(data.join("other.json"), b"unrecognized").unwrap();
+    std::fs::create_dir(data.join("files")).unwrap();
+    std::fs::write(data.join("files/keep.lock"), b"nested file").unwrap();
+    std::fs::write(data.join("files/keep.new"), b"nested scratch name").unwrap();
+    std::fs::write(data.join("future.lock"), b"locked").unwrap();
+    std::fs::write(data.join("future.new"), b"incomplete").unwrap();
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(data.join("future.lock"))
+            .unwrap()
+    };
+    let archive = dir.path().join("backup");
+    let report = create(&data, &archive, None).unwrap();
+    for name in names {
+        assert_eq!(
+            report
+                .index
+                .files
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .kind,
+            "state"
+        );
+    }
+    assert_eq!(report.index.files.len(), 7);
+    assert_eq!(
+        report
+            .index
+            .files
+            .iter()
+            .find(|e| e.name == "other.json")
+            .unwrap()
+            .kind,
+        "unrecognized"
+    );
+    let target = dir.path().join("restored");
+    restore(&archive, &target).unwrap();
+    assert!(!target.join("future.lock").exists());
+    assert!(!target.join("future.new").exists());
+    assert_eq!(
+        std::fs::read(target.join("files/keep.lock")).unwrap(),
+        b"nested file"
+    );
+    assert_eq!(
+        std::fs::read(target.join("care.json")).unwrap(),
+        b"future state, copied without interpretation"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_restore_keeps_writes_and_rename_in_the_pinned_parent() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir();
+    let original = dir.path().join("original");
+    let moved = dir.path().join("moved");
+    let other = dir.path().join("other");
+    std::fs::create_dir(&original).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&original, &alias).unwrap();
+    let mut destination = destination::Destination::resolve(&alias.join("restored")).unwrap();
+    // Replace the resolved path as well as the supplied alias before creating any files.
+    std::fs::rename(&original, &moved).unwrap();
+    symlink(&other, &original).unwrap();
+    std::fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    destination.empty().unwrap();
+    destination.stage().unwrap();
+    destination
+        .file("job/input.gcode")
+        .unwrap()
+        .write_all(b"correct folder")
+        .unwrap();
+    destination.publish().unwrap();
+    assert_eq!(
+        std::fs::read(moved.join("restored/job/input.gcode")).unwrap(),
+        b"correct folder"
+    );
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
 }
