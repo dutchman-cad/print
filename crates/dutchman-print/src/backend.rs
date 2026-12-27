@@ -229,6 +229,14 @@ pub struct Estimate {
     pub cost_filaments: Vec<crate::cost::Measurement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<crate::cost::Cost>,
+
+    /// Number of model instances on a generated plate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brim_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brim_width_source: Option<crate::plates::BrimSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -299,6 +307,18 @@ pub trait Backend: Send + Sync {
         None
     }
 
+
+    /// Local geometry settings only; never returns credentials or opens a connection.
+    fn plate_bed(&self, _printer: &str) -> Result<crate::plates::Bed, Error> {
+        Err(Error::Refused("Automatic plate placement is not supported yet by this backend. Choose another backend.".into()))
+    }
+    /// Local slicing setup only. File reads happen later, outside machine-control locks.
+    fn plate_slicer(
+        &self,
+        _printer: &str,
+    ) -> Option<(crate::slicer::Config, crate::config::Printer)> {
+        None
+    }
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
         None

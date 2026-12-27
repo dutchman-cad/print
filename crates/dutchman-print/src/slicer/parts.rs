@@ -39,7 +39,8 @@ fn not_compared_note() -> String {
 pub(super) fn placed(input: &Path) -> bool {
     super::output::open_zip(input).map_or(true, |zip| {
         zip.file_names().flatten().any(|name| {
-            name.starts_with("Cura/")
+            name == "Dutchman/plate.json"
+                || name.starts_with("Cura/")
                 || (name.starts_with("Metadata/") && name.ends_with(".config"))
         })
     })

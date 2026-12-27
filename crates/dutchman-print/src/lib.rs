@@ -62,6 +62,8 @@ pub mod notify;
 pub mod octoprint;
 mod own_names;
 pub mod plan;
+
+pub mod plates;
 pub mod printers;
 mod private_write;
 mod progress;

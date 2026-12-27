@@ -71,6 +71,11 @@ enum Command {
     Spool(spool_cli::Flags),
     /// Quote local work or sum saved finished-print costs.
     Cost(dutchman_print::cost_cli::Flags),
+
+    /// Prepare several model files on one plate without starting it.
+    Prepare(dutchman_print::plates::cli::Prepare),
+    /// Preview a plate without a slicer or printer connection.
+    Plate(dutchman_print::plates::cli::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -601,6 +606,11 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
+    if let Command::Plate(flags) = &args.command {
+        return dutchman_print::plates::cli::run_preview(flags, &config)
+            .await
+            .map_err(Into::into);
+    }
     let _save_health = dutchman_print::save_health::SaveHealth::register(&data_dir);
     if let Command::Check {
         printer,
@@ -955,6 +965,12 @@ async fn command(
             Command::Stats(_) => {},
             Command::Messages { .. } => return Ok(()),
             Command::Cost(_) => Err(dutchman_print::backend::Error::Refused("Run cost through its local entry point.".into()))?,
+
+            Command::Prepare(flags) => {
+                let job = dutchman_print::plates::cli::prepare(&flags, backend, data).await?;
+                output(&job).map_err(dutchman_print::backend::Error::Failed)?;
+            },
+            Command::Plate(_) => {},
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;

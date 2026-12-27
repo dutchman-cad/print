@@ -69,6 +69,9 @@ fn estimate() -> crate::backend::Estimate {
         filament_g: Some(0.5),
         layers: Some(1),
         note: Some("synthetic".into()),
+        parts: Some(2),
+        brim_width: Some(8.0),
+        brim_width_source: Some(crate::plates::BrimSource::Preset),
         sliced: true,
         preview: Some("preview.png".into()),
     }

@@ -4892,3 +4892,89 @@ complete selling price. Temporary quote files are cleaned up after the quote.
 dutchman-print --config config.toml cost quote bracket.stl --printer workbench --copies 3 --margin 12.5
 dutchman-print --config config.toml cost quote bracket.3mf --printer workbench --copies 3 --json
 ```
+
+## Several parts on one plate
+
+Use `prepare` to put repeated parts or several models on one plate, estimate that whole
+plate, and leave a tracked job ready for review. It never starts the printer. `plate`
+`preview` draws the same arrangement offline, without a printer connection or slicer:
+
+```sh
+dutchman-print prepare clip.stl --printer workbench --per-plate 10
+dutchman-print prepare clip.stl cap.3mf --printer workbench --per-plate 3
+dutchman-print prepare clip.stl --printer workbench --fill-plate
+dutchman-print plate preview clip.stl cap.3mf --printer workbench --output plate.svg
+```
+
+Set `build_volume = [250, 210, 220]` in that printer's config, in millimeters. Unknown
+bed size is refused with advice to set it. `build_volume_origin` is the lowest X and Y;
+for a centered rectangular bed, set negative half-width and half-depth. The volume is a
+rectangular box, not a measurement of a circular or irregular bed. Commission its usable
+rectangle before relying on placement. Optional `keep_out = [[x0,y0,x1,y1]]` excludes
+rectangles in those same bed coordinates. Use increasing finite coordinates and at most
+64 rectangles. Keep-outs apply to automatic plate placement, not to existing sliced files.
+
+`--per-plate N` repeats **each input file** N times. Three repetitions of two files give
+six parts. A file with an assembly is kept as one group; relative component positions are
+preserved. `--fill-plate` adds complete input groups until the next group cannot fit,
+up to 200 parts. Use either flag. There are at most 32 input files, 200 instances,
+64 MiB of source files together, 64 MiB of model XML per 3MF, and 600000 vertices,
+triangles, or expanded points per model. Larger or more complex models are not supported yet.
+
+Both commands accept `--spacing` (default 2 mm between brims), `--brim-width`, and
+`--margin` (default 5 mm from the bed edge). Each accepts finite values from 0 to 1000 mm.
+For several parts, leaving out `--brim-width` reserves the brim from the chosen print preset,
+including inherited settings. A width you type must be at least that known brim; a smaller
+value is refused before slicing, with both numbers and advice. A larger value reserves more
+room. Reserving space here does not change the slicer's settings.
+
+When the preset cannot be read, an inherited value is missing, or the brim is automatic,
+Print says the width is not known and asks for `--brim-width`. Check the slicer and type a
+width; `--brim-width 0` explicitly chooses no brim space when the brim is unknown. One-model
+plates keep their previous default of 0 mm. Orca presets use the same inheritance lookup
+as slicing. Prusa print INI files and vendor bundles supply literal brim widths. Cura can
+supply a literal brim line count and line width; expressions and extruder-specific adhesion
+settings are not supported yet for this lookup, so they require an explicit width.
+
+For example, two 40 mm cubes with 2 mm spacing and no bed margin fit side by side in
+82 mm with no brim. An 8 mm preset brim makes each reservation 56 mm wide: together they
+need 114 mm. They cannot fit on a 100 by 100 mm bed; the refusal names the 8 mm preset
+brim reservation. The picture and JSON answer show the same reserved width and whether it
+was typed or came from the preset.
+
+Supports, skirts,
+purge structures, tool-head clearance, and sequential-print clearance are not modeled.
+Review those in the slicer. Placement uses rows first, then bottom-left candidates and
+quarter turns around Z. It uses conservative rectangles around convex XY footprints;
+it may refuse an arrangement that a person could fit more tightly. A five-second
+processing deadline and a fixed search cap refuse unusually expensive arrangements.
+It does not split an oversized request into several plates.
+
+The private generated 3MF uses millimeters, one resource set per source model, and build
+references for copies. Every group is moved down to Z 0. STL has no unit: millimeters
+are assumed. Core 3MF units, mesh geometry, components, build transforms, object names,
+base materials, and material color groups are retained. Other extensions, textures,
+external model files, forward component references, and slicer project 3MFs with their
+own settings are not supported yet: export a plain core 3MF or STL. Already sliced
+G-code, binary G-code, and sliced 3MF cannot be multiplied or combined; use the original
+models. Preview is a top view, with the front of the bed at the bottom, showing millimeter bed
+dimensions, footprints, brim boxes, and names. It creates a new private SVG and refuses an existing output path.
+
+`prepare` returns a JSON job with `estimate.parts`, a count note, optional `estimate.brim_width`
+and `estimate.brim_width_source` (`typed` or `preset`), and the estimate for
+**the entire plate**. The simulator's estimate remains a demo based on file size; it is
+not a physical estimate of repeated geometry. Real slicers must confirm that every
+instance is present, positions are preserved, nothing is outside the bed or keep-outs,
+materials are mapped correctly, and time and filament estimates cover the whole plate.
+Generated plates bypass Print's automatic PrusaSlicer centering; missing-part checks
+remain strict. This path has not been tried with a real slicer.
+
+The API accepts the same fields on its existing job upload; send repeated multipart
+`file` fields for different models, after a plate field such as `per_plate`. See [plate preparation](print-api.md#plate-preparation).
+Queue `copies` counts parts: for a plate with ten parts, `copies: 30` queues three
+executions, each with ten parts and its own review and bed check. Omit `copies` to queue
+one complete plate. A remainder is refused; prepare a smaller plate separately. Ordinary
+single-part jobs still take 1–100 copies. A plate permits 1–100 whole executions
+(up to 20000 parts) and must target its original printer, rather than `any`: prepare it
+again for another bed. Queue copy labels show the part range; existing copy numbers
+identify the execution. Stop, Cancel, confirmation, and bed-clear rules are unchanged.

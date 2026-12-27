@@ -39,7 +39,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /api/v1/printers/{id}/camera` | No body | 200, first complete JPEG or PNG picture; 404 without camera configuration, 503 without an available picture |
 | `GET /api/v1/printers/{id}/check` | No body | 200, read-only checklist report, described below |
 | `GET /api/v1/jobs` | Optional `printer` query field | 200, [prepared jobs that wait](#list-waiting-jobs), newest first |
-| `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart, described below | 201, prepared job object |
+| `POST /api/v1/jobs` | Raw 3MF, raw STL, raw sliced G-code, or multipart; [plate preparation](#plate-preparation) accepts several model files | 201, prepared job object |
 | `GET /api/v1/jobs/{id}` | No body | 200, current job object |
 | `GET /api/v1/jobs/{id}/preview.png` | No body | 200, `image/png`, or 404 when unavailable |
 | `POST /api/v1/confirmations` | Action, printer, optional job JSON | 201, confirmation challenge |
@@ -100,7 +100,7 @@ Text G-code that is already sliced uses `Content-Type: text/x.gcode`, also with 
 Binary G-code (`.bgcode`), for PrusaLink printers, uses `Content-Type: application/x-bgcode`.
 Leave out the three profile fields: they are refused with 409.
 
-Scripts may instead send `multipart/form-data` with exactly one `file` part whose filename
+Scripts may instead send `multipart/form-data` with a `file` part whose filename
 ends in `.3mf`, `.stl`, `.gcode`, or `.bgcode`, and the following text parts. Multipart fields come from the body, not the
 query string. Long uploaded filenames are sanitized and shortened as display metadata,
 preserving the `.3mf`, `.stl`, `.gcode`, or `.bgcode` ending; stored inputs use companion-built paths. An explicit
@@ -639,6 +639,9 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filaments` | array | Optional separate filament measurements; see [Filament measurement fields](#filament-measurement-fields) |
 | `cost` | object | Optional configured preparation cost; see [Local check cost object](#local-check-cost-object) |
 | `layers` | nonnegative integer | Optional layer count |
+| `parts` | integer | Optional; 1–200 source-model instances on a generated plate; estimates are for the whole plate |
+| `brim_width` | number | Optional; resolved reservation in millimeters around each model on a generated multi-part plate, shared by packing and preview |
+| `brim_width_source` | string | Optional; `typed` for an explicit reservation, or `preset` for a known resolved preset brim; omitted when unknown |
 | `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, a 3MF whose objects start at different heights, a project with parts off the bed, any file for a printer with a `build_volume` setting, an OrcaSlicer project with several plates, and one that OrcaSlicer counts as saved by a newer version. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
@@ -1226,6 +1229,49 @@ returning an error and never send Start. Unconfirmed cleanup requires inspection
 removal in the printer's storage before preparing again.
 
 ### Not-sent message inventory
+
+Plate preparation refusals happen before backend preparation; none sends a printer command.
+
+| Plate refusal | Sending |
+|---|---|
+| Already sliced files cannot be multiplied or combined on a plate. Export the original models first. | Nothing was sent |
+| Automatic plate placement is not supported yet by this backend. Choose another backend. | Nothing was sent |
+| Cannot draw the plate. Use simpler models. | Nothing was sent |
+| Cannot prepare the plate. Use fewer or simpler models. | Nothing was sent |
+| Cannot prepare the plate. Use simpler models. | Nothing was sent |
+| Cannot read this model for plate placement. Repair it and export a plain STL or core 3MF. | Nothing was sent |
+| Cannot write the plate. Choose a new output path in a writable private folder. | Nothing was sent |
+| Choose --per-plate from 1 to 200, or --fill-plate alone. | Nothing was sent |
+| Choose 1 to 32 model files for one plate. | Nothing was sent |
+| Choose a configured printer id. | Nothing was sent |
+| Choose a copies count that is a whole multiple of the parts on this plate. Prepare a smaller plate for a remainder. | Nothing was sent |
+| Choose at most 32 model files, or exactly one sliced file for slicer upload. | Nothing was sent |
+| Models over 64 MiB are not supported yet for plate placement. Export a smaller model. | Nothing was sent |
+| No parts fit on this plate. Use a larger bed or smaller models. | Nothing was sent |
+| One plate supports at most 200 parts. Ask for fewer repetitions. | Nothing was sent |
+| Plate models with more than 600000 vertices, triangles, or expanded points are not supported yet. Export a simpler mesh. | Nothing was sent |
+| Plate packing reached its search limit. Use fewer parts or simpler keep-out areas. | Nothing was sent |
+| Plate placement of 3MF resources in other model files is not supported yet. Export a single core 3MF model. | Nothing was sent |
+| Plate placement of a project 3MF with slicer settings is not supported yet. Export a plain model 3MF or STL first. | Nothing was sent |
+| Plate placement of this 3MF extension or resource is not supported yet. Export a core 3MF with base materials or color groups, or an STL. | Nothing was sent |
+| Plate processing reached its five-second limit. Use fewer or simpler models. | Nothing was sent |
+| Plate source files over 64 MiB together are not supported yet. Use smaller models. | Nothing was sent |
+| Queue a placed plate for its original printer. Prepare it again for another bed. | Nothing was sent |
+| Set a finite rectangular build_volume before placing parts. | Nothing was sent |
+| Set fill_plate to true or false. | Nothing was sent |
+| Set keep_out to at most 64 rectangles [x0, y0, x1, y1] in mm, with increasing finite coordinates. | Nothing was sent |
+| Set per_plate to an integer from 1 to 200. | Nothing was sent |
+| Set spacing, brim width, and margin to finite millimeters from 0 to 1000. | Nothing was sent |
+| Set spacing, brim_width, and margin to millimeters. | Nothing was sent |
+| The bed size is unknown. Set build_volume = [width, depth, height] in mm for this printer before placing parts. | Nothing was sent |
+| The combined plate exceeds 64 MiB. Use simpler models. | Nothing was sent |
+| The combined plate has too many mesh elements. Use simpler models. | Nothing was sent |
+| The combined plate needs too much mesh memory. Use simpler models. | Nothing was sent |
+| The plate part count is damaged. Prepare the original models again. | Nothing was sent |
+| The requested parts do not fit on this plate with its margin, spacing, brim, and keep-out areas. Use fewer parts or a larger bed. | Nothing was sent |
+| The requested parts do not fit on this plate with the {source} brim reservation of {width} mm, margin, spacing, and keep-out areas. Use fewer parts, a larger bed, or a preset with a smaller brim. | Nothing was sent |
+| The typed brim_width of {width} mm is smaller than the preset brim of {brim} mm. Set brim_width to at least {brim} mm, or choose a preset with a smaller brim. | Nothing was sent |
+| The preset brim width is not known. Set brim_width (--brim-width) in millimeters after checking the slicer; use 0 only if you choose to reserve no brim space. | Nothing was sent |
 
 For confirmations, printer Pause/Resume/Stop/Clear, job Start/Cancel and queue
 confirmation/dispatch, `"sent": false` in the reply is the only proof that nothing was sent.
@@ -2809,3 +2855,50 @@ columns use the existing spreadsheet formula guard.
 | `cost_failed_prints` | integer | Saved surcharge part |
 | `cost_estimated` | boolean | Whether a non-successful outcome was estimated |
 | `cost_missing` | string | Missing measurements and prices, separated by semicolons |
+
+## Plate preparation
+
+The existing `POST /api/v1/jobs` route also prepares one plate from model files. No new
+route or machine action is introduced. Raw STL/3MF uploads use the query fields below;
+multipart uploads use plain text fields and repeated `file` fields (1–32 files).
+Single-file requests without plate fields keep their existing behavior. For several model
+files, send a plate field such as `per_plate` before the second file; without one, a second
+file is refused as before. The entire upload shares max_upload;
+plate processing additionally caps source files together at 64 MiB, instances at 200,
+and processing at five seconds per phase. Work runs outside printer and action locks.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `per_plate` | integer | 1–200 repetitions of each input model, default 1; not job executions |
+| `fill_plate` | boolean | Default false; add complete groups until the next group cannot fit, up to 200 parts; cannot combine with per_plate greater than 1 |
+| `spacing` | number | Millimeters between model brim rectangles, default 2 |
+| `brim_width` | number | Millimeters reserved on every side of a model; for several parts, omission uses the known resolved preset brim. A typed width must be at least the known brim. If unknown, supply a width, including 0 as an explicit decision. Does not set a slicer brim; one-model plates still default to 0 |
+| `margin` | number | Millimeters reserved inside the bed edges, default 5 |
+
+Spacing, brim width and margin must be finite numbers from 0 to 1000. Bed geometry comes
+from the selected printer's build_volume, build_volume_origin and keep_out configuration.
+Malformed geometry and unsupported files are refused before backend preparation, with
+409 and the ordinary error object. Unknown bed size says what to set. Unsupported project
+settings, external resources and sliced files give export advice. No Start is sent.
+
+A generated plate gains `estimate.parts` and a review note saying how many model instances
+it contains. Multi-part plates also report `estimate.brim_width` and `estimate.brim_width_source`
+(`typed` or `preset`); the preview, placement rectangles, fit refusal, and review note use this
+same reservation. Omitted widths use the selected job print preset, including per-job profile
+overrides and inherited values. Unreadable presets, missing inherited values, automatic brims,
+and Cura expressions are unknown and require an explicit `brim_width`. A typed value smaller
+than a known brim is refused before slicing, with both widths and advice. An explicit 0 is
+accepted when the brim is unknown. Single-model plates keep their previous behavior.
+The existing estimate seconds, filament and layers cover that entire plate;
+the simulator retains its size-based demonstration estimate. Names, base materials and
+color groups remain in the generated model. More 3MF extensions are not supported yet.
+The optional bounded `Dutchman/plate.json` marker ignores unknown JSON fields; it contains
+`parts` and optional `brim_width` and `brim_width_source`. It is read during preparation,
+never during Stop or Cancel. An unreadable marker is ignored, and a damaged model cannot prevent the service from handling controls.
+
+For these jobs, queue `copies` counts model instances, not plates. It must be a whole
+multiple of estimate.parts, with 1–100 executions; omission means one complete plate.
+Labels identify part ranges while copy.number/copy.of still identify executions. Target
+must name the original printer, not any; prepare again to place on another bed. Partial
+plates and automatic redistribution to other beds are not supported yet. Existing Start,
+Cancel, Stop, fresh confirmation and bed-clear requirements apply to each execution.

@@ -1250,6 +1250,15 @@ impl Backend for Safety {
     fn statistics_slicer(&self, printer: &str) -> Option<String> {
         self.inner.statistics_slicer(printer)
     }
+    fn plate_bed(&self, printer: &str) -> Result<crate::plates::Bed, Error> {
+        self.inner.plate_bed(printer)
+    }
+    fn plate_slicer(
+        &self,
+        printer: &str,
+    ) -> Option<(crate::slicer::Config, crate::config::Printer)> {
+        self.inner.plate_slicer(printer)
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         self.inner.queue_profile(printer)
     }
