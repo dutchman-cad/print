@@ -19,6 +19,12 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `GET /farm` | No body | The same page as `/` |
 | `GET /farm.js` | No body | 200, the farm page's script |
 | `GET /farm.css` | No body | 200, the farm page's style sheet |
+| `GET /api/v1/care` | Optional `due=true` query | 200, care task list and warning |
+| `POST /api/v1/care` | Printer, name, optional hours/days/grams and note JSON | 201, care task |
+| `POST /api/v1/care/{id}/done` | JSON object with optional `note` | 200, updated care task |
+| `DELETE /api/v1/care/{id}` | No body | 204, task removed |
+| `GET /api/v1/care/log` | Required `printer` query | 200, completion array, newest first |
+| `GET /api/v1/care/suggest` | Required `printer` query | 200, general habits and ready commands; adds nothing |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/printers` | No body | 200, array of printer objects |
@@ -256,7 +262,9 @@ cross-site check, are answered at once and the rest is not read.
 | `needs_clearing` | boolean | Optional; true when an operator must check and acknowledge the bed |
 | `needs_clearing_reason` | string | Optional plain-language reason and next step after Stop, Cancel of a started job, or service restart. Cleared after bed acknowledgement; clients must not parse its wording. The CLI printer listing displays this reason as plain text when a bed check is needed. |
 
-Unavailable optional fields are omitted. An empty fleet is `[]`.
+Unavailable optional fields are omitted. An empty fleet is `[]`. Printer lists also have
+`care_due`, an array with the names of due [care tasks](print.md#printer-care), when there are any. It is
+advice only.
 
 ### Controls
 
@@ -1124,6 +1132,22 @@ confirmation/dispatch, `"sent": false` in the reply is the only proof that nothi
 Never decide from the wording alone. Without it, never repeat Start.
 Messages are unchanged. `{name}` placeholders below are runtime substitutions.
 
+Care routes change metadata only and never send a printer command. Their refusal
+messages are included here for inventory completeness; they do not authorize a
+machine action or replace its confirmation:
+
+| Message or template | Sending |
+|---|---|
+| Choose a configured printer ID. | No printer command |
+| Cannot save printer care. Check permissions and free space in the private data folder; printer actions are unaffected. | No printer command |
+| Printer care data was damaged or too large and was put aside. Review care.damaged files in the private data folder and recreate your tasks. Older care totals are unavailable; printer actions are unaffected. | No printer command |
+| Use a printer ID, a care name of 1 to 256 bytes, and a note of at most 1024 bytes, without control characters. | No printer command |
+| Choose at least one positive care interval: hours up to 1000000, days up to 365000, or grams up to 1000000000. | No printer command |
+| Printer care is full. Remove an old task before adding one. | No printer command |
+| Use a care note of at most 1024 bytes without control characters. | No printer command |
+| Use a printer care request of at most 4096 bytes. | No printer command |
+| Use valid printer care JSON with the documented fields. | No printer command |
+
 #### Something may have been sent: check the printer
 
 These messages can come after a command or a file has already reached the printer. **Look at
@@ -1512,6 +1536,12 @@ bambu_ftps.rs e37523a1b0e3db8a47f44a360fa8ff071bd41e3dc38eff22e6183d04b931c723
 bambu_ftps.rs e6507e0ad34758d7f11d72fe6685a05dd7afd14bc4992c29edbe593dc9904d65
 bambu_ftps.rs eea3f1bdc3553d5770cae0cf382fc959c56319161ee5d79d4414035209c05ea8
 bambu_ftps.rs fec6d95dc68fcfb3e5f4324efb255287a7a256ba1fbcbb10f5f5012492ad048c
+care.rs 19bce528a69225195b10f306563c0788abcb49eb1202cbd253484e05a40ca20f
+care.rs 38bcc6b5baacc3de7f2b375a13bb9fd3b779e175062ffd69dec7041f14bc02f2
+care.rs 5a574b861c6f04d5e616efaedde90b02edc423390c85316ea39887ec0a02efc1
+care.rs 82ee222c0ece9d1fc0c144972df8bb1d445d4a53cd0b5a16527f598555a6d685
+care.rs b358a2d5868a6c2fd233fc3837479d08125e895111967560a139824708dbe2f2
+care.rs f861e0937fd68d65fa7ff3124f0c85f7a3c989a2a352fe96278fcf7ad3536ff2
 confirmation.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
 confirmation.rs 458f7ad60b0054a8038e21172dd4ed12d44f8d99850633db42e72fb381219e72
 confirmation.rs a723aaf9a565c131bcaca64bcf9481a3ec70c5ddeb428c888508d274aaa6a77f
@@ -2250,3 +2280,56 @@ controls and hidden formatting. The fallback for terminals without UTF-8 affects
 text only; JSON names and all v1 fields are unchanged.
 Local shell completion reads bounded local files only and adds no API routes.
 See [terminal watch and shell tools](print.md#terminal-watch-and-shell-tools).
+
+## Printer care
+
+Care routes use the ordinary API authentication and origin checks. POST and DELETE
+modify local metadata only, with no machine confirmation or printer connection.
+Bodies are limited to 4 KiB. `POST /api/v1/care` accepts `printer` and `name`, plus
+at least one of `hours` (positive number up to 1000000), `days` (integer 1–365000),
+or `grams` (positive number up to 1000000000); `note` is optional. Names allow
+1–256 bytes and notes 0–1024 bytes without control characters. Invalid inputs return
+400 or 409, unknown task IDs 404, and unavailable care storage 500. The printer ID
+must be configured when adding a task. Unknown JSON fields are ignored.
+
+`GET /api/v1/care` returns `{"tasks":[...],"warning":null}`; `?due=true` includes
+only due tasks. Each task entry contains the fields below. Add and done return
+the task fields without `usage`, `due`, or `detail`. Done accepts `{}` to keep
+the note, or `{"note":"Checked cold"}` to replace it. Removal leaves the
+completion log intact.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | Opaque task ID |
+| `printer`, `name` | string | Printer ID and task name |
+| `hours`, `days`, `grams` | number/integer or null | Intervals; any one reaching its limit makes the task due |
+| `last_done` | RFC 3339 string | Last completion, initially the time the task was added |
+| `note` | string | Task's most recent note |
+| `baseline` | usage object | Printer totals at last completion or creation |
+| `usage` | usage object | Totals since that task's baseline |
+| `due` | boolean | True at or beyond any configured interval |
+| `detail` | string | Known hours, estimated grams, unresolved hours, and unknown filament jobs |
+
+Usage objects contain `seconds` (known duration), `unknown_seconds` (unresolved or
+missing-duration estimate), `grams` (estimated done-job grams), and
+`unknown_grams_jobs` (count), and `unknown_duration_jobs` (count of jobs with neither a usable duration nor an estimate). Durations of done, stopped, cancelled and failed jobs
+count as known; unresolved outcomes remain separate. Unknown time never silently
+makes known hours due. Missing durations fall back to estimated time only in the
+unknown bucket. Missing estimates cannot establish hours; discarded ready-file cancellations do not count as printing. Unknown filament use,
+including partial prints, does not silently count as zero consumption. Days are
+elapsed 86400-second periods using absolute timestamps; backward clocks add no
+time or move a completion backward. See [counting limits](print.md#printer-care).
+
+The log route returns objects containing `task` (ID), `printer`, `name`, `done_at`
+(RFC 3339), and `note`. It keeps the newest 10000 completions across printers.
+Suggest returns `{"note":"General habits, not any maker's instructions. ...",
+"commands":["dutchman-print care add ..."]}` and saves nothing.
+
+Printer list JSON gains `care_due`, an array of due names (left out when none are due).
+Ready job `estimate.note` gains one advisory reminder, including in Start reviews.
+Care never refuses a print or changes machine controls. Private care storage has
+its own lock and bounded reads. A damaged or oversized store is put aside and
+its warning appears in `care list` and the service log. Stop, Cancel and history
+remain available, including if that recovery cannot write. Rotation and restart
+preserve running totals under normal storage operation; discarded damaged totals
+and records rotated away during prolonged care storage failure are unrecoverable.

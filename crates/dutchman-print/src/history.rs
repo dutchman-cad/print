@@ -105,7 +105,7 @@ fn storage_error(_: impl std::fmt::Display) -> Error {
 }
 // OS-held locks disappear when a process exits, including after a crash. Keep the
 // lock file itself: removing it would let two processes lock different inodes.
-async fn lock(root: &Path) -> Result<std::fs::File, Error> {
+pub(crate) async fn lock(root: &Path) -> Result<std::fs::File, Error> {
     let path = root.join("history.lock");
     for _ in 0..100 {
         let mut options = std::fs::OpenOptions::new();
@@ -527,6 +527,7 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
                 && r.started_at == record.started_at
         })
     {
+        crate::care::observe(root, &records, record).await;
         return Ok(());
     }
     let mut line = serde_json::to_vec(record).map_err(storage_error)?;
@@ -537,8 +538,8 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
     let path = root.join("history.jsonl");
     if records.len() >= KEEP {
         let mut bytes = Vec::new();
-        for old in records.into_iter().skip(1) {
-            serde_json::to_writer(&mut bytes, &old).map_err(storage_error)?;
+        for old in records.iter().skip(1) {
+            serde_json::to_writer(&mut bytes, old).map_err(storage_error)?;
             bytes.push(b'\n');
         }
         bytes.extend_from_slice(&line);
@@ -568,6 +569,7 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
             .await
             .map_err(storage_error)?;
     }
+    crate::care::observe(root, &records, record).await;
     Ok(())
 }
 

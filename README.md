@@ -26,6 +26,8 @@ Not released yet. Tested against simulated printers.
 
 - Watch the farm in a [read-only terminal view](docs/print.md#terminal-watch-and-shell-tools),
   with plain output for screen readers, script exit conditions, shell completions, and a manual page.
+- Track advisory [printer care](docs/farm.md#printer-care) by print hours, elapsed days,
+  or estimated filament grams, with per-printer reminders and a completion log.
 
 ## First run
 
