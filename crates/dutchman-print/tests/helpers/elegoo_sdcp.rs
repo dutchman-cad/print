@@ -188,6 +188,7 @@ impl Fake {
             cost: None,
 
             history: Default::default(),
+            access: Vec::new(),
             backend: dutchman_print::config::Backend {
                 kind: "printers".into(),
                 slice: false,

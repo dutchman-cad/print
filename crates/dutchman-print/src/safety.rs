@@ -70,12 +70,29 @@ struct Review {
 
 #[derive(Clone)]
 enum HistoryTask {
+    Attributed(Box<HistoryTask>, crate::access::audit::Actor),
     Job(Box<Job>, Option<&'static str>),
     Clear(Box<crate::history::Record>),
     /// The jobs a Stop ended, and whether the printer took it.
     Stop(Vec<String>, bool),
     Poll(bool, Vec<crate::history::Record>),
     Started(String, String),
+}
+
+impl HistoryTask {
+    fn base(&self) -> &Self {
+        if let Self::Attributed(task, _) = self {
+            task
+        } else {
+            self
+        }
+    }
+    fn attributed(self, actor: Option<crate::access::audit::Actor>) -> Self {
+        match actor {
+            Some(actor) => Self::Attributed(Box::new(self), actor),
+            None => self,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -566,7 +583,7 @@ impl Safety {
     fn retain_history(&self, task: HistoryTask) {
         // Poll snapshots can be reconstructed from the pending map. Never retain
         // their potentially large copies in the bounded retry buffer.
-        if matches!(task, HistoryTask::Poll(..)) {
+        if matches!(task.base(), HistoryTask::Poll(..)) {
             return;
         }
         // Progress comes again with the next read, and must never replace a finished print here.
@@ -577,14 +594,18 @@ impl Safety {
             return;
         }
         let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = retry.iter_mut().find(|existing| match (&task, existing) {
-            (HistoryTask::Job(job, _), HistoryTask::Job(old, _)) => job.id == old.id,
-            (HistoryTask::Started(id, _), HistoryTask::Started(old, _)) => id == old,
-            (HistoryTask::Stop(ids, sent), HistoryTask::Stop(old, old_sent)) => {
-                ids == old && sent == old_sent
-            }
-            _ => false,
-        }) {
+        if let Some(existing) =
+            retry
+                .iter_mut()
+                .find(|existing| match (task.base(), existing.base()) {
+                    (HistoryTask::Job(job, _), HistoryTask::Job(old, _)) => job.id == old.id,
+                    (HistoryTask::Started(id, _), HistoryTask::Started(old, _)) => id == old,
+                    (HistoryTask::Stop(ids, sent), HistoryTask::Stop(old, old_sent)) => {
+                        ids == old && sent == old_sent
+                    }
+                    _ => false,
+                })
+        {
             *existing = task;
             return;
         }
@@ -606,21 +627,34 @@ impl Safety {
         }
     }
     fn queue_history(&self, task: HistoryTask) {
+        let (task, actor) = match task {
+            HistoryTask::Attributed(task, actor) => (*task, Some(actor)),
+            task => (task, crate::access::audit::current()),
+        };
+        let actor = if matches!(task, HistoryTask::Poll(..)) {
+            None
+        } else {
+            actor
+        };
         if self.history_root.is_none() {
             return;
         }
         let Ok(permit) = self.history_tasks.clone().try_acquire_owned() else {
-            self.retain_history(task);
+            self.retain_history(task.attributed(actor));
             return;
         };
         let safety = self.clone();
-        tokio::spawn(async move {
+        tokio::spawn(crate::access::audit::scope(actor.clone(), async move {
             let _permit = permit;
             let retry = task.clone();
             let result: Result<(), Error> = async {
                 match task {
+                    HistoryTask::Attributed(..) => Err(Error::Failed(
+                        "Cannot record who acted. Printer actions are unaffected.".into(),
+                    )),
                     HistoryTask::Job(job, outcome) => safety.record_job(&job, outcome).await,
-                    HistoryTask::Clear(record) => {
+                    HistoryTask::Clear(mut record) => {
+                        crate::access::audit::mark(&mut record);
                         if let Some(root) = &safety.history_root {
                             safety.append_history(root, &record).await?;
                         }
@@ -645,6 +679,7 @@ impl Safety {
                         let mut records = safety.history_pending.records.lock().await;
                         if let Some(record) = records.get_mut(&id) {
                             record.started_at = Some(time);
+                            crate::access::audit::mark(record);
                             safety.checkpoint_history(&records);
                         }
                         Ok(())
@@ -657,9 +692,9 @@ impl Safety {
             .await;
             // Each failure was logged where it happened, once per change.
             if result.is_err() {
-                safety.retain_history(retry);
+                safety.retain_history(retry.attributed(actor));
             }
-        });
+        }));
     }
     /// A retried history task reads the job on every poll while its printer is away.
     async fn log_history_read(&self, id: &str, error: Option<&Error>) {
@@ -835,6 +870,7 @@ impl Safety {
                 .into();
         }
         record.statistics.reason = crate::statistics::Metadata::reason(job.detail.as_deref());
+        crate::access::audit::mark(&mut record);
         record.ended_at = crate::history::now();
         record.duration_seconds = record.started_at.as_deref().and_then(|start| {
             let start = crate::history::parse_time(start).ok()?;
@@ -1519,6 +1555,7 @@ impl Backend for Safety {
                 cost: None,
                 statistics: Default::default(),
                 progress: None,
+                who: None,
                 printer: id.into(),
                 printer_kind: self.inner.printer_kind(id).into(),
                 job_id: None,
@@ -1613,6 +1650,7 @@ impl Backend for Safety {
                         ),
                         progress: None,
                         cost: None,
+                        who: None,
                         printer: printer.into(),
                         printer_kind: self.inner.printer_kind(printer).into(),
                         job_id: Some(id.into()),
@@ -1853,6 +1891,7 @@ impl Backend for Safety {
             if let Ok(mut records) = self.history_pending.records.try_lock() {
                 if let Some(record) = records.get_mut(id) {
                     record.started_at = Some(time);
+                    crate::access::audit::mark(record);
                     self.checkpoint_history(&records);
                 }
             } else {
@@ -2687,6 +2726,7 @@ mod tests {
             statistics: Default::default(),
             progress: None,
             cost: None,
+            who: None,
             printer: printer.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.into()),
@@ -3678,6 +3718,7 @@ mod tests {
             statistics: Default::default(),
             progress: None,
             cost: None,
+            who: None,
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: None,
@@ -4871,6 +4912,7 @@ mod tests {
             statistics: Default::default(),
             progress: None,
             cost: None,
+            who: None,
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: Some("job0".into()),

@@ -78,6 +78,8 @@ enum Command {
     Plate(dutchman_print::plates::cli::Flags),
     /// Create, check, or restore a private data-folder backup.
     Backup(dutchman_print::backup::Flags),
+    /// Manage named service passwords and roles offline.
+    Access(dutchman_print::access::cli::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -466,6 +468,13 @@ async fn run(args: Args) -> Result<(), CliError> {
             .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
         return spool_cli::run(flags, &data).await;
     }
+    if let Command::Access(flags) = args.command {
+        return dutchman_print::access::cli::run(
+            flags,
+            args.config.map(Ok).unwrap_or_else(config::default_path)?,
+        )
+        .map_err(Into::into);
+    }
     if let Command::Init(flags) = args.command {
         return dutchman_print::init::run(*flags, args.config).map_err(Into::into);
     }
@@ -793,6 +802,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         let notify = notify_settings(&config, &data_dir);
         let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
         let metrics = config.server.metrics;
+        let access = dutchman_print::access::Access::load(&config, &path)?;
         let farm_page = config.server.farm_page;
         let cameras = dutchman_print::camera::Cameras::new(&config);
         let mqtt = config.mqtt.clone();
@@ -806,12 +816,14 @@ async fn run(args: Args) -> Result<(), CliError> {
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|err| format!("Cannot listen on {listen}: {err}"))?;
-        if login.is_none() && !listen.ip().is_loopback() {
+        if login.is_none() && !access.configured() && !listen.ip().is_loopback() {
             say(&format!("dutchman-print: anyone who can reach {listen} can control jobs; set DUTCHMAN_PRINT_PASSWORD to ask for a password"));
         }
-        let farm_page = farm_page_allowed(farm_page, login.is_some(), listen);
+        let farm_page =
+            farm_page_allowed(farm_page, login.is_some() || access.configured(), listen);
         let address = listener.local_addr().map_err(|err| err.to_string())?;
         let mut settings = ServerConfig {
+            access,
             login,
             public_origin,
             on_network: !listen.ip().is_loopback(),
@@ -1022,6 +1034,7 @@ async fn command(
             Command::Plate(_) => {},
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
+                if summary && filter.who.is_some() { return Err(dutchman_print::backend::Error::Refused("History --who with --summary is not supported yet. Leave out --summary.".into())); }
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;
                 backend.flush_history().await;
                 backend.poll_history(false).await?;
@@ -1207,6 +1220,7 @@ async fn command(
             | Command::Care(_)
             | Command::Camera { .. }
             | Command::Mqtt(_)
+            | Command::Access(_)
             | Command::Init(_)
             | Command::Find(_)
             | Command::Doctor(_)
@@ -1394,6 +1408,11 @@ async fn real_commands(
             return stop_without_state(cmd, config, data).await;
         }
     }
+    let access = if matches!(cmd, Command::Serve { .. }) {
+        dutchman_print::access::Access::load(&config, config_path)?
+    } else {
+        Default::default()
+    };
     let settings = config.clone();
     let slicer_upload = dutchman_print::slicer_upload::Keys::new(&config);
     let backend = if matches!(cmd, Command::Serve { .. }) {
@@ -1420,7 +1439,16 @@ async fn real_commands(
                 .ok_or("Another CLI command is using these printers. Wait for it to finish.")?,
         );
     }
-    let result = real_command(cmd, backend.clone(), &settings, data, &state, slicer_upload).await;
+    let result = real_command(
+        cmd,
+        backend.clone(),
+        &settings,
+        data,
+        &state,
+        slicer_upload,
+        access,
+    )
+    .await;
     if !serving {
         shutdown_backend(backend.as_ref()).await;
     }
@@ -1469,6 +1497,7 @@ async fn real_command(
     data: &Path,
     state: &Path,
     slicer_upload: dutchman_print::slicer_upload::Keys,
+    access: dutchman_print::access::Access,
 ) -> Result<(), CliError> {
     if let Command::Printers { json, slots } = cmd {
         if data.exists() {
@@ -1531,17 +1560,23 @@ async fn real_command(
             .ok()
             .filter(|v| !v.is_empty())
             .map(|password| (user, password));
-        if login.is_none() && !listen.ip().is_loopback() {
+        if login.is_none() && !access.configured() && !listen.ip().is_loopback() {
             say("dutchman-print: set DUTCHMAN_PRINT_PASSWORD to protect machine actions");
         }
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .map_err(|_| "Cannot listen on the selected address.")?;
         let metrics = config.server.metrics;
-        let farm_page = farm_page_allowed(config.server.farm_page, login.is_some(), listen);
+        
         let kept = dutchman_print::kept_files::Store::new(data, config.clone());
         let projects_folder = config.projects.folder.clone();
+        let farm_page = farm_page_allowed(
+            config.server.farm_page,
+            login.is_some() || access.configured(),
+            listen,
+        );
         let mut settings = ServerConfig {
+            access,
             login,
             public_origin,
             on_network: !listen.ip().is_loopback(),

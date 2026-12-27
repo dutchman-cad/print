@@ -20,6 +20,8 @@ Not released yet. Tested against simulated printers.
 | Feature | Status |
 |---|---|
 | [Filament slots](docs/print.md#filament-slots), sliced-file matching and explicit per-job mapping | Not confirmed on a real Bambu printer yet |
+- Give wall screens and helpers [view, queue, or operate access](docs/print.md#who-may-do-what),
+  optionally limited to selected printers.
 
 - Prepare and estimate jobs from 3MF or STL files with separately installed slicers, or print
   [files that are already sliced](docs/print.md#already-sliced-files).

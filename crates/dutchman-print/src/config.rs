@@ -17,6 +17,8 @@ pub struct Config {
 
     #[serde(default)]
     pub history: crate::kept_files::Config,
+    #[serde(default)]
+    pub access: Vec<crate::access::Entry>,
     pub backend: Backend,
     #[serde(default)]
     pub folders: Vec<crate::inbox::Folder>,
@@ -50,6 +52,7 @@ pub struct Projects {
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
+    pub view_may_stop: bool,
     /// Show the read-only farm page in a browser.
     pub farm_page: bool,
     /// Expose Prometheus metrics with the API access policy.
@@ -60,6 +63,7 @@ impl Default for Server {
         Self {
             farm_page: true,
             metrics: false,
+            view_may_stop: false,
         }
     }
 }
@@ -508,7 +512,7 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
                 for (key, value) in table {
                     if matches!(
                         key.as_str(),
-                        "camera_url"
+                        "password_hash" | "camera_url"
                             | "camera_user"
                             | "camera_password"
                             | "token"
@@ -717,6 +721,7 @@ impl Config {
     fn parse_text(text: &str, enrollment: Option<&str>) -> Result<Self, String> {
         // Inspect fields without exposing parser diagnostics or configured values.
         crate::cost::diagnose(text)?;
+        crate::access::diagnose(text)?;
         diagnose_printers(text)?;
         if let Ok(table) = text.parse::<toml::Table>() {
             crate::notify::diagnose(&table)?;

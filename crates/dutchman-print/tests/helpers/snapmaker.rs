@@ -129,6 +129,7 @@ pub fn config(printer: dutchman_print::config::Printer) -> dutchman_print::confi
         cost: None,
 
         history: Default::default(),
+        access: Vec::new(),
         backend: dutchman_print::config::Backend {
             kind: "printers".into(),
             slice: false,

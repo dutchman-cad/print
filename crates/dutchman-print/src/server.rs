@@ -54,6 +54,7 @@ impl Default for StorageConfig {
 }
 
 pub struct ServerConfig {
+    pub access: crate::access::Access,
     pub login: Option<(String, String)>,
     pub public_origin: Vec<String>,
     /// Whether the service listens beyond this computer.
@@ -83,6 +84,7 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
+            access: Default::default(),
             login: None,
             public_origin: Vec::new(),
             on_network: false,
@@ -532,33 +534,24 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
     let gate = slicer_upload::gate(&app.config.slicer_upload, &mut request);
     // A printer's key keeps other sites out as a password does.
     if app.config.login.is_none()
+        && !app.config.access.configured()
         && !matches!(gate, Gate::Open | Gate::Closed(..))
         && !crate::own_names::known(request.headers(), &app.config)
     {
         return (StatusCode::FORBIDDEN, crate::own_names::REFUSAL).into_response();
     }
-    let login = match gate {
+    let principal = match gate {
         Gate::Closed(status, message) => return (status, message).into_response(),
-        // A printer's key replaces the login on the two slicer routes, and nowhere else.
-        Gate::Open => None,
-        Gate::Other | Gate::Off => app.config.login.as_ref(),
-    };
-    if let Some((user, password)) = login {
-        if !hardening::credentials(request.headers()).is_some_and(|(u, p)| {
-            hardening::same(u.as_bytes(), user.as_bytes())
-                & hardening::same(p.as_bytes(), password.as_bytes())
-        }) {
-            return (
-                StatusCode::UNAUTHORIZED,
-                [(
-                    header::WWW_AUTHENTICATE,
-                    "Basic realm=\"Dutchman Print\", charset=\"UTF-8\"",
-                )],
-                "Sign in to use Dutchman Print.",
-            )
-                .into_response();
+        Gate::Open => crate::access::Principal::unrestricted(),
+        Gate::Other | Gate::Off => {
+            // Only what the login needs: a request's body can't be shared while waiting.
+            let caller = access_guard::Caller::of(&request);
+            match access_guard::login(app, caller).await {
+                Some(principal) => principal,
+                None => return access_guard::sign_in(),
+            }
         }
-    }
+    };
     if matches!(gate, Gate::Off) {
         return (
             StatusCode::NOT_FOUND,
@@ -570,7 +563,9 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
     if crate::farm_page::owns(request.uri().path()) {
         return match crate::farm_page::blocked(&app.config) {
             Some(response) => response,
-            None => next.run(request).await,
+            None => {
+                access_guard::run(app, request, next, principal, matches!(gate, Gate::Open)).await
+            }
         };
     }
     if crate::camera::is_request(&request)
@@ -598,7 +593,7 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
         None
     };
     request.extensions_mut().insert(Unreadable(unreadable));
-    next.run(request).await
+    access_guard::run(app, request, next, principal, matches!(gate, Gate::Open)).await
 }
 
 /// Loads the saved files, but gives up waiting soon enough that a slow or stuck disk, or
@@ -1206,6 +1201,9 @@ async fn create_in(
     let printer = fields
         .remove("printer")
         .ok_or_else(|| bad("Choose a printer."))?;
+    if !crate::access::visible(&printer) {
+        return Err(access_guard::hidden());
+    }
     let generated = dir.join("plate-generated.3mf");
     let placed = crate::plates::api::prepare(
         app.backend.as_ref(),
@@ -1627,6 +1625,7 @@ async fn stop(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HistoryQuery {
+    who: Option<String>,
     printer: Option<String>,
     outcome: Option<String>,
     since: Option<String>,
@@ -1650,6 +1649,7 @@ async fn history(
         Some(_) => return Err(bad("Choose a history format: json or csv.")),
     };
     let filter = crate::history::Filter {
+        who: q.who,
         printer: q.printer,
         outcome: q.outcome,
         since: q.since,
@@ -1686,6 +1686,8 @@ async fn history_summary(
 mod inbox;
 #[path = "results/routes.rs"]
 mod result_routes;
+#[path = "access/http.rs"]
+mod access_guard;
 
 #[path = "job_folders.rs"]
 mod job_folders;

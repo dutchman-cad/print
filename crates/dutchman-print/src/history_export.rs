@@ -72,6 +72,7 @@ mod tests {
             statistics: Default::default(),
             progress: None,
             cost: None,
+            who: None,
             printer: printer.into(),
             printer_kind: "simulated".into(),
             job_id: Some("job-1".into()),

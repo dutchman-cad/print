@@ -35,6 +35,7 @@ response fields. Breaking changes require a new path version such as `/api/v2`.
 | `DELETE /api/v1/spools/{id}` | No query fields | 200, spool report |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `POST /api/v1/history/{id}/again` | Optional JSON `printer`, `copies` (1–100), and `queue` (default false); 4 KiB maximum | 201, new ready job, or new queue-entry array when `queue: true`; never starts printing |
+| `GET /api/v1/history` | Optional `printer`, `outcome`, `who`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
 | `GET /api/v1/projects` | No body | 200, project summaries with per-part counts; damaged records have an error |
 | `POST /api/v1/projects` | JSON `file`, an absolute manifest path on the server | 201, project `id` and `name` |
@@ -981,6 +982,7 @@ configured cost reports may add the optional columns documented below.
 
 | Record field | Type | Meaning |
 |---|---|---|
+| `who` | array | Optional, at most four `{name, action}` objects recording the named login that started, stopped, cancelled or cleared; actions are `start`, `stop`, `cancel`, `clear`. Older records omit it. |
 | `printer` | string | Configured printer id |
 | `printer_kind` | string | Configured backend kind, or `simulated` |
 | `job_id` | string or null | Tracked job id and repeat history id; null for bed clearance |
@@ -1653,6 +1655,13 @@ reported separately and cannot be retried by changing the file or requesting a n
 | The filament slots changed since this job was prepared. Check them, then prepare and review again. | Nothing was sent |
 | This slot choice belongs to another printer. Prepare the original file for that printer and choose its slots again. | Nothing was sent |
 | The project part changed since review. Read project show, approve its current hash, and prepare a new job. | Nothing was sent |
+#### Access refusals
+
+| Message or template | Delivery |
+|---|---|
+| Nothing was sent. This login may not do that; ask the person who runs Print for access. | Nothing was sent |
+| Cannot read the access password. Use a private regular UTF-8 file containing 1 to 1024 bytes, or a supported password hash. | Nothing was sent |
+| Not found. List the resources available to this login. | Nothing was sent |
 
 #### Something may have been sent: check the printer
 
@@ -2079,6 +2088,7 @@ any previous Start. They use ordinary preparation errors, without a delivery mar
 | Use --queue to prepare several copies. | Add `queue: true` or choose one copy. |
 
 <!-- not-sent-boundaries
+access/http.rs 1678af2521503e9a2579021133d1144670ccc5f92b64198580eb6b1316aee71a
 backend.rs 200f84ed7cd594697b5a19fe67e86784c60129abe1dd82551508ab075bd32b52
 backend.rs 4b1aaee4a5a15bbf08cf29510cd88d980715f1fc4e5d62c021ee2d04ce8e2505
 backend.rs 5dd14acc96d896411b9c1957e90bc40b546f61fde86f28c175bce926d786d8e8
@@ -3524,3 +3534,36 @@ with no inferred success percentage. At most two result queries and two disk wor
 run concurrently; a reader waits up to 200 ms at each permit before returning 409.
 Preparation waits at most 500 ms for optional metadata. Stop, Cancel, history saves and
 service startup never read the results journal or wait for its locks.
+## Named access
+
+HTTP Basic may select a configured `[[access]]` entry by its name. The legacy service
+password remains unrestricted operate access. See [Who may do what](print.md#who-may-do-what).
+
+| Route family | Minimum role |
+|---|---|
+| All GET routes, including HEAD | view |
+| Job upload and preparation; queue add, remove, move | queue |
+| Job Start; queue confirmations and dispatch; Pause, Resume, Clear; settings | operate |
+| Job Cancel and printer Stop, including their confirmation requests | queue, or view with `view_may_stop` |
+| General confirmations | The role of the requested action |
+| Slicer compatibility routes | A printer's slicer key; Basic access does not replace it |
+
+The exhaustive method/path policy lives in `src/access/policy.rs`; a test compares it with
+the server's route declarations. Health GET remains public. Unknown future routes fail
+closed for restricted roles and for logins limited to some printers. Role refusals return
+HTTP 403 with an `error` that starts with "Nothing was sent." and `sent: false`; no challenge or machine action is issued. Printer restrictions apply to
+lists and aggregate history before counting or pagination, and to job/preview/queue reads,
+uploads, confirmations and mutations. An out-of-scope resource returns the same generic 404
+as an absent resource. Limited logins cannot target `any` in the queue. Their queue reasons
+are null to avoid disclosing other printers.
+
+History accepts optional `who`, an access name of at most 64 ASCII letters, digits, dots,
+underscores or hyphens. It selects records whose additive `who` array names that login.
+Each array item has `name` and `action`; existing records can omit the array. The legacy
+password is attributed to `legacy`. Local unauthenticated work has no named actor. Attribution
+uses the existing history writer and is best effort. Invalid optional attribution is ignored.
+
+Ten failed passwords in a rolling minute add one second to failed authentication replies
+from that socket address. Correct credentials bypass the delay and reset that address's
+counter, including Stop and Cancel. The address map is bounded to 4096 entries and does not
+trust forwarding headers. A successful sign-in never waits for a failure delay.

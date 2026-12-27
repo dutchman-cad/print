@@ -334,6 +334,7 @@ fn copy_config(config: &Config) -> Config {
         printers: config.printers.clone(),
         server: Default::default(),
         projects: Default::default(),
+        access: Default::default(),
     }
 }
 struct Control {
@@ -431,6 +432,7 @@ impl Control {
             slicer_upload: Default::default(),
             server: Default::default(),
             projects: Default::default(),
+            access: Default::default(),
             printers: vec![dutchman_print::config::Printer {
                 file_setup: Default::default(),
                 kind: Some("bambu".into()),
@@ -1333,6 +1335,7 @@ async fn disabled_controls_refuse_challenges_without_connecting() {
         slicer_upload: Default::default(),
         server: Default::default(),
         projects: Default::default(),
+        access: Default::default(),
         printers: vec![dutchman_print::config::Printer {
             file_setup: Default::default(),
             kind: Some("bambu".into()),

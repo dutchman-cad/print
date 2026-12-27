@@ -28,6 +28,7 @@ macro_rules! log_line {
     };
 }
 
+pub mod access;
 pub mod backend;
 pub mod backup;
 pub mod bambu;

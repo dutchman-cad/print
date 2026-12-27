@@ -213,6 +213,7 @@ async fn simulated_backend_slices_when_enabled() {
         cost: None,
 
         history: Default::default(),
+        access: Vec::new(),
         backend: dutchman_print::config::Backend {
             kind: "simulated".into(),
             slice: true,
@@ -481,6 +482,7 @@ G1 X0
         cost: None,
 
         history: Default::default(),
+        access: Vec::new(),
         backend: dutchman_print::config::Backend {
             kind: "simulated".into(),
             slice: true,
@@ -863,6 +865,7 @@ async fn stop_on_another_printer_answers_while_slicing() {
                 cost: None,
 
                 history: Default::default(),
+                access: Vec::new(),
                 backend: dutchman_print::config::Backend {
                     kind: "simulated".into(),
                     slice: true,
@@ -992,6 +995,7 @@ async fn odd_estimates_do_not_block_prepare_or_stop() {
             cost: None,
 
             history: Default::default(),
+            access: Vec::new(),
             backend: dutchman_print::config::Backend {
                 kind: "simulated".into(),
                 slice: true,

@@ -17,6 +17,12 @@ pub struct Record {
     pub progress: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<crate::cost::Cost>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::access::audit::deserialize"
+    )]
+    pub who: Option<Vec<crate::access::audit::Actor>>,
     pub printer: String,
     pub printer_kind: String,
     pub job_id: Option<String>,
@@ -34,6 +40,8 @@ pub struct Record {
 #[derive(Clone, Default, Deserialize, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
+    #[arg(long)]
+    pub who: Option<String>,
     #[arg(long)]
     pub printer: Option<String>,
     #[arg(long)]
@@ -53,6 +61,15 @@ fn outcome_code(outcome: &str) -> &str {
 
 impl Filter {
     pub fn validate(&self) -> Result<(), String> {
+        if self.who.as_ref().is_some_and(|name| {
+            name.is_empty()
+                || name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }) {
+            return Err("Use an access entry name for history --who.".into());
+        }
         if self.limit.is_some_and(|n| n == 0 || n > KEEP) {
             return Err("Use a history limit from 1 to 10000.".into());
         }
@@ -263,7 +280,13 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
         .into_iter()
         .rev()
         .filter(|r| {
-            filter.printer.as_ref().is_none_or(|p| p == &r.printer)
+            crate::access::visible(&r.printer)
+                && filter.who.as_ref().is_none_or(|name| {
+                    r.who
+                        .as_ref()
+                        .is_some_and(|actors| actors.iter().any(|actor| &actor.name == name))
+                })
+                && filter.printer.as_ref().is_none_or(|p| p == &r.printer)
                 && filter
                     .outcome
                     .as_deref()
@@ -366,6 +389,7 @@ pub struct SummaryFilter {
 impl From<SummaryFilter> for Filter {
     fn from(f: SummaryFilter) -> Self {
         Filter {
+            who: None,
             printer: f.printer,
             since: f.since,
             outcome: None,
@@ -627,6 +651,7 @@ pub(crate) mod tests {
         use axum::{body::Body, http::Request};
         use tower::ServiceExt as _;
         let filter = Filter {
+            who: None,
             printer: Some("one".into()),
             outcome: Some(outcome.into()),
             since: Some("2000-01-01T00:00:00Z".into()),
@@ -720,6 +745,7 @@ url = "http://127.0.0.1/?token=private-token"
             statistics: Default::default(),
             progress: None,
             cost: None,
+            who: None,
             printer: if id.is_multiple_of(2) { "a" } else { "b" }.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.to_string()),
@@ -1047,6 +1073,7 @@ url = "http://127.0.0.1/?token=private-token"
         let rows = query(
             root.path(),
             &Filter {
+                who: None,
                 outcome: Some("done".into()),
                 ..Default::default()
             },
@@ -1279,6 +1306,7 @@ url = "http://127.0.0.1/?token=private-token"
         let rows = query(
             root.path(),
             &Filter {
+                who: None,
                 outcome: Some("done".into()),
                 ..Default::default()
             },
@@ -1305,6 +1333,7 @@ url = "http://127.0.0.1/?token=private-token"
             query(
                 root.path(),
                 &Filter {
+                    who: None,
                     printer: Some("bench".into()),
                     outcome: Some("done".into()),
                     ..Default::default()
@@ -1329,6 +1358,7 @@ url = "http://127.0.0.1/?token=private-token"
         let rows = query(
             root.path(),
             &Filter {
+                who: None,
                 outcome: Some("unresolved_after_restart".into()),
                 ..Default::default()
             },
@@ -1359,6 +1389,7 @@ url = "http://127.0.0.1/?token=private-token"
         let rows = query(
             root.path(),
             &Filter {
+                who: None,
                 limit: Some(KEEP),
                 ..Default::default()
             },
@@ -1369,6 +1400,7 @@ url = "http://127.0.0.1/?token=private-token"
         assert_eq!(rows[0].job_id.as_deref(), Some("10000"));
         assert_eq!(rows.last().unwrap().job_id.as_deref(), Some("1"));
         let filter = Filter {
+            who: None,
             printer: Some("a".into()),
             outcome: Some("done".into()),
             since: Some("2026-10-29T20:01:00-04:00".into()),
@@ -1380,6 +1412,7 @@ url = "http://127.0.0.1/?token=private-token"
         assert!(query(
             root.path(),
             &Filter {
+                who: None,
                 since: Some("2026-10-30T00:01:01Z".into()),
                 ..filter.clone()
             }
@@ -1389,14 +1422,17 @@ url = "http://127.0.0.1/?token=private-token"
         .is_empty());
         for invalid in [
             Filter {
+                who: None,
                 limit: Some(0),
                 ..Default::default()
             },
             Filter {
+                who: None,
                 since: Some("yesterday".into()),
                 ..Default::default()
             },
             Filter {
+                who: None,
                 outcome: Some("unknown".into()),
                 ..Default::default()
             },
@@ -1529,18 +1565,22 @@ url = "http://127.0.0.1/?token=private-token"
         for filter in [
             Filter::default(),
             Filter {
+                who: None,
                 printer: Some("a".into()),
                 ..Default::default()
             },
             Filter {
+                who: None,
                 outcome: Some("done".into()),
                 ..Default::default()
             },
             Filter {
+                who: None,
                 since: Some("2026-10-03T00:00:00Z".into()),
                 ..Default::default()
             },
             Filter {
+                who: None,
                 limit: Some(1),
                 ..Default::default()
             },
@@ -1594,6 +1634,7 @@ url = "http://127.0.0.1/?token=private-token"
             let rows = query(
                 root.path(),
                 &Filter {
+                    who: None,
                     printer: printer.map(str::to_string),
                     outcome: outcome.map(str::to_string),
                     since: since.map(str::to_string),

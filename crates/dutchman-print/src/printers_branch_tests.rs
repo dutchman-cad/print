@@ -22,6 +22,7 @@ fn empty() -> Printers {
         cost: None,
 
         history: Default::default(),
+        access: Vec::new(),
         backend: crate::config::Backend {
             kind: "printers".into(),
             slice: false,

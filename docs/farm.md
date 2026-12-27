@@ -863,3 +863,15 @@ keeps the earlier answers visible. Results survive a service restart in their ow
 journal, leave the printer's history outcome and bed checks alone, and appear alongside
 the last history entries on the read-only farm page. The [result guide](print.md#judge-finished-parts)
 explains piece counts, reasons, filters, login, unknowns and damaged-file recovery.
+## Named helpers and wall screens
+
+Use [Who may do what](print.md#who-may-do-what) to give a wall screen `view` access,
+helpers `queue` access, and operators `operate` access. Limit entries to the printers
+those people may see. A queue helper can prepare work and end a print with Stop or Cancel,
+but cannot review or send Start, dispatch a queue entry, or clear a bed.
+
+A view screen can end a print only when `[server].view_may_stop = true`. Enable this for
+a supervised screen near the printers when reaching Stop quickly matters. It still needs
+a fresh confirmation; this does not make a screen an emergency-stop circuit. Unattended
+screens should keep the default `false`. Password changes take effect after service restart.
+History can show the login that acted with `dutchman-print history --who helper --json`.

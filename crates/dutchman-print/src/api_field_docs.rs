@@ -101,6 +101,10 @@ fn record() -> crate::history::Record {
         },
         progress: Some(0.5),
         cost: Some(crate::cost::Cost::default()),
+        who: Some(vec![crate::access::audit::Actor {
+            name: "synthetic".into(),
+            action: "start".into(),
+        }]),
         printer: "synthetic".into(),
         printer_kind: "synthetic".into(),
         job_id: Some("synthetic".into()),
