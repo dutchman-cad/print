@@ -165,15 +165,41 @@ async fn roles_refuse_unknown_routes_and_cannot_start_through_any_preparation_pa
             403
         );
     }
+    let direct = farm
+        .post(
+            "/api/v1/confirmations",
+            json!({"action":"start","printer":"alpha","job":job}),
+            201,
+        )
+        .await;
+    let queued = farm
+        .post(
+            &format!(
+                "/api/v1/queue/{}/confirmations",
+                entry["id"].as_str().unwrap()
+            ),
+            json!({"printer":"alpha"}),
+            201,
+        )
+        .await;
     for role in ["wall", "helper"] {
-        for path in [
-            format!("/api/v1/jobs/{job}/start"),
-            format!("/api/v1/queue/{}/dispatch", entry["id"].as_str().unwrap()),
+        for (path, confirmation) in [
+            (format!("/api/v1/jobs/{job}/start"), &direct),
+            (
+                format!("/api/v1/queue/{}/dispatch", entry["id"].as_str().unwrap()),
+                &queued,
+            ),
         ] {
             assert_eq!(
-                as_role(farm.app.clone(), role, "POST", &path, json!({}))
-                    .await
-                    .0,
+                as_role(
+                    farm.app.clone(),
+                    role,
+                    "POST",
+                    &path,
+                    json!({"confirmation":confirmation["id"]})
+                )
+                .await
+                .0,
                 403
             );
         }

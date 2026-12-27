@@ -409,7 +409,9 @@ pub(crate) fn valid_saved(bytes: &[u8], context: bool) -> bool {
     if bytes.len() as u64 > store::MAX_BYTES || (!bytes.is_empty() && !bytes.ends_with(b"\n")) {
         return false;
     }
-    if bytes.is_empty() { return true; }
+    if bytes.is_empty() {
+        return true;
+    }
     let mut count = 0usize;
     bytes
         .strip_suffix(b"\n")
