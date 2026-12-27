@@ -163,6 +163,28 @@ fn snapshot(config: &crate::config::Config, printer: &str) -> Option<Snapshot> {
         ),
     })
 }
+fn validate_index(index: &Index) -> Result<(), Error> {
+    if index.recipes.len() > MAX_ITEMS
+        || index.files.len() > MAX_ITEMS
+        || index.recipes.iter().any(|(id, r)| {
+            crate::validate_job_id(id).is_err()
+                || !valid_hash(&r.hash)
+                || !matches!(r.ending.as_str(), "3mf" | "stl" | "gcode" | "bgcode")
+        })
+        || index
+            .files
+            .iter()
+            .any(|(hash, f)| !valid_hash(hash) || hash != &f.hash || f.size > MAX_FILE)
+    {
+        return Err(error());
+    }
+    Ok(())
+}
+/// Read-only validation used by doctor; no cache recovery or lock acquisition.
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_INDEX
+        && serde_json::from_slice::<Index>(bytes).is_ok_and(|index| validate_index(&index).is_ok())
+}
 impl Store {
     pub fn new(data: &Path, config: crate::config::Config) -> Self {
         Self {
@@ -253,20 +275,7 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Index::default(),
             Err(_) => return Err(error()),
         };
-        if index.recipes.len() > MAX_ITEMS
-            || index.files.len() > MAX_ITEMS
-            || index.recipes.iter().any(|(id, r)| {
-                crate::validate_job_id(id).is_err()
-                    || !valid_hash(&r.hash)
-                    || !matches!(r.ending.as_str(), "3mf" | "stl" | "gcode" | "bgcode")
-            })
-            || index
-                .files
-                .iter()
-                .any(|(hash, f)| !valid_hash(hash) || hash != &f.hash || f.size > MAX_FILE)
-        {
-            return Err(error());
-        }
+        validate_index(&index)?;
         let result = work(&mut index)?;
         if !write {
             return Ok(result);

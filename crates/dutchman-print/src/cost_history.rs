@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 
 const MAX_BYTES: u64 = 64 * 1024;
+static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Default, Deserialize, Serialize)]
 struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,7 +46,11 @@ async fn read(root: &Path, r: &Record) -> Result<Saved, ()> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(());
     }
-    let saved: Saved = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    parse_saved(&bytes)
+}
+
+fn parse_saved(bytes: &[u8]) -> Result<Saved, ()> {
+    let saved: Saved = serde_json::from_slice(bytes).map_err(|_| ())?;
     if saved.progress.is_some_and(|p| p > 1_000_000) {
         return Err(());
     }
@@ -74,14 +79,26 @@ async fn read(root: &Path, r: &Record) -> Result<Saved, ()> {
     }
     Ok(saved)
 }
+/// Doctor reads the same bounded schema without changing cost records.
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_BYTES && parse_saved(bytes).is_ok()
+}
 /// Called only by the existing asynchronous history worker, outside safety locks.
 pub(crate) async fn observe(root: &Path, record: &Record, job: &Job, backend: &dyn Backend) {
+    observe_in(root, record, job, backend, &WRITER).await;
+}
+async fn observe_in(
+    root: &Path,
+    record: &Record,
+    job: &Job,
+    backend: &dyn Backend,
+    writer: &tokio::sync::Mutex<()>,
+) {
     if backend.cost_settings(&record.printer).is_none() {
         return;
     }
-    static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let work = async {
-        let _writer = WRITER.lock().await;
+        let _writer = writer.lock().await;
         let mut saved = read(root, record).await?;
         if saved.cost.is_some() {
             return Ok::<_, ()>(());
@@ -151,7 +168,10 @@ pub(crate) async fn attach(root: &Path, records: &mut [Record], limit: Duration)
         let Ok(mut folder) = tokio::fs::read_dir(root).await else {
             return;
         };
-        while let Ok(Some(entry)) = folder.next_entry().await {
+        for _ in 0..10_000 {
+            let Ok(Some(entry)) = folder.next_entry().await else {
+                break;
+            };
             if entry.file_name().to_string_lossy().starts_with("cost-") {
                 saved.insert(entry.path());
             }
@@ -448,5 +468,74 @@ mod file_limit_tests {
         let mut records = vec![record];
         assert!(attach(root.path(), &mut records, Duration::from_secs(30)).await);
         assert!(records[0].cost.is_none());
+    }
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::*;
+    use crate::backend::Options;
+    use crate::simulated::{Clock, Simulated};
+    use std::sync::Arc;
+    struct Frozen;
+    impl Clock for Frozen {
+        fn now(&self) -> Duration {
+            Duration::from_secs(1)
+        }
+    }
+    #[tokio::test]
+    async fn stack_cost_waiting_for_storage_does_not_delay_stop_or_cancel() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input.3mf");
+        tokio::fs::write(&input, b"local model").await.unwrap();
+        let config = toml::from_str("[backend]\nkind='simulated'\n[cost]\ncurrency='USD'\nfilament_per_kg=20\n[[printers]]\nid='p'\nname='P'\nmodel='Example'\n").unwrap();
+        let backend = Arc::new(Simulated::new(config, Arc::new(Frozen)).unwrap());
+        let safety = crate::safety::Safety::new(backend.clone()).with_history(root.path().into());
+        for action in ["stop", "cancel"] {
+            safety
+                .prepare(action, &input, "p", Options::default())
+                .await
+                .unwrap();
+            safety.clear("p").await.unwrap();
+            let job = safety.start(action).await.unwrap();
+            safety.flush_history().await;
+            let record: Record = serde_json::from_value(serde_json::json!({
+                "printer":"p", "printer_kind":"simulated", "job_id":action,
+                "outcome":"", "ended_at":"", "estimate":job.estimate
+            }))
+            .unwrap();
+            let writer = tokio::sync::Mutex::new(());
+            let held = writer.lock().await;
+            let calculation = observe_in(root.path(), &record, &job, backend.as_ref(), &writer);
+            tokio::pin!(calculation);
+            // Poll the cost worker onto its pending write, without a sleep or filesystem race.
+            std::future::poll_fn(|context| {
+                assert!(std::future::Future::poll(calculation.as_mut(), context).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let control = async {
+                if action == "stop" {
+                    let live = safety.printer("p").await.unwrap();
+                    safety
+                        .stop(
+                            "p",
+                            live.job_id.as_deref().unwrap(),
+                            live.job_name.as_deref().unwrap(),
+                            live.job_path.as_deref(),
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    safety.cancel(action).await.unwrap();
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(1), control)
+                .await
+                .unwrap();
+            drop(held);
+            calculation.await;
+        }
+        safety.shutdown().await.unwrap();
     }
 }

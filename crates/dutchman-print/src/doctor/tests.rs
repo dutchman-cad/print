@@ -627,8 +627,12 @@ fn care_diagnosis_never_repairs_or_locks_saved_data() {
 fn optional_feature_files_are_checked_without_recovery_or_private_output() {
     let root = tempfile::tempdir().unwrap();
     let message = format!("messages-{}.json", "a".repeat(64));
+    std::fs::create_dir(root.path().join("kept-files")).unwrap();
+    let cost = format!("cost-{}.json", "b".repeat(64));
     for file in [
         "statistics.json",
+        "kept-files/index.json",
+        &cost,
         "spools.json",
         "mqtt-discovery.json",
         &message,
@@ -636,14 +640,14 @@ fn optional_feature_files_are_checked_without_recovery_or_private_output() {
         private(&root.path().join(file), "{damaged-private-value");
     }
     let checks = saved::check(root.path());
-    assert_eq!(checks.len(), 4);
+    assert_eq!(checks.len(), 6);
     for check in checks {
         assert_eq!(check.result, ResultKind::Broken);
         assert!(!check.name.contains(&"a".repeat(64)));
         assert!(!check.sentence.contains("private-value"));
     }
     // No locks, quarantine, writes, or repair as a side effect of diagnosis.
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 4);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 6);
     assert_eq!(
         std::fs::read_to_string(root.path().join(&message)).unwrap(),
         "{damaged-private-value"

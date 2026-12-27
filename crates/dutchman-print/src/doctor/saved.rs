@@ -39,6 +39,13 @@ pub(super) fn check(root: &Path) -> Vec<Check> {
     let mut checks = vec![
         inspect(
             root,
+            "kept-files/index.json",
+            "data-folder.kept-files",
+            16 << 20,
+            crate::kept_files::valid_saved,
+        ),
+        inspect(
+            root,
             "statistics.json",
             "data-folder.statistics",
             16 << 20,
@@ -75,6 +82,20 @@ pub(super) fn check(root: &Path) -> Vec<Check> {
         for entry in entries.take(1024).flatten() {
             let file = entry.file_name();
             let Some(file) = file.to_str() else { continue };
+            if file
+                .strip_prefix("cost-")
+                .and_then(|tail| tail.strip_suffix(".json"))
+                .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+            {
+                checks.push(inspect(
+                    root,
+                    file,
+                    &format!("data-folder.cost-{}", checks.len()),
+                    64 << 10,
+                    crate::cost_history::valid_saved,
+                ));
+                continue;
+            }
             let Some(tail) = file.strip_prefix("messages-") else {
                 continue;
             };
