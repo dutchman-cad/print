@@ -1496,6 +1496,7 @@ the pending Start from being sent.
 | `*/input.3mf`, `*/input.stl`, `*/input.gcode`, or `*/input.bgcode`, `*/sliced.gcode`, `*/sliced.3mf`, `*/preview.png` | Upload, queue preparation copies, slicing and preview extraction in generated job folders | None without preparation; expiry removes old job folders |
 | `*/service-job` | An empty marker in each job folder that `serve` makes, so that a new start removes only its own unfinished folders, never the command line's | Once when the folder is made; removed with the folder |
 | `*/check/check.zip`, `*/check/*` | Temporary upload validation archive and bounded extracted archive entries; removed after validation | None without preparation |
+| `doctor-*/*` | Temporary local cube and slicing output from `doctor --slice`; removed after checks | Only during an explicitly requested slice check |
 | `*/dutchman-*.json` | Resolved Orca machine, process and filament presets for external slicing | None without preparation |
 | Logs (standard error, and `serve --log-file`) | Actions, diagnostics and failures | No log file unless you ask for [one](#log-file); an external log collector may store them. A printer that is off writes nothing while nothing changes. A print history read or write that fails on every poll is logged when it starts or changes reason, at most once an hour after that with how long it has lasted, and once when it works again |
 

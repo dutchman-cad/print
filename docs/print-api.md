@@ -1134,19 +1134,45 @@ Messages are unchanged. `{name}` placeholders below are runtime substitutions.
 
 Care routes change metadata only and never send a printer command. Their refusal
 messages are included here for inventory completeness; they do not authorize a
-machine action or replace its confirmation:
+machine action or replace its confirmation. In this metadata-only table,
+"Check `sent`" does not imply that any printer command was attempted:
 
 | Message or template | Sending |
 |---|---|
-| Choose a configured printer ID. | No printer command |
-| Cannot save printer care. Check permissions and free space in the private data folder; printer actions are unaffected. | No printer command |
-| Printer care data was damaged or too large and was put aside. Review care.damaged files in the private data folder and recreate your tasks. Older care totals are unavailable; printer actions are unaffected. | No printer command |
-| Use a printer ID, a care name of 1 to 256 bytes, and a note of at most 1024 bytes, without control characters. | No printer command |
-| Choose at least one positive care interval: hours up to 1000000, days up to 365000, or grams up to 1000000000. | No printer command |
-| Printer care is full. Remove an old task before adding one. | No printer command |
-| Use a care note of at most 1024 bytes without control characters. | No printer command |
-| Use a printer care request of at most 4096 bytes. | No printer command |
-| Use valid printer care JSON with the documented fields. | No printer command |
+| Choose a configured printer ID. | Check `sent` |
+| Cannot save printer care. Check permissions and free space in the private data folder; printer actions are unaffected. | Check `sent` |
+| Printer care data was damaged or too large and was put aside. Review care.damaged files in the private data folder and recreate your tasks. Older care totals are unavailable; printer actions are unaffected. | Check `sent` |
+| Use a printer ID, a care name of 1 to 256 bytes, and a note of at most 1024 bytes, without control characters. | Check `sent` |
+| Choose at least one positive care interval: hours up to 1000000, days up to 365000, or grams up to 1000000000. | Check `sent` |
+| Printer care is full. Remove an old task before adding one. | Check `sent` |
+| Use a care note of at most 1024 bytes without control characters. | Check `sent` |
+| Use a printer care request of at most 4096 bytes. | Check `sent` |
+| Use valid printer care JSON with the documented fields. | Check `sent` |
+
+#### Read-only file inspection refusals
+
+Inspection never sends a printer command. These messages describe file reads and
+parsing; they do not establish printer readiness or permission to print.
+
+| Message or template | Sending |
+|---|---|
+| The inspection limit was reached. Export a smaller file and try again. | Nothing was sent |
+| Inspection took too long. Export a smaller file and try again. | Nothing was sent |
+| Inspection is busy. Try again later. | Nothing was sent |
+| Inspection failed. Try a smaller file. | Nothing was sent |
+| The print file is empty. Export it again. | Nothing was sent |
+| Inch units are not supported yet. Export in millimeters. | Nothing was sent |
+| The G-code is not UTF-8 text. Export the file again. | Nothing was sent |
+| Cannot read a command. Export the file again. | Nothing was sent |
+| Cannot read the print file. Check the file and try again. | Nothing was sent |
+| Cannot open the print file. Check its path and permissions. | Nothing was sent |
+| Cannot read the file size. | Nothing was sent |
+| Cannot read binary G-code. | Nothing was sent |
+| Cannot read the 3MF archive. Export it again. | Nothing was sent |
+| Cannot read a 3MF entry. | Nothing was sent |
+| No sliced plate found. | Nothing was sent |
+| Cannot read the sliced plate. | Nothing was sent |
+| Use a .gcode, .bgcode or sliced .3mf file. | Nothing was sent |
 
 #### Something may have been sent: check the printer
 
@@ -2231,6 +2257,17 @@ Inspection sends no machine action, including on refusal. Its refusal inventory:
 | No sliced plate found. | Export a sliced plate |
 | Cannot read the sliced plate. | Export the archive again |
 | Use a .gcode, .bgcode or sliced .3mf file. | Choose one of those formats |
+
+### Health report fields
+
+`GET /healthz` returns these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `service` | string | `dutchman-print` for this service |
+| `api` | integer | Job API version, currently 1 |
+| `version` | string | Service package version; absent on older services |
+| `last_save_failed_at` | integer | Optional Unix seconds of the latest state-save failure |
 
 ## Doctor command report
 

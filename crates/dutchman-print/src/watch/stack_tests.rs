@@ -157,7 +157,14 @@ async fn care_damage_and_watch_reads_leave_confirmed_stop_and_cancel_available()
         })
         .await
         .unwrap();
-        assert_eq!(job["state"], "cancelled");
+        assert_eq!(
+            job["state"],
+            if action == "stop" {
+                "idle"
+            } else {
+                "cancelled"
+            }
+        );
         assert_eq!(raw.job(&id).await.unwrap().state, JobState::Cancelled);
         assert!(
             report

@@ -6228,6 +6228,11 @@ fn inventory_patterns_reject_unknown_files_and_cover_recovery_and_scratch() {
         "simulation-123.safety.new",
         "abc/check/check.zip",
         "abc/dutchman-machine.json",
+        "care.json",
+        "care.new",
+        "care.lock",
+        "care.damaged-abc.json",
+        "doctor-abc/cube.stl",
     ] {
         assert!(
             documented_data_path(path),
