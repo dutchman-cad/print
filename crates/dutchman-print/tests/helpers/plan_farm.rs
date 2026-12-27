@@ -23,7 +23,8 @@ pub struct Probe {
     inner: Simulated,
     pub slots:
         std::sync::Mutex<std::collections::HashMap<String, Vec<dutchman_print::slots::Slot>>>,
-    pub slot_url: std::sync::Mutex<Option<(String, String)>>,
+    /// A printer whose slots come from a local mock server at this address.
+    pub slot_server: std::sync::Mutex<Option<(String, std::net::SocketAddr)>>,
     pub offline: AtomicBool,
     pub mismatch: AtomicBool,
     pub no_reply: AtomicBool,
@@ -39,6 +40,19 @@ pub struct Probe {
     pub beta_seconds: AtomicU64,
     pub stops: AtomicUsize,
     pub cancels: AtomicUsize,
+}
+async fn served_slots(
+    address: std::net::SocketAddr,
+) -> std::io::Result<Vec<dutchman_print::slots::Slot>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut stream = tokio::net::TcpStream::connect(address).await?;
+    stream
+        .write_all(b"GET /slots HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await?;
+    let body = reply.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    Ok(serde_json::from_str(body)?)
 }
 impl Backend for Probe {
     fn queue_profile(&self, id: &str) -> Option<(String, Options)> {
@@ -70,14 +84,9 @@ impl Backend for Probe {
                 .get(id)
                 .cloned()
                 .unwrap_or_default();
-            let url = self.slot_url.lock().unwrap().clone();
-            if let Some((_, url)) = url.filter(|(target, _)| target == id) {
-                printer.slots = reqwest::Client::new()
-                    .get(url)
-                    .send()
-                    .await
-                    .map_err(|_| dutchman_print::backend::Error::Unavailable)?
-                    .json()
+            let served = self.slot_server.lock().unwrap().clone();
+            if let Some((_, address)) = served.filter(|(target, _)| target == id) {
+                printer.slots = served_slots(address)
                     .await
                     .map_err(|_| dutchman_print::backend::Error::Unavailable)?;
             }
@@ -240,7 +249,7 @@ impl Farm {
         let probe = Arc::new(Probe {
             inner: Simulated::new(config.clone(), clock.clone()).unwrap(),
             slots: Default::default(),
-            slot_url: Default::default(),
+            slot_server: Default::default(),
             offline: AtomicBool::new(false),
             mismatch: AtomicBool::new(false),
             no_reply: AtomicBool::new(false),

@@ -409,8 +409,7 @@ async fn stop_and_cancel_pass_a_held_slot_read_on_a_local_mock_server() {
         .unwrap()
         .to_owned();
     farm.clear("gamma").await;
-    *farm.probe.slot_url.lock().unwrap() =
-        Some(("gamma".into(), format!("http://{address}/slots")));
+    *farm.probe.slot_server.lock().unwrap() = Some(("gamma".into(), address));
     let read = farm.safety.start(&waiting);
     tokio::pin!(read);
     tokio::select! { _ = &mut read => panic!("Start did not reach the held slot read"), _ = gate.entered.notified() => {} }
