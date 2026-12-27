@@ -80,6 +80,7 @@ pub mod slicer;
 pub mod slicer_upload;
 pub mod snapmaker;
 pub mod statistics;
+pub mod spools;
 mod status_detail;
 pub mod terminal_cells;
 mod thumbnail;

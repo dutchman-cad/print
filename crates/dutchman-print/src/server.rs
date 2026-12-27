@@ -349,6 +349,28 @@ pub fn router_with_shutdown(
         .route("/api/v1/printers/{id}/camera", get(crate::camera::route))
         .route("/metrics", get(statistics_routes::metrics))
         .route("/api/v1/statistics", get(statistics_routes::stats))
+        .route(
+            "/api/v1/spools",
+            get(spool_routes::list)
+                .post(spool_routes::add)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/{id}/set",
+            post(spool_routes::set).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/{id}/load",
+            post(spool_routes::load).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/unload",
+            post(spool_routes::unload).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/spools/{id}",
+            axum::routing::delete(spool_routes::remove),
+        )
         .route("/api/v1/history", get(history))
         .route("/api/v1/history/summary", get(history_summary))
         .route(
@@ -2262,3 +2284,5 @@ async fn error_reply_bounds_and_delivery_markers() {
 mod care_routes;
 #[path = "mqtt_status/feed.rs"]
 mod mqtt_feed;
+#[path = "spool_routes.rs"]
+mod spool_routes;

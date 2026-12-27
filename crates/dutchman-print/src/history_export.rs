@@ -70,6 +70,7 @@ mod tests {
     fn record(printer: &str, outcome: &str, filament_g: Option<f64>) -> Record {
         Record {
             statistics: Default::default(),
+            progress: None,
             printer: printer.into(),
             printer_kind: "simulated".into(),
             job_id: Some("job-1".into()),

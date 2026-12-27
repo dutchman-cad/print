@@ -7,12 +7,14 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 const KEEP: usize = 10_000;
 const MAX_BYTES: u64 = 32 << 20;
-const MAX_LINE: usize = 3072;
+const MAX_LINE: usize = 32 << 10;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
     #[serde(default, skip_serializing_if = "crate::statistics::Metadata::is_empty")]
     pub statistics: crate::statistics::Metadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
     pub printer: String,
     pub printer_kind: String,
     pub job_id: Option<String>,
@@ -538,16 +540,28 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
         return Err(storage_error("line limit"));
     }
     let path = root.join("history.jsonl");
-    if records.len() >= KEEP {
-        if let Some(oldest) = records.first() {
-            // Statistics only count old prints. A new print is recorded whether or not they save.
-            if let Err(error) = crate::statistics::archive(root, oldest).await {
+    if records.len() >= KEEP || complete.saturating_add(line.len() as u64) > 15 << 20 {
+        // Compacted state replacement is limited to 16 MiB. Larger multi-slot
+        // estimates must rotate by bytes as well as by record count.
+        let mut size = line.len();
+        let mut keep = 0;
+        for old in records.iter().rev().take(KEEP - 1) {
+            let len = serde_json::to_vec(old).map_err(storage_error)?.len() + 1;
+            if size.saturating_add(len) > 15 << 20 {
+                break;
+            }
+            size += len;
+            keep += 1;
+        }
+        let skip = records.len().saturating_sub(keep);
+        for old in records.iter().take(skip) {
+            if let Err(error) = crate::statistics::archive(root, old).await {
                 log_line!("{error}");
             }
         }
         let mut bytes = Vec::new();
-        for old in records.iter().skip(1) {
-            serde_json::to_writer(&mut bytes, old).map_err(storage_error)?;
+        for old in records.into_iter().skip(skip) {
+            serde_json::to_writer(&mut bytes, &old).map_err(storage_error)?;
             bytes.push(b'\n');
         }
         bytes.extend_from_slice(&line);
@@ -696,6 +710,7 @@ url = "http://127.0.0.1/?token=private-token"
     fn record(id: usize) -> Record {
         Record {
             statistics: Default::default(),
+            progress: None,
             printer: if id.is_multiple_of(2) { "a" } else { "b" }.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.to_string()),

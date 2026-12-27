@@ -21,6 +21,13 @@ It also takes [files that are already sliced](print.md#already-sliced-files).
 It holds prepared jobs in arrival order and suggests which idle printer can take each job.
 It records finished jobs and bed checks in a history.
 
+Optional [filament records](print.md#filament-left) track what is left on each spool, including
+separate slots on a printer. Record and load a spool with `spool add` and `spool load` in the
+service's data folder. Reviews warn about too little filament or a different material, but
+never block a print. Finished history deducts estimated use once per job; partial prints use
+last progress and unknown outcomes need a manual check. Use `spool list` and `spool set`
+to inspect and correct balances. No spool command contacts a printer.
+
 Print never starts a print by itself. Every start, pause, resume, cancel, Stop, and bed
 acknowledgement needs a person to confirm it. Each confirmation is tied to what the printer
 reported when the person reviewed it. If the printer changed, the action is refused.

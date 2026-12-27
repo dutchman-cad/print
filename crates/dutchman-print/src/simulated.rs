@@ -582,6 +582,8 @@ impl Backend for Simulated {
                     .len();
                 Estimate {
                     usually_seconds: None,
+                    filaments: Vec::new(),
+                    spools: Vec::new(),
                     seconds: Some(60 + size / 1024),
                     filament_mm: Some(size as f64 / 10.0),
                     filament_g: Some(size as f64 / 1000.0),
@@ -841,6 +843,8 @@ pub(crate) mod coverage_tests {
                 state: JobState::Ready,
                 estimate: Estimate {
                     usually_seconds: None,
+                    filaments: Vec::new(),
+                    spools: Vec::new(),
                     seconds: Some(60),
                     filament_mm: None,
                     filament_g: None,
