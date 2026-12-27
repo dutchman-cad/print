@@ -22,18 +22,39 @@ impl Clock for TestClock {
 pub struct Probe {
     inner: Simulated,
     pub offline: AtomicBool,
+    pub mismatch: AtomicBool,
+    pub no_reply: AtomicBool,
+    pub hold_start: AtomicBool,
+    pub unknown_profile: AtomicBool,
     pub slow_status: AtomicBool,
     pub held_job: std::sync::Mutex<Option<String>>,
     pub entered: Notify,
     pub release: Semaphore,
     pub job_reads: AtomicUsize,
     pub starts: AtomicUsize,
+    pub beta_seconds: AtomicU64,
     pub stops: AtomicUsize,
     pub cancels: AtomicUsize,
 }
 impl Backend for Probe {
     fn queue_profile(&self, id: &str) -> Option<(String, Options)> {
-        self.inner.queue_profile(id)
+        let (kind, mut options) = self.inner.queue_profile(id)?;
+        if self.unknown_profile.load(Ordering::SeqCst) {
+            return None;
+        }
+        if self.mismatch.load(Ordering::SeqCst) {
+            options.filament_profile = Some("PETG".into());
+        }
+        Some((kind, options))
+    }
+    fn restore_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
+        self.inner.restore_jobs(path)
+    }
+    fn persist_jobs<'a>(&'a self, path: &'a Path) -> Reply<'a, ()> {
+        self.inner.persist_jobs(path)
+    }
+    fn cost_settings(&self, printer: &str) -> Option<dutchman_print::cost::Settings> {
+        self.inner.cost_settings(printer)
     }
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {
@@ -67,6 +88,11 @@ impl Backend for Probe {
             let mut estimate = self.inner.prepare(id, path, printer, options).await?;
             if unknown {
                 estimate.seconds = None;
+            } else if printer == "beta" {
+                let seconds = self.beta_seconds.load(Ordering::SeqCst);
+                if seconds != 0 {
+                    estimate.seconds = Some(seconds);
+                }
             }
             Ok(estimate)
         })
@@ -82,6 +108,11 @@ impl Backend for Probe {
             let mut job = self.inner.job(id).await?;
             if job.name.starts_with("unknown") {
                 job.estimate.seconds = None;
+            } else if job.printer == "beta" {
+                let seconds = self.beta_seconds.load(Ordering::SeqCst);
+                if seconds != 0 {
+                    job.estimate.seconds = Some(seconds);
+                }
             }
             Ok(job)
         })
@@ -94,7 +125,18 @@ impl Backend for Probe {
     }
     fn start<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        self.inner.start(id)
+        Box::pin(async move {
+            if self.hold_start.load(Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.acquire().await.unwrap().forget();
+            }
+            if self.no_reply.load(Ordering::SeqCst) {
+                // The command was attempted; telemetry has not established an outcome.
+                Err(dutchman_print::backend::Error::Unavailable)
+            } else {
+                self.inner.start(id).await
+            }
+        })
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
         self.cancels.fetch_add(1, Ordering::SeqCst);
@@ -131,10 +173,13 @@ pub struct Farm {
     pub app: Router,
     pub clock: Arc<TestClock>,
     pub probe: Arc<Probe>,
+    #[allow(dead_code)] // Shared helper: only cross-feature tests need retention and flushing.
+    pub safety: Arc<dutchman_print::safety::Safety>,
+    #[allow(dead_code)]
+    pub store: dutchman_print::kept_files::Store,
 }
 impl Farm {
     pub fn new(dir: &Path, printers: usize) -> Self {
-        let clock = Arc::new(TestClock(AtomicU64::new(EPOCH)));
         let mut config = String::from("[backend]\nkind='simulated'\n");
         for n in 0..printers {
             let id = match n {
@@ -146,26 +191,41 @@ impl Farm {
             let material = if n == 2 { "PETG" } else { "PLA" };
             config.push_str(&format!("[[printers]]\nid='{id}'\nname='{id}'\nmodel='Example'\nfilament_profile='{material}'\n"));
         }
+        Self::configured(dir, &config)
+    }
+    pub fn configured(dir: &Path, text: &str) -> Self {
+        let clock = Arc::new(TestClock(AtomicU64::new(EPOCH)));
+        let config: dutchman_print::config::Config = toml::from_str(text).unwrap();
+        let store = dutchman_print::kept_files::Store::new(dir, config.clone());
         let probe = Arc::new(Probe {
-            inner: Simulated::new(toml::from_str(&config).unwrap(), clock.clone()).unwrap(),
+            inner: Simulated::new(config, clock.clone()).unwrap(),
             offline: AtomicBool::new(false),
+            mismatch: AtomicBool::new(false),
+            no_reply: AtomicBool::new(false),
+            hold_start: AtomicBool::new(false),
+            unknown_profile: AtomicBool::new(false),
             slow_status: AtomicBool::new(false),
             held_job: Default::default(),
             entered: Notify::new(),
             release: Semaphore::new(0),
             job_reads: AtomicUsize::new(0),
             starts: AtomicUsize::new(0),
+            beta_seconds: AtomicU64::new(0),
             stops: AtomicUsize::new(0),
             cancels: AtomicUsize::new(0),
         });
         let mut settings = dutchman_print::ServerConfig {
             clock: clock.clone(),
+            kept_files: Some(store.clone()),
             ..Default::default()
         };
         settings.storage.data_dir = dir.to_path_buf();
         settings.storage.min_free = 0;
+        let (app, safety) = dutchman_print::router_with_shutdown(probe.clone(), settings);
         Self {
-            app: dutchman_print::router(probe.clone(), settings),
+            app,
+            safety,
+            store,
             clock,
             probe,
         }

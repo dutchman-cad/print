@@ -64,8 +64,8 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "job")]
         plate: Option<u32>,
         /// Queue this many copies, 1 to 100, from one upload. Each copy is its own entry.
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
-        copies: u8,
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+        copies: Option<u8>,
     },
     /// Show the queue in order: position, part, target, state, estimated time and entry id.
     List,
@@ -428,15 +428,19 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
             };
             // Only the server can tell whether a 3MF is already sliced for its printer.
             let sliced = job.pointer("/estimate/sliced") == Some(&Value::Bool(true));
+            let placed = job
+                .pointer("/estimate/parts")
+                .and_then(Value::as_u64)
+                .is_some();
             let target = target.unwrap_or_else(|| {
-                if sliced {
+                if sliced || placed {
                     printer.clone()
                 } else {
                     "any".into()
                 }
             });
             let mut entry = json!({"job":job.get("id").ok_or("Cannot read the prepared job id.")?,"target":target,"profile":profile,"kind":kind});
-            if copies > 1 {
+            if let Some(copies) = copies.filter(|count| *count > 1 || placed) {
                 if let Some(fields) = entry.as_object_mut() {
                     fields.insert("copies".into(), copies.into());
                 }
@@ -635,8 +639,8 @@ pub(super) struct AgainFlags {
     id: String,
     #[arg(long)]
     printer: Option<String>,
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=100))]
-    copies: u8,
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+    copies: Option<u8>,
     #[arg(long)]
     queue: bool,
     #[arg(long, default_value = SERVER)]

@@ -57,7 +57,8 @@ async fn snapshot(app: &App, options: Options) -> Result<Json<serde_json::Value>
     let away = away_intervals(options.away.as_deref(), now).await?;
     let mut inputs = Vec::new();
     for entry in entries.iter().filter(|e| !e.attempted) {
-        let job = app.backend.job(&entry.job).await.ok();
+        let reviewed = entry.prepared.as_ref().unwrap_or(&entry.job);
+        let job = app.backend.job(reviewed).await.ok();
         let mut fits = Vec::new();
         for (index, printer) in printers.iter().enumerate() {
             if index % 32 == 0 {
@@ -71,7 +72,7 @@ async fn snapshot(app: &App, options: Options) -> Result<Json<serde_json::Value>
             .saved
             .lock()
             .await
-            .get(&entry.job)
+            .get(reviewed)
             .and_then(|s| s.options.filament_profile.clone())
             .or_else(|| {
                 job.as_ref()

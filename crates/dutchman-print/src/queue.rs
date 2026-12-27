@@ -543,7 +543,10 @@ pub(super) async fn compatible_for_plan(app: &App, entry: &Entry, printer: &Prin
         return false;
     }
     if let Some(bound) = &entry.prepared {
-        if app.backend.job_printer(bound).await.ok().as_deref() != Some(&printer.id) {
+        let Ok(reviewed) = app.backend.job(bound).await else {
+            return false;
+        };
+        if reviewed.printer != printer.id || reviewed.state != JobState::Ready {
             return false;
         }
     }
