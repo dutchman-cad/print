@@ -17,6 +17,8 @@ pub struct Settings {
     pub fill_plate: bool,
     pub spacing: f64,
     pub brim_width: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brim_width_source: Option<super::BrimSource>,
     pub margin: f64,
 }
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             fill_plate: false,
             spacing: 2.0,
             brim_width: 0.0,
+            brim_width_source: None,
             margin: 5.0,
         }
     }
@@ -61,6 +64,10 @@ pub struct Layout {
     pub keep_out: Vec<[f64; 4]>,
     pub placements: Vec<Placement>,
     pub parts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brim_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brim_width_source: Option<super::BrimSource>,
 }
 
 pub(crate) fn overlaps(a: [f64; 4], b: [f64; 4], gap: f64) -> bool {
@@ -108,6 +115,8 @@ pub fn pack(models: &[Model], bed: &Bed, settings: &Settings) -> Result<Layout, 
                 result = Some(Layout {
                     bed: bed.rectangle,
                     keep_out: bed.keep_out.clone(),
+                    brim_width: settings.brim_width_source.map(|_| settings.brim_width),
+                    brim_width_source: settings.brim_width_source,
                     parts: placed.len(),
                     placements: placed,
                 });
@@ -117,7 +126,7 @@ pub fn pack(models: &[Model], bed: &Bed, settings: &Settings) -> Result<Layout, 
         match result {
             Some(layout) => best = Some(layout),
             None if settings.fill_plate && best.is_some() => break,
-            None => return Err("The requested parts do not fit on this plate with its margin, spacing, brim, and keep-out areas. Use fewer parts or a larger bed.".into()),
+            None => return Err(super::brim::fit_error(settings)),
         }
         // A fixed-count request is packed only once.
         if !settings.fill_plate {
@@ -134,12 +143,14 @@ pub fn pack(models: &[Model], bed: &Bed, settings: &Settings) -> Result<Layout, 
                 return Ok(Layout {
                     bed: bed.rectangle,
                     keep_out: bed.keep_out.clone(),
+                    brim_width: settings.brim_width_source.map(|_| settings.brim_width),
+                    brim_width_source: settings.brim_width_source,
                     parts: placed.len(),
                     placements: placed,
                 });
             }
         }
-        return Err("The requested parts do not fit on this plate with its margin, spacing, brim, and keep-out areas. Use fewer parts or a larger bed.".into());
+        return Err(super::brim::fit_error(settings));
     }
     best.ok_or_else(|| "No parts fit on this plate. Use a larger bed or smaller models.".into())
 }

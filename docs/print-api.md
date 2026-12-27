@@ -585,6 +585,8 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filament_g` | nonnegative number | Optional filament mass in grams |
 | `layers` | nonnegative integer | Optional layer count |
 | `parts` | integer | Optional; 1–200 source-model instances on a generated plate; estimates are for the whole plate |
+| `brim_width` | number | Optional; resolved reservation in millimeters around each model on a generated multi-part plate, shared by packing and preview |
+| `brim_width_source` | string | Optional; `typed` for an explicit reservation, or `preset` for a known resolved preset brim; omitted when unknown |
 | `note` | string | Optional; what was assumed or not checked about the file, in plain words. Present for an STL, an already sliced file, a 3MF whose objects start at different heights, a project with parts off the bed, any file for a printer with a `build_volume` setting, an OrcaSlicer project with several plates, and one that OrcaSlicer counts as saved by a newer version. Show it when the job is reviewed; do not parse its wording |
 | `sliced` | boolean | Optional; `true` when the file was sliced before it was sent. Omitted otherwise. Such a job can only be queued for its own printer |
 
@@ -1159,6 +1161,9 @@ Plate preparation refusals happen before backend preparation; none sends a print
 | The combined plate needs too much mesh memory. Use simpler models. | Nothing was sent |
 | The plate part count is damaged. Prepare the original models again. | Nothing was sent |
 | The requested parts do not fit on this plate with its margin, spacing, brim, and keep-out areas. Use fewer parts or a larger bed. | Nothing was sent |
+| The requested parts do not fit on this plate with the {source} brim reservation of {width} mm, margin, spacing, and keep-out areas. Use fewer parts, a larger bed, or a preset with a smaller brim. | Nothing was sent |
+| The typed brim_width of {width} mm is smaller than the preset brim of {brim} mm. Set brim_width to at least {brim} mm, or choose a preset with a smaller brim. | Nothing was sent |
+| The preset brim width is not known. Set brim_width (--brim-width) in millimeters after checking the slicer; use 0 only if you choose to reserve no brim space. | Nothing was sent |
 
 For confirmations, printer Pause/Resume/Stop/Clear, job Start/Cancel and queue
 confirmation/dispatch, `"sent": false` in the reply is the only proof that nothing was sent.
@@ -2142,7 +2147,7 @@ and processing at five seconds per phase. Work runs outside printer and action l
 | `per_plate` | integer | 1–200 repetitions of each input model, default 1; not job executions |
 | `fill_plate` | boolean | Default false; add complete groups until the next group cannot fit, up to 200 parts; cannot combine with per_plate greater than 1 |
 | `spacing` | number | Millimeters between model brim rectangles, default 2 |
-| `brim_width` | number | Millimeters reserved on every side of a model, default 0; does not set a slicer brim |
+| `brim_width` | number | Millimeters reserved on every side of a model; for several parts, omission uses the known resolved preset brim. A typed width must be at least the known brim. If unknown, supply a width, including 0 as an explicit decision. Does not set a slicer brim; one-model plates still default to 0 |
 | `margin` | number | Millimeters reserved inside the bed edges, default 5 |
 
 Spacing, brim width and margin must be finite numbers from 0 to 1000. Bed geometry comes
@@ -2152,12 +2157,19 @@ Malformed geometry and unsupported files are refused before backend preparation,
 settings, external resources and sliced files give export advice. No Start is sent.
 
 A generated plate gains `estimate.parts` and a review note saying how many model instances
-it contains. The existing estimate seconds, filament and layers cover that entire plate;
+it contains. Multi-part plates also report `estimate.brim_width` and `estimate.brim_width_source`
+(`typed` or `preset`); the preview, placement rectangles, fit refusal, and review note use this
+same reservation. Omitted widths use the selected job print preset, including per-job profile
+overrides and inherited values. Unreadable presets, missing inherited values, automatic brims,
+and Cura expressions are unknown and require an explicit `brim_width`. A typed value smaller
+than a known brim is refused before slicing, with both widths and advice. An explicit 0 is
+accepted when the brim is unknown. Single-model plates keep their previous behavior.
+The existing estimate seconds, filament and layers cover that entire plate;
 the simulator retains its size-based demonstration estimate. Names, base materials and
 color groups remain in the generated model. More 3MF extensions are not supported yet.
 The optional bounded `Dutchman/plate.json` marker ignores unknown JSON fields; it contains
-only `parts`. It is read during preparation, never during Stop or Cancel. An unreadable
-marker is ignored, and a damaged model cannot prevent the service from handling controls.
+`parts` and optional `brim_width` and `brim_width_source`. It is read during preparation,
+never during Stop or Cancel. An unreadable marker is ignored, and a damaged model cannot prevent the service from handling controls.
 
 For these jobs, queue `copies` counts model instances, not plates. It must be a whole
 multiple of estimate.parts, with 1–100 executions; omission means one complete plate.

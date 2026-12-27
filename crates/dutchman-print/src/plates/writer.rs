@@ -106,7 +106,7 @@ pub fn write(path: &Path, models: &[Model], layout: &Layout) -> Result<(), Strin
             ("[Content_Types].xml","<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>"),
             ("_rels/.rels","<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>"),
             ("3D/3dmodel.model",xml.as_str()),
-            ("Dutchman/plate.json",&format!("{{\"parts\":{}}}",layout.parts)),
+            ("Dutchman/plate.json",&serde_json::to_string(&Marker { parts: layout.parts, brim_width: layout.brim_width, brim_width_source: layout.brim_width_source }).map_err(|_| write_error())?),
         ] { zip.start_file(name,options).map_err(|_| write_error())?; zip.write_all(text.as_bytes()).map_err(|_| write_error())?; }
         zip.finish().map_err(|_| write_error())?;
     }
@@ -140,6 +140,17 @@ pub fn preview(path: &Path, models: &[Model], layout: &Layout) -> Result<(), Str
     let flip = |y: f64| front + back - y;
     let mut svg=format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\"><title>Plate: {width} by {depth} mm, {} parts</title><rect x=\"{left}\" y=\"{front}\" width=\"{width}\" height=\"{depth}\" fill=\"white\" stroke=\"black\"/>",left-10.,front-10.,width+20.,depth+20.,layout.parts);
     svg.push_str(&format!("<text x=\"{left}\" y=\"{}\" font-size=\"4\">{width} x {depth} mm; {} parts; front of the bed at the bottom</text>",front-3.,layout.parts));
+    if let (Some(width), Some(source)) = (layout.brim_width, layout.brim_width_source) {
+        svg.push_str(&format!(
+            "<desc>Brim reservation: {width} mm ({}).</desc>",
+            source.name()
+        ));
+        svg.push_str(&format!(
+            "<text x=\"{left}\" y=\"{}\" font-size=\"3\">Brim reservation: {width} mm ({})</text>",
+            back + 5.,
+            source.name()
+        ));
+    }
     super::validate_keep_out(&layout.keep_out)?;
     for &[x0, y0, x1, y1] in &layout.keep_out {
         let (y0, y1) = (flip(y1), flip(y0));
@@ -174,7 +185,18 @@ pub fn preview(path: &Path, models: &[Model], layout: &Layout) -> Result<(), Str
     Ok(())
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Marker {
+    pub parts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brim_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brim_width_source: Option<super::BrimSource>,
+}
 pub(crate) fn part_count(path: &Path) -> Option<usize> {
+    marker(path).map(|marker| marker.parts)
+}
+pub(super) fn marker(path: &Path) -> Option<Marker> {
     if crate::upload::ModelKind::from_name(path) != Some(crate::upload::ModelKind::ThreeMf) {
         return None;
     }
@@ -185,7 +207,17 @@ pub(crate) fn part_count(path: &Path) -> Option<usize> {
     }
     let mut bytes = Vec::new();
     entry.take(1025).read_to_end(&mut bytes).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let count = usize::try_from(value.get("parts")?.as_u64()?).ok()?;
-    (1..=super::MAX_PARTS).contains(&count).then_some(count)
+    let mut marker: Marker = serde_json::from_slice(&bytes).ok()?;
+    if !(1..=super::MAX_PARTS).contains(&marker.parts) {
+        return None;
+    }
+    if !marker
+        .brim_width
+        .is_some_and(|v| v.is_finite() && (0.0..=1000.0).contains(&v))
+        || marker.brim_width_source.is_none()
+    {
+        marker.brim_width = None;
+        marker.brim_width_source = None;
+    }
+    Some(marker)
 }

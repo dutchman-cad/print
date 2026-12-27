@@ -4015,10 +4015,28 @@ up to 200 parts. Use either flag. There are at most 32 input files, 200 instance
 64 MiB of source files together, 64 MiB of model XML per 3MF, and 600000 vertices,
 triangles, or expanded points per model. Larger or more complex models are not supported yet.
 
-Both commands accept `--spacing` (default 2 mm between brims), `--brim-width` (default
-0 mm reserved around each model), and `--margin` (default 5 mm from the bed edge).
-Each accepts finite values from 0 to 1000 mm. Match brim width to the slicer's actual
-setting; reserving it here does not change the slicer's settings. Supports, skirts,
+Both commands accept `--spacing` (default 2 mm between brims), `--brim-width`, and
+`--margin` (default 5 mm from the bed edge). Each accepts finite values from 0 to 1000 mm.
+For several parts, leaving out `--brim-width` reserves the brim from the chosen print preset,
+including inherited settings. A width you type must be at least that known brim; a smaller
+value is refused before slicing, with both numbers and advice. A larger value reserves more
+room. Reserving space here does not change the slicer's settings.
+
+When the preset cannot be read, an inherited value is missing, or the brim is automatic,
+Print says the width is not known and asks for `--brim-width`. Check the slicer and type a
+width; `--brim-width 0` explicitly chooses no brim space when the brim is unknown. One-model
+plates keep their previous default of 0 mm. Orca presets use the same inheritance lookup
+as slicing. Prusa print INI files and vendor bundles supply literal brim widths. Cura can
+supply a literal brim line count and line width; expressions and extruder-specific adhesion
+settings are not supported yet for this lookup, so they require an explicit width.
+
+For example, two 40 mm cubes with 2 mm spacing and no bed margin fit side by side in
+82 mm with no brim. An 8 mm preset brim makes each reservation 56 mm wide: together they
+need 114 mm. They cannot fit on a 100 by 100 mm bed; the refusal names the 8 mm preset
+brim reservation. The picture and JSON answer show the same reserved width and whether it
+was typed or came from the preset.
+
+Supports, skirts,
 purge structures, tool-head clearance, and sequential-print clearance are not modeled.
 Review those in the slicer. Placement uses rows first, then bottom-left candidates and
 quarter turns around Z. It uses conservative rectangles around convex XY footprints;
@@ -4036,7 +4054,8 @@ G-code, binary G-code, and sliced 3MF cannot be multiplied or combined; use the 
 models. Preview is a top view, with the front of the bed at the bottom, showing millimeter bed
 dimensions, footprints, brim boxes, and names. It creates a new private SVG and refuses an existing output path.
 
-`prepare` returns a JSON job with `estimate.parts`, a count note, and the estimate for
+`prepare` returns a JSON job with `estimate.parts`, a count note, optional `estimate.brim_width`
+and `estimate.brim_width_source` (`typed` or `preset`), and the estimate for
 **the entire plate**. The simulator's estimate remains a demo based on file size; it is
 not a physical estimate of repeated geometry. Real slicers must confirm that every
 instance is present, positions are preserved, nothing is outside the bed or keep-outs,

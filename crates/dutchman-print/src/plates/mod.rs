@@ -1,6 +1,8 @@
 //! Bounded model reading and deterministic, conservative plate placement. No machine actions.
 pub mod api;
+mod brim;
 pub mod cli;
+pub use brim::BrimSource;
 mod model;
 mod packing;
 mod writer;
@@ -124,8 +126,11 @@ pub async fn compose_file(
 /// Reads the count embedded in a generated plate. Damaged input never affects machine controls.
 pub(crate) async fn annotate(path: &Path, estimate: &mut crate::backend::Estimate) {
     let path = path.to_owned();
-    if let Ok(Some(parts)) = tokio::task::spawn_blocking(move || writer::part_count(&path)).await {
+    if let Ok(Some(marker)) = tokio::task::spawn_blocking(move || writer::marker(&path)).await {
+        let parts = marker.parts;
         estimate.parts = Some(parts);
+        estimate.brim_width = marker.brim_width;
+        estimate.brim_width_source = marker.brim_width_source;
         let note = estimate.note.get_or_insert_with(String::new);
         if !note.is_empty() {
             note.push(' ');
@@ -133,6 +138,12 @@ pub(crate) async fn annotate(path: &Path, estimate: &mut crate::backend::Estimat
         note.push_str(&format!(
             "This plate contains {parts} parts. The estimate is for the whole plate."
         ));
+        if let (Some(width), Some(source)) = (marker.brim_width, marker.brim_width_source) {
+            note.push_str(&format!(
+                " Brim reservation: {width} mm ({}).",
+                source.name()
+            ));
+        }
     }
 }
 

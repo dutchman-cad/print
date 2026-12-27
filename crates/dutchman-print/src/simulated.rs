@@ -323,6 +323,15 @@ impl Simulated {
 }
 
 impl Backend for Simulated {
+    fn plate_slicer(
+        &self,
+        printer: &str,
+    ) -> Option<(crate::slicer::Config, crate::config::Printer)> {
+        Some((
+            self.slicers.get(printer)?.plate_config(),
+            self.printers.iter().find(|p| p.id == printer)?.clone(),
+        ))
+    }
     fn plate_bed(&self, printer: &str) -> Result<crate::plates::Bed, Error> {
         crate::plates::Bed::of(
             self.printers
@@ -592,6 +601,8 @@ impl Backend for Simulated {
                     layers: Some(1 + size / 4096),
                     note: None,
                     parts: None,
+                    brim_width: None,
+                    brim_width_source: None,
                     sliced: false,
                     preview: None,
                 }
@@ -852,6 +863,8 @@ pub(crate) mod coverage_tests {
                     layers: None,
                     note: None,
                     parts: None,
+                    brim_width: None,
+                    brim_width_source: None,
                     sliced: false,
                     preview: None,
                 },

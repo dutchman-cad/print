@@ -33,8 +33,8 @@ pub struct Prepare {
     pub fill_plate: bool,
     #[arg(long, default_value_t = 2.0)]
     pub spacing: f64,
-    #[arg(long, default_value_t = 0.0)]
-    pub brim_width: f64,
+    #[arg(long)]
+    pub brim_width: Option<f64>,
     #[arg(long, default_value_t = 5.0)]
     pub margin: f64,
 }
@@ -44,7 +44,8 @@ impl Prepare {
             per_plate: usize::from(self.per_plate),
             fill_plate: self.fill_plate,
             spacing: self.spacing,
-            brim_width: self.brim_width,
+            brim_width: self.brim_width.unwrap_or(0.0),
+            brim_width_source: None,
             margin: self.margin,
         }
     }
@@ -58,7 +59,18 @@ pub async fn run_preview(flags: &Flags, config: &crate::config::Config) -> Resul
         .find(|p| p.id == flags.plate.printer)
         .ok_or("Choose a configured printer id.")?;
     let bed = Bed::of(printer)?;
-    let settings = flags.plate.settings();
+    let setup = config
+        .slicer_for(printer)
+        .ok()
+        .map(|s| (s.clone(), printer.clone()));
+    let settings = super::brim::resolve(
+        flags.plate.settings(),
+        flags.plate.brim_width,
+        flags.plate.files.len(),
+        setup,
+        Options::default(),
+    )
+    .await?;
     let files = flags.plate.files.clone();
     let out = flags.output.clone();
     tokio::task::spawn_blocking(move || {
@@ -77,6 +89,15 @@ pub async fn prepare(
 ) -> Result<crate::backend::Job, crate::backend::Error> {
     use crate::backend::Error;
     let bed = backend.plate_bed(&flags.printer)?;
+    let settings = super::brim::resolve(
+        flags.settings(),
+        flags.brim_width,
+        flags.files.len(),
+        backend.plate_slicer(&flags.printer),
+        Options::default(),
+    )
+    .await
+    .map_err(Error::Refused)?;
     dutchman_serve::prepare_data_dir(data).map_err(|_| Error::NotSaved)?;
     let storage = crate::StorageConfig::default();
     dutchman_serve::hardening::check_storage(data, storage.max_data, storage.min_free)
@@ -88,7 +109,7 @@ pub async fn prepare(
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&dir).map_err(|_| Error::NotSaved)?;
     let output = dir.join("input.3mf");
-    let layout = super::compose_file(flags.files.clone(), bed, flags.settings(), output.clone())
+    let layout = super::compose_file(flags.files.clone(), bed, settings, output.clone())
         .await
         .map_err(Error::Refused)?;
     let options = Options {

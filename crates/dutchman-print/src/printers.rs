@@ -1779,6 +1779,15 @@ impl Printers {
 }
 
 impl Backend for Printers {
+    fn plate_slicer(
+        &self,
+        printer: &str,
+    ) -> Option<(crate::slicer::Config, crate::config::Printer)> {
+        Some((
+            self.slicers.get(printer)?.clone(),
+            self.configs.iter().find(|p| p.id == printer)?.clone(),
+        ))
+    }
     fn plate_bed(&self, printer: &str) -> Result<crate::plates::Bed, Error> {
         crate::plates::Bed::of(
             self.configs

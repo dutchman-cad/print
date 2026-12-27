@@ -48,16 +48,38 @@ pub async fn prepare<G: Send + 'static>(
     output: PathBuf,
     guard: G,
 ) -> Result<bool, Error> {
+    let typed = fields
+        .get("brim_width")
+        .map(|v| v.parse::<f64>())
+        .transpose()
+        .map_err(|_| {
+            Error::Refused("Set spacing, brim_width, and margin to millimeters.".into())
+        })?;
     let settings = settings(fields).map_err(Error::Refused)?;
     if settings.is_none() && sources.len() <= 1 {
         return Ok(false);
     }
     let bed = backend.plate_bed(printer)?;
+    let options = crate::backend::Options {
+        printer_profile: fields.get("printer_profile").cloned(),
+        print_profile: fields.get("print_profile").cloned(),
+        filament_profile: fields.get("filament_profile").cloned(),
+        ..crate::backend::Options::default()
+    };
+    let settings = super::brim::resolve(
+        settings.unwrap_or_default(),
+        typed,
+        sources.len(),
+        backend.plate_slicer(printer),
+        options,
+    )
+    .await
+    .map_err(Error::Refused)?;
     let files: Vec<_> = sources.iter().map(|(path, _)| path.clone()).collect();
     let names: Vec<_> = sources.iter().map(|(_, name)| name.clone()).collect();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
-        let (mut models, layout) = super::compose(&files, &bed, &settings.unwrap_or_default())?;
+        let (mut models, layout) = super::compose(&files, &bed, &settings)?;
         for (model, name) in models.iter_mut().zip(names) {
             model.name = name;
         }

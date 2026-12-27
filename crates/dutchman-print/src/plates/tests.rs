@@ -358,7 +358,7 @@ async fn multi_file_api_counts_parts_and_queue_copies_without_starting() {
     let temp = tempfile::tempdir().unwrap();
     let app = app(temp.path());
     let stl="solid clip\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 2\nendloop\nendfacet\nendsolid clip\n";
-    let body=format!("--plate\r\nContent-Disposition: form-data; name=\"printer\"\r\n\r\ndemo\r\n--plate\r\nContent-Disposition: form-data; name=\"per_plate\"\r\n\r\n2\r\n--plate\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.stl\"\r\nContent-Type: model/stl\r\n\r\n{stl}\r\n--plate\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cap.stl\"\r\nContent-Type: model/stl\r\n\r\n{stl}\r\n--plate--\r\n");
+    let body=format!("--plate\r\nContent-Disposition: form-data; name=\"brim_width\"\r\n\r\n0\r\n--plate\r\nContent-Disposition: form-data; name=\"printer\"\r\n\r\ndemo\r\n--plate\r\nContent-Disposition: form-data; name=\"per_plate\"\r\n\r\n2\r\n--plate\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.stl\"\r\nContent-Type: model/stl\r\n\r\n{stl}\r\n--plate\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cap.stl\"\r\nContent-Type: model/stl\r\n\r\n{stl}\r\n--plate--\r\n");
     let (status, job) = send(
         &app,
         Request::post("/api/v1/jobs")
@@ -369,6 +369,8 @@ async fn multi_file_api_counts_parts_and_queue_copies_without_starting() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{job}");
     assert_eq!(job["estimate"]["parts"], 4);
+    assert_eq!(job["estimate"]["brim_width"], 0.);
+    assert_eq!(job["estimate"]["brim_width_source"], "typed");
     assert_eq!(job["state"], "ready");
     assert!(job["estimate"]["note"]
         .as_str()
@@ -410,7 +412,7 @@ async fn damaged_plate_preparation_leaves_service_and_cancel_available() {
     let app = app(temp.path());
     let (status, _) = send(
         &app,
-        Request::post("/api/v1/jobs?printer=demo&per_plate=2")
+        Request::post("/api/v1/jobs?printer=demo&per_plate=2&brim_width=0")
             .header("content-type", "model/3mf")
             .body(Body::from("damaged zip"))
             .unwrap(),
@@ -424,7 +426,7 @@ async fn damaged_plate_preparation_leaves_service_and_cancel_available() {
     archive(&input, &model("millimeter"), None);
     let (status, job) = send(
         &app,
-        Request::post("/api/v1/jobs?printer=demo&per_plate=2")
+        Request::post("/api/v1/jobs?printer=demo&per_plate=2&brim_width=0")
             .header("content-type", "model/3mf")
             .body(Body::from(std::fs::read(input).unwrap()))
             .unwrap(),
@@ -476,7 +478,7 @@ async fn cli_prepare_only_and_preview_use_synthetic_models() {
         per_plate: 10,
         fill_plate: false,
         spacing: 2.,
-        brim_width: 0.,
+        brim_width: Some(0.),
         margin: 5.,
     };
     let job = cli::prepare(&flags, &backend, &temp.path().join("jobs"))
@@ -501,4 +503,202 @@ async fn cli_prepare_only_and_preview_use_synthetic_models() {
     .await
     .unwrap();
     assert!(std::fs::read_to_string(svg).unwrap().contains("10 parts"));
+}
+
+#[tokio::test]
+async fn preset_brim_changes_fit_and_matches_preview_marker_and_json() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::create_dir(root.join("print")).unwrap();
+    std::fs::write(root.join("print/Draft.ini"), "brim_width=8\n").unwrap();
+    let config = crate::slicer::Config {
+        kind: "prusaslicer".into(),
+        path: None,
+        datadir: Some(root.into()),
+        definition: None,
+        settings: vec![],
+        timeout_seconds: 1,
+    };
+    let printer = crate::config::Printer {
+        print_profile: Some("Draft".into()),
+        ..crate::config::Printer::default()
+    };
+    let setup = Some((config, printer));
+    let settings = Settings {
+        per_plate: 2,
+        margin: 0.,
+        ..Settings::default()
+    };
+    let models = [rectangle(40., 40.)];
+    let zero = pack(&models, &bed(100., 100.), &settings).unwrap();
+    assert_eq!(zero.placements[1].rectangle[2], 82.);
+    let resolved = brim::resolve(
+        settings.clone(),
+        None,
+        1,
+        setup.clone(),
+        crate::backend::Options::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resolved.brim_width, 8.);
+    let error = pack(&models, &bed(100., 100.), &resolved).unwrap_err();
+    assert!(error.contains("preset brim reservation of 8 mm"), "{error}");
+    let layout = pack(&models, &bed(114., 56.), &resolved).unwrap();
+    assert_eq!(layout.placements[1].rectangle, [58., 0., 114., 56.]);
+    let svg = root.join("brim.svg");
+    preview(&svg, &models, &layout).unwrap();
+    let picture = std::fs::read_to_string(svg).unwrap();
+    assert!(picture.contains("Brim reservation: 8 mm (preset)"));
+    assert!(picture.contains("width=\"56\" height=\"56\""));
+    let plate = root.join("plate.3mf");
+    write(&plate, &models, &layout).unwrap();
+    let mut estimate = crate::backend::Estimate::default();
+    annotate(&plate, &mut estimate).await;
+    let json = serde_json::to_value(&estimate).unwrap();
+    assert_eq!(json["brim_width"], 8.);
+    assert_eq!(json["brim_width_source"], "preset");
+    assert!(estimate.note.unwrap().contains("8 mm (preset)"));
+    let refused = brim::resolve(
+        settings.clone(),
+        Some(2.),
+        1,
+        setup.clone(),
+        crate::backend::Options::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("2 mm") && refused.contains("8 mm"));
+    let larger = brim::resolve(
+        settings,
+        Some(12.),
+        1,
+        setup,
+        crate::backend::Options::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(larger.brim_width, 12.);
+    assert_eq!(larger.brim_width_source, Some(BrimSource::Typed));
+}
+
+#[tokio::test]
+async fn unknown_brim_requires_a_decision_only_for_multi_part_plates() {
+    let settings = Settings {
+        per_plate: 2,
+        ..Settings::default()
+    };
+    assert!(brim::resolve(
+        settings.clone(),
+        None,
+        1,
+        None,
+        crate::backend::Options::default()
+    )
+    .await
+    .unwrap_err()
+    .contains("not known"));
+    let zero = brim::resolve(
+        settings,
+        Some(0.),
+        1,
+        None,
+        crate::backend::Options::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(zero.brim_width, 0.);
+    assert_eq!(zero.brim_width_source, Some(BrimSource::Typed));
+    assert!(brim::resolve(
+        Settings::default(),
+        None,
+        2,
+        None,
+        crate::backend::Options::default()
+    )
+    .await
+    .is_err());
+    assert!(brim::resolve(
+        Settings {
+            fill_plate: true,
+            ..Settings::default()
+        },
+        None,
+        1,
+        None,
+        crate::backend::Options::default()
+    )
+    .await
+    .is_err());
+    let single = brim::resolve(
+        Settings::default(),
+        None,
+        1,
+        None,
+        crate::backend::Options::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(single.brim_width, 0.);
+    assert_eq!(single.brim_width_source, None);
+}
+
+#[tokio::test]
+async fn api_brim_refusals_use_job_presets_before_slicing() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::create_dir(root.join("print")).unwrap();
+    for (name, width) in [("Default", 1), ("Job", 8)] {
+        std::fs::write(
+            root.join(format!("print/{name}.ini")),
+            format!("brim_width={width}\n"),
+        )
+        .unwrap();
+    }
+    let mut config: crate::config::Config = toml::from_str(FARM).unwrap();
+    config.backend.slice = true;
+    // An executable is required by configuration, but none of these requests may run it.
+    config.slicer = Some(crate::slicer::Config {
+        kind: "prusaslicer".into(),
+        path: Some(std::env::current_exe().unwrap()),
+        datadir: Some(root.into()),
+        definition: None,
+        settings: vec![],
+        timeout_seconds: 1,
+    });
+    config.printers[0].print_profile = Some("Default".into());
+    let backend = crate::simulated::Simulated::new(config, std::sync::Arc::new(Clock)).unwrap();
+    let mut server = crate::ServerConfig::default();
+    server.storage.data_dir = root.join("jobs");
+    server.storage.min_free = 0;
+    dutchman_serve::prepare_data_dir(&server.storage.data_dir).unwrap();
+    let app = crate::router(std::sync::Arc::new(backend), server);
+    for (preset, width, expected) in [
+        ("Job", "2", "preset brim of 8 mm"),
+        ("Missing", "", "not known"),
+    ] {
+        let width = if width.is_empty() {
+            String::new()
+        } else {
+            format!("&brim_width={width}")
+        };
+        let (status, reply) = send(
+            &app,
+            Request::post(format!(
+                "/api/v1/jobs?printer=demo&per_plate=2&print_profile={preset}{width}"
+            ))
+            .header("content-type", "model/3mf")
+            .body(Body::from("not reached: refuse before reading the model"))
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+        assert!(reply.to_string().contains(expected), "{reply}");
+    }
+    let (status, _) = send(&app, Request::get("/healthz").body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
 }

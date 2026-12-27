@@ -1,5 +1,6 @@
 //! External slicer commands. Presets belong to the installed slicer.
 
+pub(crate) mod brim;
 pub(crate) mod cura;
 mod failure;
 mod flatpak;
@@ -170,6 +171,10 @@ impl Slicer {
         config.validate()?;
         let executable = executable(&config)?;
         Ok(Self { config, executable })
+    }
+
+    pub(crate) fn plate_config(&self) -> Config {
+        self.config.clone()
     }
 
     /// What tells this setup apart when it has no preset names.
