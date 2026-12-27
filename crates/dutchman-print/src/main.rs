@@ -423,8 +423,8 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "doctor" | "check" | "config-check" | "find" | "history" | "stats" | "printers" | "profiles"
-                | "fingerprint" | "queue" | "care" | "spool",
+                "doctor" | "check" | "config-check" | "find" | "history" | "stats" | "printers"
+                | "profiles" | "fingerprint" | "queue" | "care" | "spool",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };

@@ -53,10 +53,12 @@ pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
         && serde_json::from_slice::<Saved>(bytes).is_ok_and(|s| valid_archive(&s))
 }
 fn valid_archive(s: &Saved) -> bool {
-    s.version == 1 && s.groups.len() <= 5 && valid(&s.totals)
-        && s.groups.values().all(|g| {
-            g.len() <= MAX_GROUPS + 1 && g.iter().all(|(k, t)| k.len() <= 256 && valid(t))
-        })
+    s.version == 1
+        && s.groups.len() <= 5
+        && valid(&s.totals)
+        && s.groups
+            .values()
+            .all(|g| g.len() <= MAX_GROUPS + 1 && g.iter().all(|(k, t)| k.len() <= 256 && valid(t)))
 }
 async fn load(root: &Path) -> Result<Saved, Error> {
     let path = root.join("statistics.json");
@@ -115,7 +117,7 @@ async fn save(root: &Path, saved: &Saved) -> Result<(), Error> {
         .await
         .map_err(|_| storage_error())
 }
-/// Called only under the history lock. A failed checkpoint defers rotation.
+/// Called only under the history lock. History still records new prints if saving fails.
 pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
     let mut saved = load(root).await?;
     let mut canonical = record.clone();
@@ -166,7 +168,11 @@ pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
 }
 /// Resume a byte- or count-based rotation after its last successful checkpoint.
 /// The journal can still contain several already archived rows after an interrupted write.
-pub(crate) async fn archive_prefix(root: &Path, records: &[Record], count: usize) -> Result<(), Error> {
+pub(crate) async fn archive_prefix(
+    root: &Path,
+    records: &[Record],
+    count: usize,
+) -> Result<(), Error> {
     let saved = load(root).await?;
     let start = checkpoint_position(&saved, records)?.unwrap_or(0);
     for record in records.iter().take(count).skip(start) {

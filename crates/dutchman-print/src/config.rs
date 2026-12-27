@@ -608,7 +608,17 @@ impl Config {
             );
         }
         if let Some(mqtt) = &self.mqtt {
-            values.extend([Some(&mqtt.host), mqtt.user.as_ref(), mqtt.password.as_ref(), Some(&mqtt.topic_prefix)].into_iter().flatten().cloned());
+            values.extend(
+                [
+                    Some(&mqtt.host),
+                    mqtt.user.as_ref(),
+                    mqtt.password.as_ref(),
+                    Some(&mqtt.topic_prefix),
+                ]
+                .into_iter()
+                .flatten()
+                .cloned(),
+            );
         }
         for message in &self.messages {
             values.push(message.address.clone());

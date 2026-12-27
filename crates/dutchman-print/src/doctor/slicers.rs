@@ -217,8 +217,14 @@ pub(super) fn cube_bytes() -> Vec<u8> {
 pub(super) fn version(text: &str, kind: &str, config: &Config) -> Option<String> {
     // A wrapper could print the contents of a credential file. Do not open secrets
     // for diagnosis; withhold its version instead when those contents are unknown.
-    if config.mqtt.as_ref().is_some_and(|m| m.password_file.is_some())
-        || config.messages.iter().any(|m| m.token_file.is_some() || m.address_file.is_some())
+    if config
+        .mqtt
+        .as_ref()
+        .is_some_and(|m| m.password_file.is_some())
+        || config
+            .messages
+            .iter()
+            .any(|m| m.token_file.is_some() || m.address_file.is_some())
     {
         return None;
     }

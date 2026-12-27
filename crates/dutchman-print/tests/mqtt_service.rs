@@ -31,5 +31,9 @@ fn camera_mqtt_and_phone_failures_leave_stop_cancel_and_shutdown_available() {
         .arg(root.path())
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

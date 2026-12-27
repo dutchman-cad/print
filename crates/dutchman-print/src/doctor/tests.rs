@@ -627,7 +627,12 @@ fn care_diagnosis_never_repairs_or_locks_saved_data() {
 fn optional_feature_files_are_checked_without_recovery_or_private_output() {
     let root = tempfile::tempdir().unwrap();
     let message = format!("messages-{}.json", "a".repeat(64));
-    for file in ["statistics.json", "spools.json", "mqtt-discovery.json", &message] {
+    for file in [
+        "statistics.json",
+        "spools.json",
+        "mqtt-discovery.json",
+        &message,
+    ] {
         private(&root.path().join(file), "{damaged-private-value");
     }
     let checks = saved::check(root.path());
@@ -639,12 +644,18 @@ fn optional_feature_files_are_checked_without_recovery_or_private_output() {
     }
     // No locks, quarantine, writes, or repair as a side effect of diagnosis.
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 4);
-    assert_eq!(std::fs::read_to_string(root.path().join(&message)).unwrap(), "{damaged-private-value");
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(&message)).unwrap(),
+        "{damaged-private-value"
+    );
     private(&root.path().join("spools.json"), "{\"unknown\":true}");
     private(&root.path().join("mqtt-discovery.json"), "[]");
     let checks = saved::check(root.path());
     for name in ["data-folder.spools", "data-folder.mqtt-discovery"] {
-        assert_eq!(checks.iter().find(|c| c.name == name).unwrap().result, ResultKind::Fine);
+        assert_eq!(
+            checks.iter().find(|c| c.name == name).unwrap().result,
+            ResultKind::Fine
+        );
     }
 }
 
@@ -652,13 +663,27 @@ fn optional_feature_files_are_checked_without_recovery_or_private_output() {
 fn mqtt_and_phone_credentials_cannot_be_reported_as_slicer_versions() {
     let root = tempfile::tempdir().unwrap();
     let (_, mut config) = config(root.path());
-    config.mqtt = Some(toml::from_str("host='127.0.0.1'\nuser='reader'\npassword='2.9.4'").unwrap());
-    assert_eq!(slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config), None);
+    config.mqtt =
+        Some(toml::from_str("host='127.0.0.1'\nuser='reader'\npassword='2.9.4'").unwrap());
+    assert_eq!(
+        slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config),
+        None
+    );
     config.mqtt = None;
-    config.messages = vec![toml::from_str("kind='webhook'\naddress='http://127.0.0.1/event'\ntoken='2.9.4'").unwrap()];
-    assert_eq!(slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config), None);
+    config.messages =
+        vec![
+            toml::from_str("kind='webhook'\naddress='http://127.0.0.1/event'\ntoken='2.9.4'")
+                .unwrap(),
+        ];
+    assert_eq!(
+        slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config),
+        None
+    );
     config.messages.first_mut().unwrap().token = None;
     config.messages.first_mut().unwrap().token_file = Some(root.path().join("never-open-secret"));
-    assert_eq!(slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config), None);
+    assert_eq!(
+        slicers::version("PrusaSlicer 2.9.4", "prusaslicer", &config),
+        None
+    );
     assert!(!root.path().join("never-open-secret").exists());
 }

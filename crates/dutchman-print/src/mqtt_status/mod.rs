@@ -491,8 +491,9 @@ pub async fn check(config: Config) -> Result<(), String> {
 }
 
 pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
-    bytes.len() <= 1 << 20 && serde_json::from_slice::<Vec<String>>(bytes)
-        .is_ok_and(|topics| topics.len() <= 1024 && topics.iter().all(|t| t.len() <= 1024))
+    bytes.len() <= 1 << 20
+        && serde_json::from_slice::<Vec<String>>(bytes)
+            .is_ok_and(|topics| topics.len() <= 1024 && topics.iter().all(|t| t.len() <= 1024))
 }
 
 fn load_manifest(path: Option<PathBuf>, prefix: &str) -> (BTreeMap<String, String>, bool) {

@@ -10,8 +10,8 @@ pub use cli::{run, Flags};
 pub use http::decorate;
 #[cfg(test)]
 mod tests;
-pub(crate) use store::{archive_prefix, valid_saved};
 pub use store::query;
+pub(crate) use store::{archive_prefix, valid_saved};
 
 use crate::backend::Error;
 use crate::history::{parse_time, Record};

@@ -4563,8 +4563,9 @@ Statistics keeps private running totals in `statistics.json` as records leave th
 history. The archive is saved before count- or size-based rotation and replay of every archived row is suppressed after restart. The file is
 limited to 16 MiB; unknown fields are ignored. Damaged state is put aside as
 `statistics.damaged-<random>.json`, with a durable `statistics-recovery.json` gap marker, rebuilt from retained records, and marked incomplete. Restore
-a valid backup for older numbers. A failed archive save defers history rotation and is retried by
-the existing history writer; Stop and Cancel never wait for statistics storage.
+a valid backup for older numbers. If saving the archive fails, history still rotates to record new prints;
+totals for records that leave history during that failure can be lost. Fix storage
+promptly and keep a private backup. Stop and Cancel never wait for statistics storage.
 Unfiltered totals include the archive. Date filters, findings, estimate factors and busy weeks
 cover retained history only; older date-filtered statistics are not supported yet. Reports say so.
 There are at most 4,096 distinct groups plus an overflow group per dimension. Diagnostic groups
