@@ -56,6 +56,11 @@ def schema_nodes(spec, schema, seen=None):
         schema_nodes(spec, child, seen)
     if set(schema.get('required', [])) - set(schema.get('properties', {})):
         raise ValueError('Required fields must have properties.')
+    extra = schema.get('additionalProperties', True)
+    if isinstance(extra, dict):
+        schema_nodes(spec, extra, seen)
+    elif type(extra) is not bool:
+        raise ValueError('additionalProperties must be a schema or boolean.')
     if 'items' in schema:
         schema_nodes(spec, schema['items'], seen)
     for child in schema.get('anyOf', []):
@@ -90,8 +95,12 @@ def validate(spec, schema, value, where='$', strict=True, depth=0):
         props = schema.get('properties', {})
         missing = set(schema.get('required', [])) - set(value)
         unknown = set(value) - set(props)
-        if missing or (unknown and (strict or schema.get('additionalProperties') is False)):
+        extra = schema.get('additionalProperties')
+        if missing or (unknown and not isinstance(extra, dict) and (strict or extra is False)):
             raise ValueError(f'{where}: missing {sorted(missing)}, undescribed {sorted(unknown)}')
+        if isinstance(extra, dict):
+            for key in unknown:
+                validate(spec, extra, value[key], f'{where}.{key}', strict, depth+1)
         for key in value.keys() & props.keys():
             validate(spec, props[key], value[key], f'{where}.{key}', strict, depth+1)
     if isinstance(value, list):

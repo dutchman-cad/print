@@ -27,6 +27,16 @@ class OpenAPI(unittest.TestCase):
     def test_description_matches_docs_and_server(self):
         check.check(self.spec, self.docs, self.server)
 
+    def test_declared_maps_validate_values_and_ordinary_objects_stay_strict(self):
+        schema = {'type': 'object', 'additionalProperties': {'type': 'integer'}}
+        check.validate(self.spec, schema, {'alpha': 1, 'beta': 2})
+        with self.assertRaises(ValueError):
+            check.validate(self.spec, schema, {'alpha': 'wrong type'})
+        with self.assertRaises(ValueError):
+            check.validate(self.spec, {'type': 'object', 'properties': {}}, {'undeclared': 1})
+        with self.assertRaises(ValueError):
+            check.schema_nodes(self.spec, {'type': 'object', 'additionalProperties': {'unsupported': True}})
+
     def test_slicer_head_is_refused_before_key_authentication(self):
         head = self.spec['paths']['/slicer/api/version']['head']
         self.assertIn('404', head['responses'])

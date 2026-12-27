@@ -323,6 +323,14 @@
                 "csv"
               ]
             }
+          },
+          {
+            "name": "who",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
           }
         ],
         "operationId": "get_api_v1_history",
@@ -426,6 +434,14 @@
                 "json",
                 "csv"
               ]
+            }
+          },
+          {
+            "name": "who",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
             }
           }
         ],
@@ -774,6 +790,48 @@
               "type": "string"
             },
             "description": "Cross-site mutation requests are refused. Set by browsers, not application scripts."
+          },
+          {
+            "name": "slot_map",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "per_plate",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "brim_width",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "spacing",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "margin",
+            "in": "query",
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "fill_plate",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "operationId": "post_api_v1_jobs",
@@ -3318,6 +3376,1649 @@
           }
         }
       }
+    },
+    "/api/v1/inspect": {
+      "post": {
+        "operationId": "post_api_v1_inspect",
+        "summary": "POST /api/v1/inspect",
+        "description": "Text G-code only, 8 MiB. 413 for size; 422 for unreadable input; 503 when inspection is busy. Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InspectReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string",
+                "maxLength": 8388608
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/printers/{id}/camera": {
+      "get": {
+        "operationId": "get_api_v1_printers_id_camera",
+        "summary": "GET /api/v1/printers/{id}/camera",
+        "description": "JPEG or PNG. 404 when unconfigured or unavailable printer; 503 when no picture is available. Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_printers_id_camera",
+        "summary": "GET /api/v1/printers/{id}/camera",
+        "description": "JPEG or PNG. 404 when unconfigured or unavailable printer; 503 when no picture is available. Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "get_metrics",
+        "summary": "GET /metrics",
+        "description": "Prometheus 0.0.4 text. 404 when disabled. Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_metrics",
+        "summary": "GET /metrics",
+        "description": "Prometheus 0.0.4 text. 404 when disabled. Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/statistics": {
+      "get": {
+        "operationId": "get_api_v1_statistics",
+        "summary": "GET /api/v1/statistics",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatisticsReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_statistics",
+        "summary": "GET /api/v1/statistics",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "by",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/spools": {
+      "get": {
+        "operationId": "get_api_v1_spools",
+        "summary": "GET /api/v1/spools",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpoolReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_spools",
+        "summary": "GET /api/v1/spools",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_v1_spools",
+        "summary": "POST /api/v1/spools",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpoolReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "material": {
+                    "type": "string"
+                  },
+                  "color": {
+                    "type": "string"
+                  },
+                  "left": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "name",
+                  "material",
+                  "left"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spools/{id}/set": {
+      "post": {
+        "operationId": "post_api_v1_spools_id_set",
+        "summary": "POST /api/v1/spools/{id}/set",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpoolReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "left"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spools/{id}/load": {
+      "post": {
+        "operationId": "post_api_v1_spools_id_load",
+        "summary": "POST /api/v1/spools/{id}/load",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpoolReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "printer": {
+                    "type": "string"
+                  },
+                  "slot": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "printer"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spools/unload": {
+      "post": {
+        "operationId": "post_api_v1_spools_unload",
+        "summary": "POST /api/v1/spools/unload",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpoolReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "printer": {
+                    "type": "string"
+                  },
+                  "slot": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "printer"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/spools/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_spools_id",
+        "summary": "DELETE /api/v1/spools/{id}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpoolReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/care": {
+      "get": {
+        "operationId": "get_api_v1_care",
+        "summary": "GET /api/v1/care",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "due",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CareList"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_care",
+        "summary": "GET /api/v1/care",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "due",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_v1_care",
+        "summary": "POST /api/v1/care",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CareTask"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CareAdd"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/care/{id}/done": {
+      "post": {
+        "operationId": "post_api_v1_care_id_done",
+        "summary": "POST /api/v1/care/{id}/done",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CareTask"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/care/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_care_id",
+        "summary": "DELETE /api/v1/care/{id}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/care/log": {
+      "get": {
+        "operationId": "get_api_v1_care_log",
+        "summary": "GET /api/v1/care/log",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CareCompletion"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_care_log",
+        "summary": "GET /api/v1/care/log",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/care/suggest": {
+      "get": {
+        "operationId": "get_api_v1_care_suggest",
+        "summary": "GET /api/v1/care/suggest",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CareSuggest"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_care_suggest",
+        "summary": "GET /api/v1/care/suggest",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/queue/plan": {
+      "get": {
+        "operationId": "get_api_v1_queue_plan",
+        "summary": "GET /api/v1/queue/plan",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "clear_minutes",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "suggest",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "away",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanReply"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_queue_plan",
+        "summary": "GET /api/v1/queue/plan",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "clear_minutes",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "suggest",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "away",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/folders": {
+      "get": {
+        "operationId": "get_api_v1_folders",
+        "summary": "GET /api/v1/folders",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InboxReport"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_folders",
+        "summary": "GET /api/v1/folders",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/history/{id}/again": {
+      "post": {
+        "operationId": "post_api_v1_history_id_again",
+        "summary": "POST /api/v1/history/{id}/again",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Job"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/QueueEntry"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Again"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/results": {
+      "get": {
+        "operationId": "get_api_v1_results",
+        "summary": "GET /api/v1/results",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultUnjudged"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_results",
+        "summary": "GET /api/v1/results",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/results/summary": {
+      "get": {
+        "operationId": "get_api_v1_results_summary",
+        "summary": "GET /api/v1/results/summary",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_results_summary",
+        "summary": "GET /api/v1/results/summary",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "printer",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      }
+    },
+    "/api/v1/results/{job}": {
+      "get": {
+        "operationId": "get_api_v1_results_job",
+        "summary": "GET /api/v1/results/{job}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultShown"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_results_job",
+        "summary": "GET /api/v1/results/{job}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_v1_results_job",
+        "summary": "POST /api/v1/results/{job}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResultAnswer"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResultJudgment"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects": {
+      "get": {
+        "operationId": "get_api_v1_projects",
+        "summary": "GET /api/v1/projects",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectListed"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_projects",
+        "summary": "GET /api/v1/projects",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      },
+      "post": {
+        "operationId": "post_api_v1_projects",
+        "summary": "POST /api/v1/projects",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAdded"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectFileRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/check": {
+      "post": {
+        "operationId": "post_api_v1_projects_check",
+        "summary": "POST /api/v1/projects/check",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectCheck"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectFileRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{id}": {
+      "get": {
+        "operationId": "get_api_v1_projects_id",
+        "summary": "GET /api/v1/projects/{id}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "head_api_v1_projects_id",
+        "summary": "GET /api/v1/projects/{id}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted."
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_api_v1_projects_id",
+        "summary": "DELETE /api/v1/projects/{id}",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success"
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{id}/queue": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_queue",
+        "summary": "POST /api/v1/projects/{id}/queue",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectQueued"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectQueueRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{id}/parts/{part}/mark": {
+      "post": {
+        "operationId": "post_api_v1_projects_id_parts_part_mark",
+        "summary": "POST /api/v1/projects/{id}/parts/{part}/mark",
+        "description": " Uses the same access, origin, and error guards as the job API. 400 for invalid fields, 401 for missing login, 403 for role or origin refusal, 404 for missing resource or unsupported printer scope, 409 for conflicting state, 413 for oversized input, and 503 for busy storage. No route here starts a print. See print-api.md for limits and refusal messages.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "part",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMarked"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Refused or failed; sent is present only when no Start of this job was ever attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectMarkRequest"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
@@ -3337,7 +5038,7 @@
           "sent": {
             "type": "boolean",
             "const": false,
-            "description": "Present only when nothing was sent. Absence means may have been sent. Read fresh status; never retry an uncertain Start."
+            "description": "Optional false only when no Start of this job was ever attempted. Its absence is not evidence of a send or of no send."
           }
         },
         "required": [
@@ -3463,6 +5164,21 @@
           },
           "needs_clearing": {
             "type": "boolean"
+          },
+          "camera": {
+            "type": "boolean"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SlotSlot"
+            }
+          },
+          "care_due": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -3500,6 +5216,39 @@
           "sliced": {
             "type": "boolean",
             "const": true
+          },
+          "usually_seconds": {
+            "type": "integer"
+          },
+          "filaments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpoolFilament"
+            }
+          },
+          "spools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpoolUsage"
+            }
+          },
+          "cost": {
+            "$ref": "#/components/schemas/CostCost"
+          },
+          "parts": {
+            "type": "integer"
+          },
+          "brim_width": {
+            "type": "number"
+          },
+          "brim_width_source": {
+            "$ref": "#/components/schemas/BrimSource"
+          },
+          "cost_filaments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CostMeasurement"
+            }
           }
         },
         "required": [],
@@ -3982,6 +5731,30 @@
                 "type": "null"
               }
             ]
+          },
+          "who": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessActor"
+            }
+          },
+          "statistics": {
+            "$ref": "#/components/schemas/StatisticsMetadata"
+          },
+          "progress": {
+            "type": "number"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/CostCost"
+          },
+          "result": {
+            "$ref": "#/components/schemas/ResultAnswer"
+          },
+          "can_repeat": {
+            "type": "boolean"
+          },
+          "repeat_reason": {
+            "type": "string"
           }
         },
         "required": [
@@ -4644,6 +6417,2160 @@
           "effectivePrint"
         ],
         "additionalProperties": true
+      },
+      "StatisticsBy": {
+        "type": "string",
+        "enum": [
+          "printer",
+          "material",
+          "file",
+          "weekday",
+          "month"
+        ]
+      },
+      "ResultVerdict": {
+        "type": "string",
+        "enum": [
+          "good",
+          "bad"
+        ]
+      },
+      "ResultReason": {
+        "type": "string",
+        "enum": [
+          "didnt_stick",
+          "warped",
+          "layer_shift",
+          "stringing",
+          "wrong_size",
+          "poor_surface",
+          "nozzle_clog",
+          "ran_out_of_filament",
+          "damaged_while_removing",
+          "other"
+        ]
+      },
+      "BrimSource": {
+        "type": "string",
+        "enum": [
+          "typed",
+          "preset"
+        ]
+      },
+      "CareUsage": {
+        "type": "object",
+        "properties": {
+          "seconds": {
+            "type": "integer"
+          },
+          "unknown_seconds": {
+            "type": "integer"
+          },
+          "unknown_duration_jobs": {
+            "type": "integer"
+          },
+          "grams": {
+            "type": "number"
+          },
+          "unknown_grams_jobs": {
+            "type": "integer"
+          }
+        }
+      },
+      "CareTask": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grams": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_done": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/CareUsage"
+          }
+        }
+      },
+      "CareCompletion": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "done_at": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "CareAdd": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grams": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "printer",
+          "name"
+        ]
+      },
+      "CareEntry": {
+        "type": "object",
+        "properties": {
+          "usage": {
+            "$ref": "#/components/schemas/CareUsage"
+          },
+          "due": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grams": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_done": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/CareUsage"
+          }
+        }
+      },
+      "CareList": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CareEntry"
+            }
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SpoolLoaded": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          }
+        }
+      },
+      "SpoolSpool": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "material": {
+            "type": "string"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "left_tenths": {
+            "type": "integer"
+          },
+          "loaded": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SpoolLoaded"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "unaccounted_jobs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SpoolReport": {
+        "type": "object",
+        "properties": {
+          "spools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpoolSpool"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SpoolFilament": {
+        "type": "object",
+        "properties": {
+          "slot": {
+            "type": "integer"
+          },
+          "filament_g": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SpoolUsage": {
+        "type": "object",
+        "properties": {
+          "spool": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "required_tenths": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SlotSlot": {
+        "type": "object",
+        "properties": {
+          "unit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remaining_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "empty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "CostCost": {
+        "type": "object",
+        "properties": {
+          "materials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CostMaterialCost"
+            }
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filament": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machine_hours": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failed_prints": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "type": "integer"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CostMaterialCost": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "milligrams": {
+            "type": "integer"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CostMeasurement": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "milligrams": {
+            "type": "integer"
+          }
+        }
+      },
+      "StatisticsMetadata": {
+        "type": "object",
+        "properties": {
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slicer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "StatisticsTotals": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "stopped": {
+            "type": "integer"
+          },
+          "cancelled": {
+            "type": "integer"
+          },
+          "unknown": {
+            "type": "integer"
+          },
+          "timed": {
+            "type": "integer"
+          },
+          "seconds": {
+            "type": "integer"
+          },
+          "hours": {
+            "type": "number"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "average_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "longest_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "estimated_weight_g": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight_samples": {
+            "type": "integer"
+          },
+          "time_comparisons": {
+            "type": "integer"
+          },
+          "real_minus_estimated_seconds": {
+            "type": "number"
+          }
+        }
+      },
+      "StatisticsGroup": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/StatisticsTotals"
+          }
+        }
+      },
+      "StatisticsBusyWeek": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "week": {
+            "type": "string"
+          },
+          "busy_seconds": {
+            "type": "integer"
+          },
+          "observed_seconds": {
+            "type": "integer"
+          },
+          "share": {
+            "type": "number"
+          }
+        }
+      },
+      "StatisticsReport": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/StatisticsBy"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/StatisticsTotals"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsGroup"
+            }
+          },
+          "busy_weeks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsBusyWeek"
+            }
+          },
+          "findings": {
+            "$ref": "#/components/schemas/StatisticsFindings"
+          },
+          "estimates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsFactor"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "StatisticsFindings": {
+        "type": "object",
+        "properties": {
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsReason"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsFileComparison"
+            }
+          },
+          "drops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsDrop"
+            }
+          }
+        }
+      },
+      "StatisticsReason": {
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          }
+        }
+      },
+      "StatisticsFileComparison": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "printers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StatisticsGroup"
+            }
+          }
+        }
+      },
+      "StatisticsDrop": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "recent": {
+            "$ref": "#/components/schemas/StatisticsTotals"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/StatisticsTotals"
+          }
+        }
+      },
+      "StatisticsFactor": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "slicer": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "integer"
+          },
+          "factor": {
+            "type": "number"
+          }
+        }
+      },
+      "InspectLayer": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "number"
+          },
+          "seconds": {
+            "type": "number"
+          },
+          "extrusion_mm": {
+            "type": "number"
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "fan": {
+            "type": "number"
+          }
+        }
+      },
+      "InspectWarning": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "InspectEvent": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer"
+          },
+          "layer": {
+            "type": "integer"
+          },
+          "seconds": {
+            "type": "number"
+          },
+          "command": {
+            "type": "string"
+          }
+        }
+      },
+      "InspectReport": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "plates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preview_present": {
+            "type": "boolean"
+          },
+          "lines": {
+            "type": "integer"
+          },
+          "layer_count": {
+            "type": "integer"
+          },
+          "extruded_min": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "extruded_max": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "highest_speed_mm_s": {
+            "type": "number"
+          },
+          "acceleration": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "travel_mm": {
+            "type": "number"
+          },
+          "distance_mm": {
+            "type": "number"
+          },
+          "extrusion_mm": {
+            "type": "number"
+          },
+          "estimated_motion_seconds": {
+            "type": "number"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectEvent"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectWarning"
+            }
+          },
+          "start_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "end_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limitations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InspectSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compatibility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InspectComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InspectSummary": {
+        "type": "object",
+        "properties": {
+          "slicer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "slicer_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "materials": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectMaterial"
+            }
+          },
+          "layer_height_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_layer_height_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "objects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "slicer_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InspectMaterial": {
+        "type": "object",
+        "properties": {
+          "material": {
+            "type": "string"
+          },
+          "length_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight_g": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InspectCheck": {
+        "type": "object",
+        "properties": {
+          "point": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "InspectComparison": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InspectCheck"
+            }
+          }
+        }
+      },
+      "ResultJudgment": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/ResultVerdict"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "ResultSavedJudgment": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/ResultVerdict"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ResultAnswer": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string"
+          },
+          "pieces": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filament_preset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/ResultVerdict"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ResultUnjudged": {
+        "type": "object",
+        "properties": {
+          "prints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryRecord"
+            }
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ResultShown": {
+        "type": "object",
+        "properties": {
+          "history": {
+            "$ref": "#/components/schemas/HistoryRecord"
+          },
+          "answers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResultAnswer"
+            }
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ResultCounts": {
+        "type": "object",
+        "properties": {
+          "answered": {
+            "type": "integer"
+          },
+          "unanswered": {
+            "type": "integer"
+          },
+          "good_pieces": {
+            "type": "integer"
+          },
+          "bad_pieces": {
+            "type": "integer"
+          },
+          "unknown_piece_counts": {
+            "type": "integer"
+          },
+          "reasons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "ResultSummary": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "$ref": "#/components/schemas/ResultCounts"
+          },
+          "printers": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ResultCounts"
+            }
+          },
+          "filament_presets": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ResultCounts"
+            }
+          },
+          "files": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ResultCounts"
+            }
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InboxReport": {
+        "type": "object",
+        "properties": {
+          "folder": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "last_look": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "waiting_reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InboxRefusal"
+            }
+          },
+          "queued": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InboxRefusal"
+            }
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InboxRefusal": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectSpec": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectPart"
+            }
+          }
+        }
+      },
+      "ProjectPart": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "material": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/PreparationOptions"
+          },
+          "note": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          }
+        }
+      },
+      "ProjectIssue": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectCheck": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectIssue"
+            }
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectSpec"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ProjectView": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectPartView"
+            }
+          }
+        }
+      },
+      "ProjectCounts": {
+        "type": "object",
+        "properties": {
+          "wanted": {
+            "type": "integer"
+          },
+          "printed": {
+            "type": "integer"
+          },
+          "printing": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "missing": {
+            "type": "integer"
+          },
+          "unresolved": {
+            "type": "integer"
+          }
+        }
+      },
+      "ProjectPartView": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "accepted_hash": {
+            "type": "string"
+          },
+          "current_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "old_version_printed": {
+            "type": "integer"
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "job": {
+                  "type": "string"
+                },
+                "hash": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "file": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "material": {
+            "type": "string"
+          },
+          "printer": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/PreparationOptions"
+          },
+          "note": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "wanted": {
+            "type": "integer"
+          },
+          "printed": {
+            "type": "integer"
+          },
+          "printing": {
+            "type": "integer"
+          },
+          "queued": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "missing": {
+            "type": "integer"
+          },
+          "unresolved": {
+            "type": "integer"
+          }
+        }
+      },
+      "ProjectFileRequest": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "ProjectQueueRequest": {
+        "type": "object",
+        "properties": {
+          "part": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "accept_hashes": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProjectMarkRequest": {
+        "type": "object",
+        "properties": {
+          "printed": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "printed"
+        ]
+      },
+      "PlanEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PlanPrinter": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "free_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PlanRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "printer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PlanPlan": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanRow"
+            }
+          },
+          "printers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanPrinter"
+            }
+          },
+          "done": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at_least_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changes": {
+            "type": "integer"
+          }
+        }
+      },
+      "PlanReply": {
+        "type": "object",
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/PlanPlan"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seconds_saved": {
+            "type": "integer"
+          },
+          "changes_saved": {
+            "type": "integer"
+          },
+          "moves": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AccessActor": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          }
+        }
+      },
+      "PreparationOptions": {
+        "type": "object",
+        "properties": {
+          "slot_map": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "printer_profile": {
+            "type": "string"
+          },
+          "print_profile": {
+            "type": "string"
+          },
+          "filament_profile": {
+            "type": "string"
+          },
+          "plate": {
+            "type": "integer"
+          }
+        }
+      },
+      "CareSuggest": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string"
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProjectAdded": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectListed": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "number": {
+                      "type": "integer"
+                    },
+                    "counts": {
+                      "$ref": "#/components/schemas/ProjectCounts"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "ProjectQueued": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "queued": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueEntry"
+            }
+          }
+        }
+      },
+      "ProjectMarked": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "part": {
+            "type": "integer"
+          },
+          "printed": {
+            "type": "integer"
+          }
+        }
+      },
+      "Again": {
+        "type": "object",
+        "properties": {
+          "printer": {
+            "type": "string"
+          },
+          "copies": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "queue": {
+            "type": "boolean",
+            "default": false
+          }
+        }
       }
     },
     "securitySchemes": {
