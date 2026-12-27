@@ -147,6 +147,11 @@ impl Client {
         }
         let host = uri.host().ok_or("Use a server hostname.")?;
         let port = uri.port_u16().unwrap_or(80);
+        let response_cap = if path.starts_with("/api/v1/results") {
+            64 << 20
+        } else {
+            16 << 20
+        };
         let task = async {
             let socket = tokio::net::TcpStream::connect((host, port))
                 .await
@@ -200,7 +205,7 @@ impl Client {
                     .await
                     .map_err(|_| "Queue request failed. Read status before another dispatch.")?;
                 let status = response.status();
-                let bytes = axum::body::to_bytes(Body::new(response.into_body()), 16 << 20)
+                let bytes = axum::body::to_bytes(Body::new(response.into_body()), response_cap)
                     .await
                     .map_err(|_| "Cannot read the queue response.")?;
                 let value: Value = if bytes.is_empty() {
@@ -246,7 +251,7 @@ impl Client {
     }
 }
 /// Write readable text. A reader that closed the pipe early, such as `head`, is not an error.
-fn show(text: &str) -> Result<(), CliError> {
+pub(super) fn show(text: &str) -> Result<(), CliError> {
     use std::io::Write as _;
     let mut stdout = std::io::stdout().lock();
     match stdout
@@ -565,6 +570,28 @@ pub(super) async fn project_request(
     }
     .json(method, path, body, false)
     .await
+}
+
+// Reuse the service login, bounded HTTP transport and error contract for result commands.
+pub(super) async fn result_request(
+    server: String,
+    user: String,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value, CliError> {
+    Client { server, user }
+        .json(
+            if method == "POST" {
+                Method::POST
+            } else {
+                Method::GET
+            },
+            path,
+            body,
+            false,
+        )
+        .await
 }
 
 #[cfg(test)]

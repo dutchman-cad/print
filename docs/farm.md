@@ -848,3 +848,18 @@ The report survives restarts through the private records, except for waiting fil
 are checked afresh. It cannot change anything. The HTTP route `GET /api/v1/folders` uses
 folder numbers and names, without full paths. To print a queued export, follow the same
 [bed check and dispatch](#3-check-the-bed-and-dispatch) steps as for any other queue entry.
+## Inspect the finished parts
+
+After a print ends, inspect the parts before judging the batch. Record a result with
+`dutchman-print result JOB_ID good`, or use
+`dutchman-print result JOB_ID bad --count 2 --reason warped` when two pieces were good.
+A stopped print may still have usable pieces. A printer reporting done does not make
+its parts good automatically.
+
+Use `dutchman-print result list` for prints still waiting for inspection and
+`dutchman-print result summary` for quality counts, including prints with no answer.
+To correct an answer, record another result; `dutchman-print result show JOB_ID`
+keeps the earlier answers visible. Results survive a service restart in their own private
+journal, leave the printer's history outcome and bed checks alone, and appear alongside
+the last history entries on the read-only farm page. The [result guide](print.md#judge-finished-parts)
+explains piece counts, reasons, filters, login, unknowns and damaged-file recovery.

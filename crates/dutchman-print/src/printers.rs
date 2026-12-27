@@ -1870,6 +1870,18 @@ impl Backend for Printers {
             Ok(Some((target.filename, size)))
         })
     }
+    fn result_pieces<'a>(&'a self, id: &'a str) -> Reply<'a, Option<u32>> {
+        Box::pin(async move {
+            let target = self
+                .jobs
+                .lock()
+                .await
+                .get(id)
+                .cloned()
+                .ok_or(Error::NotFound)?;
+            Ok(crate::slicer::result_pieces(target.path, target.plate).await)
+        })
+    }
     fn printer_kind(&self, printer: &str) -> &str {
         self.configs
             .iter()

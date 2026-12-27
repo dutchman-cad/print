@@ -1630,6 +1630,10 @@ the pending Start from being sent.
 | `care.json`, `care.new` | Care tasks, running totals and completion log; atomic private replacement | On care mutations or newly observed print history |
 | `care.lock` | Exclusive care access shared by service and CLI | No periodic content writes |
 | `care.damaged-*.json` | Unique recovery copy of damaged or oversized care data | On detecting damage; no machine action |
+| `results.jsonl` | Saved answers about finished prints, compacted when needed | None without an answer |
+| `results.jsonl.damaged`, `result-context.jsonl.damaged` | Incomplete last lines preserved before the next write | Only when recovering an incomplete line |
+| `result-context.jsonl` | Preparation time, known piece count and filament preset, compacted when needed | None without a new preparation |
+| `results.lock`, `result-context.lock` | Open/create for exclusive access | No periodic content writes |
 | `history.lock`, `serve.lock` | Open/create for exclusive access | No periodic content writes |
 | `stop-*.json` | Best-effort receipt after successful Stop, shared by CLI and service | None without Stop |
 | `history-pending.damaged.json`, `simulation-*.history-pending.damaged.json` | Recovery copies an unreadable pending-history payload when possible | On loading damaged pending state, not a timer |
@@ -5379,3 +5383,94 @@ continue while bytes arrive; five seconds without progress cancels a read when i
 responds. Other files and machine controls can proceed meanwhile. HTTP returns names only, never full folder paths. A queued report means a file
 was accepted, not that it has started or is still in the queue; use `queue list` for the
 current queue. A stalled folder or damaged inbox record does not hold up controls or shutdown.
+## Judge finished parts
+
+The printer's `done` outcome means it finished, not that the parts are good.
+Use `result` against the running service to record what you inspected:
+
+```sh
+dutchman-print result JOB_ID good
+dutchman-print result JOB_ID bad --count 2 --reason layer-shift --note 'Two pieces shifted near the top'
+dutchman-print result list --printer workbench --since 2026-10-01T00:00:00Z --limit 20
+dutchman-print result show JOB_ID
+dutchman-print result summary --printer workbench
+```
+
+`result JOB_ID good` says every piece is good. `result JOB_ID bad` says the plate has
+bad pieces; `--count` is the number of good pieces, and defaults to zero for bad.
+A known plate count limits `--count`. A partial plate uses `bad`; `good` requires
+all the pieces when their count is known. When the piece count is not known, a good
+answer without `--count` does not invent a number. Piece counts are limited to 100,000.
+The prepared file's part metadata supplies the plate count when available; it is
+left unknown for files without usable counts. Per-plate G-code metadata is used
+for archives; a whole-archive count is used only when it has one plate.
+
+`--reason` accepts `didnt-stick` (didn't stick), `warped`, `layer-shift`, `stringing`,
+`wrong-size`, `poor-surface`, `nozzle-clog`, `ran-out-of-filament`,
+`damaged-while-removing`, or `other`. A reason is optional for bad and refused for good.
+`--note` allows at most 1024 UTF-8 bytes with no control characters, including tabs
+and line breaks. Notes are private saved text visible to people who can read the service.
+
+Only a print with a recorded start and a resolved ended history record (`done`, `failed`,
+`stopped`, or `cancelled`) can be judged. A stopped print may have good pieces.
+For a still-running, unknown or unresolved job, wait and read its status to reconcile it.
+A result sends no printer command, repeats no Start, and changes no outcome, queue
+entry, bed check, or printer state.
+
+`result list` lists resolved prints without an answer, newest first. It accepts
+`--printer`, `--since` (inclusive RFC 3339 time), and `--limit` (1–10,000, default 100).
+Correct a judgment by running `result JOB_ID good` or `result JOB_ID bad` again.
+The newest answer counts; `result show JOB_ID` lists retained answers oldest first.
+`result summary` counts good and bad pieces, reasons, unanswered prints and answers
+with unknown piece counts, for the farm and by printer, filament preset and file name.
+It accepts `--printer` and `--since`, but no limit. Reasons count prints, not pieces.
+Unknown plate counts leave bad-piece totals incomplete; unanswered prints are never
+assumed good. Unknown filament presets are grouped as `Unknown`. Files are grouped
+by saved name, not by their contents. No percentage is inferred from a few answers.
+
+All `result` commands accept `--server`, `--user`, and `--json`, with the same defaults
+and `DUTCHMAN_PRINT_PASSWORD` login as queue commands. They use the service rather
+than opening printer connections. `history` adds a result only when it has one, in text,
+JSON and CSV; the farm page shows it in its last history entries and stays read only.
+`history --summary` still describes printer outcomes; use `result summary` for quality.
+
+Answers live in private `results.jsonl` in the service's data folder, separately from
+`history.jsonl`. Corrections append lines while there is room. The journal allows
+10,000 answers (including corrections), 32 MiB, and 4096 bytes per line. Before a save
+would exceed the count or size limit, Print rewrites a private temporary copy, syncs it,
+and replaces the journal under its own lock. It keeps all answers while there is room,
+then removes the oldest corrected answers first, followed by the oldest answers for
+prints no longer in history. The newest answer for every print still in history is kept.
+If those answers alone leave no room, the save is refused with advice to back up results
+and reduce retained history. History itself is never changed by a result save.
+
+Preparation metadata lives separately in `result-context.jsonl`: job id, preparation
+time, known piece count and chosen filament preset, without file contents or credentials.
+It has a 32 MiB size limit, 4096-byte lines and a 50,000-record read limit. Before the
+next preparation would pass a limit, Print replaces it with a private, synced copy under
+its own lock. It keeps the newest details for each job still in history or prepared in
+the last 90 days. Older records without a preparation time are kept only for jobs still
+in history. Writers can compact older files of up to 100,000 lines within the same byte
+and line limits. If the retained details still do not fit, no new details are saved;
+results can still be saved with unknown details. For already sliced files, the filament
+preset is unknown. Missing older metadata stays unknown. Unreadable, damaged or oversized
+preparation metadata never prevents saving a result; its missing counts and preset stay
+unknown, and `result summary` includes a warning. Details already stored in an answer
+remain available even if preparation metadata cannot be read.
+
+After a crash or a full disk, either journal may end with an incomplete line. On its
+next write, Print first saves those exact bytes in the private `results.jsonl.damaged`
+or `result-context.jsonl.damaged` file, syncs that backup, then removes the incomplete
+line and continues. Existing backup bytes are preserved. Each backup is capped at
+32 MiB; if it fills, archive it privately before writing again. If the backup cannot
+be saved, the incomplete line stays in place. A corrupt complete line, or damage in
+the middle, still refuses writes to that journal; back it up and restore a valid file.
+Earlier readable answers remain visible with a warning, and later lines are not trusted.
+
+Result problems never stop the service, history saves, Stop or Cancel. History display
+remains available if results cannot be read; its warning is logged when it changes and
+can be logged again after recovery. Result queries read capped snapshots without taking
+machine, queue, state-write or history-write locks. They accept at most 50,000 history
+records and two concurrent queries and disk workers. Another reader waits up to 200 ms
+at each permit before a busy reply. Preparation waits at most half a second for optional
+metadata. The history journal's existing retention policy is unchanged.

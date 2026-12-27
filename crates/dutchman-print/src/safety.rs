@@ -1544,6 +1544,7 @@ impl Backend for Safety {
     ) -> Reply<'a, Estimate> {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
+            let filament = options.filament_profile.clone().or_else(|| self.inner.queue_profile(printer).and_then(|(_, o)| o.filament_profile));
             let slots = if options.slot_map.is_some() {
                 crate::slots::start::capture(
                     options.slot_map.as_deref(),
@@ -1583,6 +1584,9 @@ impl Backend for Safety {
                 store
                     .remember(id, path, printer, options, digest.clone())
                     .await;
+            }
+            if let Some(root) = &self.history_root {
+                crate::results::context::prepared(root, id, filament, estimate.sliced, self.inner.as_ref()).await;
             }
             let record = if self.history_root.is_some() {
                 let record = async {

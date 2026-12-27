@@ -93,6 +93,8 @@ enum Command {
     },
     /// Show local print statistics without contacting printers.
     Stats(dutchman_print::statistics::Flags),
+    /// Judge a finished print, or list, show and summarize judgments.
+    Result(dutchman_print::results::cli::Flags),
     /// List persistent finished-job and bed-clear history.
     History {
         #[command(flatten)]
@@ -447,7 +449,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
                 "cost" | "doctor" | "check" | "config-check" | "find" | "history" | "stats"
-                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool" | "project",
+                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool" | "project" | "result",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -487,6 +489,9 @@ async fn run(args: Args) -> Result<(), CliError> {
     }
     if let Command::Folders(flags) = args.command {
         return queue_cli::folders(flags).await;
+    }
+    if let Command::Result(flags) = args.command {
+        return result_cli::run(flags).await;
     }
     if let Command::Queue(flags) = args.command {
         return queue_cli::run(flags).await;
@@ -1031,7 +1036,7 @@ async fn command(
                 } else {
                 let records = dutchman_print::history::query(data, &filter).await?;
                 if csv {
-                    print!("{}", dutchman_print::history::csv(&records));
+                    print!("{}", dutchman_print::results::csv(&dutchman_print::results::decorate(data, records.clone()).await));
                 } else if json { output(&backend.history_reports(records).await).map_err(dutchman_print::backend::Error::Failed)?; } else {
                     let keeps = backend.kept_files().is_some_and(|store| store.enabled());
                     for entry in backend.history_reports(records).await {
@@ -1041,6 +1046,7 @@ async fn command(
                         if let Some(id) = record.job_id.as_deref().filter(|_| keeps) {
                             line.push_str(&format!(" | {id}: {}", entry.repeat_reason.as_deref().unwrap_or("Can be printed again.")));
                         }
+                        if let Some(result) = &entry.result { line.push_str(&format!("; result: {}", result.text())); }
                         println!("{}", terminal_line(&line));
                     }
                 }
@@ -1210,6 +1216,7 @@ async fn command(
             | Command::Again(_)
             | Command::KeptFiles(_)
             | Command::Project(_)
+            | Command::Result(_)
             | Command::Queue(_)
             | Command::Jobs(_)
             | Command::Folders(_)
@@ -2066,6 +2073,7 @@ mod tests {
 #[path = "projects/cli.rs"]
 mod project_cli;
 mod queue_cli;
+mod result_cli;
 
 #[cfg(test)]
 #[path = "../tests/helpers/docs_examples.rs"]
