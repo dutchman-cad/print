@@ -22,6 +22,22 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Create a private file relative to a pinned restore directory, without following links.
+/// The caller owns the private staging tree and removes it on failure.
+#[cfg(unix)]
+pub(crate) fn create_at(parent: &std::fs::File, name: &str) -> io::Result<std::fs::File> {
+    use rustix::fs::{openat, Mode, OFlags};
+    watch();
+    openat(
+        parent,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map(std::fs::File::from)
+    .map_err(io::Error::from)
+}
+
 /// A new private file, removed again when dropped unless kept or renamed.
 pub(crate) struct Pending {
     path: PathBuf,
@@ -62,6 +78,23 @@ impl Pending {
         state.unfinished = None;
         state.written = Some(self.path.clone());
         self.done = true;
+    }
+
+    /// Publishes a new target while keeping interruption reporting consistent.
+    pub(crate) fn publish_new(
+        mut self,
+        target: &Path,
+        publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut state = state();
+        let result = publish(&self.path, target);
+        if result.is_ok() {
+            state.unfinished = None;
+            state.written = Some(target.to_owned());
+            self.done = true;
+        }
+        drop(state);
+        result
     }
 
     /// Puts the file in place of `target`.

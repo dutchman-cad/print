@@ -2013,6 +2013,21 @@ does not say so, it adds “Nothing happened at the printer.”
 
 | Cost exceeds the supported range. Reduce the quantity or configured prices. | Nothing was sent |
 | Local quote only. Nothing was sent to a printer. | Nothing was sent |
+| Cannot read or write the backup. Check permissions and available space, then try again. | Nothing was sent |
+| The backup is damaged, unsupported, or exceeds its limits. Use another backup. | Nothing was sent |
+| Cannot back up {name}: {per-file or total payload} limit is {bytes} bytes. Move files you no longer need out of the data folder, then try again. | Nothing was sent |
+| Cannot back up {name}: the interpreted state limit is {bytes} bytes. Stop Print and check this state file, then try again. | Nothing was sent |
+| Cannot back up {name}: the saved state is invalid or exceeds its interpretation limits. Stop Print and check this state file, then try again. | Nothing was sent |
+| Cannot back up {name}: the config size limit is {bytes} bytes. Check the config file, then try again. | Nothing was sent |
+| Cannot back up {name}: the file and folder count exceeds 32768. Move files out of the data folder, then try again. | Nothing was sent |
+| Cannot back up {name}: the name or path exceeds the portable path limits. Rename it or move it out of the data folder, then try again. | Nothing was sent |
+| Cannot back up a folder deeper than 16 levels. Move it out of the data folder, then try again. | Nothing was sent |
+| Cannot back up a file whose name is not UTF-8. Rename it, then try again. | Nothing was sent |
+| Cannot back up the file index: its names, file count, or metadata exceed the portable backup limits. Move files out of the data folder, then try again. | Nothing was sent |
+| Cannot back up the file index: the index limit is 16777216 bytes. Move files out of the data folder, then try again. | Nothing was sent |
+| Restore needs a new or empty folder whose final name is not a link. Choose another --data-dir. | Nothing was sent |
+| The data folder changed during backup. Stop the service and other Print commands, then try again. | Nothing was sent |
+| The saved records refer to missing jobs or print files. Stop the service, check the data folder, then make a new backup. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
@@ -3252,3 +3267,42 @@ Repeat queue copies use the same whole-plate count as queue addition: omitted `c
 means one whole plate; explicit counts are total parts, with no partial final plate.
 A bound queue forecast uses its reviewed job's duration and material. Forecasts never send
 a machine command, consume a confirmation, or release an uncertain Start reservation.
+## Local backup and restore
+
+`backup create`, `backup check`, and `backup restore` are local commands, with no HTTP
+routes. See [Back up](print.md#back-up) for container limits and config redaction.
+Creation uses the storage upload and total data limits (200 MiB and 10 GiB by default).
+The library's `backup::create_with_storage` accepts the caller's `StorageConfig`; standalone
+creation uses the defaults. Creation, checking, and restoring stream opaque payloads with a
+64 KiB buffer. Readers use fixed ceilings of 64 GiB per file and 1 TiB total, independent of
+index values. Only interpreted records are buffered, with separate state and history caps.
+Top-level `*.lock` and `*.new` files are omitted before opening. Result logs, `inbox-*.json`,
+and `care.json` are labeled `state`; unknown regular files remain `unrecognized`.
+Restore resolves parent links and pins the resolved directory for staging and publication;
+only the final target must be a new name or an empty folder without a link.
+After success, the command warns that jobs printed since the backup are waiting again,
+that the queue must be checked, and that nothing starts by itself. No report fields change.
+Restoring a data folder counts as a service restart: bed clearance is lost, confirmations
+must be issued again, and queue `attempted` marks remain. Restoring never sends Start,
+Stop, or another printer action. Clients must reconcile tracked jobs using fresh status.
+
+The local `backup check --json` report has the following fields. These are not additions
+to job API v1 responses.
+
+| Field | Meaning |
+|---|---|
+| `format_version` | Backup container version, currently 1 |
+| `print_version` | Print version that created the backup |
+| `created_at` | UTC RFC 3339 creation time |
+| `source_data_dir` | Original data-folder path for relocating saved local job paths |
+| `files` | Array of index entries: relative `name`, byte `size`, SHA-256 `hash`, and `kind` |
+| `reenter` | Config setting names that must be entered again; no credential values |
+| `jobs` | Number of tracked service jobs |
+| `queue_entries` | Number of service queue entries |
+| `history_records` | Number of history records |
+| `history_from`, `history_to` | Earliest and latest history end times; omitted when empty |
+
+File kinds are `state`, `job files`, `configuration`, and `unrecognized`. Unknown fields
+in the index are ignored. Absolute paths, traversal, links, duplicate names (including
+case differences), unsupported container versions, oversized payloads, trailing bytes,
+and wrong hashes are refused before restore writes any file.

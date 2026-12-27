@@ -76,6 +76,8 @@ enum Command {
     Prepare(dutchman_print::plates::cli::Prepare),
     /// Preview a plate without a slicer or printer connection.
     Plate(dutchman_print::plates::cli::Flags),
+    /// Create, check, or restore a private data-folder backup.
+    Backup(dutchman_print::backup::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -556,6 +558,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         }
         return Ok(());
     }
+    let explicit_data = args.data_dir.is_some();
     let data_dir = args
         .data_dir
         .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
@@ -563,6 +566,10 @@ async fn run(args: Args) -> Result<(), CliError> {
         dutchman_serve::prepare_data_dir(&data_dir).map_err(|_| data_dir_refusal(&data_dir))?;
         return dutchman_print::statistics::run(&data_dir, flags)
             .await
+            .map_err(Into::into);
+    }
+    if let Command::Backup(flags) = &args.command {
+        return dutchman_print::backup::run(flags, &data_dir, &path, explicit_data)
             .map_err(Into::into);
     }
     if let Command::ServiceFile(flags) = &args.command {
@@ -1201,6 +1208,7 @@ async fn command(
             | Command::Printers { .. }
             | Command::Profiles { .. }
             | Command::Serve { .. }
+            | Command::Backup(_)
             | Command::ServiceFile(_)
             | Command::Fingerprint { .. } => {}
         }

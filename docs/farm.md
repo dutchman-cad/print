@@ -742,3 +742,12 @@ prints alone. Its saved accounting remains available by ID. Stop and Cancel stay
 even if the project file is damaged or a project read is slow. List reports a damaged record
 without hiding valid projects. See the [project API](print-api.md#projects) for caps, partial
 queue failures and the exact revision approval request.
+## Back up and move a farm
+
+Use [`backup create`, `backup check`, and `backup restore`](print.md#back-up) to save and
+restore the queue, tracked jobs, history, safety records and staged print files. A backup
+can be made while the service runs if the saved files stay unchanged during the copy;
+otherwise stop the service and try again. Config inclusion is optional and removes
+credentials. Keep external slicer profiles and service credentials separately. Restore
+into a new or empty data folder, turn off the old service before moving, and check every
+bed again. Restore sends no printer commands and never retries an uncertain Start.
