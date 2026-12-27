@@ -166,6 +166,9 @@ pub(crate) fn advice_in(error: &str) -> Option<&'static str> {
 }
 
 impl Slicer {
+    pub(crate) fn statistics_kind(&self) -> String {
+        self.config.kind.clone()
+    }
     pub fn new(config: Config) -> Result<Self, String> {
         config.validate()?;
         let executable = executable(&config)?;

@@ -78,6 +78,7 @@ mod sliced_model;
 pub mod slicer;
 pub mod slicer_upload;
 pub mod snapmaker;
+pub mod statistics;
 mod status_detail;
 pub mod terminal_cells;
 mod thumbnail;

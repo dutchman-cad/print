@@ -31,6 +31,9 @@ Not released yet. Tested against simulated printers.
 - Track advisory [printer care](docs/farm.md#printer-care) by print hours, elapsed days,
   or estimated filament grams, with per-printer reminders and a completion log.
 
+- Compare outcomes, busy time, and estimates with [`stats`](docs/print.md#statistics), export CSV,
+  keep lifetime totals, and enable private Prometheus metrics when needed.
+
 ## First run
 
 1. Build `dutchman-print` (see [Build from source](#build-from-source)) and put it on `PATH`.

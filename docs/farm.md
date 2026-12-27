@@ -601,3 +601,35 @@ Review the `care.damaged-*.json` copy and recreate tasks. Older rotated history 
 records lost during a prolonged storage failure cannot be recovered. Read
 [Printer care](print.md#printer-care) for intervals, limits, clocks, and counting
 uncertainty, and the [API reference](print-api.md#printer-care) for routes.
+
+
+## Numbers about your farm
+
+Use the same `--data-dir` as the service:
+
+```sh
+dutchman-print --data-dir ./farm-data stats
+dutchman-print --data-dir ./farm-data stats --by material --json
+dutchman-print --data-dir ./farm-data stats --by file --csv
+dutchman-print --data-dir ./farm-data stats --week
+```
+
+The weekly text is ready to include in mail or a post. It gives counts, separate unknown outcomes,
+recorded hours, estimated weight and coverage, busy time, frequent recorded failure/Stop reasons,
+files with different outcomes across printers, and 14-day success-rate changes with their counts.
+It reports observations, with no diagnosis. Basenames do not establish equal file contents.
+All calendar boundaries are UTC. Lifetime counts survive normal history rotation, but date-filtered
+views and diagnostic comparisons cover only the retained 10,000 history records. A damaged archive
+is preserved and the report says that older totals are incomplete. See [Statistics](print.md#statistics)
+for denominators, limits, missing data and median estimate advice.
+
+For monitoring, opt in with:
+
+```text
+[server]
+metrics = true
+```
+
+Scrape `/metrics` with the same access settings as the API. It contains no filenames or backend
+addresses, and collecting numbers never starts, cancels, or retries a print. Keep the private data
+folder backed up if you need lifetime numbers.

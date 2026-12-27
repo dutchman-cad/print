@@ -50,6 +50,7 @@ fn options() -> crate::backend::Options {
 
 fn estimate() -> crate::backend::Estimate {
     crate::backend::Estimate {
+        usually_seconds: Some(2),
         seconds: Some(1),
         filament_mm: Some(0.5),
         filament_g: Some(0.5),
@@ -75,6 +76,11 @@ fn job() -> crate::backend::Job {
 
 fn record() -> crate::history::Record {
     crate::history::Record {
+        statistics: crate::statistics::Metadata {
+            material: Some("synthetic".into()),
+            slicer: Some("synthetic".into()),
+            reason: Some("synthetic".into()),
+        },
         printer: "synthetic".into(),
         printer_kind: "synthetic".into(),
         job_id: Some("synthetic".into()),

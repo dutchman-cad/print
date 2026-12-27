@@ -1779,6 +1779,9 @@ impl Printers {
 }
 
 impl Backend for Printers {
+    fn statistics_slicer(&self, printer: &str) -> Option<String> {
+        self.slicers.get(printer).map(|s| s.kind.clone())
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         let p = self.configs.iter().find(|p| p.id == printer)?;
         Some((

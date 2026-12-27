@@ -11,6 +11,8 @@ const MAX_LINE: usize = 3072;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "crate::statistics::Metadata::is_empty")]
+    pub statistics: crate::statistics::Metadata,
     pub printer: String,
     pub printer_kind: String,
     pub job_id: Option<String>,
@@ -537,6 +539,12 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
     }
     let path = root.join("history.jsonl");
     if records.len() >= KEEP {
+        if let Some(oldest) = records.first() {
+            // Statistics only count old prints. A new print is recorded whether or not they save.
+            if let Err(error) = crate::statistics::archive(root, oldest).await {
+                log_line!("{error}");
+            }
+        }
         let mut bytes = Vec::new();
         for old in records.iter().skip(1) {
             serde_json::to_writer(&mut bytes, old).map_err(storage_error)?;
@@ -687,6 +695,7 @@ url = "http://127.0.0.1/?token=private-token"
     }
     fn record(id: usize) -> Record {
         Record {
+            statistics: Default::default(),
             printer: if id.is_multiple_of(2) { "a" } else { "b" }.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.to_string()),
