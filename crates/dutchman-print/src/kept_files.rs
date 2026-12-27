@@ -475,6 +475,9 @@ impl Store {
         self.run(move |s| s.access(true, |index| {
             let recipe = index.recipes.get(&id).filter(|r| r.started).cloned().ok_or_else(|| refused(NOT_KEPT))?;
             let selected = printer.clone().unwrap_or_else(|| recipe.printer.clone());
+            if recipe.options.slot_map.is_some() && selected != recipe.printer {
+                return Err(refused(crate::slots::start::OTHER_PRINTER));
+            }
             let current = snapshot(&s.config, &selected).ok_or_else(|| refused(PRINTER_GONE))?;
             let file = index.files.get_mut(&recipe.hash).ok_or_else(|| refused(NOT_KEPT))?;
             if file.removed { return Err(refused(if file.removed_for_space { REMOVED } else { REMOVED_BY_USER })); }

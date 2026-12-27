@@ -88,6 +88,7 @@ pub(super) async fn prepare(
         ("print_profile", recipe.options.print_profile),
         ("filament_profile", recipe.options.filament_profile),
         ("name", recipe.options.name),
+        ("slot_map", recipe.options.slot_map),
     ] {
         if let Some(value) = value {
             fields.push((key, value));
