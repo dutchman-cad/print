@@ -681,7 +681,7 @@ async fn run(args: Args) -> Result<(), CliError> {
                 if let Some(settings) = backend.cost_settings(&printer) {
                     report.cost = Some(settings.estimate(&estimate)?);
                 } else {
-                    estimate.filaments.clear();
+                    estimate.cost_filaments.clear();
                 }
                 report.estimate = Some(estimate);
             }

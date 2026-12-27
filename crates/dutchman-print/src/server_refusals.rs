@@ -150,7 +150,14 @@ async fn check(
         .await
         .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(value.as_object().unwrap().len(), 1);
+    // A queue confirmation refused before any attempt also says that nothing was sent.
+    let unsent = path.contains("/queue/") && path.ends_with("/confirmations") && status == 409;
+    assert_eq!(
+        value.get("sent"),
+        unsent.then_some(&serde_json::json!(false)),
+        "{method} {path}"
+    );
+    assert_eq!(value.as_object().unwrap().len(), 1 + usize::from(unsent));
     let error = value["error"].as_str().unwrap();
     assert!(
         error.contains(message),

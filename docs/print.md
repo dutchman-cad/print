@@ -363,7 +363,7 @@ end the programs a wrapper script started. Windows ends only the program in `sli
 For CuraEngine, [`init` writes the config](#set-up-curaengine-during-init), or configure the
 public command line directly (or a local wrapper):
 
-```text
+```toml
 [slicer]
 kind = "cura"
 path = "/path/to/CuraEngine"
@@ -579,7 +579,7 @@ with CuraEngine is tested with a fake slicer only.
 A file sliced for a bigger printer can drive the head into the frame. Set the printer's build
 volume, and Print refuses a file that extrudes outside it:
 
-```text
+```toml
 build_volume = [250, 210, 220] # width, depth, and height in mm
 ```
 
@@ -588,7 +588,7 @@ printed plate of a sliced 3MF) and for files that Print slices itself. The volum
 unless you say otherwise. A Delta printer usually has its zero in the middle of the bed, so also
 give the lowest X and Y of the bed, which are then negative:
 
-```text
+```toml
 build_volume = [250, 250, 300]
 build_volume_origin = [-125, -125]
 ```
@@ -710,7 +710,7 @@ in `sliced_for`; case and spaces do not count. Slicers often use a short or a di
 example `MINI`, or `MINIIS` with the input shaper profile, in a file for a printer you named
 `Original Prusa MINI+`. If they are the same machine, say so:
 
-```text
+```toml
 model = "Original Prusa MINI+"
 sliced_for = ["MINI", "MINIIS"]
 ```
@@ -1481,7 +1481,7 @@ A simulated printer can show things going wrong, so you can see how Print, a far
 the SolidCraft plugin respond without hardware. Add any of these keys to a `[[printers]]`
 entry of a `simulated` backend. Without them the printer is healthy, as described above.
 
-```text
+```toml
 [[printers]]
 id = "sim-error"
 name = "Printer with an error"
@@ -2548,7 +2548,7 @@ filament_profile = "Generic PLA"
 For an MK3S attached to a Raspberry Pi, use the same backend and slicer tables above,
 with this printer entry instead. Use the login created during PrusaLink setup:
 
-```text
+```toml
 [[printers]]
 kind = "prusalink"
 id = "mk3s"
@@ -2949,7 +2949,7 @@ and material or prepare again; there is no mismatch override.
 
 Optional settings belong to the Bambu printer table (place these after its profile names):
 
-```text
+```toml
 # Map every project filament, numbered from 1, to a zero-based global AMS slot.
 # ams_mapping = { "1" = 3, "2" = 0 }
 [printers.start_profile]
@@ -3105,7 +3105,7 @@ differ. A pending status poll does not hold up Stop while waiting for metadata o
 Stop uses a separate connection, still checks the live execution, and limits status
 reads to four seconds. This also applies to other Moonraker printers.
 
-```text
+```toml
 [[printers]]
 kind = "snapmaker-u1"
 id = "u1"

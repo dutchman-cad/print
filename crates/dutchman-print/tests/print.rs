@@ -3550,6 +3550,13 @@ fn cli_preparation_refuses_missing_wrong_and_oversized_inputs() {
             .starts_with("job-")));
 }
 
+async fn exact_unsent(app: &Router, request: Request<Body>, message: &str) {
+    assert_eq!(
+        accepted(app, request, 409).await,
+        json!({"error":message, "sent":false})
+    );
+}
+
 async fn exact_problem(app: &Router, request: Request<Body>, status: u16, message: &str) {
     assert_eq!(
         accepted(app, request, status).await,
@@ -4041,13 +4048,12 @@ async fn queue_unreviewed_dispatch_persists_reason_without_starting() {
     let entry = queue_add(&app, "any").await;
     let id = entry["id"].as_str().unwrap();
     let message = "Request a queue confirmation before dispatch.";
-    exact_problem(
+    exact_unsent(
         &app,
         Request::post(format!("/api/v1/queue/{id}/dispatch"))
             .header("Plugin-Confirmation", "a".repeat(64))
             .body(Body::empty())
             .unwrap(),
-        409,
         message,
     )
     .await;
@@ -4302,13 +4308,12 @@ async fn queue_removed_printer_keeps_entry_and_refuses_confirmation() {
         "No compatible idle printer with a cleared bed is available."
     );
     let id = entry["id"].as_str().unwrap();
-    exact_problem(
+    exact_unsent(
         &app,
         queue_json(
             &format!("/api/v1/queue/{id}/confirmations"),
             json!({"printer":"replacement"}),
         ),
-        409,
         "Choose this entry's current proposed printer and confirm again.",
     )
     .await;
