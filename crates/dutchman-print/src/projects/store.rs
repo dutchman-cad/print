@@ -225,3 +225,8 @@ pub(crate) async fn bound(data: &Path, job: &str) -> Result<String, String> {
     crate::validate_job_id(&id).map_err(|_| ERROR)?;
     Ok(id)
 }
+
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() <= 4 << 20
+        && serde_json::from_slice::<Project>(bytes).is_ok_and(|p| validate(&p).is_ok())
+}

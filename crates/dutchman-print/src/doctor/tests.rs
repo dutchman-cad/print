@@ -691,3 +691,39 @@ fn mqtt_and_phone_credentials_cannot_be_reported_as_slicer_versions() {
     );
     assert!(!root.path().join("never-open-secret").exists());
 }
+
+#[test]
+fn project_records_and_links_are_checked_without_exposing_or_changing_them() {
+    let root = tempfile::tempdir().unwrap();
+    let links = root.path().join("projects/links");
+    std::fs::create_dir_all(&links).unwrap();
+    let record = root
+        .path()
+        .join("projects")
+        .join(format!("{}.json", "a".repeat(32)));
+    let link = links.join(format!("{}.json", "b".repeat(32)));
+    private(&record, "{private-project-name");
+    private(&link, "false");
+    let checks = saved::check(root.path());
+    assert_eq!(checks.len(), 6);
+    for check in checks
+        .iter()
+        .filter(|c| c.name.starts_with("data-folder.projects"))
+    {
+        assert_eq!(check.result, ResultKind::Broken);
+        assert!(!check.sentence.contains("private-project-name"));
+        assert!(!check.name.contains(&"a".repeat(32)));
+    }
+    assert_eq!(
+        std::fs::read_to_string(record).unwrap(),
+        "{private-project-name"
+    );
+    private(&link, &serde_json::to_string(&"c".repeat(32)).unwrap());
+    assert_eq!(
+        saved::check(root.path())
+            .iter()
+            .filter(|c| c.name.starts_with("data-folder.projects") && c.result == ResultKind::Fine)
+            .count(),
+        1
+    );
+}

@@ -122,5 +122,75 @@ pub(super) fn check(root: &Path) -> Vec<Check> {
             ));
         }
     }
+    projects(root, &mut checks);
     checks
+}
+
+fn projects(root: &Path, checks: &mut Vec<Check>) {
+    for (dir, cap, limit, valid) in [
+        (
+            "projects",
+            4 << 20,
+            1000,
+            crate::projects::store::valid_saved as fn(&[u8]) -> bool,
+        ),
+        (
+            "projects/links",
+            1024,
+            100000,
+            valid_link as fn(&[u8]) -> bool,
+        ),
+    ] {
+        let directory = root.join(dir);
+        let entries = match std::fs::symlink_metadata(&directory) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                std::fs::read_dir(&directory).ok()
+            }
+            _ => None,
+        };
+        let Some(entries) = entries else {
+            checks.push(Check::new(
+                "data-folder.projects",
+                ResultKind::Broken,
+                "Cannot read saved project data.",
+                "Restore a private backup; Stop and Cancel remain available.",
+            ));
+            continue;
+        };
+        for (n, entry) in entries.enumerate() {
+            if n >= limit {
+                checks.push(Check::new(
+                    "data-folder.projects",
+                    ResultKind::Broken,
+                    "Too many saved project files.",
+                    "Keep a private backup and review the projects folder.",
+                ));
+                break;
+            }
+            let Ok(entry) = entry else {
+                checks.push(Check::new(
+                    "data-folder.projects",
+                    ResultKind::Broken,
+                    "Cannot read saved project data.",
+                    "Restore a private backup; Stop and Cancel remain available.",
+                ));
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|name| name.ends_with(".json")) else {
+                continue;
+            };
+            checks.push(inspect(
+                root,
+                &format!("{dir}/{name}"),
+                &format!("data-folder.projects-{}", checks.len()),
+                cap,
+                valid,
+            ));
+        }
+    }
+}
+fn valid_link(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<String>(bytes).is_ok_and(|id| crate::validate_job_id(&id).is_ok())
 }
