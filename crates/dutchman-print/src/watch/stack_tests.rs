@@ -14,13 +14,14 @@ async fn post(app: &axum::Router, uri: &str, body: Value, token: Option<&str>) -
     if let Some(token) = token {
         request = request.header("Plugin-Confirmation", token);
     }
+    let body = if body.is_null() {
+        axum::body::Body::empty()
+    } else {
+        axum::body::Body::from(body.to_string())
+    };
     let response = app
         .clone()
-        .oneshot(
-            request
-                .body(axum::body::Body::from(body.to_string()))
-                .unwrap(),
-        )
+        .oneshot(request.body(body).unwrap())
         .await
         .unwrap();
     let status = response.status();
