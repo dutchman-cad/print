@@ -173,3 +173,7 @@ Licensed under the [Apache License, Version 2.0](LICENSE).
 | File tools | Command |
 |---|---|
 | Inspect sliced file metadata, linear movement and warnings without a printer | `dutchman-print inspect FILE` (`--json`, `--layers`, or two files to compare) |
+
+| Optional farm integration | Status |
+|---|---|
+| [Home Assistant and MQTT](docs/print.md#home-assistant-and-mqtt) | Sends printer status to a broker, off by default; not tried with a real broker yet |

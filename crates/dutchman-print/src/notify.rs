@@ -211,12 +211,23 @@ pub(crate) struct Notifier {
     logged: std::sync::Mutex<Vec<String>>,
 }
 
-/// Starts announcing beside the service. The tasks end when the backend is dropped.
-pub(crate) fn start(
+#[cfg(test)]
+fn start(
     settings: Settings,
     root: PathBuf,
     backend: &Arc<dyn Backend>,
     interval: Duration,
+) -> Arc<Notifier> {
+    start_observed(settings, root, backend, interval, Arc::default())
+}
+
+/// Starts announcing beside the service. The tasks end when the backend is dropped.
+pub(crate) fn start_observed(
+    settings: Settings,
+    root: PathBuf,
+    backend: &Arc<dyn Backend>,
+    interval: Duration,
+    telemetry: Arc<crate::mqtt_status::Readings>,
 ) -> Arc<Notifier> {
     // Taken before anything else can add a record: the first start announces only later ones.
     let notifier = Arc::new(Notifier::new(settings, root));
@@ -226,7 +237,7 @@ pub(crate) fn start(
         // A slow printer must not hold back jobs that ended on the others.
         tokio::join!(
             task.watch_history(&backend, interval),
-            task.watch_attention(&backend, interval)
+            task.watch_attention(&backend, interval, &telemetry)
         );
     });
     notifier
@@ -523,7 +534,12 @@ impl Notifier {
         true
     }
 
-    async fn watch_attention(self: &Arc<Self>, backend: &Weak<dyn Backend>, interval: Duration) {
+    async fn watch_attention(
+        self: &Arc<Self>,
+        backend: &Weak<dyn Backend>,
+        interval: Duration,
+        telemetry: &crate::mqtt_status::Readings,
+    ) {
         if !self.wants("attention") {
             return;
         }
@@ -532,6 +548,9 @@ impl Notifier {
             let reports = tokio::time::timeout(STATUS_LIMIT, printers.printers()).await;
             drop(printers);
             if let Ok(Ok(reports)) = reports {
+                for report in &reports {
+                    telemetry.observe_raw(report);
+                }
                 if self.take_reports(&reports) {
                     self.save().await;
                     self.run_waiting();

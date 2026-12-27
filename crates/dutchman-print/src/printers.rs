@@ -2893,6 +2893,7 @@ mod locking_tests {
             },
             slicer: None,
             slicers: BTreeMap::new(),
+            mqtt: None,
             notify: None,
             slicer_upload: Default::default(),
             printers: Vec::new(),

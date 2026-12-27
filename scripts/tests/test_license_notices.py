@@ -92,6 +92,16 @@ class LicenseNotices(unittest.TestCase):
         self.packages[-1]["version"] = version + "1"
         self.refused(f"{name} {version}1: Apache-2.0: has no license text")
 
+    def test_packaged_mqtt_client_includes_the_apache_license_text(self):
+        import tomllib
+        lock = tomllib.loads((SCRIPTS.parent / "Cargo.lock").read_text())
+        package = next(p for p in lock["package"] if p["name"] == "rumqttc")
+        self.crate("rumqttc", "Apache-2.0", {}, version=package["version"])
+        text = self.notices()
+        self.assertIn(f"rumqttc {package['version']}\n  License: Apache-2.0", text)
+        self.assertIn("Text 1: Apache License 2.0", text)
+        self.assertIn("Print's own Apache text", text)
+
     def test_every_exception_has_a_reason(self):
         self.assertTrue(all(reason.strip() for reason in licenses.NO_TEXT.values()))
 

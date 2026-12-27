@@ -4221,6 +4221,12 @@ Set offline material and firmware facts in the optional `file_setup` table on a
 printer. `filament_profile` is a slicer preset name, so it is not treated as a
 material type. For example, this complete configuration describes a demo printer:
 
+## Home Assistant and MQTT
+
+Optional outbound-only MQTT telemetry runs with `serve`. It never subscribes or accepts
+commands. Start, Stop, Cancel and shutdown do not wait for the broker. Broker failures
+retry with waits growing from one second to at most one minute.
+
 ```toml
 [backend]
 kind = "simulated"
@@ -4505,3 +4511,66 @@ It uses the API's login, origin and host rules. It exports fixed state/outcome l
 print hours, queue length and the age of its last successful fleet status read. There are no
 file, job, material, printer-name or address labels. Scrapes may read status, never send commands.
 See [the metrics reference](print-api.md#farm-statistics-and-metrics) for names and limits.
+
+slice = false
+
+[[printers]]
+id = "demo"
+name = "Demo"
+model = "Example"
+
+[mqtt]
+host = "broker.example"
+port = 8883
+tls = true
+ca_file = "/path/to/broker-ca.pem"
+user = "print-status"
+password_file = "/path/to/private-mqtt-password"
+topic_prefix = "my_print_farm"
+discovery = true
+```
+
+`port` defaults to 1883, `tls` and `discovery` to false, and `topic_prefix` to
+`dutchman_print`. Use a unique prefix per service, with letters, digits, underscores or
+hyphens. TLS requires a PEM CA file and checks the broker hostname. For a local plaintext
+broker set `tls = false` and omit `ca_file`. Use `password` or `password_file`, never both;
+keep credentials in private files. Trailing line endings in password files are removed.
+Give this account publish access only to its prefix and `homeassistant/sensor/`.
+
+The `mqtt` command has one action: `dutchman-print --config config.toml mqtt check`, to connect, publish one retained
+`<prefix>/check` test value, and remove it after acknowledgement. It times out after ten
+seconds; an interrupted check may leave that test value to clear at the broker.
+
+Retained `<prefix>/printer/<hex-encoded-id>/status` JSON contains state, detail,
+progress (%), seconds_left (s), expected_end (RFC 3339), job_name, nozzle_temperature
+and bed_temperature (°C), and needs_clearing. `last_read_at` is the RFC 3339 time of
+that printer's last good read; it is omitted until a good read exists. Other unavailable
+values are null. Expected finish times are based on that reading, so they do not drift
+forward while a printer cannot be read.
+`<prefix>/queue_length` and `<prefix>/last_ended` describe the farm. Changed payloads
+publish at most once every two seconds; reconnect republishes current values.
+`<prefix>/availability` is online while connected; the retained last will is offline.
+Each printer also has a retained `<prefix>/printer/<hex-encoded-id>/availability` topic:
+`offline` until its first good read and after 60 seconds without one, then `online` on its
+next good read. Changes appear on the next publication; broker delays can delay delivery.
+Home Assistant discovery requires both farm and printer availability, with stable prefix/printer/field identifiers
+and device entries. Retained status values remain the last observation while offline;
+do not treat them as current measurements.
+
+MQTT reuses good status reads made by the service for other requests, bed checks and
+notifications. Notification reads do not extend a bed acknowledgement; their
+`needs_clearing` is null until the shared safety policy reads status again.
+It adds one read at startup and, only when a printer's last reading is older than 15 seconds,
+at most four a minute. It never rereads printers at the two-second publication cadence.
+History contents are read once at startup and only again when the history file changes;
+the publication timer checks file metadata without opening the history contents.
+
+A private `mqtt-discovery.json` manifest enables retained discovery removal after printers
+leave the config on restart. A damaged manifest is kept beside it as
+`mqtt-discovery.damaged-<number>.json`, with one log message per service run; it may require
+manual cleanup of retained discovery topics. If a damaged copy cannot be kept, the
+original is left untouched and manifest saving is disabled for that service run.
+Keep the same prefix and broker when removing printers. Prefix/broker migrations and
+turning MQTT off require manual removal of the old retained topics.
+
+This has not been tried with a real broker or Home Assistant yet. Please report what doesn't work.

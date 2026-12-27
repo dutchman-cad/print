@@ -1962,3 +1962,17 @@ mod damage_regressions {
         }
     }
 }
+
+/// Best-effort telemetry read: no journal lock, reconciliation or writes.
+/// An incomplete concurrent write can make this sample unavailable.
+pub(crate) async fn mqtt_latest(root: &Path) -> Option<Record> {
+    #[cfg(test)]
+    crate::mqtt_status::count_history_read(root);
+    read(root)
+        .await
+        .ok()?
+        .0
+        .into_iter()
+        .rev()
+        .find(|record| record.outcome != "bed_clear")
+}
