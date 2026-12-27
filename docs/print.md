@@ -5583,13 +5583,14 @@ require operate access and fresh confirmation. A folder export never starts a pr
 Stop and Cancel use the role rules above, including `server.view_may_stop`.
 They keep using credentials loaded at service startup if a credential file later becomes
 unreadable; fix that file before restarting. Job review and waiting-job reads on their
-confirmation path do not wait for Safety's state save or optional feature storage.
+confirmation path do not wait for a save or for optional feature storage.
 
 Reports and imports that cannot enforce a printer list are **not supported yet** for
 printer-limited logins: projects, results, statistics, metrics, care, spools, watched-folder
 reports, queue plans, and history repeats return 404. Use a login with the needed farm
 access to use them. Camera reads and ordinary printer, job, queue, and history routes
-continue to enforce each login's printer list. Unknown routes return 403.
+continue to enforce each login's printer list. An address that
+doesn't exist returns 404.
 
 History JSON retains both `result` and repeat advice (`can_repeat`, `repeat_reason`) when
 available, along with `who`, cost, and statistics metadata. A role or scope refusal that

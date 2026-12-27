@@ -3587,7 +3587,8 @@ trust forwarding headers. A successful sign-in never waits for a failure delay.
 
 `docs/openapi.json` describes every declared method and implicit HEAD route. The combined
 route test compares the real server declarations, role policy, and description in both
-directions. New routes require explicit policy; a missing rule returns 403 for every role.
+directions. New routes require explicit policy; a route without a rule answers 404
+for every role and runs nothing.
 All GET methods require read access. Feature mutations (care, spools, projects, results,
 inspection, preparation and repeats) require queue access; Start and queue dispatch require
 operate access. Stop and Cancel retain their separate role rule and view override.
