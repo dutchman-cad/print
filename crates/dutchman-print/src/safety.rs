@@ -3956,6 +3956,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_start_waits_for_a_cancel_that_is_just_being_recorded() {
+        let (_dir, safety, backend) = prepared(&["one"]).await;
+        safety.clear("one").await.unwrap();
+        backend.release.add_permits(1);
+        // Cancel holds this list only while it adds its mark. Start must read it afterwards.
+        let mut stops = safety.stops.lock().await;
+        let start = safety.start("job0");
+        tokio::pin!(start);
+        assert!(timeout(Duration::from_millis(200), &mut start)
+            .await
+            .is_err());
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        stops.insert("job0".into(), 1);
+        drop(stops);
+        assert!(matches!(start.await, Err(Error::Refused(message))
+            if message == "Start was cancelled. Prepare a new job."));
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn waiting_jobs_never_wait_for_a_save_on_the_way_to_cancel() {
         let (_dir, safety, _backend) = prepared(&["one"]).await;
         let mut state = safety.state.lock().await;
