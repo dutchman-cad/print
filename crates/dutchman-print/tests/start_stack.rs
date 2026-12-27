@@ -4,6 +4,7 @@
 #[path = "helpers/plan_farm.rs"]
 mod plan_farm;
 use axum::{body::Body, http::Request};
+use dutchman_print::backend::Backend as _;
 use plan_farm::{Farm, EPOCH};
 use serde_json::{json, Value};
 use std::{sync::atomic::Ordering, time::Duration};
