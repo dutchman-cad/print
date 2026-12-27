@@ -37,6 +37,7 @@ pub mod config_check;
 pub mod confirmation;
 #[cfg(any(windows, test))]
 mod console_echo;
+pub mod doctor;
 pub mod duet;
 pub mod elegoo_sdcp;
 pub mod error_reply;

@@ -54,6 +54,8 @@ struct Args {
 enum Command {
     /// Describe or compare sliced files without contacting a printer.
     Inspect(dutchman_print::inspect::Flags),
+    /// Diagnose config, computer, slicers, printers and the local service without machine actions.
+    Doctor(dutchman_print::doctor::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -389,7 +391,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "check" | "config-check" | "find" | "history" | "printers" | "profiles"
+                "doctor" | "check" | "config-check" | "find" | "history" | "printers" | "profiles"
                 | "fingerprint" | "queue",
             ) => values.any(|v| v == "--json"),
             _ => false,
@@ -435,6 +437,34 @@ async fn run(args: Args) -> Result<(), CliError> {
             }
         }
         return Ok(());
+    }
+    if let Command::Doctor(flags) = &args.command {
+        let path = args
+            .config
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(config::default_path)?;
+        let data = args
+            .data_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("dutchman-print"));
+        let report = dutchman_print::doctor::run(flags, &path, &data).await;
+        if let Some(path) = &flags.report {
+            report.save(path)?;
+        }
+        if flags.json {
+            output(&report)?;
+        } else {
+            print!("{}", report.text());
+        }
+        return if report.ok {
+            Ok(())
+        } else {
+            Err(
+                "Doctor found broken checks. Fix the first problem listed, then run doctor again."
+                    .into(),
+            )
+        };
     }
     if let Command::ConfigCheck { slicer, json } = args.command {
         return config_check(args.config, slicer, json);
@@ -994,6 +1024,7 @@ async fn command(
             Command::Inspect(_)
             | Command::Init(_)
             | Command::Find(_)
+            | Command::Doctor(_)
             | Command::ConfigCheck { .. }
             | Command::Queue(_)
             | Command::Jobs(_)

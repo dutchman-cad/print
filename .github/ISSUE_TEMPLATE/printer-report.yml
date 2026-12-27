@@ -6,6 +6,8 @@ body:
       value: |
         **Never paste API keys, passwords, access codes or your config file. Issues are public.**
 
+        Start with [When something doesn't work](https://github.com/dutchman-cad/print/blob/main/docs/print.md#when-something-doesnt-work): run `dutchman-print doctor --report doctor.txt`, read the anonymized report, and attach it. Add `--slice` for slicing problems. Incomplete checks are not proof that a printer works.
+
         Safe to paste after reading it through:
 
         - `dutchman-print --version`
