@@ -5494,6 +5494,12 @@
                 "type": "null"
               }
             ]
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SlotSlot"
+            }
           }
         },
         "required": [

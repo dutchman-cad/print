@@ -552,7 +552,8 @@ async fn guard_in(app: &Shared, mut request: Request, next: Next) -> Response {
             }
         }
     };
-    if !matches!(gate, Gate::Open)
+    // Turned-off uploads say so to every login: a role has nothing to do with it.
+    if !matches!(gate, Gate::Open | Gate::Off)
         && !crate::access::requirement(request.method().as_str(), request.uri().path()).is_some_and(
             |rule| crate::access::allows(principal.role, rule, principal.view_may_stop),
         )

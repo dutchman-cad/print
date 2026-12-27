@@ -66,15 +66,12 @@ impl References {
     }
     pub(super) fn finish(&self, index: &Index) -> Result<()> {
         let names: HashSet<_> = index.files.iter().map(|e| e.name.as_str()).collect();
-        let source = index
-            .source_data_dir
-            .to_str()
-            .ok_or(INVALID)?
-            .replace('\\', "/");
+        let sources = index.sources()?;
         for path in &self.paths {
             let portable = path.replace('\\', "/");
-            if let Some(relative) =
-                portable.strip_prefix(&format!("{}/", source.trim_end_matches('/')))
+            for relative in sources
+                .iter()
+                .filter_map(|source| portable.strip_prefix(&format!("{source}/")))
             {
                 container::name(relative)?;
                 if !names.contains(relative) {

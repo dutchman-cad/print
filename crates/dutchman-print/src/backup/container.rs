@@ -39,6 +39,10 @@ pub(super) fn validate_index(index: &Index) -> Result<()> {
         || index.print_version.len() > 128
         || index.created_at.len() > 64
         || index.source_data_dir.as_os_str().len() > 4096
+        || index
+            .source_data_dir_given
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().len() > 4096)
         || index.reenter.len() > 1024
         || index.reenter.iter().any(|s| s.len() > 512)
     {

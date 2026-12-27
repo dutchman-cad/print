@@ -3339,6 +3339,7 @@ to job API v1 responses.
 | `print_version` | Print version that created the backup |
 | `created_at` | UTC RFC 3339 creation time |
 | `source_data_dir` | Original data-folder path for relocating saved local job paths |
+| `source_data_dir_given` | The same folder as it was given to Print, only when that is written differently, for example through a link |
 | `files` | Array of index entries: relative `name`, byte `size`, SHA-256 `hash`, and `kind` |
 | `reenter` | Config setting names that must be entered again; no credential values |
 | `jobs` | Number of tracked service jobs |

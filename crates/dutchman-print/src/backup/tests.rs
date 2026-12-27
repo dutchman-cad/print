@@ -8,6 +8,7 @@ fn archive(path: &Path, files: &[(&str, &[u8])]) {
         print_version: "test".into(),
         created_at: crate::history::now(),
         source_data_dir: PathBuf::from("/old"),
+        source_data_dir_given: None,
         reenter: Vec::new(),
         files: files
             .iter()
@@ -552,4 +553,33 @@ fn backup_restore_keeps_writes_and_rename_in_the_pinned_parent() {
         b"correct folder"
     );
     assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_data_folder_reached_through_a_link_is_restored_to_the_new_folder() {
+    let dir = tempdir();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    std::fs::create_dir_all(real.join("job")).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::fs::write(real.join("job/input.3mf"), b"part").unwrap();
+    // As Print saves it: with the folder it was given, not the one the link leads to.
+    let state = json!({"reviews":{"job":{"path":link.join("job/input.3mf"),"hash":"abc","printer":"one",
+        "project":{"data":link}}}});
+    std::fs::write(real.join("safety.json"), state.to_string()).unwrap();
+    let file = dir.path().join("farm.print-backup");
+    let report = create(&link, &file, None).unwrap();
+    assert_eq!(report.index.source_data_dir, real);
+    assert_eq!(report.index.source_data_dir_given, Some(link.clone()));
+    let restored = dir.path().join("restored");
+    restore(&file, &restored).unwrap();
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(restored.join("safety.json")).unwrap()).unwrap();
+    let review = &state["reviews"]["job"];
+    assert_eq!(review["path"], json!(restored.join("job/input.3mf")));
+    assert_eq!(review["project"]["data"], json!(restored));
+    // A file such a path names must be in the backup, as for a folder without a link.
+    std::fs::remove_file(real.join("job/input.3mf")).unwrap();
+    assert!(create(&link, &dir.path().join("second.print-backup"), None).is_err());
 }

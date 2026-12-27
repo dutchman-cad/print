@@ -78,6 +78,7 @@ pub(super) fn restore(source: &Path, target: &Path) -> Result<Report> {
     let mut source = container::open(source)?;
     let index = container::index(&mut source)?;
     let offset = source.stream_position().map_err(|_| IO)?;
+    let sources = index.sources()?;
     // Verify the entire container before creating a directory or writing a byte.
     let contents = container::payloads(&mut source, &index, |entry, reader| {
         container::copy(entry, reader, &mut std::io::sink())
@@ -88,7 +89,7 @@ pub(super) fn restore(source: &Path, target: &Path) -> Result<Report> {
         let mut file = destination.file(&entry.name)?;
         let bytes = if container::interpreted_limit(&entry.name).is_some() {
             let bytes = container::copy(entry, reader, &mut std::io::sink())?;
-            let relocated = relocate(entry, &bytes, &index.source_data_dir, destination.target())?;
+            let relocated = relocate(entry, &bytes, &sources, destination.target())?;
             file.write_all(&relocated).map_err(|_| IO)?;
             bytes
         } else {
@@ -101,7 +102,7 @@ pub(super) fn restore(source: &Path, target: &Path) -> Result<Report> {
     Ok(Report { index, contents })
 }
 
-fn relocate(entry: &Entry, bytes: &[u8], old: &Path, new: &Path) -> Result<Vec<u8>> {
+fn relocate(entry: &Entry, bytes: &[u8], old: &[String], new: &Path) -> Result<Vec<u8>> {
     // Only the documented local-path slots are relocated. Remote paths, arbitrary strings,
     // attempt marks, Stop receipts, history and confirmation ledgers stay byte-for-byte.
     let name = entry.name.as_str();
@@ -153,17 +154,17 @@ fn relocate(entry: &Entry, bytes: &[u8], old: &Path, new: &Path) -> Result<Vec<u
     }
     serde_json::to_vec(&value).map_err(|_| INVALID.into())
 }
-fn move_path(value: Option<&mut serde_json::Value>, old: &Path, new: &Path) -> Result<()> {
+fn move_path(value: Option<&mut serde_json::Value>, old: &[String], new: &Path) -> Result<()> {
     if let Some(value) = value {
         if let Some(path) = value.as_str() {
-            let source = old.to_str().ok_or(INVALID)?.replace('\\', "/");
             let portable = path.replace('\\', "/");
-            if portable.trim_end_matches('/') == source.trim_end_matches('/') {
+            if old.iter().any(|old| portable.trim_end_matches('/') == old) {
                 *value = serde_json::Value::String(new.to_str().ok_or(INVALID)?.into());
                 return Ok(());
             }
-            if let Some(relative) =
-                portable.strip_prefix(&format!("{}/", source.trim_end_matches('/')))
+            if let Some(relative) = old
+                .iter()
+                .find_map(|old| portable.strip_prefix(&format!("{old}/")))
             {
                 container::name(relative)?;
                 *value =

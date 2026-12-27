@@ -32,7 +32,7 @@ pub(super) fn denied(request: &Request) -> Response {
                 .into_response();
         }
         // No route here has a rule: nothing runs, and a mistyped address says so to everybody.
-        return hidden().into_response();
+        return StatusCode::NOT_FOUND.into_response();
     }
     refused()
 }
@@ -336,10 +336,11 @@ async fn scope(
             "/api/v1/care",
             "/api/v1/folders",
             "/api/v1/queue/plan",
-            "/api/v1/history/",
         ]
         .iter()
         .any(|prefix| path.starts_with(prefix))
+        // The history and its summary are filtered by printer before counting.
+        || (path.starts_with("/api/v1/history/") && path != "/api/v1/history/summary")
     {
         return Err(hidden());
     }

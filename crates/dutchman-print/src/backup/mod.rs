@@ -88,8 +88,26 @@ pub struct Index {
     pub print_version: String,
     pub created_at: String,
     pub source_data_dir: PathBuf,
+    /// The same folder as Print was given it, when that is written differently: through a
+    /// link, or on Windows. Saved job paths use this form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_data_dir_given: Option<PathBuf>,
     pub files: Vec<Entry>,
     pub reenter: Vec<String>,
+}
+impl Index {
+    /// Every way the saved files may write the original data folder.
+    fn sources(&self) -> Result<Vec<String>> {
+        std::iter::once(&self.source_data_dir)
+            .chain(&self.source_data_dir_given)
+            .map(|path| {
+                let path = path.to_str().ok_or(INVALID)?.replace('\\', "/");
+                Ok(path.trim_end_matches('/').to_owned())
+            })
+            // An empty one would match every absolute path.
+            .filter(|path| !path.as_ref().is_ok_and(String::is_empty))
+            .collect()
+    }
 }
 #[derive(Default, Serialize)]
 pub struct Contents {
@@ -346,6 +364,7 @@ fn create_limited(
     limits: Limits,
 ) -> Result<Report> {
     let root = std::fs::canonicalize(data).map_err(|_| IO)?;
+    let given = (data != root).then_some(data);
     let excluded = config
         .and_then(|path| std::fs::canonicalize(path).ok())
         .and_then(|path| path.strip_prefix(&root).ok().map(Path::to_owned))
@@ -375,6 +394,7 @@ fn create_limited(
     for _ in 0..3 {
         match create_once(
             &root,
+            given,
             target,
             configuration.as_deref(),
             &reenter,
@@ -387,8 +407,10 @@ fn create_limited(
     }
     Err(refusal)
 }
+#[allow(clippy::too_many_arguments)]
 fn create_once(
     root: &Path,
+    given: Option<&Path>,
     target: &Path,
     configuration: Option<&[u8]>,
     reenter: &[String],
@@ -406,6 +428,7 @@ fn create_once(
         print_version: env!("CARGO_PKG_VERSION").into(),
         created_at: crate::history::now(),
         source_data_dir: root.into(),
+        source_data_dir_given: given.map(Path::to_owned),
         files: Vec::new(),
         reenter: reenter.to_vec(),
     };

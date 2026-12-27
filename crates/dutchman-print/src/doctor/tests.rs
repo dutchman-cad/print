@@ -630,6 +630,8 @@ fn optional_feature_files_are_checked_without_recovery_or_private_output() {
     std::fs::create_dir(root.path().join("kept-files")).unwrap();
     let cost = format!("cost-{}.json", "b".repeat(64));
     for file in [
+        "results.jsonl",
+        "result-context.jsonl",
         "statistics.json",
         "kept-files/index.json",
         &cost,
@@ -640,14 +642,14 @@ fn optional_feature_files_are_checked_without_recovery_or_private_output() {
         private(&root.path().join(file), "{damaged-private-value");
     }
     let checks = saved::check(root.path());
-    assert_eq!(checks.len(), 6);
+    assert_eq!(checks.len(), 8);
     for check in checks {
         assert_eq!(check.result, ResultKind::Broken);
         assert!(!check.name.contains(&"a".repeat(64)));
         assert!(!check.sentence.contains("private-value"));
     }
     // No locks, quarantine, writes, or repair as a side effect of diagnosis.
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 6);
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 8);
     assert_eq!(
         std::fs::read_to_string(root.path().join(&message)).unwrap(),
         "{damaged-private-value"
@@ -705,7 +707,7 @@ fn project_records_and_links_are_checked_without_exposing_or_changing_them() {
     private(&record, "{private-project-name");
     private(&link, "false");
     let checks = saved::check(root.path());
-    assert_eq!(checks.len(), 6);
+    assert_eq!(checks.len(), 8);
     for check in checks
         .iter()
         .filter(|c| c.name.starts_with("data-folder.projects"))

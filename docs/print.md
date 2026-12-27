@@ -2511,6 +2511,8 @@ The documented container version 1 is eight bytes `DPRINT1\n`, an unsigned littl
 64-bit JSON-index length, that many UTF-8 JSON bytes, then each file's raw bytes in index
 order. The index has `format_version`, `print_version`, `created_at`, `source_data_dir`,
 `files` (each with `name`, `size`, SHA-256 `hash`, and `kind`), and `reenter` setting names.
+`source_data_dir_given` is added when Print was given that folder in another form, for example
+through a link, because saved jobs then use that form.
 No padding or trailing bytes are allowed. This is a local command report, not a job API change.
 
 As a manual fallback, stop the service and let other Print commands finish, then copy the
