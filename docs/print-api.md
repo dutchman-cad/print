@@ -49,7 +49,6 @@ the description; unobserved optional hardware fields still need hardware verific
 | `POST /api/v1/spools/{id}/load` | `{"printer":"workbench","slot":0}` | 200, spool report |
 | `POST /api/v1/spools/unload` | `{"printer":"workbench","slot":0}` | 200, spool report |
 | `DELETE /api/v1/spools/{id}` | No query fields | 200, spool report |
-| `GET /api/v1/history` | Optional `printer`, `outcome`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `POST /api/v1/history/{id}/again` | Optional JSON `printer`, `copies` (1–100), and `queue` (default false); 4 KiB maximum | 201, new ready job, or new queue-entry array when `queue: true`; never starts printing |
 | `GET /api/v1/history` | Optional `printer`, `outcome`, `who`, `since`, `limit`, and `format` (`json` or `csv`) query fields | 200, array of history records, newest first; `text/csv` with `format=csv` |
 | `GET /api/v1/history/summary` | Optional `printer` and `since` query fields | 200, per-printer and total job counts, rates, and print times |
@@ -1675,9 +1674,9 @@ reported separately and cannot be retried by changing the file or requesting a n
 
 | Message or template | Delivery |
 |---|---|
-| Nothing was sent. This login may not do that; ask the person who runs Print for access. | Nothing was sent |
+| This login may not do that; ask the person who runs Print for access. | Check `sent` |
 | Cannot read the access password. Use a private regular UTF-8 file containing 1 to 1024 bytes, or a supported password hash. | Nothing was sent |
-| Not found. List the resources available to this login. | Nothing was sent |
+| Not found. List the resources available to this login. | Check `sent` |
 
 #### Something may have been sent: check the printer
 
@@ -3566,8 +3565,8 @@ password remains unrestricted operate access. See [Who may do what](print.md#who
 
 The exhaustive method/path policy lives in `src/access/policy.rs`; a test compares it with
 the server's route declarations. Health GET remains public. Unknown future routes fail
-closed for restricted roles and for logins limited to some printers. Role refusals return
-HTTP 403 with an `error` that starts with "Nothing was sent." and `sent: false`; no challenge or machine action is issued. Printer restrictions apply to
+closed for every login. Role refusals return HTTP 403; no challenge or machine action is issued.
+They omit `sent`: a role check does not establish a job's earlier Start history. Printer restrictions apply to
 lists and aggregate history before counting or pagination, and to job/preview/queue reads,
 uploads, confirmations and mutations. An out-of-scope resource returns the same generic 404
 as an absent resource. Limited logins cannot target `any` in the queue. Their queue reasons
@@ -3583,3 +3582,31 @@ Ten failed passwords in a rolling minute add one second to failed authentication
 from that socket address. Correct credentials bypass the delay and reset that address's
 counter, including Stop and Cancel. The address map is bounded to 4096 entries and does not
 trust forwarding headers. A successful sign-in never waits for a failure delay.
+
+### Combined route coverage and access
+
+`docs/openapi.json` describes every declared method and implicit HEAD route. The combined
+route test compares the real server declarations, role policy, and description in both
+directions. New routes require explicit policy; a missing rule returns 403 for every role.
+All GET methods require read access. Feature mutations (care, spools, projects, results,
+inspection, preparation and repeats) require queue access; Start and queue dispatch require
+operate access. Stop and Cancel retain their separate role rule and view override.
+
+Printer-limited logins receive 404 for aggregate reports or imports whose complete printer
+scope is not supported yet: projects, results, statistics, metrics, care, spools, folder
+reports, queue plans and history repeats. This includes every method on those paths.
+These refusals do not reveal private records. Credentials are loaded at startup; later
+credential-file damage does not block a previously allowed Stop or Cancel.
+
+History records may carry `result`, `who`, `can_repeat`, `repeat_reason`, cost and statistics
+metadata together. Their individual field tables above apply without replacing one
+another. Access errors omit `sent`, because role checks do not establish prior attempt history.
+Read-only scope errors also omit `sent`.
+
+Backup includes all optional state described in the guide. Access policy is config data
+and is included only with `--with-config`, with password material removed. External
+project models and manifests remain outside the data-folder backup. Restore relocates
+kept-file recipe paths and the data-folder path in project Start reviews, preserves
+attempted flags and project links, and requires new bed checks and confirmations.
+Doctor validates inbox records, result journals, preparation journals and access password
+files read-only, in addition to the earlier optional stores.

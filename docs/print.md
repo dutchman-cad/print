@@ -72,7 +72,7 @@ reported as `data-folder.care`; doctor never repairs, renames or changes it. Doc
 `mqtt-discovery.json` (1 MiB), and up to 1,024 message position, rate, and result files
 (1 MiB, 4 KiB, and 6 bytes respectively). It reports a statistics recovery marker
 as incomplete coverage. It never repairs these files or copies their contents or
-message destination identifiers into a report. Other saved job files are not opened. Inspection's `printers.file_setup` configuration is
+message destination identifiers into a report. Doctor also checks result journals (32 MiB each), up to 1,024 inbox records (2 MiB each), and configured access password files without changing them or displaying their contents. Roles are stored in the config; changing a password file does not revoke a running service's cached access. Restart after reviewing access changes. Other saved job files are not opened. Inspection's `printers.file_setup` configuration is
 validated by the same config check, including nozzle diameter and material limits.
 
 Slicer checks use preparation's discovery and preset lookup, and start each
@@ -2446,6 +2446,16 @@ still need. The active config is excluded from the data copy even when stored in
 It includes other regular files too and labels unfamiliar files `unrecognized`
 in the index and check output. Result logs (`results.jsonl` and `result-context.jsonl`),
 folder records (`inbox-*.json`), and `care.json` are recognized state files when present.
+It also includes `statistics.json`, `statistics-recovery.json`, `spools.json`,
+`mqtt-discovery.json`, `messages-*.json` and their rate and result files, `cost-*.json`,
+`kept-files` (index and contents), `projects` (including links), and slot choices inside
+`safety.json` and saved job options. Access names, roles, and printer limits live in the
+config and are included only with `--with-config`; their credentials must be entered again.
+Kept-file recipe paths and project review data-folder paths are relocated on restore.
+External project manifests and source models are not copied: keep a separate private
+backup, restore those files, and review `[projects].folder` before queueing more parts.
+All regular files in the data folder are private backup contents, including unrecognized
+files. Keep standalone credential files outside that folder.
 It omits every top-level file ending in `.lock` or `.new`, without opening it;
 files with those endings inside job folders are kept. It reads the folder without taking printer-action or save locks,
 checks that every file and the file list stayed unchanged, and retries up to three times.
@@ -2467,6 +2477,9 @@ That option includes `backup-config.toml`, with printer API keys, passwords, acc
 endpoint URLs and proxy URLs removed. URLs are omitted entirely so credentials and keys in
 URL paths or query strings cannot survive. Slicer upload keys are removed and upload is
 turned off. Notification programs and arguments are omitted because they may hold secrets.
+Camera URLs, users and passwords, MQTT passwords and password-file references,
+message destinations, tokens and credential-file references, and access password hashes
+and password-file references are removed too. Role names and limits remain for review.
 Any other value containing a URL is cleared. The command and index list the settings to
 enter again. Review this config before using it; missing credentials can prevent it from
 passing `config-check` until you enter them.
@@ -5515,7 +5528,8 @@ Cancel. It is off by default. Enable it for a supervised wall screen when the pe
 the printer must be able to end a dangerous print; a read-only screen would otherwise have
 no machine controls. The same fresh confirmation and reconciliation checks still apply.
 Queue and view logins cannot obtain a Start review or acknowledge a bed. There is no new
-settings route. A role refusal is HTTP 403, starts with `Nothing was sent.` and has `sent: false`.
+settings route. A role refusal is HTTP 403 and omits `sent`: the role check does not
+establish a job's earlier Start history.
 
 Each `[[access]]` needs a unique plain name (1–64 ASCII letters, digits, dots, underscores or
 hyphens), a `role`, and exactly one of `password_file` or `password_hash`. At most 64 entries
@@ -5558,3 +5572,26 @@ socket address. Correct passwords are checked first and clear that address's fai
 counter; successful sign-ins and correctly authenticated Stop/Cancel requests are never
 delayed by this counter. Other addresses have separate counters. Forwarded address headers
 are not trusted. Slicer upload keys keep their separate, printer-specific access.
+
+### Combined access and control rules
+
+Every HTTP route has an explicit role rule. A route without a rule is refused for every
+login. View access can read reports but cannot prepare, queue, repeat, record a result,
+or edit care, spools, or projects. Queue access can prepare ordinary jobs, plates, project
+parts, repeats, and watched-folder exports for review; Start and queue dispatch still
+require operate access and fresh confirmation. A folder export never starts a print.
+Stop and Cancel use the role rules above, including `server.view_may_stop`.
+They keep using credentials loaded at service startup if a credential file later becomes
+unreadable; fix that file before restarting. Job review and waiting-job reads on their
+confirmation path do not wait for Safety's state save or optional feature storage.
+
+Reports and imports that cannot enforce a printer list are **not supported yet** for
+printer-limited logins: projects, results, statistics, metrics, care, spools, watched-folder
+reports, queue plans, and history repeats return 404. Use a login with the needed farm
+access to use them. Camera reads and ordinary printer, job, queue, and history routes
+continue to enforce each login's printer list. Unknown routes return 403.
+
+History JSON retains both `result` and repeat advice (`can_repeat`, `repeat_reason`) when
+available, along with `who`, cost, and statistics metadata. A role or scope refusal that
+could concern an earlier Start omits `sent`; only `"sent": false` establishes that no
+Start of that job was ever attempted. Check status before considering another Start.
