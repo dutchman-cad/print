@@ -48,6 +48,16 @@ fn valid(t: &Totals) -> bool {
         && t.real_minus_estimated_seconds.is_finite()
         && t.real_minus_estimated_seconds.abs() <= u64::MAX as f64 * MAX_SECONDS as f64
 }
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_BYTES
+        && serde_json::from_slice::<Saved>(bytes).is_ok_and(|s| valid_archive(&s))
+}
+fn valid_archive(s: &Saved) -> bool {
+    s.version == 1 && s.groups.len() <= 5 && valid(&s.totals)
+        && s.groups.values().all(|g| {
+            g.len() <= MAX_GROUPS + 1 && g.iter().all(|(k, t)| k.len() <= 256 && valid(t))
+        })
+}
 async fn load(root: &Path) -> Result<Saved, Error> {
     let path = root.join("statistics.json");
     let file = match tokio::fs::File::open(&path).await {
@@ -71,14 +81,7 @@ async fn load(root: &Path) -> Result<Saved, Error> {
     let saved = (bytes.len() as u64 <= MAX_BYTES)
         .then(|| serde_json::from_slice::<Saved>(&bytes).ok())
         .flatten()
-        .filter(|s| {
-            s.version == 1
-                && s.groups.len() <= 5
-                && valid(&s.totals)
-                && s.groups.values().all(|g| {
-                    g.len() <= MAX_GROUPS + 1 && g.iter().all(|(k, t)| k.len() <= 256 && valid(t))
-                })
-        });
+        .filter(valid_archive);
     if let Some(saved) = saved {
         return Ok(saved);
     }

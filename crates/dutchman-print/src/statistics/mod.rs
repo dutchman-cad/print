@@ -10,7 +10,7 @@ pub use cli::{run, Flags};
 pub use http::decorate;
 #[cfg(test)]
 mod tests;
-pub(crate) use store::archive_prefix;
+pub(crate) use store::{archive_prefix, valid_saved};
 pub use store::query;
 
 use crate::backend::Error;

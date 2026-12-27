@@ -30,6 +30,9 @@ struct Rate {
     #[serde(default)]
     sent: Vec<i64>,
 }
+pub(super) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() <= 4096 && serde_json::from_slice::<Rate>(bytes).is_ok_and(|r| r.sent.len() <= 100)
+}
 impl Rate {
     fn prune(&mut self, now: i64) {
         self.sent

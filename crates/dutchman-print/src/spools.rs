@@ -194,6 +194,10 @@ fn valid(saved: &Saved) -> bool {
                 })
         })
 }
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_BYTES
+        && serde_json::from_slice::<Saved>(bytes).is_ok_and(|saved| valid(&saved))
+}
 fn read(root: &Path) -> Result<(Saved, Vec<String>), Error> {
     let path = root.join("spools.json");
     let meta = match path.symlink_metadata() {

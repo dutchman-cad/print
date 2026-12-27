@@ -137,6 +137,7 @@ pub(super) async fn check(path: &Path, data: &Path) -> Vec<Check> {
         return checks;
     }
     checks.push(super::care::check(data));
+    checks.extend(super::saved::check(data));
     let mut damaged = 0usize;
     let mut locks = Vec::new();
     let mut complete = false;

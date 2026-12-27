@@ -82,6 +82,19 @@ struct Saved {
     waiting: Vec<Event>,
 }
 
+pub(crate) fn valid_saved(bytes: &[u8], suffix: &str) -> bool {
+    match suffix {
+        ".rate" => policy::valid_saved(bytes),
+        ".result" => matches!(bytes, b"sent" | b"failed"),
+        "" => bytes.len() <= 1 << 20 && serde_json::from_slice::<Saved>(bytes).is_ok_and(|saved| {
+            history::parse_time(&saved.seen.at).is_ok()
+                && saved.waiting.len() <= QUEUE
+                && saved.attention.len() <= crate::config::MAX_PRINTERS
+        }),
+        _ => false,
+    }
+}
+
 #[derive(Deserialize)]
 struct QueueRow {
     target: String,

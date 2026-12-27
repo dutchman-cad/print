@@ -487,6 +487,8 @@ pub(crate) fn private_diagnostic(text: &str, mut message: String) -> String {
                             | "address"
                             | "address_file"
                             | "api_key"
+                            | "password_file"
+                            | "user"
                             | "password"
                             | "access_code"
                             | "cert_sha256"
@@ -604,6 +606,13 @@ impl Config {
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned()),
             );
+        }
+        if let Some(mqtt) = &self.mqtt {
+            values.extend([Some(&mqtt.host), mqtt.user.as_ref(), mqtt.password.as_ref(), Some(&mqtt.topic_prefix)].into_iter().flatten().cloned());
+        }
+        for message in &self.messages {
+            values.push(message.address.clone());
+            values.extend(message.token.iter().cloned());
         }
         values.extend(self.slicer_upload.keys.values().cloned());
         values.retain(|value| !value.is_empty());
