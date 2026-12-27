@@ -49,6 +49,7 @@ fn options() -> crate::backend::Options {
 
 fn estimate() -> crate::backend::Estimate {
     crate::backend::Estimate {
+        filaments: vec![crate::cost::Measurement::default()],
         seconds: Some(1),
         filament_mm: Some(0.5),
         filament_g: Some(0.5),
@@ -165,6 +166,7 @@ fn read() -> crate::check::Read {
 
 fn report() -> crate::check::Report {
     crate::check::Report {
+        cost: Some(crate::cost::Cost::default()),
         printer: "synthetic".into(),
         budget_ms: 1,
         reads: vec![read()],

@@ -317,6 +317,7 @@ use dutchman_print::safety::hash;
 mod ftps;
 fn copy_config(config: &Config) -> Config {
     Config {
+        cost: None,
         backend: dutchman_print::config::Backend {
             kind: config.backend.kind.clone(),
             slice: config.backend.slice,
@@ -401,6 +402,7 @@ impl Control {
             ]
         });
         let config = Config {
+            cost: None,
             backend: dutchman_print::config::Backend {
                 kind: "printers".into(),
                 slice: false,
@@ -1295,6 +1297,7 @@ async fn cleanup_cancelled_failed_and_uploaded_ready_files() {
 async fn disabled_controls_refuse_challenges_without_connecting() {
     let f = Fake::new().await;
     let config = Config {
+        cost: None,
         backend: dutchman_print::config::Backend {
             kind: "printers".into(),
             slice: false,

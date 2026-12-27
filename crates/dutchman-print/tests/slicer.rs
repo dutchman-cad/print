@@ -209,6 +209,7 @@ async fn simulated_backend_slices_when_enabled() {
     let input = input(&dir);
     expected(&dir, "prusaslicer");
     let cfg = dutchman_print::config::Config {
+        cost: None,
         backend: dutchman_print::config::Backend {
             kind: "simulated".into(),
             slice: true,
@@ -470,6 +471,7 @@ G1 X0
     p.print_profile = None;
     p.filament_profile = None;
     let cfg = dutchman_print::config::Config {
+        cost: None,
         backend: dutchman_print::config::Backend {
             kind: "simulated".into(),
             slice: true,
@@ -845,6 +847,7 @@ async fn stop_on_another_printer_answers_while_slicing() {
     let backend = Arc::new(
         dutchman_print::simulated::Simulated::new(
             dutchman_print::config::Config {
+                cost: None,
                 backend: dutchman_print::config::Backend {
                     kind: "simulated".into(),
                     slice: true,
@@ -967,6 +970,7 @@ async fn odd_estimates_do_not_block_prepare_or_stop() {
             "; estimated printing time (normal mode) = {value}\n; filament used [mm] = NaN\n; filament used [g] = -1\nG1 X0\n"
         )).unwrap();
         let cfg = dutchman_print::config::Config {
+            cost: None,
             backend: dutchman_print::config::Backend {
                 kind: "simulated".into(),
                 slice: true,

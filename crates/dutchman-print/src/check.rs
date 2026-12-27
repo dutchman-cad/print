@@ -13,6 +13,8 @@ pub struct Read {
 }
 #[derive(Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::cost::Cost>,
     pub printer: String,
     pub budget_ms: u64,
     pub reads: Vec<Read>,
@@ -136,6 +138,7 @@ pub async fn read(
         reads,
         stable_state,
         estimate_present: None,
+        cost: None,
         estimate: None,
     })
 }
@@ -152,6 +155,7 @@ mod summary_text_tests {
             reads: Vec::new(),
             stable_state: true,
             estimate_present: None,
+            cost: None,
             estimate: None,
         };
         for (step, detail, nozzle, bed) in [

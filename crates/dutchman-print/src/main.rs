@@ -504,6 +504,7 @@ async fn run(args: Args) -> Result<(), CliError> {
         if config.printers.is_empty() {
             return Err("Printer not found. Check its configured id.".into());
         }
+        let cost = dutchman_print::cost::Settings::from_config(&config, &printer);
         let backend: Box<dyn Backend> = if config.backend.kind == "printers" {
             Box::new(dutchman_print::printers::Printers::one_shot(config)?)
         } else {
@@ -540,6 +541,9 @@ async fn run(args: Args) -> Result<(), CliError> {
                         || estimate.filament_g.is_some()
                         || estimate.layers.is_some(),
                 );
+                if let Some(settings) = &cost {
+                    report.cost = Some(settings.estimate(&estimate)?);
+                }
                 report.estimate = Some(estimate);
             }
             if json {

@@ -4018,3 +4018,44 @@ successfully prepares without starting. A noninteractive action requiring
 confirmation fails with 1. `serve` returns 0 on a graceful shutdown and 1 if it
 cannot start or stops with an error. These codes describe the CLI, not HTTP status
 codes or job outcomes in the API.
+
+### Cost configuration
+
+Optional `[cost]` prices are used by `check PRINTER --prepare FILE --json`.
+Amounts in its `cost` object are integer millionths of the named currency.
+Missing inputs appear in `missing`; a partial total includes only known parts.
+No currency or price is assumed. Prices accept nonnegative finite numbers
+with at most six decimal places, no greater than one billion.
+
+```toml
+[backend]
+kind = "simulated"
+
+[[printers]]
+id = "workbench"
+name = "Workbench"
+model = "Example printer"
+average_watts = 100.0
+per_hour = 2.0
+
+[cost]
+currency = "USD"
+filament_per_kg = 22.0
+power_per_kwh = 0.20
+failed_share = 0.05
+
+[cost.materials]
+PETG = 26.0
+```
+
+Each `[[printers]]` entry may set `average_watts` for power consumption and
+`per_hour` for hourly machine wear.
+`failed_share` is a surcharge on known filament, power, and machine costs,
+from zero to one. `config-check` names unknown cost settings and their line;
+correct a misspelled key before running again. `[cost.profiles]` maps filament
+profile names to prices per kilogram. A filament uses its profile price first,
+then its `[cost.materials]` price, then `filament_per_kg`. Separate weights from
+the slicer are kept for each filament. If the slicer supplies only total weight,
+the material split is unknown: only the general price applies, with a note.
+No equal split or material density is assumed. Every part is truncated to integer
+millionths before summing.

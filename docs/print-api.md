@@ -553,6 +553,7 @@ The route takes no preparation file, so `estimate_present` and `estimate` are al
 | `stable_state` | boolean | Whether both reads have the same `state` and `detail` |
 | `estimate_present` | null | Set only by the command line's `--prepare` |
 | `estimate` | null | Set only by the command line's `--prepare` |
+| `cost` | absent | Set only by the command line's `--prepare` when `[cost]` is configured; see [Local check cost object](#local-check-cost-object) |
 
 A slow or changing printer is reported in these fields with status 200. An unknown printer is
 404. Each read is limited to 15 seconds, so a request's reads take at most 30 seconds; a read
@@ -1454,6 +1455,7 @@ does not say so, it adds “Nothing happened at the printer.”
 | Use the staged .gcode.3mf basename for cleanup. | Check `sent` |
 | Waiting for a Snapmaker SACP reply. | Check `sent` |
 | Waiting for approval. Tap Confirm on the Snapmaker touchscreen to allow this connection. | Check `sent` |
+| Cost exceeds the supported range. Reduce the quantity or configured prices. | Nothing was sent |
 | Send this request with Content-Type: application/json, or without a body. | Nothing was sent |
 | Use this computer's IP address or its own name, set DUTCHMAN_PRINT_PASSWORD, or start the service with --public-origin for this address. | Nothing was sent |
 | Waiting for fresh Elegoo status. | Check `sent` |
@@ -2084,3 +2086,39 @@ failure. [Exit codes](print.md#exit-codes) defines process status codes.
 See [Service shutdown](print.md#service-shutdown) for the shutdown deadline,
 pending requests, history writes, reconciliation after restart, and service-manager
 settings that allow at least ten seconds before forced termination.
+
+### Local check cost object
+
+The local `check --prepare --json` report adds optional `cost` when `[cost]`
+is configured. This does not add an HTTP route. The object contains `currency`,
+`filament`, `power`, `machine_hours`, `failed_prints`, `total`, `missing`, and
+`notes`. Each monetary value is an integer millionth of the currency; missing
+parts are null. `total` is exactly the sum of non-null parts and can be partial.
+`missing` names unavailable prices and measurements. `notes` explains assumptions such as an unknown material split. Without `[cost]`,
+the field is omitted.
+
+### Cost fields
+
+Amounts are nonnegative integer millionths of `currency`. Parts are truncated
+before summing. Missing parts are null; `total` includes known parts only.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `currency` | string or null | Configured currency; never assumed |
+| `filament` | integer or null | Known filament cost; may be partial when a filament price is missing |
+| `power` | integer or null | Estimated electricity cost |
+| `machine_hours` | integer or null | Estimated machine wear cost |
+| `failed_prints` | integer or null | Configured surcharge on the known parts |
+| `total` | integer | Exact sum of non-null parts |
+| `missing` | array of strings | Unavailable measurements and prices |
+| `notes` | array of strings | Assumptions and limitations |
+| `materials` | array | Optional per-filament breakdown; absent when empty |
+
+### Material cost fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `profile` | string | Optional filament profile used for price selection |
+| `material` | string | Optional material used for price selection |
+| `milligrams` | integer | Weight of this filament |
+| `amount` | integer | Optional known filament cost in currency millionths |

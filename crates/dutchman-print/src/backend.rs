@@ -215,6 +215,9 @@ impl Options {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Estimate {
+    // Pre-print measurements stay out of job replies and saved estimates.
+    #[serde(skip)]
+    pub filaments: Vec<crate::cost::Measurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
