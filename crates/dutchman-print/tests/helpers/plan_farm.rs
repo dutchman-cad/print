@@ -21,9 +21,13 @@ impl Clock for TestClock {
 }
 pub struct Probe {
     inner: Simulated,
+    pub slots:
+        std::sync::Mutex<std::collections::HashMap<String, Vec<dutchman_print::slots::Slot>>>,
+    pub slot_url: std::sync::Mutex<Option<(String, String)>>,
     pub offline: AtomicBool,
     pub mismatch: AtomicBool,
     pub no_reply: AtomicBool,
+    pub accept_no_reply: AtomicBool,
     pub hold_start: AtomicBool,
     pub unknown_profile: AtomicBool,
     pub slow_status: AtomicBool,
@@ -56,6 +60,30 @@ impl Backend for Probe {
     fn cost_settings(&self, printer: &str) -> Option<dutchman_print::cost::Settings> {
         self.inner.cost_settings(printer)
     }
+    fn printer<'a>(&'a self, id: &'a str) -> Reply<'a, Printer> {
+        Box::pin(async move {
+            let mut printer = self.inner.printer(id).await?;
+            printer.slots = self
+                .slots
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .unwrap_or_default();
+            let url = self.slot_url.lock().unwrap().clone();
+            if let Some((_, url)) = url.filter(|(target, _)| target == id) {
+                printer.slots = reqwest::Client::new()
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|_| dutchman_print::backend::Error::Unavailable)?
+                    .json()
+                    .await
+                    .map_err(|_| dutchman_print::backend::Error::Unavailable)?;
+            }
+            Ok(printer)
+        })
+    }
     fn printers(&self) -> Reply<'_, Vec<Printer>> {
         Box::pin(async {
             if self.slow_status.load(Ordering::SeqCst) {
@@ -69,6 +97,15 @@ impl Backend for Probe {
                         p.seconds_left = None;
                     }
                 }
+            }
+            for printer in &mut printers {
+                printer.slots = self
+                    .slots
+                    .lock()
+                    .unwrap()
+                    .get(&printer.id)
+                    .cloned()
+                    .unwrap_or_default();
             }
             Ok(printers)
         })
@@ -131,6 +168,9 @@ impl Backend for Probe {
                 self.release.acquire().await.unwrap().forget();
             }
             if self.no_reply.load(Ordering::SeqCst) {
+                if self.accept_no_reply.load(Ordering::SeqCst) {
+                    self.inner.start(id).await?;
+                }
                 // The command was attempted; telemetry has not established an outcome.
                 Err(dutchman_print::backend::Error::Unavailable)
             } else {
@@ -198,10 +238,13 @@ impl Farm {
         let config: dutchman_print::config::Config = toml::from_str(text).unwrap();
         let store = dutchman_print::kept_files::Store::new(dir, config.clone());
         let probe = Arc::new(Probe {
-            inner: Simulated::new(config, clock.clone()).unwrap(),
+            inner: Simulated::new(config.clone(), clock.clone()).unwrap(),
+            slots: Default::default(),
+            slot_url: Default::default(),
             offline: AtomicBool::new(false),
             mismatch: AtomicBool::new(false),
             no_reply: AtomicBool::new(false),
+            accept_no_reply: AtomicBool::new(false),
             hold_start: AtomicBool::new(false),
             unknown_profile: AtomicBool::new(false),
             slow_status: AtomicBool::new(false),
@@ -215,6 +258,7 @@ impl Farm {
             cancels: AtomicUsize::new(0),
         });
         let mut settings = dutchman_print::ServerConfig {
+            projects_folder: config.projects.folder.clone(),
             clock: clock.clone(),
             kept_files: Some(store.clone()),
             ..Default::default()
