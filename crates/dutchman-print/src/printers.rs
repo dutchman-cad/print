@@ -2945,6 +2945,37 @@ mod locking_tests {
     }
 
     #[tokio::test]
+    async fn only_an_untouched_ready_job_waits_and_can_be_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = fixture(dir.path().join("jobs.json")).await;
+        let untouched = backend.tracked("one").await.unwrap();
+        let ids = ["two".to_owned()];
+        assert!(backend
+            .waiting_jobs(&["one"])
+            .await
+            .unwrap()
+            .contains_key("one"));
+        for case in ["printing", "attempted", "cancelling", "staged"] {
+            let mut job = untouched.clone();
+            match case {
+                "printing" => job.job.state = JobState::Printing,
+                "attempted" => job.attempted = true,
+                "cancelling" => job.cancelling = true,
+                _ => job.staged = Some("synthetic".into()),
+            }
+            backend.jobs.lock().await.insert("one".into(), job);
+            assert!(
+                matches!(backend.copy_job("one", &ids).await, Err(Error::Refused(_))),
+                "{case}"
+            );
+            // A leftover upload doesn't keep a job from waiting.
+            let waits = backend.waiting_jobs(&["one"]).await.unwrap();
+            assert_eq!(waits.contains_key("one"), case == "staged", "{case}");
+        }
+        assert_eq!(backend.jobs.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn attempted_jobs_and_failed_saves_make_no_copies() {
         let dir = tempfile::tempdir().unwrap();
         let backend = fixture(dir.path().join("missing/jobs.json")).await;
