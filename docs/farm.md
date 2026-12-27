@@ -655,3 +655,17 @@ The output includes saved minutes and filament changes and the exact queue move
 commands; it does not execute them. Unknown estimates stay unknown.
 `--away 22:00-07:00` prevents new starts during those server-local hours; running
 prints may finish then. This is a forecast, not unattended dispatch.
+
+## What does a print cost?
+
+Filament cost is its weight in kilograms times its price per kilogram. Power
+cost is print time in hours times average watts divided by one thousand,
+times the price per kilowatt-hour. Machine wear is print time in hours times
+the machine's hourly price. The failed-print allowance is the sum of those
+known parts times the configured failed share. Add the allowance to the parts
+for the total. Missing measurements or prices are named, rather than guessed.
+
+The cost calculator uses currency millionths and checked integer arithmetic.
+`check PRINTER --prepare FILE --json` exposes its estimate when `[cost]` is
+configured. Monthly farm accounting, stored historical prices, and quotes
+are not supported yet.

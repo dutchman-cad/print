@@ -4292,6 +4292,15 @@ Set offline material and firmware facts in the optional `file_setup` table on a
 printer. `filament_profile` is a slicer preset name, so it is not treated as a
 material type. For example, this complete configuration describes a demo printer:
 
+### Cost configuration
+
+Optional `[cost]` prices are used by `check PRINTER --prepare FILE --json`,
+prepared-job review in `print`, job JSON at `estimate.cost`, and local quotes.
+Amounts in its `cost` object are integer millionths of the named currency.
+Missing inputs appear in `missing`; a partial total includes only known parts.
+No currency or price is assumed. Prices accept nonnegative finite numbers
+with at most six decimal places, no greater than one billion.
+
 ```toml
 [backend]
 kind = "simulated"
@@ -4810,3 +4819,76 @@ schedule calculation separately from machine actions.
 Suggestions group filament profiles and put longer prints first, and show existing
 `queue move ID POSITION` commands only when their calculated result is no worse.
 No suggestion changes the queue. Review it before applying its commands.
+
+name = "Workbench"
+model = "Example printer"
+average_watts = 100.0
+per_hour = 2.0
+
+[cost]
+currency = "USD"
+filament_per_kg = 22.0
+power_per_kwh = 0.20
+failed_share = 0.05
+
+[cost.materials]
+PETG = 26.0
+```
+
+Each `[[printers]]` entry may set `average_watts` for power consumption and
+`per_hour` for hourly machine wear.
+`failed_share` is a surcharge on known filament, power, and machine costs,
+from zero to one. `config-check` names unknown cost settings and their line;
+correct a misspelled key before running again. `[cost.profiles]` maps filament
+profile names to prices per kilogram. A filament uses its profile price first,
+then its `[cost.materials]` price, then `filament_per_kg`. Separate weights from
+the slicer are kept for each filament. If the slicer supplies only total weight,
+the material split is unknown: only the general price applies, with a note.
+No equal split or material density is assumed. Every part is truncated to integer
+millionths before summing; displayed decimals have six places.
+
+When a tracked job ends, Print saves its cost using the prices configured at
+that observation. The private `cost-<hash>.json` file beside history is separate
+from the history journal. Later price changes never change that saved cost.
+For failed, stopped, cancelled or unresolved work, cost uses the last known
+progress, to about one percent, and is marked as an estimate. Without progress, the missing measurement
+is named and the total is incomplete. A job cancelled before Start has zero cost.
+A damaged, oversized or unavailable cost file leaves cost absent; Stop, Cancel
+and history remain available. Restore a valid cost backup if needed.
+
+`history --json` includes optional `cost` on each priced record. `history --csv`
+adds cost columns when at least one selected record has a saved cost; cells for
+unpriced jobs are empty. Monetary CSV columns use integer millionths and text
+cells are protected against spreadsheet formulas.
+
+`cost` sums saved costs, with optional inclusive `--since` and `--until` RFC 3339
+timestamps and `--by printer`, `--by month` or `--by material`. Currencies stay
+separate. Material groups include only filament cost; other parts and unknown
+splits are listed as `unallocated`. Jobs without saved costs are counted and
+named. `--with-current-prices` explicitly calculates those jobs with today's
+prices when measurements are available, and names them in the output. Missing
+progress on older failed or stopped jobs remains unknown. Read `history` or job
+status to observe a finished print before requesting its saved cost report.
+
+```sh
+dutchman-print --config config.toml history --json
+dutchman-print --config config.toml history --csv
+dutchman-print --config config.toml cost --since 2026-12-01T00:00:00Z --until 2026-12-31T23:59:59Z --by printer --json
+dutchman-print --config config.toml cost --by month --with-current-prices
+dutchman-print --config config.toml cost --by material
+```
+
+Use `quote` under `cost` for an individual quote.
+`cost quote FILE --printer P --copies N` runs the configured local slicer in a
+private job folder. It creates no printer connection and sends no printer command.
+Choose a local STL or 3MF and a configured slicer; size-based simulator estimates
+are not used for quotes. `--margin PERCENT` adds a markup to the total for all
+copies (zero by default, at most 1000 percent, six decimal places). Copies must
+be from 1 to 1000000. `--json` includes unit cost, cost for all copies, margin
+amount and final total, with missing inputs named. A partial quote is not a
+complete selling price. Temporary quote files are cleaned up after the quote.
+
+```sh
+dutchman-print --config config.toml cost quote bracket.stl --printer workbench --copies 3 --margin 12.5
+dutchman-print --config config.toml cost quote bracket.3mf --printer workbench --copies 3 --json
+```

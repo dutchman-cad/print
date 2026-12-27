@@ -62,8 +62,8 @@ struct Review {
 
 #[derive(Clone)]
 enum HistoryTask {
-    Job(Job, Option<&'static str>),
-    Clear(crate::history::Record),
+    Job(Box<Job>, Option<&'static str>),
+    Clear(Box<crate::history::Record>),
     /// The jobs a Stop ended, and whether the printer took it.
     Stop(Vec<String>, bool),
     Poll(bool, Vec<crate::history::Record>),
@@ -451,6 +451,30 @@ impl Safety {
     pub(crate) fn care_root(&self) -> Option<&Path> {
         self.history_root.as_deref()
     }
+    #[cfg(test)]
+    pub(crate) async fn hold_history_records(&self) -> impl Sized + '_ {
+        self.history_pending.records.lock().await
+    }
+    fn reviewed(&self, mut job: Job) -> Job {
+        self.review_cost(&mut job);
+        job
+    }
+    /// Cancel reads a job through here, so this never waits: while the history is busy, the
+    /// answer simply has no cost.
+    fn review_cost(&self, job: &mut Job) {
+        let Some(settings) = self.inner.cost_settings(&job.printer) else {
+            job.estimate.cost_filaments.clear();
+            return;
+        };
+        let Ok(records) = self.history_pending.records.try_lock() else {
+            return;
+        };
+        if let Some(estimate) = records.get(&job.id).and_then(|r| r.estimate.as_ref()) {
+            job.estimate.cost_filaments.clone_from(&estimate.cost_filaments);
+        }
+        drop(records);
+        job.estimate.cost = settings.estimate(&job.estimate).ok();
+    }
     pub fn with_history(mut self, root: std::path::PathBuf) -> Self {
         self.history_root = Some(root);
         self
@@ -459,6 +483,13 @@ impl Safety {
         // Poll snapshots can be reconstructed from the pending map. Never retain
         // their potentially large copies in the bounded retry buffer.
         if matches!(task, HistoryTask::Poll(..)) {
+            return;
+        }
+        // Progress comes again with the next read, and must never replace a finished print here.
+        if matches!(&task, HistoryTask::Job(job, _) if !matches!(
+            job.state,
+            JobState::Done | JobState::Cancelled | JobState::Failed | JobState::Ended
+        )) {
             return;
         }
         let mut retry = self.history_retry.lock().unwrap_or_else(|e| e.into_inner());
@@ -591,11 +622,13 @@ impl Safety {
         result
     }
     fn record_job_best_effort(&self, job: &Job) {
+        // A running job matters only for the cost of a print that is stopped later.
         if matches!(
             job.state,
             JobState::Done | JobState::Cancelled | JobState::Failed | JobState::Ended
-        ) {
-            self.queue_history(HistoryTask::Job(job.clone(), None));
+        ) || (job.progress.is_some() && self.inner.cost_settings(&job.printer).is_some())
+        {
+            self.queue_history(HistoryTask::Job(Box::new(job.clone()), None));
         }
     }
     pub async fn poll_history_best_effort(&self, restarting: bool) {
@@ -685,6 +718,7 @@ impl Safety {
         {
             record.progress = Some(progress);
         }
+        crate::cost_history::observe(root, &record, job, self.inner.as_ref()).await;
         let terminal = match job.state {
             JobState::Done => "done",
             JobState::Cancelled => "cancelled",
@@ -723,6 +757,10 @@ impl Safety {
             let end = crate::history::parse_time(&record.ended_at).ok()?;
             u64::try_from((end - start).whole_seconds()).ok()
         });
+        // Full filament metadata stays in the private cost snapshot, keeping journal lines bounded.
+        if let Some(estimate) = &mut record.estimate {
+            estimate.cost_filaments.clear();
+        }
         self.append_history(root, &record).await?;
         let mut records = self.history_pending.records.lock().await;
         // An older result must not remove a new execution of the same job id.
@@ -1332,7 +1370,8 @@ impl Backend for Safety {
                 .insert(id.into(), (self.clock.now(), self.clock.now()));
             self.checkpoint(&state).await?;
             drop(state);
-            self.queue_history(HistoryTask::Clear(crate::history::Record {
+            self.queue_history(HistoryTask::Clear(Box::new(crate::history::Record {
+                cost: None,
                 statistics: Default::default(),
                 progress: None,
                 printer: id.into(),
@@ -1347,7 +1386,7 @@ impl Backend for Safety {
                 ended_at: crate::history::now(),
                 duration_seconds: None,
                 estimate: None,
-            }));
+            })));
             Ok(())
         })
     }
@@ -1361,7 +1400,17 @@ impl Backend for Safety {
         Box::pin(async move {
             let digest = hash(&file_bytes(path).await?);
             let metadata_options = options.clone();
+            let selected = options
+                .filament_profile
+                .clone()
+                .or_else(|| self.inner.cost_settings(printer).and_then(|s| s.profile));
             let mut estimate = self.inner.prepare(id, path, printer, options).await?;
+            if let Some(settings) = self.inner.cost_settings(printer) {
+                crate::cost_history::profile(&mut estimate, selected.as_deref());
+                estimate.cost = settings.estimate(&estimate).ok();
+            } else {
+                estimate.cost_filaments.clear();
+            }
             if let Some(root) = &self.history_root {
                 crate::spools::review(root, printer, &mut estimate).await;
             }
@@ -1389,6 +1438,7 @@ impl Backend for Safety {
                             estimate.sliced,
                         ),
                         progress: None,
+                        cost: None,
                         printer: printer.into(),
                         printer_kind: self.inner.printer_kind(printer).into(),
                         job_id: Some(id.into()),
@@ -1584,17 +1634,17 @@ impl Backend for Safety {
                 if let Ok(job) = self.inner.job(id).await {
                     if job.state == JobState::Cancelled {
                         self.record_job_best_effort(&job);
-                        return Ok(job);
+                        return Ok(self.reviewed(job));
                     }
                 }
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
-                return Ok(job);
+                return Ok(self.reviewed(job));
             }
             if let Ok(job) = &result {
                 self.record_job_best_effort(job);
             }
-            result
+            result.map(|job| self.reviewed(job))
         })
     }
     fn cancel<'a>(&'a self, id: &'a str) -> Reply<'a, Job> {
@@ -1621,7 +1671,7 @@ impl Backend for Safety {
             };
             if before.state == JobState::Cancelled {
                 self.record_job_best_effort(&before);
-                return Ok(before);
+                return Ok(self.reviewed(before));
             }
             // Sent before any state lock, which a Start can hold while saving.
             let result = self.inner.cancel(id).await;
@@ -1647,7 +1697,7 @@ impl Backend for Safety {
             drop(pending);
             let job = result?;
             self.record_job_best_effort(&job);
-            Ok(job)
+            Ok(self.reviewed(job))
         })
     }
     fn stop<'a>(
@@ -1755,7 +1805,7 @@ impl Backend for Safety {
                     "Printer is not printing. Read fresh status.".into(),
                 ));
             }
-            self.inner.pause(printer).await
+            Ok(self.reviewed(self.inner.pause(printer).await?))
         }))
     }
     fn resume<'a>(&'a self, printer: &'a str) -> Reply<'a, Job> {
@@ -1776,7 +1826,7 @@ impl Backend for Safety {
             {
                 return Err(Error::NotSent("Printer readiness is unknown or attention is required. Read fresh status before resuming.".into()));
             }
-            self.inner.resume(printer).await
+            Ok(self.reviewed(self.inner.resume(printer).await?))
         }))
     }
     fn job_summaries<'a>(&'a self, ids: &'a [&'a str]) -> Reply<'a, HashMap<String, JobSummary>> {
@@ -1787,6 +1837,7 @@ impl Backend for Safety {
             let mut jobs = self.inner.waiting_jobs(ids).await?;
             for job in jobs.values_mut() {
                 self.spool_notes(job);
+                self.review_cost(job);
             }
             Ok(jobs)
         })
@@ -1798,12 +1849,13 @@ impl Backend for Safety {
         Box::pin(async move {
             let mut job = self.inner.job(id).await?;
             self.spool_notes(&mut job);
+            self.review_cost(&mut job);
             if matches!(job.state, JobState::Printing | JobState::Paused)
                 && self.stops.lock().await.contains_key(id)
             {
                 let job = self.inner.cancel(id).await?;
                 self.record_job_best_effort(&job);
-                return Ok(job);
+                return Ok(self.reviewed(job));
             }
             self.record_job_best_effort(&job);
             Ok(job)
@@ -2397,6 +2449,7 @@ mod tests {
         crate::history::Record {
             statistics: Default::default(),
             progress: None,
+            cost: None,
             printer: printer.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.into()),
@@ -3362,7 +3415,7 @@ mod tests {
         clear.job_id = None;
         clear.outcome = "bed_clear".into();
         clear.ended_at = crate::history::now();
-        safety.queue_history(HistoryTask::Clear(clear));
+        safety.queue_history(HistoryTask::Clear(Box::new(clear)));
         drop(permits);
         safety.poll_history(false).await.unwrap();
         safety.flush_history().await;
@@ -3386,6 +3439,7 @@ mod tests {
         let record = crate::history::Record {
             statistics: Default::default(),
             progress: None,
+            cost: None,
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: None,
@@ -3416,7 +3470,7 @@ mod tests {
             .acquire_many_owned(64)
             .await
             .unwrap();
-        safety.queue_history(HistoryTask::Clear(record));
+        safety.queue_history(HistoryTask::Clear(Box::new(record)));
         assert!(!dir.path().join("history.jsonl").exists());
         drop(permit);
         safety.flush_history().await;
@@ -4528,6 +4582,7 @@ mod tests {
         let record = crate::history::Record {
             statistics: Default::default(),
             progress: None,
+            cost: None,
             printer: "one".into(),
             printer_kind: "simulated".into(),
             job_id: Some("job0".into()),

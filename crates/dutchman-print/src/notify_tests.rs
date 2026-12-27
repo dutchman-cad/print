@@ -122,6 +122,7 @@ fn record(id: &str, outcome: &str, ended_at: String) -> Record {
     Record {
         statistics: Default::default(),
         progress: None,
+        cost: None,
         printer: "bench".into(),
         printer_kind: "simulated".into(),
         job_id: Some(id.into()),

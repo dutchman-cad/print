@@ -225,6 +225,10 @@ pub struct Estimate {
     pub filaments: Vec<crate::spools::Filament>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spools: Vec<crate::spools::Usage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cost_filaments: Vec<crate::cost::Measurement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::cost::Cost>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -291,6 +295,10 @@ pub trait Backend: Send + Sync {
     fn statistics_slicer(&self, _printer: &str) -> Option<String> {
         None
     }
+    fn cost_settings(&self, _printer: &str) -> Option<crate::cost::Settings> {
+        None
+    }
+
     /// Conservative farm compatibility: backend kind and configured slicing presets.
     fn queue_profile(&self, _printer: &str) -> Option<(String, Options)> {
         None

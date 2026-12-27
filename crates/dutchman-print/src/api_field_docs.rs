@@ -62,6 +62,8 @@ fn estimate() -> crate::backend::Estimate {
             required_tenths: Some(5),
             note: None,
         }],
+        cost_filaments: vec![crate::cost::Measurement::default()],
+        cost: Some(crate::cost::Cost::default()),
         seconds: Some(1),
         filament_mm: Some(0.5),
         filament_g: Some(0.5),
@@ -93,6 +95,7 @@ fn record() -> crate::history::Record {
             reason: Some("synthetic".into()),
         },
         progress: Some(0.5),
+        cost: Some(crate::cost::Cost::default()),
         printer: "synthetic".into(),
         printer_kind: "synthetic".into(),
         job_id: Some("synthetic".into()),
@@ -184,6 +187,7 @@ fn read() -> crate::check::Read {
 
 fn report() -> crate::check::Report {
     crate::check::Report {
+        cost: Some(crate::cost::Cost::default()),
         printer: "synthetic".into(),
         budget_ms: 1,
         reads: vec![read()],

@@ -54,6 +54,7 @@ struct Running {
 }
 
 pub struct Simulated {
+    costs: BTreeMap<String, crate::cost::Settings>,
     printers: Vec<crate::config::Printer>,
     jobs: Mutex<BTreeMap<String, Running>>,
     clock: Arc<dyn Clock>,
@@ -86,7 +87,15 @@ impl Simulated {
             .filter(|p| config.sliced_only(p))
             .map(|p| p.id.clone())
             .collect();
+        let costs = config
+            .printers
+            .iter()
+            .filter_map(|p| {
+                crate::cost::Settings::from_config(&config, &p.id).map(|s| (p.id.clone(), s))
+            })
+            .collect();
         Ok(Self {
+            costs,
             slicers,
             sliced_only,
             printers: config.printers,
@@ -325,6 +334,9 @@ impl Simulated {
 impl Backend for Simulated {
     fn statistics_slicer(&self, printer: &str) -> Option<String> {
         self.slicers.get(printer).map(|s| s.statistics_kind())
+    }
+    fn cost_settings(&self, printer: &str) -> Option<crate::cost::Settings> {
+        self.costs.get(printer).cloned()
     }
     fn queue_setup(&self, printer: &str) -> Option<String> {
         self.slicers.get(printer)?.setup()
@@ -584,6 +596,8 @@ impl Backend for Simulated {
                     usually_seconds: None,
                     filaments: Vec::new(),
                     spools: Vec::new(),
+                    cost_filaments: Vec::new(),
+                    cost: None,
                     seconds: Some(60 + size / 1024),
                     filament_mm: Some(size as f64 / 10.0),
                     filament_g: Some(size as f64 / 1000.0),
@@ -845,6 +859,8 @@ pub(crate) mod coverage_tests {
                     usually_seconds: None,
                     filaments: Vec::new(),
                     spools: Vec::new(),
+                    cost_filaments: Vec::new(),
+                    cost: None,
                     seconds: Some(60),
                     filament_mm: None,
                     filament_g: None,

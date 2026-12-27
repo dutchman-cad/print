@@ -69,6 +69,8 @@ enum Command {
     },
     /// Keep local records of filament left on spools; contacts no printer.
     Spool(spool_cli::Flags),
+    /// Quote local work or sum saved finished-print costs.
+    Cost(dutchman_print::cost_cli::Flags),
     /// Run read-only status checks and optional local preparation.
     Check {
         printer: String,
@@ -423,7 +425,7 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "doctor" | "check" | "config-check" | "find" | "history" | "stats" | "printers"
+                "cost" | "doctor" | "check" | "config-check" | "find" | "history" | "stats" | "printers"
                 | "profiles" | "fingerprint" | "queue" | "care" | "spool",
             ) => values.any(|v| v == "--json"),
             _ => false,
@@ -578,6 +580,10 @@ async fn run(args: Args) -> Result<(), CliError> {
     }
     if let Command::Messages { command } = &args.command {
         return dutchman_print::messages::cli::run(command, &config.messages, &data_dir)
+            .await.map_err(Into::into);
+    }
+    if let Command::Cost(flags) = args.command {
+        return dutchman_print::cost_cli::run(flags, &config, &data_dir)
             .await
             .map_err(Into::into);
     }
@@ -642,13 +648,18 @@ async fn run(args: Args) -> Result<(), CliError> {
                 )
                 .await;
                 let _ = tokio::fs::remove_dir_all(&dir).await;
-                let estimate = estimate.map_err(|e| e.to_string())?;
+                let mut estimate = estimate.map_err(|e| e.to_string())?;
                 report.estimate_present = Some(
                     estimate.seconds.is_some()
                         || estimate.filament_mm.is_some()
                         || estimate.filament_g.is_some()
                         || estimate.layers.is_some(),
                 );
+                if let Some(settings) = backend.cost_settings(&printer) {
+                    report.cost = Some(settings.estimate(&estimate)?);
+                } else {
+                    estimate.filaments.clear();
+                }
                 report.estimate = Some(estimate);
             }
             if json {
@@ -943,6 +954,7 @@ async fn command(
         match command {
             Command::Stats(_) => {},
             Command::Messages { .. } => return Ok(()),
+            Command::Cost(_) => Err(dutchman_print::backend::Error::Refused("Run cost through its local entry point.".into()))?,
             Command::Check { .. } => Err(dutchman_print::backend::Error::Refused("Run check through its read-only entry point.".into()))?,
             Command::History { filter, json, summary, csv } => {
                 filter.validate().map_err(dutchman_print::backend::Error::Refused)?;
@@ -1028,6 +1040,7 @@ async fn command(
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "unavailable".into())
                     );
+                    if let Some(cost) = &estimate.cost { eprintln!("{}", terminal_text(&cost.text())); }
                     if let Some(note) = &estimate.note {
                         eprintln!("{}", terminal_line(note));
                     }

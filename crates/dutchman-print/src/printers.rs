@@ -54,6 +54,7 @@ struct Prepared {
     incarnation: Arc<()>,
 }
 pub struct Printers {
+    costs: BTreeMap<String, crate::cost::Settings>,
     configs: Vec<crate::config::Printer>,
     clients: Vec<Option<Arc<Client>>>,
     bambu: BTreeMap<String, Arc<crate::bambu::Client>>,
@@ -242,7 +243,15 @@ impl Printers {
             .iter()
             .map(|p| (p.id.clone(), Mutex::new(())))
             .collect();
+        let costs = config
+            .printers
+            .iter()
+            .filter_map(|p| {
+                crate::cost::Settings::from_config(&config, &p.id).map(|s| (p.id.clone(), s))
+            })
+            .collect();
         Ok(Self {
+            costs,
             machines,
             stop_commands,
             transitions,
@@ -1782,6 +1791,9 @@ impl Backend for Printers {
     fn statistics_slicer(&self, printer: &str) -> Option<String> {
         self.slicers.get(printer).map(|s| s.kind.clone())
     }
+    fn cost_settings(&self, printer: &str) -> Option<crate::cost::Settings> {
+        self.costs.get(printer).cloned()
+    }
     fn queue_profile(&self, printer: &str) -> Option<(String, Options)> {
         let p = self.configs.iter().find(|p| p.id == printer)?;
         Some((
@@ -2887,6 +2899,7 @@ mod locking_tests {
 
     async fn fixture(path: PathBuf) -> Printers {
         let config = crate::config::Config {
+            cost: None,
             backend: crate::config::Backend {
                 kind: "printers".into(),
                 slice: false,

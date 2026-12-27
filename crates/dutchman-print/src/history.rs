@@ -15,6 +15,8 @@ pub struct Record {
     pub statistics: crate::statistics::Metadata,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<crate::cost::Cost>,
     pub printer: String,
     pub printer_kind: String,
     pub job_id: Option<String>,
@@ -230,7 +232,7 @@ async fn save_stopped(root: &Path, entries: &[usize]) -> Result<(), Error> {
 }
 pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
     filter.validate().map_err(Error::Refused)?;
-    let _lock = lock(root).await?;
+    let lock = lock(root).await?;
     let (mut records, _, _) = read(root).await?;
     let before: Vec<bool> = records.iter().map(|r| r.outcome == "cancelled").collect();
     crate::safety::reconcile_stop_receipts(root, &mut records).await;
@@ -257,7 +259,7 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
         .map(parse_time)
         .transpose()
         .map_err(Error::Refused)?;
-    Ok(records
+    let mut records: Vec<Record> = records
         .into_iter()
         .rev()
         .filter(|r| {
@@ -269,7 +271,11 @@ pub async fn query(root: &Path, filter: &Filter) -> Result<Vec<Record>, Error> {
                 && since.is_none_or(|s| parse_time(&r.ended_at).is_ok_and(|t| t >= s))
         })
         .take(filter.limit.unwrap_or(100))
-        .collect())
+        .collect();
+    // Only the records in the answer, and without holding up whoever writes the history.
+    drop(lock);
+    crate::cost_history::attach(root, &mut records, std::time::Duration::from_secs(1)).await;
+    Ok(records)
 }
 /// Counts and times for one printer, or for the whole farm.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -491,13 +497,14 @@ fn csv_field(value: &str) -> String {
 /// is its JSON text. Text a spreadsheet would run as a formula starts with a single
 /// quote. Lines end with CRLF.
 pub fn csv(records: &[Record]) -> String {
-    let mut out = format!("{CSV_HEADER}\r\n");
+    let columns = crate::cost_history::csv_header(records);
+    let mut out = format!("{CSV_HEADER}{columns}\r\n");
     for r in records {
         let estimate = r
             .estimate
             .as_ref()
             .and_then(|e| serde_json::to_string(e).ok());
-        let cells = [
+        let mut cells = vec![
             Some(r.printer.clone()),
             Some(r.printer_kind.clone()),
             r.job_id.clone(),
@@ -511,6 +518,9 @@ pub fn csv(records: &[Record]) -> String {
             r.duration_seconds.map(|n| n.to_string()),
             estimate,
         ];
+        if !columns.is_empty() {
+            cells.extend(crate::cost_history::csv_cells(r));
+        }
         let line: Vec<String> = cells
             .iter()
             .map(|c| c.as_deref().map(csv_field).unwrap_or_default())
@@ -709,6 +719,7 @@ url = "http://127.0.0.1/?token=private-token"
         Record {
             statistics: Default::default(),
             progress: None,
+            cost: None,
             printer: if id.is_multiple_of(2) { "a" } else { "b" }.into(),
             printer_kind: "simulated".into(),
             job_id: Some(id.to_string()),
