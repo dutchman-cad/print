@@ -77,8 +77,10 @@ pub mod slicer;
 pub mod slicer_upload;
 pub mod snapmaker;
 mod status_detail;
+pub mod terminal_cells;
 mod thumbnail;
 pub mod upload;
+pub mod watch;
 
 pub use server::{router, router_with_shutdown, ServerConfig, StorageConfig};
 
@@ -167,7 +169,7 @@ pub fn text_report(reports: &[Printer]) -> String {
     for report in reports {
         text.push_str(&format!(
             "{}: {}",
-            terminal_line(&report.name),
+            terminal_cells::line(&report.name),
             report.state
         ));
         if let Some(progress) = report.progress {

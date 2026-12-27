@@ -419,7 +419,7 @@ impl Summary {
         .map(|label| outcome_label(label).to_uppercase())];
         let row = |name: &str, t: &Totals| {
             [
-                name.to_string(),
+                crate::terminal_cells::line(name),
                 t.jobs.to_string(),
                 t.done.to_string(),
                 t.failed.to_string(),
@@ -435,7 +435,7 @@ impl Summary {
                     "-".into()
                 },
                 t.average_seconds.map_or("-".into(), hms),
-                t.last_finished_at.clone().unwrap_or_else(|| "-".into()),
+                crate::terminal_cells::line(t.last_finished_at.as_deref().unwrap_or("-")),
                 t.bed_clears.to_string(),
                 crate::history_export::filament_text(t),
             ]
@@ -446,7 +446,7 @@ impl Summary {
             .map(|c| {
                 rows.iter()
                     .filter_map(|r| r.get(c))
-                    .map(|cell| cell.chars().count())
+                    .map(|cell| crate::terminal_cells::columns(cell))
                     .max()
                     .unwrap_or(0)
             })
@@ -456,7 +456,7 @@ impl Summary {
                 let cells: Vec<String> = r
                     .iter()
                     .zip(&widths)
-                    .map(|(cell, w)| format!("{cell:<w$}"))
+                    .map(|(cell, w)| crate::terminal_cells::pad(cell, *w))
                     .collect();
                 cells.join("  ").trim_end().to_string()
             })

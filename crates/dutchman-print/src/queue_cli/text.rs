@@ -1,6 +1,10 @@
 //! Readable queue output. Names, targets and reasons come from files and the server, so every
-//! field passes through `terminal_line` before it is laid out.
-use dutchman_print::{history::hms, terminal_line};
+//! field passes through the shared terminal cell helper before it is laid out.
+use dutchman_print::{
+    history::hms,
+    terminal_cells::{columns, cut, line, pad},
+    terminal_line,
+};
 use serde_json::Value;
 
 const STARTED: &str = "may have been started, check the printer";
@@ -13,7 +17,7 @@ fn empty() -> String {
     "The queue is empty.\n".into()
 }
 fn field(value: &Value, name: &str) -> Option<String> {
-    value.get(name)?.as_str().map(terminal_line)
+    value.get(name)?.as_str().map(line)
 }
 fn entry_id(value: &Value) -> String {
     field(value, "id").unwrap_or_else(|| "unknown id".into())
@@ -38,105 +42,6 @@ fn entries(count: usize) -> String {
     } else {
         format!("{count} entries")
     }
-}
-
-/// Columns a character takes in a terminal. Ambiguous characters count as one.
-fn char_width(ch: char) -> usize {
-    match u32::from(ch) {
-        0x0300..=0x036f
-        | 0x0483..=0x0489
-        | 0x0591..=0x05bd
-        | 0x0610..=0x061a
-        | 0x064b..=0x065f
-        | 0x0e31
-        | 0x0e34..=0x0e3a
-        | 0x0e47..=0x0e4e
-        | 0x200b..=0x200f
-        | 0x202a..=0x202e
-        | 0x2060..=0x2064
-        | 0x20d0..=0x20ff
-        | 0x3099..=0x309a
-        | 0xfe00..=0xfe0f
-        | 0xfe20..=0xfe2f
-        | 0xfeff
-        | 0xe0100..=0xe01ef => 0,
-        0x1100..=0x115f
-        | 0x231a..=0x231b
-        | 0x23e9..=0x23ec
-        | 0x23f0
-        | 0x23f3
-        | 0x25fd..=0x25fe
-        | 0x2614..=0x2615
-        | 0x2648..=0x2653
-        | 0x267f
-        | 0x2693
-        | 0x26a1
-        | 0x26aa..=0x26ab
-        | 0x26bd..=0x26be
-        | 0x26c4..=0x26c5
-        | 0x26ce
-        | 0x26d4
-        | 0x26ea
-        | 0x26f2..=0x26f3
-        | 0x26f5
-        | 0x26fa
-        | 0x26fd
-        | 0x2705
-        | 0x270a..=0x270b
-        | 0x2728
-        | 0x274c
-        | 0x274e
-        | 0x2753..=0x2755
-        | 0x2757
-        | 0x2795..=0x2797
-        | 0x27b0
-        | 0x27bf
-        | 0x2b1b..=0x2b1c
-        | 0x2b50
-        | 0x2b55
-        | 0x2e80..=0xa4cf
-        | 0xa960..=0xa97c
-        | 0xac00..=0xd7a3
-        | 0xf900..=0xfaff
-        | 0xfe30..=0xfe6f
-        | 0xff01..=0xff60
-        | 0xffe0..=0xffe6
-        | 0x1f004
-        | 0x1f0cf
-        | 0x1f18e
-        | 0x1f191..=0x1f19a
-        | 0x1f200..=0x1f64f
-        | 0x1f680..=0x1f6ff
-        | 0x1f900..=0x1f9ff
-        | 0x1fa70..=0x1faff
-        | 0x20000..=0x3fffd => 2,
-        _ => 1,
-    }
-}
-fn columns(text: &str) -> usize {
-    text.chars().map(char_width).sum()
-}
-/// Cut to this many columns, ending in `…` when something was cut.
-fn cut(text: &str, width: usize) -> String {
-    if columns(text) <= width {
-        return text.into();
-    }
-    let mut kept = String::new();
-    let mut used = 1;
-    for ch in text.chars() {
-        used += char_width(ch);
-        if used > width {
-            break;
-        }
-        kept.push(ch);
-    }
-    kept.push('…');
-    kept
-}
-/// Fill up to this many columns.
-fn pad(text: &str, width: usize) -> String {
-    let missing = width.saturating_sub(columns(text));
-    format!("{text}{}", " ".repeat(missing))
 }
 
 struct Row {
@@ -595,16 +500,20 @@ mod tests {
         let queue = json!([
             entry("\u{4e00}\u{4e8c}.3mf"),
             entry("abcdef.3mf"),
-            entry("e\u{301}.3mf")
+            entry("e\u{301}.3mf"),
+            entry("Drucker Süd.3mf"),
+            entry("Принтер 3.3mf"),
+            entry("Εκτυπωτής.3mf"),
+            entry("👍🏽.3mf")
         ]);
         let text = list(&queue, None).unwrap();
         let starts: Vec<_> = text
             .lines()
             .skip(1)
-            .take(3)
+            .take(7)
             .map(|line| columns(line.split_once("any").unwrap().0))
             .collect();
-        assert_eq!(starts, [starts[0]; 3]);
+        assert_eq!(starts, [starts[0]; 7]);
         assert_eq!(cut("\u{4e00}\u{4e8c}\u{4e09}", 4), "\u{4e00}…");
         assert_eq!(cut("abc", 3), "abc");
     }

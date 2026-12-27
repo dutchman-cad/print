@@ -15,6 +15,9 @@ pub(crate) trait Console: Clone {
 
 /// Without echo, but still a whole line at a time and with Ctrl-C as a signal.
 fn quiet_mode(mode: u32) -> u32 {
+    if crate::watch::terminal::active() {
+        return (mode & !(ECHO_INPUT | LINE_INPUT)) | PROCESSED_INPUT | 0x200;
+    }
     (mode & !ECHO_INPUT) | LINE_INPUT | PROCESSED_INPUT
 }
 
@@ -53,6 +56,7 @@ async fn restore_after(
     saved: u32,
 ) {
     stop.await;
+    crate::watch::terminal::restore_display();
     let _ = console.set_mode(saved);
 }
 
