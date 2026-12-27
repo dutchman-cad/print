@@ -2231,12 +2231,16 @@ Inspection sends no machine action, including on refusal. Its refusal inventory:
 | No sliced plate found. | Export a sliced plate |
 | Cannot read the sliced plate. | Export the archive again |
 | Use a .gcode, .bgcode or sliced .3mf file. | Choose one of those formats |
+
 ## Doctor command report
 
 `doctor` is a standalone read-only CLI command, not an HTTP action or new route.
 See [When something doesn't work](print.md#when-something-doesnt-work) for checks,
 limits, incomplete results, privacy and report export. It never consumes a machine
 confirmation or sends a machine command. No new not-sent refusal is introduced.
+The `data-folder.care` check reads and validates `care.json` without changing it or
+acquiring care/history locks; damage, oversized data and unreadable files are broken
+checks. The ordinary config check includes inspection's `printers.file_setup` fields.
 
 The existing `GET /healthz` success object gains `version` (string), the running
 service's package version, alongside `service`, `api` and optional storage health

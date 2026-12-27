@@ -65,7 +65,12 @@ does not exist yet is fine, Print makes it when it is first needed), a clock bet
 aside as damaged, and the command's version. It makes no write probe. Off Unix,
 account access and free space need the operating system's tools. Linux lock checks
 only see the current process namespace and are a snapshot, never permission to
-remove a lock; one held by Dutchman Print itself is fine. The saved files are never opened or changed by doctor.
+remove a lock; one held by Dutchman Print itself is fine. Doctor also reads `care.json`
+with an 8 MiB cap and validates its tasks, totals and completion log without taking
+care or history locks. A missing care file is fine. Damage or an unreadable file is
+reported as `data-folder.care`; doctor never repairs, renames or changes it. Other
+saved job files are not opened. Inspection's `printers.file_setup` configuration is
+validated by the same config check, including nozzle diameter and material limits.
 
 Slicer checks use preparation's discovery and preset lookup, and start each
 configured executable with `--version` (CuraEngine: `help`), with a three-second

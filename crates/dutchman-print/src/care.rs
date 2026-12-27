@@ -8,7 +8,7 @@ use std::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tokio::io::AsyncReadExt as _;
 
-const MAX_BYTES: u64 = 8 << 20;
+pub(crate) const MAX_BYTES: u64 = 8 << 20;
 const MAX_TASKS: usize = 1000;
 const MAX_LOG: usize = 10_000;
 // One more than the retained journal: the old head and the new tail coexist at rotation.
@@ -234,6 +234,12 @@ fn validate(state: &State) -> Result<(), Error> {
     }
     Ok(())
 }
+/// Validate a bounded saved file without acquiring locks or recovering damaged data.
+pub(crate) fn valid_saved(bytes: &[u8]) -> bool {
+    bytes.len() as u64 <= MAX_BYTES
+        && serde_json::from_slice::<State>(bytes).is_ok_and(|state| validate(&state).is_ok())
+}
+
 async fn load(root: &Path) -> Result<State, Error> {
     tokio::time::timeout(std::time::Duration::from_secs(2), load_file(root))
         .await

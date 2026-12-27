@@ -556,3 +556,55 @@ fn lock_owner_command_never_copies_private_arguments() {
         None
     );
 }
+
+#[tokio::test]
+async fn inspection_setup_is_validated_by_doctor_without_exposing_its_values() {
+    let root = tempfile::tempdir().unwrap();
+    let (path, _) = config(root.path());
+    let original = std::fs::read_to_string(&path).unwrap();
+    let flags = Flags {
+        listen: None,
+        ..Default::default()
+    };
+    for (nozzle, expected) in [("0.4", ResultKind::Fine), ("-1", ResultKind::Broken)] {
+        private(
+            &path,
+            &format!("{original}[printers.file_setup]\nnozzle_diameter={nozzle}\nfilament_types=['Private material']\nfirmware_flavor='Private firmware'\n"),
+        );
+        let report = run(&flags, &path, root.path()).await;
+        assert_eq!(
+            report.checks.iter().find(|c| c.name == "config-file").unwrap().result,
+            expected
+        );
+        let text = report.text();
+        assert!(!text.contains("Private material"));
+        assert!(!text.contains("Private firmware"));
+    }
+}
+
+#[test]
+fn care_diagnosis_never_repairs_or_locks_saved_data() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("care.json");
+    assert_eq!(care::check(root.path()).result, ResultKind::Fine);
+    for (text, expected) in [
+        ("{damaged private-care-note", ResultKind::Broken),
+        (r#"{"tasks":[],"totals":{},"seen":[],"log":[],"future":true}"#, ResultKind::Fine),
+        (r#"{"tasks":[],"totals":{},"seen":[],"log":[{}]}"#, ResultKind::Broken),
+    ] {
+        private(&path, text);
+        let check = care::check(root.path());
+        assert_eq!(check.result, expected);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(!check.sentence.contains("private-care-note"));
+        assert!(!root.path().join("care.lock").exists());
+    }
+    std::fs::File::create(&path).unwrap().set_len(crate::care::MAX_BYTES + 1).unwrap();
+    assert_eq!(care::check(root.path()).result, ResultKind::Broken);
+    #[cfg(unix)]
+    {
+        let link = root.path().join("linked");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(computer::read(&link, crate::care::MAX_BYTES).is_err());
+    }
+}

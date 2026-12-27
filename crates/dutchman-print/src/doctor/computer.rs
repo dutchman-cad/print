@@ -136,6 +136,7 @@ pub(super) async fn check(path: &Path, data: &Path) -> Vec<Check> {
     if new {
         return checks;
     }
+    checks.push(super::care::check(data));
     let mut damaged = 0usize;
     let mut locks = Vec::new();
     let mut complete = false;
@@ -362,7 +363,7 @@ pub(super) fn command_name(args: &str) -> Option<&'static str> {
         }
         return [
             "serve", "print", "printers", "status", "stop", "cancel", "pause", "resume", "clear",
-            "history", "queue", "jobs", "doctor", "check",
+            "history", "queue", "jobs", "doctor", "check", "inspect", "watch", "care",
         ]
         .into_iter()
         .find(|command| *command == word);

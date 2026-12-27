@@ -1,5 +1,6 @@
 //! Read-only troubleshooting, isolated from service state and machine command locks.
 //! Only explicit report export and local cube slicing write files.
+mod care;
 mod computer;
 mod printers;
 mod process;
