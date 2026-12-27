@@ -1630,6 +1630,9 @@ impl Printers {
         guard: &mut MachineGuard,
     ) -> Result<Job, Error> {
         self.check_action(&target.job.printer, "start")?;
+        if target.attempted {
+            return Err(refuse("Start was already attempted. Read status to reconcile it; Start will not be repeated."));
+        }
         if !target.slot_observation.is_null() {
             crate::slots::check_snapshot(
                 &target.slot_observation,
@@ -1683,14 +1686,20 @@ impl Printers {
                     "Start configuration changed. Prepare and review again.",
                 ));
             }
-            crate::slots::review_selected(&bytes, &client.snapshot().await.slots, &slot_profile.ams_mapping)?;
+            crate::slots::review_selected(
+                &bytes,
+                &client.snapshot().await.slots,
+                &slot_profile.ams_mapping,
+            )?;
             client
                 .upload_mapped(&target.filename, &bytes, target.plate, selected_map)
                 .await?;
             target.staged = Some(target.filename.clone());
             self.publish(target).await?;
             client.ready().await?;
-            crate::slots::check_snapshot(&target.slot_observation, client.snapshot().await.slots)?;
+            let slots = client.snapshot().await.slots;
+            crate::slots::check_snapshot(&target.slot_observation, slots.clone())?;
+            crate::slots::review_selected(&bytes, &slots, &slot_profile.ams_mapping)?;
             self.attempted(target).await?;
             self.publish(target).await?;
             let result = client.command(payload, &name, "RUNNING", None, guard).await;

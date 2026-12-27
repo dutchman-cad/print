@@ -968,7 +968,13 @@ fn job_field(
 ) -> Result<(), Problem> {
     if !matches!(
         key.as_str(),
-        "printer" | "printer_profile" | "print_profile" | "filament_profile" | "name" | "plate" | "slot_map"
+        "printer"
+            | "printer_profile"
+            | "print_profile"
+            | "filament_profile"
+            | "name"
+            | "plate"
+            | "slot_map"
     ) && !crate::plates::api::field(&key)
         || fields.contains_key(&key)
     {
@@ -1476,6 +1482,13 @@ async fn start(
         return Err((
             StatusCode::CONFLICT,
             "This job belongs to the queue. Use queue dispatch.".into(),
+        ));
+    }
+    if app.is_starting(&id) {
+        return Err((
+            StatusCode::CONFLICT,
+            "Start was already attempted. Read status to reconcile it; Start will not be repeated."
+                .into(),
         ));
     }
     // Claimed before the queue is free again, so a job is never queued and started at once.

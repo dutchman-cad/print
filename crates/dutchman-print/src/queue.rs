@@ -908,7 +908,10 @@ pub(super) async fn challenge(
         );
         new_id
     };
-    app.backend.inherit_project(&entry.job, &bound).await.map_err(backend_error)?;
+    app.backend
+        .inherit_project(&entry.job, &bound)
+        .await
+        .map_err(backend_error)?;
     crate::projects::link::bind(&app.config.storage.data_dir, &entry.job, &bound)
         .await
         .map_err(internal)?;

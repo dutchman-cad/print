@@ -114,9 +114,14 @@ async fn reviewed_file(
         return Ok(None);
     }
     if action == "start" && safety.start_attempted(job).await {
-        return Err(Error::Refused("Start was already attempted. Read status to reconcile it; Start will not be repeated.".into()));
+        return Err(Error::Refused(
+            "Start was already attempted. Read status to reconcile it; Start will not be repeated."
+                .into(),
+        ));
     }
-    crate::slots::review_digest(safety, job, action).await.map_err(|error| crate::printers::unsent_read(crate::printers::before_send(error)))
+    crate::slots::review_digest(safety, job, action)
+        .await
+        .map_err(|error| crate::printers::unsent_read(crate::printers::before_send(error)))
 }
 // Share disk decoding and restart invalidation with the fuzz target.
 fn parse_ledger(bytes: &[u8], now: u64) -> Result<Ledger, Error> {
@@ -458,6 +463,9 @@ impl Confirmations {
         header: Option<&str>,
         now: Duration,
     ) -> Result<Observation, Error> {
+        if intent.action == "start" && safety.start_attempted(intent.job.as_deref()).await {
+            return Err(Error::Refused("Start was already attempted. Read status to reconcile it; Start will not be repeated.".into()));
+        }
         safety.check_action(&intent.printer, &intent.action)?;
         let started = std::time::Instant::now();
         let (guard, _) = self.open(&intent.action, Some(id)).await?;

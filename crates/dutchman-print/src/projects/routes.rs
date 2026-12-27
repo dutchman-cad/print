@@ -488,10 +488,11 @@ pub(super) async fn queue(
         };
         for _ in 0..count {
             let (files_folder, path) = (folder.clone(), part.file.clone());
-            let bytes =
-                store::work(move || manifest::read_inside(&files_folder, &path, manifest::MAX_FILE))
-                    .await
-                    .map_err(bad)?;
+            let bytes = store::work(move || {
+                manifest::read_inside(&files_folder, &path, manifest::MAX_FILE)
+            })
+            .await
+            .map_err(bad)?;
             if manifest::hash(&bytes) != hash {
                 return Err(conflict("The project file changed while queueing. Read project show and approve its current hash before continuing."));
             }
@@ -516,10 +517,20 @@ pub(super) async fn queue(
                 .body(axum::body::Body::from(bytes))
                 .map_err(internal)?;
             let job = create_job(&app, request).await?;
-            app.backend.project_review(&job.id, serde_json::to_value(crate::projects::start::Review {
-                data: root(&app).to_path_buf(), original: job.id.clone(),
-                folder: folder.clone(), file: part.file.clone(), hash: hash.clone(),
-            }).map_err(internal)?).await.map_err(backend_error)?;
+            app.backend
+                .project_review(
+                    &job.id,
+                    serde_json::to_value(crate::projects::start::Review {
+                        data: root(&app).to_path_buf(),
+                        original: job.id.clone(),
+                        folder: folder.clone(),
+                        file: part.file.clone(),
+                        hash: hash.clone(),
+                    })
+                    .map_err(internal)?,
+                )
+                .await
+                .map_err(backend_error)?;
             // Save the reservation before exposing the job to dispatch. A lost response can
             // leave an unresolved reservation, but can never queue an untracked duplicate.
             store::reserve(root(&app), &job.id).await.map_err(bad)?;

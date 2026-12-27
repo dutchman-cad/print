@@ -591,7 +591,11 @@ pub async fn printer_text(root: &Path, printers: &[crate::backend::Printer]) -> 
     printer_text_with(root, printers, false).await
 }
 
-pub async fn printer_text_with(root: &Path, printers: &[crate::backend::Printer], slots: bool) -> String {
+pub async fn printer_text_with(
+    root: &Path,
+    printers: &[crate::backend::Printer],
+    slots: bool,
+) -> String {
     let names = due_names(root).await;
     let mut text = crate::text_report_with(printers, slots);
     for p in printers {

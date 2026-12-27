@@ -14,15 +14,32 @@ pub(crate) struct Review {
     pub hash: String,
 }
 pub(crate) async fn check(value: &Value, job: &str) -> Result<(), Error> {
-    if value.is_null() { return Ok(()) }
-    let review: Review = serde_json::from_value(value.clone()).map_err(|_| Error::NotSent(CHANGED.into()))?;
-    if !super::store::valid_hash(&review.hash) { return Err(Error::NotSent(CHANGED.into())); }
-    if super::store::bound(&review.data, &review.original).await.ok().as_deref() != Some(job) {
+    if value.is_null() {
+        return Ok(());
+    }
+    let review: Review =
+        serde_json::from_value(value.clone()).map_err(|_| Error::NotSent(CHANGED.into()))?;
+    if !super::store::valid_hash(&review.hash) {
+        return Err(Error::NotSent(CHANGED.into()));
+    }
+    if super::store::bound(&review.data, &review.original)
+        .await
+        .ok()
+        .as_deref()
+        != Some(job)
+    {
         return Err(Error::NotSent(CHANGED.into()));
     }
     let valid = super::store::work(move || {
-        let bytes = super::manifest::read_inside(&review.folder, &review.file, super::manifest::MAX_FILE)?;
+        let bytes =
+            super::manifest::read_inside(&review.folder, &review.file, super::manifest::MAX_FILE)?;
         Ok(crate::safety::hash(&bytes) == review.hash)
-    }).await.unwrap_or(false);
-    if valid { Ok(()) } else { Err(Error::NotSent(CHANGED.into())) }
+    })
+    .await
+    .unwrap_or(false);
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::NotSent(CHANGED.into()))
+    }
 }

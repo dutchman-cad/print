@@ -475,3 +475,31 @@ fn report_text_does_not_repeat_private_connection_values() {
     assert!(!report.contains("access-code"));
     assert!(!report.contains("printer.private"));
 }
+
+#[test]
+fn slot_review_keeps_spool_usage_and_cost_measurements_separate() {
+    let mut estimate = Estimate {
+        filaments: vec![crate::spools::Filament {
+            slot: 7,
+            filament_g: Some(12.5),
+            material: Some("PLA".into()),
+        }],
+        cost_filaments: vec![crate::cost::Measurement {
+            profile: Some("PLA".into()),
+            material: Some("PLA".into()),
+            milligrams: 12500,
+        }],
+        ..Default::default()
+    };
+    let before = serde_json::to_value(&estimate).unwrap();
+    append_review(
+        &mut estimate,
+        &archive(br#"{"filament_type":["PLA"]}"#),
+        &loaded(),
+        &parse_map("1=3").unwrap(),
+        Some("1=3"),
+    );
+    let after = serde_json::to_value(&estimate).unwrap();
+    assert_eq!(before["filaments"], after["filaments"]);
+    assert_eq!(before["cost_filaments"], after["cost_filaments"]);
+}

@@ -1,8 +1,8 @@
 //! Local, bounded project manifests and durable links to ordinary queued jobs.
 pub(crate) mod link;
 pub mod manifest;
-pub(crate) mod store;
 pub(crate) mod start;
+pub(crate) mod store;
 
 pub use manifest::{check, new, Check, Issue, Part, Spec};
 
