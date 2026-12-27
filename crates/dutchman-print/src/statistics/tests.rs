@@ -5,6 +5,7 @@ fn time(s: &str) -> OffsetDateTime {
 }
 pub(super) fn record(id: usize, printer: &str, outcome: &str, seconds: u64) -> Record {
     Record {
+        progress: None,
         printer: printer.into(),
         printer_kind: "simulated".into(),
         job_id: Some(format!("{id:032x}")),

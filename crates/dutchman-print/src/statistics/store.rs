@@ -112,8 +112,7 @@ async fn save(root: &Path, saved: &Saved) -> Result<(), Error> {
         .await
         .map_err(|_| storage_error())
 }
-/// Called only under the history lock, before removing its oldest record. On failure the
-/// history goes on without it and only this record is missing from the totals.
+/// Called only under the history lock. A failed checkpoint defers rotation.
 pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
     let mut saved = load(root).await?;
     let mut canonical = record.clone();
@@ -162,6 +161,27 @@ pub(crate) async fn archive(root: &Path, record: &Record) -> Result<(), Error> {
     saved.last_outcome = Some(record.outcome.clone());
     save(root, &saved).await
 }
+/// Resume a byte- or count-based rotation after its last successful checkpoint.
+/// The journal can still contain several already archived rows after an interrupted write.
+pub(crate) async fn archive_prefix(root: &Path, records: &[Record], count: usize) -> Result<(), Error> {
+    let saved = load(root).await?;
+    let start = checkpoint_position(&saved, records)?.unwrap_or(0);
+    for record in records.iter().take(count).skip(start) {
+        archive(root, record).await?;
+    }
+    Ok(())
+}
+fn checkpoint_position(saved: &Saved, records: &[Record]) -> Result<Option<usize>, Error> {
+    let Some(last) = &saved.last else {
+        return Ok(None);
+    };
+    for (index, record) in records.iter().enumerate() {
+        if &digest(record)? == last {
+            return Ok(Some(index));
+        }
+    }
+    Ok(None)
+}
 /// Unfiltered totals include the durable archive; date-filtered views use retained history
 /// and explicitly disclose that limit. No network connections or printer actions.
 pub async fn query(root: &Path, filter: &Filter, now: OffsetDateTime) -> Result<Report, Error> {
@@ -174,15 +194,15 @@ pub async fn query(root: &Path, filter: &Filter, now: OffsetDateTime) -> Result<
     }
     let mut records = crate::history::journal(root).await?;
     crate::safety::reconcile_stop_receipts(root, &mut records).await;
-    // If rotation was interrupted after checkpoint, omit just the already archived first row.
-    if let Some(first) = records.first() {
-        if saved.last.as_ref() == Some(&digest(first)?) {
-            if saved.last_outcome.as_deref() == Some("cancelled") && first.outcome == "stopped" {
-                archive(root, first).await?;
+    // Include each retained row once even after a multi-row rotation was interrupted.
+    if let Some(index) = checkpoint_position(&saved, &records)? {
+        if let Some(record) = records.get(index) {
+            if saved.last_outcome.as_deref() == Some("cancelled") && record.outcome == "stopped" {
+                archive(root, record).await?;
                 saved = load(root).await?;
             }
-            records = records.into_iter().skip(1).collect();
         }
+        records = records.into_iter().skip(index.saturating_add(1)).collect();
     }
     let calculation_filter = filter.clone();
     let mut report =

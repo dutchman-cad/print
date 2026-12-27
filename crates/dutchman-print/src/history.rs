@@ -554,14 +554,10 @@ pub(crate) async fn append(root: &Path, record: &Record) -> Result<(), Error> {
             keep += 1;
         }
         let skip = records.len().saturating_sub(keep);
-        for old in records.iter().take(skip) {
-            if let Err(error) = crate::statistics::archive(root, old).await {
-                log_line!("{error}");
-            }
-        }
+        crate::statistics::archive_prefix(root, &records, skip).await?;
         let mut bytes = Vec::new();
-        for old in records.into_iter().skip(skip) {
-            serde_json::to_writer(&mut bytes, &old).map_err(storage_error)?;
+        for old in records.iter().skip(skip) {
+            serde_json::to_writer(&mut bytes, old).map_err(storage_error)?;
             bytes.push(b'\n');
         }
         bytes.extend_from_slice(&line);

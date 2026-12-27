@@ -178,3 +178,35 @@ async fn a_new_print_is_recorded_when_statistics_cannot_be_saved() {
         record(10000, "a", "done", 60).job_id
     );
 }
+
+#[tokio::test]
+async fn byte_rotation_replay_counts_every_evicted_record_once() {
+    let root = tempfile::tempdir().unwrap();
+    let records = vec![
+        super::super::tests::record(1, "a", "done", 60),
+        super::super::tests::record(2, "a", "failed", 60),
+        super::super::tests::record(3, "a", "done", 60),
+    ];
+    // A failed journal replacement leaves its archived prefix in the old journal.
+    archive_prefix(root.path(), &records, 2).await.unwrap();
+    archive_prefix(root.path(), &records, 2).await.unwrap();
+    let saved = load(root.path()).await.unwrap();
+    assert_eq!(saved.totals.count, 2);
+    assert_eq!(saved.totals.done, 1);
+    let bytes: Vec<u8> = records
+        .iter()
+        .flat_map(|record| {
+            let mut bytes = serde_json::to_vec(record).unwrap();
+            bytes.push(b'\n');
+            bytes
+        })
+        .collect();
+    std::fs::write(root.path().join("history.jsonl"), bytes).unwrap();
+    let report = query(root.path(), &Filter::default(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert_eq!(report.totals.count, 3);
+    assert_eq!(report.totals.done, 2);
+    archive_prefix(root.path(), &records, 3).await.unwrap();
+    assert_eq!(load(root.path()).await.unwrap().totals.count, 3);
+}
