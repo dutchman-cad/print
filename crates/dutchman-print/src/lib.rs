@@ -450,8 +450,8 @@ mod controls;
 #[doc(hidden)]
 pub use server::fuzz_error_reply;
 
-pub mod messages;
 pub mod cost;
+pub mod messages;
 
 pub mod cost_cli;
 pub mod cost_history;

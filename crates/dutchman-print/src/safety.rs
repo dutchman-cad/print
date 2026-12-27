@@ -460,7 +460,9 @@ impl Safety {
         self.history_pending.records.lock().await
     }
     fn reviewed(&self, mut job: Job) -> Job {
+        self.spool_notes(&mut job);
         self.review_cost(&mut job);
+        self.add_repeat_note(&mut job);
         job
     }
     /// Cancel reads a job through here, so this never waits: while the history is busy, the
@@ -474,7 +476,9 @@ impl Safety {
             return;
         };
         if let Some(estimate) = records.get(&job.id).and_then(|r| r.estimate.as_ref()) {
-            job.estimate.cost_filaments.clone_from(&estimate.cost_filaments);
+            job.estimate
+                .cost_filaments
+                .clone_from(&estimate.cost_filaments);
         }
         drop(records);
         job.estimate.cost = settings.estimate(&job.estimate).ok();
@@ -1532,7 +1536,11 @@ impl Backend for Safety {
                         started_at: None,
                         ended_at: String::new(),
                         duration_seconds: None,
-                        estimate: Some(crate::spools::history_estimate(&estimate)),
+                        estimate: Some({
+                            let mut value = crate::spools::history_estimate(&estimate);
+                            value.cost = None;
+                            value
+                        }),
                     })
                 }
                 .await;

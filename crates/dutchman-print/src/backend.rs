@@ -307,7 +307,6 @@ pub trait Backend: Send + Sync {
         None
     }
 
-
     /// Local geometry settings only; never returns credentials or opens a connection.
     fn plate_bed(&self, _printer: &str) -> Result<crate::plates::Bed, Error> {
         Err(Error::Refused("Automatic plate placement is not supported yet by this backend. Choose another backend.".into()))

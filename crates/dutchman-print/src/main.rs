@@ -434,8 +434,8 @@ fn json_requested(raw: &[std::ffi::OsString]) -> bool {
         return match value.to_str() {
             Some("print" | "status" | "cancel" | "stop" | "pause" | "resume") => true,
             Some(
-                "cost" | "doctor" | "check" | "config-check" | "find" | "history" | "stats" | "printers"
-                | "profiles" | "fingerprint" | "queue" | "care" | "spool",
+                "cost" | "doctor" | "check" | "config-check" | "find" | "history" | "stats"
+                | "printers" | "profiles" | "fingerprint" | "queue" | "care" | "spool",
             ) => values.any(|v| v == "--json"),
             _ => false,
         };
@@ -595,7 +595,8 @@ async fn run(args: Args) -> Result<(), CliError> {
     }
     if let Command::Messages { command } = &args.command {
         return dutchman_print::messages::cli::run(command, &config.messages, &data_dir)
-            .await.map_err(Into::into);
+            .await
+            .map_err(Into::into);
     }
     if let Command::Cost(flags) = args.command {
         return dutchman_print::cost_cli::run(flags, &config, &data_dir)

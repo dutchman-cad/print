@@ -637,7 +637,7 @@ describe an unreachable printer return 200 with `state` `offline`.
 | `filaments` | array | Optional, at most 16 per-slot comment estimates: `slot` (0–15), `filament_g` (number or null), `material` (string or null) |
 | `spools` | array | Optional, at most 16 preparation-time bindings: `spool` (ID), `slot` (0–15), `required_tenths` (integer or null), `note` (string or null). Notes also appear in `estimate.note` |
 
-| `filaments` | array | Optional separate filament measurements; see [Filament measurement fields](#filament-measurement-fields) |
+| `cost_filaments` | array | Optional separate filament measurements; see [Filament measurement fields](#filament-measurement-fields) |
 | `cost` | object | Optional configured preparation cost; see [Local check cost object](#local-check-cost-object) |
 | `layers` | nonnegative integer | Optional layer count |
 | `parts` | integer | Optional; 1–200 source-model instances on a generated plate; estimates are for the whole plate |

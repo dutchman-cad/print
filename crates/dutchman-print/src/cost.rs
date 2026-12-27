@@ -143,7 +143,7 @@ impl Cost {
 
 pub fn calculate(
     seconds: Option<u64>,
-    cost_filaments: Option<&[Filament<'_>]>,
+    filaments: Option<&[Filament<'_>]>,
     prices: &Prices,
     machine: &Machine,
 ) -> Result<Cost, &'static str> {
