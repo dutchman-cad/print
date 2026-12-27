@@ -183,3 +183,5 @@ Licensed under the [Apache License, Version 2.0](LICENSE).
 | Optional farm integration | Status |
 |---|---|
 | [Home Assistant and MQTT](docs/print.md#home-assistant-and-mqtt) | Sends printer status to a broker, off by default; not tried with a real broker yet |
+
+`queue plan` shows estimated finish times; `--suggest` compares an order without moving jobs.

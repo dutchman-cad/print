@@ -643,3 +643,15 @@ folder backed up if you need lifetime numbers.
 
 For private event destinations and the confirmed test command, see
 [Messages on your phone](print.md#messages-on-your-phone).
+
+## When will it be done?
+
+Run `dutchman-print queue plan --clear-minutes 10` to see each waiting job's
+printer, estimated start and finish, and each printer's next free time.
+For example, six ten-minute jobs on three idle matching printers take two rounds:
+all six finish about thirty minutes from now, including ten minutes to clear beds.
+Use `queue plan --suggest` to compare a filament-grouped, longest-first order.
+The output includes saved minutes and filament changes and the exact queue move
+commands; it does not execute them. Unknown estimates stay unknown.
+`--away 22:00-07:00` prevents new starts during those server-local hours; running
+prints may finish then. This is a forecast, not unattended dispatch.

@@ -4780,3 +4780,33 @@ printer filter creates a new position; changing the contents of an address file 
 the position. Turning a destination off retains its position;
 turning it back on can announce later retained history. Retire old message state files
 when removing a destination permanently.
+
+### Queue completion forecast
+
+```sh
+dutchman-print queue plan
+dutchman-print queue plan --clear-minutes 10 --away 22:00-07:00 --suggest
+```
+
+The queue command `plan` reads a snapshot without moving or starting jobs. `--clear-minutes`
+is the time to clear a bed, 0 to 1440 minutes (10 if you leave it out). `--json`
+prints the same report for scripts. Jobs whose Start was already tried are left
+out of the forecast.
+Text dates use the client's local time; JSON dates use UTC. Away hours use the
+server's local time zone and must differ. The calendar horizon is 31 days.
+Unknown durations and paused or offline printers leave completion unknown. Each job's
+line explains a missing printer or estimate, including the queue's saved refusal when
+one is available. For example, a material mismatch can say "Needs PETG on workbench."
+Jobs with no duration say "No estimate." and make later times on that printer unknown.
+Equal choices keep queue order and printer configuration order.
+
+Prints may finish while you are away. Clearing waits until someone is back and needs
+an uninterrupted `--clear-minutes` interval before the next start. Away hours follow
+local daylight saving changes: a repeated hour occurs twice and a skipped hour does
+not occur. The forecast accepts at most 1,000 entries and 10,000
+entry-printer combinations; a larger farm is refused before matching. Forecast reads
+have a ten-second deadline, release the queue lock before matching, and run the
+schedule calculation separately from machine actions.
+Suggestions group filament profiles and put longer prints first, and show existing
+`queue move ID POSITION` commands only when their calculated result is no worse.
+No suggestion changes the queue. Review it before applying its commands.

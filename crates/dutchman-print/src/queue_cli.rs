@@ -7,6 +7,7 @@ use hyper::{Method, Request, Uri};
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
 
+mod plan_text;
 mod text;
 
 const SERVER: &str = "http://127.0.0.1:8730";
@@ -68,6 +69,15 @@ enum Command {
     },
     /// Show the queue in order: position, part, target, state, estimated time and entry id.
     List,
+    /// Forecast queue completion without changing the queue.
+    Plan {
+        #[arg(long, default_value_t = 10)]
+        clear_minutes: u32,
+        #[arg(long)]
+        away: Option<String>,
+        #[arg(long)]
+        suggest: bool,
+    },
     /// Take an entry out of the queue. This stops no print.
     Remove {
         id: String,
@@ -269,6 +279,20 @@ pub(super) async fn run(flags: Flags) -> Result<(), CliError> {
         user: flags.user,
     };
     let (result, readable) = match flags.command {
+        Command::Plan {
+            clear_minutes,
+            away,
+            suggest,
+        } => {
+            let mut path =
+                format!("/api/v1/queue/plan?clear_minutes={clear_minutes}&suggest={suggest}");
+            if let Some(away) = away {
+                path.push_str(&format!("&away={}", segment(&away)));
+            }
+            let reply = client.json(Method::GET, &path, Value::Null, false).await?;
+            let readable = plan_text::render(&reply);
+            (reply, readable)
+        }
         Command::List => {
             let path = format!("/api/v1/queue{details}");
             let reply = client.json(Method::GET, &path, Value::Null, false).await?;

@@ -527,7 +527,7 @@ async fn compatible(app: &App, entry: &Entry, printer: &Printer) -> bool {
     }
     compatible_for_plan(app, entry, printer).await
 }
-async fn compatible_for_plan(app: &App, entry: &Entry, printer: &Printer) -> bool {
+pub(super) async fn compatible_for_plan(app: &App, entry: &Entry, printer: &Printer) -> bool {
     if entry.attempted || (entry.target != "any" && entry.target != printer.id) {
         return false;
     }
