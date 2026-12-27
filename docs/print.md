@@ -5184,7 +5184,7 @@ plate = 2
 
 Name, file, count and material are required. Printer defaults to `any`, note to empty,
 and options to the ordinary job options (`printer_profile`, `print_profile`,
-`filament_profile`, `name`, `plate`). Text fields allow 1–256 plain bytes (note may be empty);
+`filament_profile`, `name`, `plate`, `slot_map`). Text fields allow 1–256 plain bytes (note may be empty);
 counts allow 1–10000. Material is a label: choose the corresponding filament preset in
 options when slicing. Already sliced files retain their own settings. Several parts can
 refer to the same sliced 3MF with different plate numbers and independent counts.
@@ -5236,3 +5236,30 @@ resend Start. If queueing failed after preparation, read project show and explic
 its unresolved prepared job before queueing a replacement. Removing a project stops no job;
 its ID can still be shown and corrected. Up to 100 projects can be in use; removed ones
 don't count, and up to 1000 records are kept. A damaged project never prevents Stop or Cancel.
+
+
+### Start checks for project parts and chosen slots
+
+A chosen `slot_map` stays with queue copies and same-printer repeats. Every new Start
+checks the reviewed slot load again. Empty slots, unknown material or occupancy, and
+material or color that differs from the file are refused. A changed load requires a new
+preparation and review; a fresh confirmation alone does not approve the old choice.
+A slot choice cannot move to another printer through `queue` or `again`: prepare the
+original file for that printer and choose its slots again. Generated plates keep their
+slot choice on every whole-plate execution. Slot review leaves `estimate.filaments`
+(spool usage) and `estimate.cost_filaments` (cost measurements) separate and unchanged.
+
+Project parts also recheck their original file before Start, including after the queue
+prepares a part for another printer. If the file changed, read `project show`, approve
+its current hash and prepare a new job. The queued old review cannot start; cancel or
+remove it explicitly before queueing a replacement. Only the reserved job may execute
+a project part; an unused preparation cannot supply a second project print. Each
+successful project job counts once. Repeating it with `again` creates an independent
+job and does not change the project's printed count. Lost replies reserve their jobs
+until status establishes an outcome; they never authorize another Start.
+
+These reads take no lock needed by Stop or Cancel. Damaged saved slot or project review
+data refuses that job's Start while controls remain available. `doctor` checks saved
+project records and links without changing them or displaying their contents. It caps
+its scan at 1,000 entries in projects and 100,000 in projects/links; larger directories
+need a private backup and review before their diagnosis can be complete.

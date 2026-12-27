@@ -732,6 +732,8 @@ If bracket.3mf changes, show reports its current hash and how many completed job
 other bytes. Review those old-version parts and the new model, then run
 `dutchman-print project queue ID --part 1 --accept-hash HASH` with that exact current hash.
 It approves only future copies; already prepared jobs keep their old bytes and hashes.
+Start rechecks the original part too and refuses an old queued review after that part changes.
+Cancel or remove the old queued job explicitly before queueing its replacement.
 A missing model must be restored before queueing more copies. For a changed parts list,
 add the revised manifest as a new project rather than editing imported state.
 
